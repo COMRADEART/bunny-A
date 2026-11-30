@@ -1,0 +1,1372 @@
+{
+  "schema": "apex-feature-superset/v1",
+  "generatedAt": "2026-11-30",
+  "baseline": "8f2a3488a2741ca42704456d59e074365861a976",
+  "notes": [
+    "No competitor source audit or comparative workflow has been run, so no capability can be VERIFIED_PARITY or VERIFIED_SUPERIOR yet.",
+    "IMPLEMENTED_UNVERIFIED = production code plus Bunny-side tests exist; not qualified against competitors or on attended hardware.",
+    "competitorRefs name repositories (see COMPETITOR_REGISTRY.md) whose own description/README claims a comparable capability; these are unaudited pointers, not evidence.",
+    "basis: 'code+tests' = files read/located in this repo; 'search-only' = status inferred from code search and must be confirmed; 'masterplan' = taken from docs/roadmap/BUNNY_A_PRODUCT_MASTERPLAN.md."
+  ],
+  "statuses": [
+    "VERIFIED_SUPERIOR",
+    "VERIFIED_PARITY",
+    "IMPLEMENTED_UNVERIFIED",
+    "PARTIAL",
+    "MISSING",
+    "BLOCKED",
+    "NOT_APPLICABLE",
+    "LICENSE_RESTRICTED"
+  ],
+  "capabilities": [
+    {
+      "id": "RTR-01",
+      "category": "routing",
+      "capability": "Capability-aware local model routing with provenance",
+      "brief": "§7",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/routing.server.ts",
+        "src/lib/bunny-host/model-capability.server.ts",
+        "src/lib/bunny-host/routing-matrix.test.ts"
+      ],
+      "competitorRefs": [
+        "BerriAI/litellm",
+        "lm-sys/RouteLLM",
+        "NVIDIA-AI-Blueprints/llm-router"
+      ],
+      "gap": "No comparative benchmark against a routing baseline yet",
+      "team": "C",
+      "acceptance": "Held-out routing benchmark ≥95% with documented corpus (§22)"
+    },
+    {
+      "id": "RTR-02",
+      "category": "routing",
+      "capability": "Learning from verified outcomes (opt-in routing autopilot)",
+      "brief": "§7",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/learning.server.ts",
+        "src/lib/bunny-host/routing-learning.test.ts"
+      ],
+      "competitorRefs": [
+        "lm-sys/RouteLLM"
+      ],
+      "gap": "Improvement over static policy not demonstrated on held-out data",
+      "team": "C",
+      "acceptance": "Held-out A/B shows significant improvement with no policy bypass"
+    },
+    {
+      "id": "RTR-03",
+      "category": "routing",
+      "capability": "Held-out routing evaluation harness",
+      "brief": "§7",
+      "status": "PARTIAL",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/routing-eval.test.ts"
+      ],
+      "competitorRefs": [
+        "lm-sys/RouteLLM"
+      ],
+      "gap": "95% held-out target never measured; six-way comparison (§7) not run",
+      "team": "J",
+      "acceptance": "Six-arm comparison report with latency, calibration and resource cost"
+    },
+    {
+      "id": "RTR-04",
+      "category": "routing",
+      "capability": "Provider failover",
+      "brief": "§7",
+      "status": "PARTIAL",
+      "basis": "search-only",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/connections.server.ts"
+      ],
+      "competitorRefs": [
+        "BerriAI/litellm",
+        "Portkey-AI/gateway",
+        "maximhq/bifrost"
+      ],
+      "gap": "Failover logic located by search only; no failover test identified",
+      "team": "C",
+      "acceptance": "Fault-injection test: provider down → next eligible provider, no duplicate side effects"
+    },
+    {
+      "id": "RTR-05",
+      "category": "routing",
+      "capability": "Circuit breakers and provider health monitoring",
+      "brief": "§7",
+      "status": "MISSING",
+      "basis": "search-only",
+      "bunnyEvidence": [],
+      "competitorRefs": [
+        "BerriAI/litellm",
+        "Portkey-AI/gateway"
+      ],
+      "gap": "No circuit-breaker code found",
+      "team": "C",
+      "acceptance": "Breaker opens/half-opens on measured error rate; unit + host test"
+    },
+    {
+      "id": "RTR-06",
+      "category": "routing",
+      "capability": "Subscription / usage entitlement awareness",
+      "brief": "§7",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/provider-usage.server.ts",
+        "src/lib/bunny-host/provider-usage.test.ts"
+      ],
+      "competitorRefs": [
+        "BerriAI/litellm"
+      ],
+      "gap": "Claude usage UNKNOWN (no usage command) per MA3-T2",
+      "team": "C",
+      "acceptance": "Router never dispatches past a known-exhausted window"
+    },
+    {
+      "id": "RTR-07",
+      "category": "routing",
+      "capability": "Privacy-aware dispatch (cloud default-off, explicit approval)",
+      "brief": "§7/§21",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/provider-containment.test.ts",
+        "docs/ma4-s1r4/CLOUD_APPROVAL_REQUEST.md"
+      ],
+      "competitorRefs": [
+        "open-webui/open-webui",
+        "janhq/jan"
+      ],
+      "gap": "",
+      "team": "C/I",
+      "acceptance": "Adversarial test: no private-tagged context reaches a cloud provider"
+    },
+    {
+      "id": "RTR-08",
+      "category": "routing",
+      "capability": "JEPA predictive routing layer",
+      "brief": "§7",
+      "status": "MISSING",
+      "basis": "search-only",
+      "bunnyEvidence": [],
+      "competitorRefs": [
+        "lm-sys/RouteLLM"
+      ],
+      "gap": "No JEPA code or model artifact exists in this repository",
+      "team": "C",
+      "acceptance": "Trained artifact + evaluation against deterministic baseline; never bypasses policy"
+    },
+    {
+      "id": "RTR-09",
+      "category": "routing",
+      "capability": "Explainable routing decisions in UI",
+      "brief": "§7",
+      "status": "PARTIAL",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/components/island/routing-improvement.tsx"
+      ],
+      "competitorRefs": [
+        "BerriAI/litellm"
+      ],
+      "gap": "Per-decision explanation surface incomplete (masterplan Track D)",
+      "team": "G",
+      "acceptance": "Every dispatched task shows chosen model + reasons from Host data"
+    },
+    {
+      "id": "RTR-10",
+      "category": "routing",
+      "capability": "Multi-objective cost/latency/quality optimisation",
+      "brief": "§7",
+      "status": "MISSING",
+      "basis": "search-only",
+      "bunnyEvidence": [],
+      "competitorRefs": [
+        "lm-sys/RouteLLM",
+        "NVIDIA-AI-Blueprints/llm-router"
+      ],
+      "gap": "No optimiser found by search; confirm in APEX-2 audit",
+      "team": "C",
+      "acceptance": "Pareto evaluation on held-out set"
+    },
+    {
+      "id": "HW-01",
+      "category": "hardware",
+      "capability": "Hardware/VRAM-aware model capability matrix",
+      "brief": "§13",
+      "status": "PARTIAL",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/model-capability.server.ts",
+        "src/lib/bunny-host/laya.server.ts",
+        "src/lib/bunny-host/model-capability.test.ts"
+      ],
+      "competitorRefs": [
+        "ollama/ollama",
+        "ggml-org/llama.cpp"
+      ],
+      "gap": "No live VRAM/RAM monitor or thermal/power policy",
+      "team": "C",
+      "acceptance": "Telemetry from real device on reference hardware"
+    },
+    {
+      "id": "HW-02",
+      "category": "hardware",
+      "capability": "Intel NPU execution",
+      "brief": "§13",
+      "status": "MISSING",
+      "basis": "search-only",
+      "bunnyEvidence": [],
+      "competitorRefs": [
+        "openvinotoolkit/openvino"
+      ],
+      "gap": "No NPU runtime integrated; OpenVINO appears only in a report script",
+      "team": "C",
+      "acceptance": "Per-model NPU qualification proving no silent CPU/GPU fallback"
+    },
+    {
+      "id": "HW-03",
+      "category": "hardware",
+      "capability": "Model download management and compatibility validation",
+      "brief": "§13",
+      "status": "MISSING",
+      "basis": "search-only",
+      "bunnyEvidence": [],
+      "competitorRefs": [
+        "ollama/ollama",
+        "janhq/jan"
+      ],
+      "gap": "Relies on Ollama; no Bunny-side manager found",
+      "team": "C",
+      "acceptance": "Download with digest pin + compatibility check before activation"
+    },
+    {
+      "id": "AGT-01",
+      "category": "agents",
+      "capability": "Personal agents (Gada, Spear, Vishnu Chakra, Sword) as real execution identities",
+      "brief": "§8",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/personal-agents.ts",
+        "src/lib/bunny-host/personal-agents-team.test.ts"
+      ],
+      "competitorRefs": [
+        "crewAIInc/crewAI",
+        "microsoft/agent-framework"
+      ],
+      "gap": "Configurable roles beyond defaults not verified",
+      "team": "D",
+      "acceptance": "Each visible agent maps to a Host execution id with verified lifecycle"
+    },
+    {
+      "id": "AGT-02",
+      "category": "agents",
+      "capability": "DAG execution, checkpoints, retries",
+      "brief": "§8",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/agent-checkpoint.server.ts",
+        "src/lib/bunny-host/ma4/dag-cache.test.ts"
+      ],
+      "competitorRefs": [
+        "langchain-ai/langgraph"
+      ],
+      "gap": "",
+      "team": "D",
+      "acceptance": "Kill-and-resume test mid-DAG with no duplicate side effects"
+    },
+    {
+      "id": "AGT-03",
+      "category": "agents",
+      "capability": "Dynamic replanning",
+      "brief": "§8",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/ma4/replan.server.ts",
+        "src/lib/bunny-host/ma4/replan.test.ts"
+      ],
+      "competitorRefs": [
+        "langchain-ai/langgraph",
+        "OpenHands/OpenHands"
+      ],
+      "gap": "",
+      "team": "D",
+      "acceptance": "Replan on injected step failure within budget"
+    },
+    {
+      "id": "AGT-04",
+      "category": "agents",
+      "capability": "Automatic failure recovery",
+      "brief": "§8",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/ma4/failure-recovery.ts",
+        "src/lib/bunny-host/agent-recovery.test.ts"
+      ],
+      "competitorRefs": [
+        "OpenHands/OpenHands"
+      ],
+      "gap": "",
+      "team": "D",
+      "acceptance": "Fault matrix pass"
+    },
+    {
+      "id": "AGT-05",
+      "category": "agents",
+      "capability": "Execution replay with provenance",
+      "brief": "§8",
+      "status": "PARTIAL",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/agent-replay.ts",
+        "src/lib/bunny-host/agent-replay.test.ts"
+      ],
+      "competitorRefs": [
+        "langchain-ai/langgraph"
+      ],
+      "gap": "Owner-facing replay UX missing",
+      "team": "G/D",
+      "acceptance": "Read-only timeline reconstructs a finished mission with receipts"
+    },
+    {
+      "id": "AGT-06",
+      "category": "agents",
+      "capability": "Worktree isolation for coding agents",
+      "brief": "§8",
+      "status": "PARTIAL",
+      "basis": "search-only",
+      "bunnyEvidence": [
+        "src/lib/bunny-missions/store.server.ts"
+      ],
+      "competitorRefs": [
+        "anthropics/claude-code",
+        "openai/codex"
+      ],
+      "gap": "Located by search only",
+      "team": "D",
+      "acceptance": "Two concurrent coding agents edit isolated worktrees, merge conflict surfaced"
+    },
+    {
+      "id": "AGT-07",
+      "category": "agents",
+      "capability": "Scheduled missions and triggers",
+      "brief": "§8",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-missions/triggers.server.ts",
+        "src/lib/bunny-missions/scheduler.test.ts"
+      ],
+      "competitorRefs": [
+        "n8n-io/n8n"
+      ],
+      "gap": "",
+      "team": "D",
+      "acceptance": "Scheduled mission fires, requires approval for consequential steps"
+    },
+    {
+      "id": "AGT-08",
+      "category": "agents",
+      "capability": "External harnesses (Codex, Claude Code, Cline) via authorised interfaces",
+      "brief": "§8",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/harnesses.server.ts",
+        "src/lib/bunny-host/codex-compatibility.server.ts",
+        "src/lib/bunny-host/cline-adapter.test.ts"
+      ],
+      "competitorRefs": [
+        "openai/codex",
+        "anthropics/claude-code",
+        "cline/cline"
+      ],
+      "gap": "Cline adapter dormant pending ClinePass live round",
+      "team": "D",
+      "acceptance": "Live harness round per adapter with owner authorisation"
+    },
+    {
+      "id": "AGT-09",
+      "category": "agents",
+      "capability": "Resource allocation / VRAM fairness between voice and agents",
+      "brief": "§8/§13",
+      "status": "PARTIAL",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/ma4/resource-scheduler.ts",
+        "src/lib/bunny-host/ma4/memory-fairness.test.ts"
+      ],
+      "competitorRefs": [
+        "vllm-project/vllm"
+      ],
+      "gap": "6 GB co-scheduling not measured live",
+      "team": "D/C",
+      "acceptance": "Concurrent voice + agent soak on reference GPU"
+    },
+    {
+      "id": "AGT-10",
+      "category": "agents",
+      "capability": "Independent result verification",
+      "brief": "§8",
+      "status": "PARTIAL",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/verification.server.ts"
+      ],
+      "competitorRefs": [
+        "OpenHands/OpenHands",
+        "FoundationAgents/MetaGPT"
+      ],
+      "gap": "Per-task acceptance-criteria contract (C7) missing",
+      "team": "D/J",
+      "acceptance": "Verifier rejects known-bad outputs on a labelled set"
+    },
+    {
+      "id": "AGT-11",
+      "category": "agents",
+      "capability": "Agent-to-agent handoff",
+      "brief": "§8",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/agent-team-handoff.test.ts"
+      ],
+      "competitorRefs": [
+        "microsoft/agent-framework",
+        "camel-ai/camel"
+      ],
+      "gap": "",
+      "team": "D",
+      "acceptance": "Handoff preserves context and provenance"
+    },
+    {
+      "id": "AGT-12",
+      "category": "agents",
+      "capability": "User-defined dynamic agent creation",
+      "brief": "§8",
+      "status": "MISSING",
+      "basis": "search-only",
+      "bunnyEvidence": [],
+      "competitorRefs": [
+        "crewAIInc/crewAI",
+        "agno-agi/agno"
+      ],
+      "gap": "Not found by search",
+      "team": "D",
+      "acceptance": "User creates an agent with scoped permissions; appears with real identity"
+    },
+    {
+      "id": "MEM-01",
+      "category": "memory",
+      "capability": "Lotus store and trust hierarchy",
+      "brief": "§9",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/lotus.server.ts",
+        "src/lib/bunny-host/lotus.ts",
+        "src/lib/bunny-host/lotus-host.test.ts",
+        "docs/t13-3/LOTUS_AGENT_MEMORY_CONTRACT.md"
+      ],
+      "competitorRefs": [
+        "mem0ai/mem0",
+        "letta-ai/letta"
+      ],
+      "gap": "",
+      "team": "E",
+      "acceptance": "Trust-boundary adversarial suite"
+    },
+    {
+      "id": "MEM-02",
+      "category": "memory",
+      "capability": "Memory relevance ranking",
+      "brief": "§9",
+      "status": "PARTIAL",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/ma4/relevance.ts"
+      ],
+      "competitorRefs": [
+        "mem0ai/mem0",
+        "getzep/graphiti"
+      ],
+      "gap": "MA4-S2R1 held-out: improvement unproven",
+      "team": "E",
+      "acceptance": "Held-out relevance beats baseline with stated significance"
+    },
+    {
+      "id": "MEM-03",
+      "category": "memory",
+      "capability": "Hybrid lexical + vector retrieval",
+      "brief": "§9",
+      "status": "MISSING",
+      "basis": "search-only",
+      "bunnyEvidence": [],
+      "competitorRefs": [
+        "run-llama/llama_index",
+        "HKUDS/LightRAG",
+        "infiniflow/ragflow"
+      ],
+      "gap": "No vector index or embedding retrieval found",
+      "team": "E",
+      "acceptance": "p95 < 100 ms on a defined corpus with relevance ≥ baseline"
+    },
+    {
+      "id": "MEM-04",
+      "category": "memory",
+      "capability": "Knowledge graph with temporal relationships",
+      "brief": "§9",
+      "status": "MISSING",
+      "basis": "search-only",
+      "bunnyEvidence": [],
+      "competitorRefs": [
+        "getzep/graphiti",
+        "microsoft/graphrag",
+        "topoteretes/cognee"
+      ],
+      "gap": "",
+      "team": "E",
+      "acceptance": "Temporal query test set"
+    },
+    {
+      "id": "MEM-05",
+      "category": "memory",
+      "capability": "Duplicate / contradiction detection",
+      "brief": "§9",
+      "status": "PARTIAL",
+      "basis": "masterplan",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/lotus.ts"
+      ],
+      "competitorRefs": [
+        "mem0ai/mem0"
+      ],
+      "gap": "Review/correction UI minimal",
+      "team": "E",
+      "acceptance": "Labelled contradiction set; user can resolve in UI"
+    },
+    {
+      "id": "MEM-06",
+      "category": "memory",
+      "capability": "Memory explorer: inspect, search, correct, delete",
+      "brief": "§9",
+      "status": "PARTIAL",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/components/island/memory.tsx"
+      ],
+      "competitorRefs": [
+        "letta-ai/letta",
+        "mem0ai/mem0"
+      ],
+      "gap": "Correction/deletion/export flows incomplete",
+      "team": "G/E",
+      "acceptance": "Keyboard + screen-reader walkthrough of inspect→correct→delete"
+    },
+    {
+      "id": "MEM-07",
+      "category": "memory",
+      "capability": "Memory export and retention controls",
+      "brief": "§9",
+      "status": "PARTIAL",
+      "basis": "masterplan",
+      "bunnyEvidence": [],
+      "competitorRefs": [
+        "mem0ai/mem0"
+      ],
+      "gap": "Masterplan Track E lists as PARTIAL→MISSING",
+      "team": "E",
+      "acceptance": "Export round-trips; retention policy enforced by test"
+    },
+    {
+      "id": "MEM-08",
+      "category": "memory",
+      "capability": "Memory poisoning / prompt-injection defences",
+      "brief": "§9/§21",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/ma4/memory-fairness.test.ts"
+      ],
+      "competitorRefs": [
+        "mem0ai/mem0"
+      ],
+      "gap": "",
+      "team": "I/E",
+      "acceptance": "Refusal suite stays at 100%"
+    },
+    {
+      "id": "MEM-09",
+      "category": "memory",
+      "capability": "Verified skill learning from successful workflows",
+      "brief": "§9/§14",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/ma4/skill-learning.server.ts",
+        "src/lib/bunny-host/ma4/verified-experience.test.ts"
+      ],
+      "competitorRefs": [
+        "letta-ai/letta"
+      ],
+      "gap": "",
+      "team": "E/H",
+      "acceptance": "Learned skill cannot gain permissions (test)"
+    },
+    {
+      "id": "VOI-01",
+      "category": "voice",
+      "capability": "Full-duplex voice with barge-in (software)",
+      "brief": "§10",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/voice/voice-fsm.ts",
+        "src/lib/bunny-host/voice/voice-turn-taking.ts",
+        "src/lib/bunny-host/voice/voice-session.server.ts"
+      ],
+      "competitorRefs": [
+        "pipecat-ai/pipecat",
+        "livekit/agents",
+        "kyutai-labs/moshi"
+      ],
+      "gap": "",
+      "team": "F",
+      "acceptance": "Attended interruption p95 < 200 ms"
+    },
+    {
+      "id": "VOI-02",
+      "category": "voice",
+      "capability": "Physical acoustic qualification (AEC, real-room barge-in, reconnect)",
+      "brief": "§10",
+      "status": "BLOCKED",
+      "basis": "masterplan",
+      "bunnyEvidence": [],
+      "competitorRefs": [
+        "pipecat-ai/pipecat"
+      ],
+      "gap": "Owner-attended sessions only (A16–A20)",
+      "team": "F/J",
+      "acceptance": "Attended session record"
+    },
+    {
+      "id": "VOI-03",
+      "category": "voice",
+      "capability": "Local streaming speech recognition (Whisper)",
+      "brief": "§10",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "native/voice/BunnyVoiceWorker.cs",
+        "scripts/stage-whisper.mjs"
+      ],
+      "competitorRefs": [
+        "ggml-org/whisper.cpp",
+        "SYSTRAN/faster-whisper",
+        "k2-fsa/sherpa-onnx"
+      ],
+      "gap": "A18 WER criteria ratified but unmeasured",
+      "team": "F",
+      "acceptance": "A18 WER ≤ 15% on ≥ 48 utterances"
+    },
+    {
+      "id": "VOI-04",
+      "category": "voice",
+      "capability": "Speech synthesis",
+      "brief": "§10",
+      "status": "PARTIAL",
+      "basis": "search-only",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/voice/voice-stages.ts"
+      ],
+      "competitorRefs": [
+        "rhasspy/piper",
+        "OHF-Voice/piper1-gpl",
+        "hexgrad/kokoro"
+      ],
+      "gap": "Streaming TTS engine choice not audited",
+      "team": "F",
+      "acceptance": "Streaming TTS first-audio latency measured"
+    },
+    {
+      "id": "VOI-05",
+      "category": "voice",
+      "capability": "Wake word (explicit opt-in)",
+      "brief": "§10",
+      "status": "MISSING",
+      "basis": "masterplan",
+      "bunnyEvidence": [],
+      "competitorRefs": [
+        "k2-fsa/sherpa-onnx"
+      ],
+      "gap": "",
+      "team": "F",
+      "acceptance": "Off by default; on-device only; opt-in test"
+    },
+    {
+      "id": "VOI-06",
+      "category": "voice",
+      "capability": "Multilingual conversation",
+      "brief": "§10",
+      "status": "MISSING",
+      "basis": "masterplan",
+      "bunnyEvidence": [],
+      "competitorRefs": [
+        "ggml-org/whisper.cpp"
+      ],
+      "gap": "",
+      "team": "F",
+      "acceptance": "Language-switch test set"
+    },
+    {
+      "id": "VOI-07",
+      "category": "voice",
+      "capability": "Fast-mode voice response p50 < 500 ms",
+      "brief": "§10/§22",
+      "status": "PARTIAL",
+      "basis": "masterplan",
+      "bunnyEvidence": [],
+      "competitorRefs": [
+        "kyutai-labs/moshi",
+        "pipecat-ai/pipecat"
+      ],
+      "gap": "Last recorded ≈6.5 s P50 under load (MA5-S2 4R1)",
+      "team": "F/I",
+      "acceptance": "Capture-to-speaker benchmark on reference hardware"
+    },
+    {
+      "id": "VOI-08",
+      "category": "voice",
+      "capability": "Android on-device voice",
+      "brief": "§10/§20",
+      "status": "PARTIAL",
+      "basis": "code+tests",
+      "bunnyEvidence": [],
+      "competitorRefs": [
+        "a-ghorbani/pocketpal-ai"
+      ],
+      "gap": "Draft PR #134; needs RECORD_AUDIO permission decision from owner",
+      "team": "G/F",
+      "acceptance": "Owner permission decision + device run"
+    },
+    {
+      "id": "CMP-01",
+      "category": "computer",
+      "capability": "Windows UI Automation with fail-closed approval broker",
+      "brief": "§11",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-missions/capabilities/computer.server.ts",
+        "scripts/ui-automation-helper.ps1"
+      ],
+      "competitorRefs": [
+        "microsoft/UFO",
+        "trycua/cua",
+        "simular-ai/Agent-S"
+      ],
+      "gap": "Live X53 input-desktop run BLOCKED (BLK-S2-05)",
+      "team": "F",
+      "acceptance": "Live unlocked-desktop run with approval receipts"
+    },
+    {
+      "id": "CMP-02",
+      "category": "computer",
+      "capability": "Browser connector with network policy",
+      "brief": "§11",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/ma4/connectors/browser.server.ts",
+        "src/lib/bunny-missions/browser-network.test.ts"
+      ],
+      "competitorRefs": [
+        "browser-use/browser-use",
+        "microsoft/playwright",
+        "web-infra-dev/midscene"
+      ],
+      "gap": "",
+      "team": "F",
+      "acceptance": "Form-fill workflow with preview + approval"
+    },
+    {
+      "id": "CMP-03",
+      "category": "computer",
+      "capability": "OCR / screen understanding",
+      "brief": "§11",
+      "status": "MISSING",
+      "basis": "search-only",
+      "bunnyEvidence": [],
+      "competitorRefs": [
+        "microsoft/UFO",
+        "screenpipe/screenpipe",
+        "microsoft/fara"
+      ],
+      "gap": "No OCR or vision pipeline found",
+      "team": "F",
+      "acceptance": "Selected-window OCR with consent, accuracy on fixture set"
+    },
+    {
+      "id": "CMP-04",
+      "category": "computer",
+      "capability": "Scoped file connector",
+      "brief": "§11",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/ma4/connectors/files.server.ts",
+        "src/lib/bunny-host/ma4-s2t2-files.test.ts"
+      ],
+      "competitorRefs": [
+        "OpenHands/OpenHands"
+      ],
+      "gap": "",
+      "team": "F/I",
+      "acceptance": "Out-of-scope path rejected"
+    },
+    {
+      "id": "CMP-05",
+      "category": "computer",
+      "capability": "Visual workflow recording into reusable skills",
+      "brief": "§11",
+      "status": "MISSING",
+      "basis": "search-only",
+      "bunnyEvidence": [],
+      "competitorRefs": [
+        "microsoft/UFO",
+        "screenpipe/screenpipe"
+      ],
+      "gap": "",
+      "team": "F/H",
+      "acceptance": "Recorded workflow replays with approval gates"
+    },
+    {
+      "id": "CMP-06",
+      "category": "computer",
+      "capability": "Sandboxed tool execution",
+      "brief": "§11/§21",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/ma4/sandbox.server.ts",
+        "src/lib/bunny-host/ma4-sandbox.test.ts"
+      ],
+      "competitorRefs": [
+        "e2b-dev/E2B",
+        "OpenHands/OpenHands"
+      ],
+      "gap": "",
+      "team": "I",
+      "acceptance": "Escape attempts fail"
+    },
+    {
+      "id": "WSP-01",
+      "category": "workspace",
+      "capability": "Artifacts with inert staging and promotion",
+      "brief": "§12",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-missions/artifacts.server.ts",
+        "src/lib/bunny-missions/staging.server.ts",
+        "src/lib/bunny-missions/f02-staging.test.ts"
+      ],
+      "competitorRefs": [
+        "OpenHands/OpenHands"
+      ],
+      "gap": "",
+      "team": "H",
+      "acceptance": "Promotion requires approval; rollback restores prior state"
+    },
+    {
+      "id": "WSP-02",
+      "category": "workspace",
+      "capability": "Artifact version history, diff and rollback UI",
+      "brief": "§12",
+      "status": "PARTIAL",
+      "basis": "search-only",
+      "bunnyEvidence": [
+        "src/components/island/files.tsx"
+      ],
+      "competitorRefs": [
+        "lobehub/lobe-chat",
+        "CherryHQ/cherry-studio"
+      ],
+      "gap": "Not audited",
+      "team": "H/G",
+      "acceptance": "Diff and rollback reachable from UI"
+    },
+    {
+      "id": "WSP-03",
+      "category": "workspace",
+      "capability": "Per-type editors (docs, sheets, slides, diagrams)",
+      "brief": "§12",
+      "status": "MISSING",
+      "basis": "search-only",
+      "bunnyEvidence": [],
+      "competitorRefs": [
+        "lobehub/lobe-chat",
+        "Mintplex-Labs/anything-llm"
+      ],
+      "gap": "",
+      "team": "H",
+      "acceptance": "Edit + save round-trip per type"
+    },
+    {
+      "id": "EXT-01",
+      "category": "extensions",
+      "capability": "Skill registry with versioning and promotion policy",
+      "brief": "§14",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/ma4/skills.server.ts",
+        "docs/ma4-s2/SKILL_REGISTRY.md"
+      ],
+      "competitorRefs": [
+        "raycast/extensions",
+        "anthropics/claude-code"
+      ],
+      "gap": "",
+      "team": "H",
+      "acceptance": "Promotion requires verified runs"
+    },
+    {
+      "id": "EXT-02",
+      "category": "extensions",
+      "capability": "MCP client integration",
+      "brief": "§14",
+      "status": "PARTIAL",
+      "basis": "search-only",
+      "bunnyEvidence": [
+        "src/lib/app-data/client.server.ts"
+      ],
+      "competitorRefs": [
+        "modelcontextprotocol/typescript-sdk",
+        "CherryHQ/cherry-studio",
+        "nanbingxyz/5ire"
+      ],
+      "gap": "Scope of MCP client support not audited",
+      "team": "H",
+      "acceptance": "Connect an MCP server with scoped permissions through Approval Center"
+    },
+    {
+      "id": "EXT-03",
+      "category": "extensions",
+      "capability": "Governed MCP server exposing Bunny capabilities",
+      "brief": "§14",
+      "status": "MISSING",
+      "basis": "search-only",
+      "bunnyEvidence": [],
+      "competitorRefs": [
+        "modelcontextprotocol/typescript-sdk"
+      ],
+      "gap": "",
+      "team": "H/I",
+      "acceptance": "Every MCP tool call routes through Approval Center"
+    },
+    {
+      "id": "EXT-04",
+      "category": "extensions",
+      "capability": "Extension signing, permissions, revocation",
+      "brief": "§14",
+      "status": "MISSING",
+      "basis": "search-only",
+      "bunnyEvidence": [],
+      "competitorRefs": [
+        "raycast/extensions"
+      ],
+      "gap": "",
+      "team": "H/I",
+      "acceptance": "Unsigned or revoked extension refused"
+    },
+    {
+      "id": "EXT-05",
+      "category": "extensions",
+      "capability": "OAuth PKCE connectors (mail, calendar, docs)",
+      "brief": "§14",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/oauth-pkce.server.ts",
+        "src/lib/bunny-host/oauth-pkce.test.ts"
+      ],
+      "competitorRefs": [
+        "n8n-io/n8n",
+        "langgenius/dify"
+      ],
+      "gap": "",
+      "team": "H",
+      "acceptance": "Scope downgrade test"
+    },
+    {
+      "id": "UIX-01",
+      "category": "ui",
+      "capability": "Glass theme system with intensity control",
+      "brief": "§16",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/ui-theme.ts",
+        "src/lib/bunny-host/ui-theme-glass.test.ts",
+        "src/components/island/glass.css"
+      ],
+      "competitorRefs": [
+        "lobehub/lobe-chat",
+        "TheBoredTeam/boring.notch"
+      ],
+      "gap": "Intensity effect on native WPF materials not measured; no human usability evaluation",
+      "team": "G",
+      "acceptance": "Frame-time + human evaluation per theme"
+    },
+    {
+      "id": "UIX-02",
+      "category": "ui",
+      "capability": "Notch on four edges, drag-snap, per-monitor DPI",
+      "brief": "§17",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "native/windows/BunnyA/Services/NotchPlacement.cs",
+        "native/windows/BunnyA/NotchWindow.xaml.cs",
+        "scripts/island-placement.test.mjs"
+      ],
+      "competitorRefs": [
+        "TheBoredTeam/boring.notch"
+      ],
+      "gap": "Full attended multi-monitor matrix not recorded",
+      "team": "G",
+      "acceptance": "Four-edge × multi-monitor attended record"
+    },
+    {
+      "id": "UIX-03",
+      "category": "ui",
+      "capability": "Notch interaction state machine driven by Host events",
+      "brief": "§17",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "native/windows/BunnyA/Services/NotchModel.cs",
+        "src/components/island/notch-state-map.ts"
+      ],
+      "competitorRefs": [
+        "TheBoredTeam/boring.notch"
+      ],
+      "gap": "Formal state-machine document missing",
+      "team": "G",
+      "acceptance": "Every state reachable only from a verified Host event (test)"
+    },
+    {
+      "id": "UIX-04",
+      "category": "ui",
+      "capability": "Fullscreen / game awareness (notch yields)",
+      "brief": "§17",
+      "status": "MISSING",
+      "basis": "search-only",
+      "bunnyEvidence": [],
+      "competitorRefs": [
+        "TheBoredTeam/boring.notch",
+        "microsoft/PowerToys"
+      ],
+      "gap": "No fullscreen detection found",
+      "team": "G",
+      "acceptance": "Notch hides over fullscreen apps, restores after"
+    },
+    {
+      "id": "UIX-05",
+      "category": "ui",
+      "capability": "Reduced-motion support",
+      "brief": "§15/§17",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "native/windows/BunnyA/Services/ConfigService.cs",
+        "src/components/island/motion-model.ts"
+      ],
+      "competitorRefs": [
+        "microsoft/PowerToys"
+      ],
+      "gap": "",
+      "team": "G",
+      "acceptance": "OS reduced-motion setting disables non-essential animation"
+    },
+    {
+      "id": "UIX-06",
+      "category": "ui",
+      "capability": "Agent characters with state animations",
+      "brief": "§18",
+      "status": "PARTIAL",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/components/island/characters.tsx",
+        "src/lib/bunny-host/character-style.ts",
+        "native/windows/BunnyA/Services/CharacterArt.cs"
+      ],
+      "competitorRefs": [],
+      "gap": "Full 15-state set not implemented; animation-from-events contract unverified",
+      "team": "G",
+      "acceptance": "Each state driven by Host event; idle/invisible = no animation cost"
+    },
+    {
+      "id": "UIX-07",
+      "category": "ui",
+      "capability": "Universal command palette",
+      "brief": "§19",
+      "status": "MISSING",
+      "basis": "search-only",
+      "bunnyEvidence": [],
+      "competitorRefs": [
+        "Flow-Launcher/Flow.Launcher",
+        "raycast/extensions"
+      ],
+      "gap": "cmdk is a dependency but nothing in src imports it",
+      "team": "G",
+      "acceptance": "Palette searches all entities; keyboard-only operable"
+    },
+    {
+      "id": "UIX-08",
+      "category": "ui",
+      "capability": "Narrator / TalkBack qualification",
+      "brief": "§15/§20",
+      "status": "BLOCKED",
+      "basis": "masterplan",
+      "bunnyEvidence": [],
+      "competitorRefs": [],
+      "gap": "Attended screen-reader sessions open (E6R-R4)",
+      "team": "J",
+      "acceptance": "Attended records"
+    },
+    {
+      "id": "UIX-09",
+      "category": "ui",
+      "capability": "Native frame-time instrumentation",
+      "brief": "§22",
+      "status": "PARTIAL",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "native/windows/BunnyA/FrameMeter.cs"
+      ],
+      "competitorRefs": [],
+      "gap": "No recorded 60 FPS baseline per theme",
+      "team": "I",
+      "acceptance": "Frame-time report on reference hardware"
+    },
+    {
+      "id": "AND-01",
+      "category": "android",
+      "capability": "Native companion: HTTPS-only, INTERNET permission only",
+      "brief": "§20",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "android/app/src/main/AndroidManifest.xml",
+        "android/tests/ManifestLauncherTest.java"
+      ],
+      "competitorRefs": [
+        "a-ghorbani/pocketpal-ai"
+      ],
+      "gap": "",
+      "team": "G",
+      "acceptance": "Manifest test stays green"
+    },
+    {
+      "id": "AND-02",
+      "category": "android",
+      "capability": "Device pairing, authority and revocation",
+      "brief": "§20/§21",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/device-authority.server.ts",
+        "src/lib/bunny-host/remote-device.test.ts"
+      ],
+      "competitorRefs": [],
+      "gap": "Physical-phone revocation BLOCKED",
+      "team": "G/I",
+      "acceptance": "Device run"
+    },
+    {
+      "id": "AND-03",
+      "category": "android",
+      "capability": "Remote approvals on phone",
+      "brief": "§20",
+      "status": "PARTIAL",
+      "basis": "masterplan",
+      "bunnyEvidence": [
+        "src/components/island/approvals.tsx"
+      ],
+      "competitorRefs": [],
+      "gap": "Physical device session BLOCKED (BLK-S2-03)",
+      "team": "G",
+      "acceptance": "Attended device record"
+    },
+    {
+      "id": "AND-04",
+      "category": "android",
+      "capability": "Widgets, floating assistant, offline chat",
+      "brief": "§20",
+      "status": "MISSING",
+      "basis": "search-only",
+      "bunnyEvidence": [],
+      "competitorRefs": [
+        "a-ghorbani/pocketpal-ai"
+      ],
+      "gap": "Would need new optional permissions → owner review",
+      "team": "G",
+      "acceptance": "Owner-approved permission plan first"
+    },
+    {
+      "id": "SEC-01",
+      "category": "security",
+      "capability": "Approval Center enforcement for consequential actions",
+      "brief": "§21",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-missions/authorization.server.ts",
+        "src/lib/bunny-missions/agentic-authorization.test.ts",
+        "src/components/island/approvals.tsx"
+      ],
+      "competitorRefs": [
+        "OpenHands/OpenHands",
+        "openclaw/openclaw"
+      ],
+      "gap": "",
+      "team": "I",
+      "acceptance": "Zero unauthorized actions across adversarial suite"
+    },
+    {
+      "id": "SEC-02",
+      "category": "security",
+      "capability": "Owned process groups / provider containment",
+      "brief": "§21",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/owned-process-group.test.ts",
+        "src/lib/bunny-host/provider-containment.test.ts"
+      ],
+      "competitorRefs": [
+        "e2b-dev/E2B"
+      ],
+      "gap": "",
+      "team": "I",
+      "acceptance": "Containment suite"
+    },
+    {
+      "id": "SEC-03",
+      "category": "security",
+      "capability": "SBOM and provenance",
+      "brief": "§21",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "scripts/bunny-sbom-provenance.mjs",
+        "scripts/bunny-sbom-provenance.test.mjs"
+      ],
+      "competitorRefs": [],
+      "gap": "",
+      "team": "I",
+      "acceptance": "SBOM generated per release"
+    },
+    {
+      "id": "SEC-04",
+      "category": "security",
+      "capability": "Signed release packages",
+      "brief": "§21",
+      "status": "BLOCKED",
+      "basis": "masterplan",
+      "bunnyEvidence": [],
+      "competitorRefs": [],
+      "gap": "Owner-held Authenticode / Play signing keys",
+      "team": "I",
+      "acceptance": "Owner-performed signing"
+    },
+    {
+      "id": "SEC-05",
+      "category": "security",
+      "capability": "Tool-output / connector prompt-injection isolation",
+      "brief": "§21",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/ma4/connector-registry.ts",
+        "src/lib/bunny-host/ma4-s2t2-adversarial.test.ts"
+      ],
+      "competitorRefs": [
+        "browser-use/browser-use"
+      ],
+      "gap": "",
+      "team": "I",
+      "acceptance": "Injection corpus: zero instruction-following from tool output"
+    },
+    {
+      "id": "SEC-06",
+      "category": "security",
+      "capability": "Release identity and pinned artefact digests",
+      "brief": "§21",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/release-identity.test.ts"
+      ],
+      "competitorRefs": [],
+      "gap": "",
+      "team": "I",
+      "acceptance": "Digest mismatch refuses start"
+    },
+    {
+      "id": "PRF-01",
+      "category": "performance",
+      "capability": "Formal performance budget table with instrumentation",
+      "brief": "§22",
+      "status": "MISSING",
+      "basis": "masterplan",
+      "bunnyEvidence": [],
+      "competitorRefs": [],
+      "gap": "Masterplan Track I: missing as formal table",
+      "team": "I",
+      "acceptance": "All §22 metrics measured with reproducible scripts"
+    },
+    {
+      "id": "PRF-02",
+      "category": "performance",
+      "capability": "Long-run stability (72 h)",
+      "brief": "§22",
+      "status": "PARTIAL",
+      "basis": "masterplan",
+      "bunnyEvidence": [],
+      "competitorRefs": [],
+      "gap": "24 h soaks recorded in MA4; 72 h never run",
+      "team": "J",
+      "acceptance": "72 h soak record"
+    },
+    {
+      "id": "CI-01",
+      "category": "competitive",
+      "capability": "Competitor registry with pinned SHAs and change watch",
+      "brief": "§4/§29",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "scripts/apex-competitors.mjs",
+        "scripts/apex-competitors.test.mjs",
+        "docs/apex/competitor-snapshot.json"
+      ],
+      "competitorRefs": [],
+      "gap": "No scheduled run yet (manual)",
+      "team": "B",
+      "acceptance": "Scheduled run produces deduplicated watch entries"
+    }
+  ]
+}
