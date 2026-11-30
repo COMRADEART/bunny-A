@@ -786,7 +786,7 @@
         "trycua/cua",
         "simular-ai/Agent-S"
       ],
-      "gap": "Live X53 input-desktop run BLOCKED (BLK-S2-05)",
+      "gap": "X53 live run PASSED 2026-11-30 on this workstation (cross-app-live.test.ts, real Calculator via UIA, not skipped); BLK-S2-05 cleared here. Permission/recovery fault matrix beyond X53 not run",
       "team": "F",
       "acceptance": "Live unlocked-desktop run with approval receipts"
     },
@@ -1093,7 +1093,7 @@
         "TheBoredTeam/boring.notch",
         "microsoft/PowerToys"
       ],
-      "gap": "Decision logic unit-tested and native build green; live fullscreen run (game, F11 video, slideshow) NOT_RUN",
+      "gap": "Live-verified 2026-11-30 (scripts/apex-live-notch.ps1, 2/2): notch hides under a foreground fullscreen window and returns. The live run found a race with the shell's fullscreen flag, fixed by a 600 ms re-check. Limitation: only the foreground window is considered, so a fullscreen video on the notch monitor while focus is on another monitor does not hide it",
       "team": "G",
       "acceptance": "Notch hides over fullscreen apps, restores after"
     },
@@ -1356,7 +1356,7 @@
         "docs/apex/PERFORMANCE_BASELINE.md"
       ],
       "competitorRefs": [],
-      "gap": "Routing core, Lotus retrieval, Host start/idle measured; UI, frame time, voice, TTFT, battery and thermal not instrumented",
+      "gap": "Routing core, Lotus retrieval, Host start/idle, desktop cold start/idle/memory measured; Host+desktop memory FAILS 250 MB target (~347 MB); frame time, voice, TTFT, battery, thermal not instrumented",
       "team": "I",
       "acceptance": "All §22 metrics measured with reproducible scripts"
     },

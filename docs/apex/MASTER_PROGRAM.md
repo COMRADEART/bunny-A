@@ -47,14 +47,14 @@ GitHub has no milestones defined. Creating them, and one issue per capability, i
 | Lotus retrieval + trust-boundary tests | FAIL | Trust tests pass in `npm test`; relevance improvement unproven (MA4-S2R1) |
 | Real multi-agent execution tests | NOT_RUN (APEX) | `ma4/multi-agent-reliability.test.ts` passes 10/10 scenarios in `npm test`; no APEX-level live run |
 | Full-duplex audio qualification | BLOCKED | Owner-attended acoustic session (A16–A20) |
-| Windows automation permission + recovery | BLOCKED | Live input-desktop run (BLK-S2-05) |
+| Windows automation permission + recovery | PARTIAL | X53 live UIA run **PASSED** on 2026-11-30 (BLK-S2-05 cleared on this workstation); wider permission/recovery fault matrix not run |
 | Native Windows functional + accessibility | BLOCKED | Narrator attended session open |
 | Android real-device qualification | BLOCKED | Physical device / TalkBack session |
 | Liquid Glass usability + performance | NOT_RUN | No frame-time baseline, no human evaluation |
 | Notch four-edge + multi-monitor | NOT_RUN (APEX) | PR #109 records mixed-DPI drag; full matrix not recorded |
 | Security qualification | NOT_RUN (APEX) | E6R-R4: `npm audit` 0 high; signing BLOCKED. The APEX routing benchmark found and fixed a privacy-routing defect (explicit keep-private instructions routed to cloud) |
 | Existing regression suites | PASS | typecheck, lint, test:ui 480/480, `npm test` exit 0 on 2026-11-30 |
-| Performance evidence reproducible | PARTIAL | `apex-perf.mjs` reproduces routing core p95 ≈ 0.02–0.03 ms, Lotus p95 ≈ 10 ms, Host idle CPU ≤ 0.02% and 119 MB across 3 runs; UI, frame time, voice, TTFT and battery are not instrumented |
+| Performance evidence reproducible | PARTIAL / **FAIL on memory** | `apex-perf.mjs` + `apex-live-notch.ps1`: routing core p95 ≈ 0.03 ms, Lotus p95 ≈ 10 ms, desktop cold start ≈ 0.4–0.6 s, idle CPU ≤ 0.03 %, but Host + desktop ≈ 347 MB against the 250 MB target; UI, frame time, voice, TTFT and battery are not instrumented |
 | No critical/high release blocker | FAIL | Signing + attended gates open (E6R-R4) |
 | Mandatory capabilities reachable in production paths | FAIL | 15 MISSING, 21 PARTIAL, 3 BLOCKED |
 
@@ -64,7 +64,9 @@ GitHub has no milestones defined. Creating them, and one issue per capability, i
 |---|---|---|
 | RTR-05 circuit breaker | Done: per-provider breaker in BunnyRouter; health failures only; wired into TaskManager | `provider-circuit.ts`, tests |
 | PRF-01 performance harness | Done for 4 metric groups; 3 reproducible runs | PERFORMANCE_BASELINE.md |
-| UIX-04 notch fullscreen yield | Done: event-driven; native build 0 warnings; unit checks pass; live fullscreen run NOT_RUN | `NotchFullscreen.cs` |
+| UIX-04 notch fullscreen yield | Done and **live-verified** (2/2). The live run found a shell-timing race; fixed with a 600 ms re-check | `NotchFullscreen.cs`, `scripts/apex-live-notch.ps1` |
+| X53 live Windows UIA | **PASS** live (was BLOCKED BLK-S2-05) | `cross-app-live.test.ts` |
+| Competitor watch | Weekly read-only workflow added (runs after merge) | `.github/workflows/competitor-watch.yml` |
 | UIX-07 command palette | Done: Ctrl/Cmd+K on cmdk; verified in headless Chromium | `palette.tsx` |
 | MEM-06 memory explorer | Search added; correct/forget/export already existed (registry was stale) | `memory.tsx` |
 | RTR-03 routing benchmark | Corpora v1 (dev) + v2 (held-out) frozen; gate FAIL at 75%; privacy defect fixed | ROUTING_BENCHMARK.md |
@@ -88,7 +90,7 @@ Each item references a `FEATURE_SUPERSET.json` id. "Team" follows the letters in
 - `menloresearch/kat` does not resolve. The brief's `TDesktop/tdesktop` is `telegramdesktop/tdesktop`.
 - Seven brief repos are archived (autogen, Flowise, UI-TARS-desktop, bytebot, TGI, piper, Roo-Code). They are kept and marked; `OHF-Voice/piper1-gpl` was added as piper's successor.
 - Several MISSING and PARTIAL statuses rest on code search (`basis: search-only`). Each must be confirmed before its work starts.
-- The competitor watch runs manually. A scheduled workflow would consume CI minutes and is left for the owner to approve.
+- The competitor watch runs weekly once this PR is merged (read-only; uses CI minutes).
 
 ## Final verdict
 

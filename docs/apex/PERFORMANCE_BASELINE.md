@@ -13,7 +13,18 @@
 | Host cold start to `/health` 200 | 1,252 ms | 1,176 ms | 1,210 ms | none set for the Host | recorded |
 | Host tree idle CPU (30 s window after 15 s settle), % of machine | 0.005 % | 0.016 % | 0.007 % | < 1 % | **PASS (Host only)** |
 | Host tree idle CPU, % of one core | 0.10 % | n/a | n/a | n/a | recorded |
-| Host tree working set | 119 MB | 119 MB | 120 MB | < 250 MB Host + desktop | **NOT_RUN**: desktop client not measured |
+| Host tree working set | 119 MB | 119 MB | 120 MB | < 250 MB Host + desktop | see desktop rows |
+
+## Desktop client (`scripts/apex-live-notch.ps1`, Debug build, disposable Host, 2026-11-30)
+
+| Metric | Runs (clean build of the fullscreen fix) | §22 target | Gate |
+|---|---|---|---|
+| BunnyA.exe cold start to main window | 479 ms, 392 ms (earlier runs: 500, 580, 415 ms) | < 2 s | **PASS** |
+| Desktop idle CPU (30 s after 15 s settle), % of machine | 0.019 %, 0.012 % | < 1 % | **PASS** |
+| Desktop working set / private | 235 / 175 MB, 232 / 172 MB (first-ever run: 318 / 239 MB) | n/a | recorded |
+| **Host + desktop working set** | **≈ 346–349 MB** (Host 113–114 MB + desktop 232–235 MB) | < 250 MB | **FAIL** |
+
+The memory target fails by about 100 MB, and the WPF client is most of it. Measured on a Debug build; a Release build has not been measured.
 
 ## Scope notes (what these numbers do not cover)
 
@@ -23,4 +34,4 @@
 
 ## Not measured yet (NOT_RUN)
 
-Native UI cold start · UI interaction p95 · rendering frame times · model startup, TTFT, tokens/s · GPU/NPU utilisation · voice response and interruption latency (needs the attended audio path) · battery, thermal, network · 72 h stability · crash recovery time.
+UI interaction p95 · rendering frame times · model startup, TTFT, tokens/s · GPU/NPU utilisation · voice response and interruption latency (needs the attended audio path) · battery, thermal, network · 72 h stability · crash recovery time.
