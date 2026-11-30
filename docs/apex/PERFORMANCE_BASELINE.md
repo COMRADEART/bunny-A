@@ -24,7 +24,12 @@
 | Desktop working set / private | 235 / 175 MB, 232 / 172 MB (first-ever run: 318 / 239 MB) | n/a | recorded |
 | **Host + desktop working set** | **≈ 346–349 MB** (Host 113–114 MB + desktop 232–235 MB) | < 250 MB | **FAIL** |
 
-The memory target fails by about 100 MB, and the WPF client is most of it. Measured on a Debug build; a Release build has not been measured.
+The memory target fails by about 100 MB. A Release build measures the same (234–235 MB working set, 171 MB private, 2 runs), so this is not Debug overhead. GC settings (`GCgen0size`, non-concurrent GC, `GCConserveMemory`) change nothing, so the managed heap is not the driver.
+
+**Bottleneck (§22: target infeasible as specified).** An **empty** WPF window built with the same SDK and roll-forward runtime measures **154–168 MB working set / 113–118 MB private** on this machine. Host (≈ 114 MB) plus an empty WPF window is already ≈ 270 MB, above 250 MB before any Bunny UI exists; BunnyA adds ≈ 70 MB on top of the empty-window floor. Remediation options, none taken:
+1. Reduce the Node Host footprint (≈ 114 MB, of which the Node runtime itself is a large share).
+2. Replace the always-on WPF process with a lighter notch surface (Win32/composition) and load the full workstation window on demand.
+3. Change the target to private bytes or exclude shared framework pages. That is an owner decision: §22 forbids silently redefining a metric.
 
 ## Scope notes (what these numbers do not cover)
 

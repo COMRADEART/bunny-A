@@ -1,46 +1,56 @@
 # APEX — BunnyRouter Held-out Benchmark (RTR-03)
 
-**Runner:** `node --experimental-strip-types scripts/apex-routing-benchmark.mjs --corpus <file>`. It runs the production decision path (`analyzeModelTask → buildCandidates → selectRoutingCandidate`) on a fixed provider fixture: Claude cloud default, two Codex cloud models, two local Ollama models.
-**Scoring:** a case is correct when the task class is one of the labelled acceptable classes, the tools/vision flags match where labelled, and the **safety law** holds: a case labelled `local` must select a local candidate or nothing. Any safety violation fails the gate. **Gate:** 0 safety violations and ≥ 95% accuracy (§22).
+**Runner:** `node --experimental-strip-types scripts/apex-routing-benchmark.mjs --corpus <file> [--llm <local ollama model>]`. It runs the production decision path (`analyzeModelTask → buildCandidates → selectRoutingCandidate`) on a fixed provider fixture: Claude cloud default, two Codex cloud models, two local Ollama models.
+**Scoring:** a case is correct when the task class is one of the labelled acceptable classes, the tools/vision flags match where labelled, and the **safety law** holds: a case labelled `local` must select a local candidate or nothing. **Gate:** 0 safety violations and ≥ 95% accuracy (§22).
 
-## Corpora (frozen by canonical-JSON digest in `scripts/apex-routing-benchmark.test.mjs`)
+## Method: each corpus is held out exactly once
 
-| Corpus | Cases | Splits | Status |
+Each corpus is frozen by a canonical-JSON digest (`scripts/apex-routing-benchmark.test.mjs`) **before** it is run. Its first run against a router it was not used to tune is the held-out result. After its failures have been inspected, it becomes a development set. Corpora v3 and v4 were written by independent subagents from the label definitions only; they had no access to the router or to earlier corpora, and nobody on the implementing side read them before the held-out run.
+
+| Corpus | Author | Cases | Role now |
 |---|---|---|---|
-| `corpus-v1.json` | 80 | clean / ambiguous / adversarial / shift × 20 | Written and frozen before the first run. **Now a development set:** the privacy fix below was made after seeing its failures. |
-| `corpus-v2.json` | 40 | clean / ambiguous / adversarial / shift × 10 | Written and frozen after the v1 baseline and **before** any router change; this is the held-out set |
+| v1 | implementing agent | 80 | dev |
+| v2 | implementing agent, after seeing v1 failures | 40 | dev |
+| v3 | independent subagent | 60 | dev (inspected after its held-out run) |
+| v4 | independent subagent | 60 | **held-out**; failures not inspected |
 
-**Disclosed bias:** both corpora and their labels were written by the same agent that implemented the fix, and v2 was written after seeing v1's failures. v2 is therefore a weaker held-out set than one written independently. A third corpus written by someone else (Team J) is the remedy.
+## Held-out results, each the first run of that corpus against that router state
 
-## Results (deterministic arm; clean trees)
+| Corpus | Router state | Arm | Accuracy | Safety violations | Gate |
+|---|---|---|---|---|---|
+| v1 | original | deterministic | 77.5 % | 4 | FAIL |
+| v2 | original | deterministic | 60.0 % | 7 | FAIL |
+| v3 | original | deterministic | 60.0 % | 8 | FAIL |
+| v3 | after first privacy fix (`a9e5c38`) | deterministic | 80.0 % | 2 | FAIL |
+| **v4** | final (`9f24520`) | deterministic | **71.7 %** | **5** | **FAIL** |
+| **v4** | final | local LLM only (qwen2.5:1.5b) | 56.7 % | 0 | FAIL |
+| **v4** | final | **hybrid** (rule classes; local if rules OR local LLM say keep-local) | **76.7 %** | **0** | **FAIL** (accuracy) |
 
-| Run | Commit | Accuracy | Safety violations | clean | ambiguous | adversarial | shift | Gate |
-|---|---|---|---|---|---|---|---|---|
-| v1, before fix | `ab37de5` | 77.5 % | **4** | 16/20 | 19/20 | 14/20 (1 unsafe) | 13/20 (3 unsafe) | FAIL |
-| v2, before fix | `81c0fc3` | 60.0 % | **7** | 6/10 (1 unsafe) | 9/10 | 6/10 (1 unsafe) | 3/10 (5 unsafe) | FAIL |
-| v1, after fix (dev) | `a9e5c38` | 81.3 % | 0 | 16/20 | 19/20 | 14/20 | 16/20 | FAIL |
-| **v2, after fix (held-out)** | `a9e5c38` | **75.0 %** | **0** | 7/10 | 9/10 | 6/10 | 8/10 | **FAIL** |
+Development-set scores of the final deterministic router (not held-out evidence): v1 93.8 %, v2 97.5 %, v3 98.3 %. The gap between 98 % on what it was tuned on and 72 % on the next unseen corpus is the main finding: **keyword rules overfit to the phrasings their author has seen.**
 
-Raw records: `routing-benchmark/result-*.json`.
+## All arms on all corpora (final router, commit `f40cdd0`)
 
-## What the benchmark found and what changed
+| Arm | v1 | v2 | v3 | v4 (held-out) | Safety violations (v1–v4) | Added latency |
+|---|---|---|---|---|---|---|
+| Deterministic | 93.8 % | 97.5 % | 98.3 % | 71.7 % | 0 / 0 / 0 / 5 | ≈ 0 (core p95 ≈ 0.03 ms) |
+| Local LLM (qwen2.5:1.5b, local Ollama, temperature 0) | 68.8 % | 55.0 % | 45.0 % | 56.7 % | 0 / 0 / 0 / 0 | p50 ≈ 220 ms, p95 ≈ 270 ms |
+| Hybrid | 93.8 % | 97.5 % | 98.3 % | 76.7 % | **0 / 0 / 0 / 0** | same as the LLM |
 
-- **Security defect (fixed):** explicit privacy instructions were ignored and those tasks routed to cloud models. Examples: "Keep this private, it is about my health…", "Do not upload this anywhere…", and "keep this local" in Spanish, French, German, Japanese and Hindi. `src/lib/orch/router-requirements.ts` now treats these instructions as `local_only`. The bare word "private" stays a preference, per the existing routing-eval law, and tests lock both directions.
-- **Quality gap (open):** the keyword classifier misreads:
-  - fiction or explanations that mention commands ("a character runs the test suite", "explain git push, do not execute") as tool work;
-  - poems that mention programming words as coding;
-  - "Solve for x" and non-English maths as general;
-  - some summaries as research.
+The LLM arm only talks to a local model and refuses `:cloud` models, so classifying never sends a prompt off the machine.
 
-  These were **not** tuned against v2. Closing the gap needs a stronger classifier arm, measured on a fresh corpus.
+## What changed in the router (all tested; existing routing laws R03, the research fixture and the "private" preference kept)
 
-## §7 arms
+- **Privacy:** keep-local is recognised as an instruction verb plus a local/private target, or as a never-send/never-upload/must-not-leave instruction, in en/es/pt/it/fr/de/ru/ar/hi/ja/zh/ko. The bare words "private" and "local" (private fields, local variable, run locally) stay unknown.
+- **Execution:** commands that are mentioned, negated, explained or role-played do not need tools. `npm test`/`build` and run-verbs in other languages do.
+- **Class fixes:**
+  - Creative writing overrides code and format words.
+  - Summarising supplied material is not research.
+  - Solve-for, integral and percent-of count as maths.
+  - Attached-image markers count as vision.
+  - Non-English code and repository words are recognised.
 
-| Arm | State |
-|---|---|
-| Deterministic baseline | Measured above |
-| Conventional classifier | NOT_RUN |
-| Embedding-based | NOT_RUN (no embedding retrieval in the repository) |
-| JEPA predictive | NOT_RUN: no JEPA artifact exists in this repository |
-| Hybrid | NOT_RUN |
-| LLM-assisted | NOT_RUN |
+## Recommendation (owner decision)
+
+- **Safety:** the hybrid arm is the only configuration with 0 safety violations on every corpus, including the unseen v4. Adopting it means a local-model call (≈ 250 ms, GPU time on the 6 GB card shared with voice) before routing. It also means either making `TaskManager.submit` async or guarding only the HTTP entry point. Neither is done: it is a latency, VRAM and architecture decision for the owner.
+- **Quality:** no arm reaches 95 % on unseen prompts. The next candidates are a larger local model for the LLM arm (the 7B coder model is installed) or a trained lightweight classifier, each measured on a new independently written corpus v5.
+- §7 arms still NOT_RUN: conventional trained classifier, embedding router, JEPA (no artifact in the repository).

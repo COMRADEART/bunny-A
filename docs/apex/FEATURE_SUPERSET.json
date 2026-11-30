@@ -67,13 +67,14 @@
       "basis": "code+tests",
       "bunnyEvidence": [
         "scripts/apex-routing-benchmark.mjs",
-        "docs/apex/routing-benchmark/corpus-v2.json",
-        "docs/apex/ROUTING_BENCHMARK.md"
+        "docs/apex/routing-benchmark/corpus-v4.json",
+        "docs/apex/ROUTING_BENCHMARK.md",
+        "src/lib/orch/router-requirements.ts"
       ],
       "competitorRefs": [
         "lm-sys/RouteLLM"
       ],
-      "gap": "Held-out v2: 75% (gate 95%), 0 safety violations after the privacy fix; only the deterministic arm exists; corpora written by the implementing agent",
+      "gap": "Held-out v4 (independent author): deterministic 71.7% with 5 safety violations; hybrid with a local LLM 76.7% with 0. Gate needs 95%. Dev sets 94–98% show the rules overfit. Hybrid adoption is an owner decision (latency, VRAM)",
       "team": "J",
       "acceptance": "Six-arm comparison report with latency, calibration and resource cost"
     },
@@ -149,7 +150,7 @@
         "open-webui/open-webui",
         "janhq/jan"
       ],
-      "gap": "Benchmark found explicit privacy instructions (incl. non-English) routed to cloud; fixed in router-requirements.ts with tests. Broader sensitive-content detection without an explicit instruction stays out of scope by design",
+      "gap": "Deterministic keep-local detection generalised across 12 languages, but still misses unseen phrasings (5 on v4); a local-LLM guard closes it (0 on all corpora) and is not yet wired into production (owner decision)",
       "team": "C/I",
       "acceptance": "Adversarial test: no private-tagged context reaches a cloud provider"
     },

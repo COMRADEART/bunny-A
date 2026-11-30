@@ -43,7 +43,7 @@ GitHub has no milestones defined. Creating them, and one issue per capability, i
 | Every applicable competitor capability accounted for | FAIL | 78 capabilities registered; competitor source audits (§5) NOT_RUN, so the superset is incomplete |
 | Feature parity verified | NOT_RUN | No comparative workflows executed |
 | Superiority claims have reproducible evidence | NOT_RUN | None claimed |
-| BunnyRouter held-out qualification (≥95%) | **FAIL** | Held-out v2: 75%, 0 safety violations after the privacy fix (was 60% with 7 violations); see ROUTING_BENCHMARK.md |
+| BunnyRouter held-out qualification (≥95%) | **FAIL** | Independent held-out v4: deterministic 71.7% (5 safety violations); hybrid with a local LLM 76.7% (0). See ROUTING_BENCHMARK.md |
 | Lotus retrieval + trust-boundary tests | FAIL | Trust tests pass in `npm test`; relevance improvement unproven (MA4-S2R1) |
 | Real multi-agent execution tests | NOT_RUN (APEX) | `ma4/multi-agent-reliability.test.ts` passes 10/10 scenarios in `npm test`; no APEX-level live run |
 | Full-duplex audio qualification | BLOCKED | Owner-attended acoustic session (A16–A20) |
@@ -69,13 +69,14 @@ GitHub has no milestones defined. Creating them, and one issue per capability, i
 | Competitor watch | Weekly read-only workflow added (runs after merge) | `.github/workflows/competitor-watch.yml` |
 | UIX-07 command palette | Done: Ctrl/Cmd+K on cmdk; verified in headless Chromium | `palette.tsx` |
 | MEM-06 memory explorer | Search added; correct/forget/export already existed (registry was stale) | `memory.tsx` |
-| RTR-03 routing benchmark | Corpora v1 (dev) + v2 (held-out) frozen; gate FAIL at 75%; privacy defect fixed | ROUTING_BENCHMARK.md |
+| RTR-03 routing benchmark | 4 frozen corpora (2 written independently); classifier generalised; local-LLM and hybrid arms measured; gate still FAIL (v4 hybrid 76.7%, 0 unsafe) | ROUTING_BENCHMARK.md |
+| Memory target | Infeasible as specified: an empty WPF window plus the Host is already ≈ 270 MB; remediation options documented | PERFORMANCE_BASELINE.md |
 
 ## Dependency-ordered backlog (next work, unblocked first)
 
 Each item references a `FEATURE_SUPERSET.json` id. "Team" follows the letters in directive §23.
 
-1. **RTR-03 follow-up** (C/J): a classifier arm (e.g. a small local model, or a trained lightweight classifier) measured on a corpus v3 written by Team J; closes the 75% → 95% gap without tuning on v2.
+1. **RTR-03 follow-up** (C/J): owner decision on the hybrid privacy guard; then a stronger class arm (7B local model or trained classifier) measured on a new independent corpus v5.
 2. **Competitor source audits** (B): openclaw, hermes-agent, cherry-studio, open-webui, jan, OpenHands, microsoft/UFO, pipecat, mem0, boring.notch, pinned to the SHAs in the snapshot. Adds capabilities the superset is missing.
 3. **MEM-07** (E): user-configurable retention (LOTUS_LIMITS are constants today); revision-history viewer.
 4. **CMP-03** (F): selected-window OCR via the built-in `Windows.Media.Ocr` (no new dependency), gated by consent + Approval Center.
