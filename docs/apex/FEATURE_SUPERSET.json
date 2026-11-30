@@ -99,14 +99,18 @@
       "category": "routing",
       "capability": "Circuit breakers and provider health monitoring",
       "brief": "§7",
-      "status": "MISSING",
-      "basis": "search-only",
-      "bunnyEvidence": [],
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/provider-circuit.ts",
+        "src/lib/bunny-host/provider-circuit.test.ts",
+        "src/lib/bunny-host/routing.test.ts"
+      ],
       "competitorRefs": [
         "BerriAI/litellm",
         "Portkey-AI/gateway"
       ],
-      "gap": "No circuit-breaker code found",
+      "gap": "In-memory only (resets with the Host); no live fault-injection run against a real provider",
       "team": "C",
       "acceptance": "Breaker opens/half-opens on measured error rate; unit + host test"
     },
@@ -1330,11 +1334,14 @@
       "category": "performance",
       "capability": "Formal performance budget table with instrumentation",
       "brief": "§22",
-      "status": "MISSING",
-      "basis": "masterplan",
-      "bunnyEvidence": [],
+      "status": "PARTIAL",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "scripts/apex-perf.mjs",
+        "docs/apex/PERFORMANCE_BASELINE.md"
+      ],
       "competitorRefs": [],
-      "gap": "Masterplan Track I: missing as formal table",
+      "gap": "Routing core, Lotus retrieval, Host start/idle measured; UI, frame time, voice, TTFT, battery and thermal not instrumented",
       "team": "I",
       "acceptance": "All §22 metrics measured with reproducible scripts"
     },

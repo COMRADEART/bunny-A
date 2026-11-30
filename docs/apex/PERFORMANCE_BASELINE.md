@@ -1,0 +1,26 @@
+# APEX — Performance Baseline (PRF-01)
+
+**Harness:** `node --experimental-strip-types scripts/apex-perf.mjs`, which defines every measured number (method, corpus, warm-up).
+**Commit measured:** `9b7939c` (clean tree), 2026-11-30. **Machine:** Intel Core Ultra 9 185H, 22 logical cores, 32 GB, Windows 11, Node v26.13.1. This is the §13 reference machine; the GPU and NPU were not exercised.
+**Record:** [perf/perf-2026-11-30-9b7939c.json](perf/perf-2026-11-30-9b7939c.json). Two more runs on the same commit produced the second and third values below; their JSON stayed in a scratch folder.
+
+## Results (three runs, same commit)
+
+| Metric | Run 1 | Run 2 | Run 3 | §22 target | Gate |
+|---|---|---|---|---|---|
+| Routing decision core p95 | 0.032 ms | 0.019 ms | 0.023 ms | < 50 ms (warm decision) | **PASS (core scope)**, see scope note |
+| Lotus retrieval p95 (5,760-memory storage-limit corpus) | 10.0 ms | 9.9 ms | 10.7 ms | < 100 ms | **PASS** |
+| Host cold start to `/health` 200 | 1,252 ms | 1,176 ms | 1,210 ms | none set for the Host | recorded |
+| Host tree idle CPU (30 s window after 15 s settle), % of machine | 0.005 % | 0.016 % | 0.007 % | < 1 % | **PASS (Host only)** |
+| Host tree idle CPU, % of one core | 0.10 % | n/a | n/a | n/a | recorded |
+| Host tree working set | 119 MB | 119 MB | 120 MB | < 250 MB Host + desktop | **NOT_RUN**: desktop client not measured |
+
+## Scope notes (what these numbers do not cover)
+
+- **Routing:** this measures the pure decision path TaskManager runs (`analyzeModelTask → buildCandidates → selectRoutingCandidate`) on a fixture of 3 providers and 8 candidates. It excludes capability/usage snapshot reads, the connection gate and HTTP. An end-to-end "submit → routed" latency through the Host API is **NOT_RUN**.
+- **Host idle:** a fresh, empty disposable data directory with no paired devices, missions or provider sessions. The tree held only `node` and `conhost`. A populated owner state may differ.
+- **Lotus:** a synthetic seeded vocabulary corpus, sized to Lotus's own per-scope storage limits across 9 scopes. This is a latency measurement, not a relevance measurement.
+
+## Not measured yet (NOT_RUN)
+
+Native UI cold start · UI interaction p95 · rendering frame times · model startup, TTFT, tokens/s · GPU/NPU utilisation · voice response and interruption latency (needs the attended audio path) · battery, thermal, network · 72 h stability · crash recovery time.
