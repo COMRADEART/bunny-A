@@ -108,12 +108,34 @@ public partial class NotchWindow : Window
     {
         if (foregroundHook != IntPtr.Zero) UnhookWinEvent(foregroundHook);
         if (locationHook != IntPtr.Zero) UnhookWinEvent(locationHook);
+        fullscreenRecheck?.Stop();
         foregroundHook = locationHook = IntPtr.Zero;
     }
+
+    private System.Windows.Threading.DispatcherTimer? fullscreenRecheck;
 
     private void OnWinEvent(IntPtr hook, uint evt, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
     {
         if (idObject != 0 /* OBJID_WINDOW */ || hwnd == IntPtr.Zero || hwnd != GetForegroundWindow() || dragging) return;
+        EvaluateFullscreen(hwnd);
+        // The shell marks an app fullscreen (QUNS_BUSY) a moment after it resizes, and nothing else fires then:
+        // check once more after it settles. Live APEX run: without this the notch stayed over a fullscreen window.
+        fullscreenRecheck ??= new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background, Dispatcher) { Interval = TimeSpan.FromMilliseconds(600) };
+        fullscreenRecheck.Tick -= OnFullscreenRecheck;
+        fullscreenRecheck.Tick += OnFullscreenRecheck;
+        fullscreenRecheck.Stop();
+        fullscreenRecheck.Start();
+    }
+
+    private void OnFullscreenRecheck(object? sender, EventArgs e)
+    {
+        fullscreenRecheck?.Stop();
+        var fg = GetForegroundWindow();
+        if (fg != IntPtr.Zero && !dragging) EvaluateFullscreen(fg);
+    }
+
+    private void EvaluateFullscreen(IntPtr hwnd)
+    {
         if (SHQueryUserNotificationState(out var quns) != 0) quns = 0;
         GetWindowRect(hwnd, out var fg);
         var cls = new System.Text.StringBuilder(64);
