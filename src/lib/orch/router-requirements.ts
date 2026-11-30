@@ -42,6 +42,9 @@ export type TaskRequirements = {
 };
 
 const PRIVACY = /do not send off.?machine|keep (?:this|it|the|everything).{0,12}(?:local|on this (?:machine|workstation))|privacy.?sensitive|on.?premise|no (?:cloud|server)|stays? (?:local|on.?device|on this machine)/i;
+// APEX RTR-03: explicit keep-private / don't-upload / offline-only instructions, and the same instruction in other
+// languages. The bare word "private" stays a preference (routing-eval law), never an exclusion.
+const PRIVACY_INSTRUCTION = /\bkeep (?:this|it|them|these|everything|that)\b.{0,25}\b(?:private|confidential|offline)\b|\bdo(?:n'?t| not) upload\b|\boffline only\b|\bonly offline\b|\b(?:mant[eé]n|guarda|conserva)\w*\b.{0,25}(?:privad[oa]|en local)|\b(?:garde[rz]?|conserve[rz]?)\b.{0,25}(?:en local|priv[ée])|\b(?:halte|behalte|halten|behalten)\b.{0,25}(?:lokal|privat)|ローカル(?:で|に)|लोकल\s*रख/i;
 const VISION_PRIMARY = /\b(?:describe|read|interpret|classify|look at|analyze)\b.{0,40}\b(?:this|the|that)?\s*(?:image|photo|picture|screenshot|diagram|chart|figure)\b|\b(?:image|screenshot|photo)\s+(?:analysis|classification|understanding)\b/i;
 const TOOLS = /\b(?:run|execute|install|deploy|restart)\s+(?:a\s+|the\s+|an\s+)?(?:command|script|test|suite|container|service|server|migration)|git\s+(?:commit|push|pull|clone|revert|branch)|(?:npm|pnpm|yarn|bun)\s+(?:install|run)\b|shell\s+automation/i;
 const REPO = /\b(?:fail(?:ing|ed)? test|test suite|the (?:code)?base|repository|repo\b|in (?:src|lib|src\/)|pull request|PR\b|refactor)/i;
@@ -101,7 +104,7 @@ export function classifyRequirements(input: { prompt: string; mode?: Mode | null
   const needs_local = constraints.localOnly === true || constraints.offlineOnly === true;
   const needs_cloud = constraints.cloudOnly === true;
 
-  const privacy_re = PRIVACY.test(prompt) || constraints.sensitive === true || /\b(?:social security number|patient record|private key|api[_ -]?key|password|confidential|sensitive data)\b/i.test(prompt);
+  const privacy_re = PRIVACY.test(prompt) || PRIVACY_INSTRUCTION.test(prompt) || constraints.sensitive === true || /\b(?:social security number|patient record|private key|api[_ -]?key|password|confidential|sensitive data)\b/i.test(prompt);
   const privacy_requirement: PrivacyRequirement = constraints.privacyLocal === true || constraints.localOnly === true ? "local_only"
     : privacy_re ? "local_only"
     : constraints.cloudOnly === true ? "none"

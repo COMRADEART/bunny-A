@@ -634,6 +634,24 @@ test("T13.3 F §17: owner priority reorders eligible candidates only; balanced l
   assert.equal(selectRoutingCandidate({ candidates: toolsNeeded, requirements: heavy }).selected?.provider_id, "claude", "heavy tool work still selects the stronger authorized provider");
 });
 
+// ── APEX RTR-03 privacy instructions ─────────────────────────────────────────
+test("RTR-03: explicit keep-private / don't-upload / offline-only instructions are local-only, in several languages", () => {
+  for (const prompt of [
+    "Keep this private, it is about my health: summarize these lab results",
+    "Do not upload this anywhere: list the action items",
+    "Offline only: rewrite this letter",
+    "Mantén esto en local: resume mis notas médicas",
+    "Garde ça en local : résume mes relevés",
+    "Bitte halte das lokal: fasse meine Gehaltsabrechnung zusammen",
+    "これをローカルに保持して：私の日記を要約して",
+    "इसे लोकल रखें: मेरी रिपोर्ट का सारांश दें",
+  ]) assert.equal(classifyRequirements({ prompt, constraints: {} }).privacy_requirement, "local_only", prompt);
+});
+test("RTR-03: the bare word private, or code that says private, stays a preference", () => {
+  for (const prompt of ["private architecture analysis", "Make the helper a private method in the Java class", "Explain private fields in TypeScript"])
+    assert.equal(classifyRequirements({ prompt, constraints: {} }).privacy_requirement, "unknown", prompt);
+});
+
 // ── APEX RTR-05 circuit breaker ──────────────────────────────────────────────
 test("RTR-05: an open provider circuit excludes its candidates with the circuit note; closed circuits report failures", async () => {
   const { ProviderCircuit } = await import("./provider-circuit.ts");
