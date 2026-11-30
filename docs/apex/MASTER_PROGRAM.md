@@ -1,6 +1,6 @@
 # BUNNY A — PROJECT APEX: Master Program
 
-**Status: APEX-0 in progress. Verdict: `BUNNY_A_APEX_ACCEPTANCE_INCOMPLETE`.**
+**Status: APEX-0 complete; APEX-1/2 increments landed (see "Progress log"). Verdict: `BUNNY_A_APEX_ACCEPTANCE_INCOMPLETE`.**
 **Baseline:** `main` @ `8f2a348`. See [REPOSITORY_BASELINE.md](REPOSITORY_BASELINE.md).
 
 APEX runs on top of the existing product plan; it does not replace it. BunnyRouter, Lotus, the Host and the Approval Center remain authoritative (directive §2). Owner-held boundaries in `AGENTS.md` (signing, store, pin promotion, tunnels, audio settings, the installed Host) apply unchanged.
@@ -14,6 +14,8 @@ APEX runs on top of the existing product plan; it does not replace it. BunnyRout
 | `competitor-seeds.json` | Hand-maintained seed list (brief + accepted discoveries) | manual |
 | `competitor-snapshot.json` | Validated metadata + deduplicated watch log | script |
 | `FEATURE_SUPERSET.json` | 78 capabilities, each with status, evidence paths, gap, owning team and acceptance criterion | manual, guarded by `scripts/apex-feature-superset.test.mjs` |
+| [PERFORMANCE_BASELINE.md](PERFORMANCE_BASELINE.md) | Reference-machine measurements: routing core, Lotus retrieval, Host start and idle | `scripts/apex-perf.mjs` |
+| [ROUTING_BENCHMARK.md](ROUTING_BENCHMARK.md) | Frozen held-out routing corpora and results | `scripts/apex-routing-benchmark.mjs` |
 
 The remaining files listed in directive §28 (specs, qualification reports, benchmark results, final acceptance) are **not created yet**. §28 requires documentation to describe implemented behaviour, so each one is written when its milestone produces something to describe. No placeholders.
 
@@ -41,7 +43,7 @@ GitHub has no milestones defined. Creating them, and one issue per capability, i
 | Every applicable competitor capability accounted for | FAIL | 78 capabilities registered; competitor source audits (§5) NOT_RUN, so the superset is incomplete |
 | Feature parity verified | NOT_RUN | No comparative workflows executed |
 | Superiority claims have reproducible evidence | NOT_RUN | None claimed |
-| BunnyRouter held-out qualification (≥95%) | NOT_RUN | No defined APEX corpus; prior G7 held-out 17/20 (MA4-S1R4) is a different benchmark |
+| BunnyRouter held-out qualification (≥95%) | **FAIL** | Held-out v2: 75%, 0 safety violations after the privacy fix (was 60% with 7 violations); see ROUTING_BENCHMARK.md |
 | Lotus retrieval + trust-boundary tests | FAIL | Trust tests pass in `npm test`; relevance improvement unproven (MA4-S2R1) |
 | Real multi-agent execution tests | NOT_RUN (APEX) | `ma4/multi-agent-reliability.test.ts` passes 10/10 scenarios in `npm test`; no APEX-level live run |
 | Full-duplex audio qualification | BLOCKED | Owner-attended acoustic session (A16–A20) |
@@ -50,25 +52,32 @@ GitHub has no milestones defined. Creating them, and one issue per capability, i
 | Android real-device qualification | BLOCKED | Physical device / TalkBack session |
 | Liquid Glass usability + performance | NOT_RUN | No frame-time baseline, no human evaluation |
 | Notch four-edge + multi-monitor | NOT_RUN (APEX) | PR #109 records mixed-DPI drag; full matrix not recorded |
-| Security qualification | NOT_RUN (APEX) | E6R-R4: `npm audit` 0 high; signing BLOCKED |
+| Security qualification | NOT_RUN (APEX) | E6R-R4: `npm audit` 0 high; signing BLOCKED. The APEX routing benchmark found and fixed a privacy-routing defect (explicit keep-private instructions routed to cloud) |
 | Existing regression suites | PASS | typecheck, lint, test:ui 480/480, `npm test` exit 0 on 2026-11-30 |
-| Performance evidence reproducible | FAIL | No §22 measurement scripts exist (`PRF-01`) |
+| Performance evidence reproducible | PARTIAL | `apex-perf.mjs` reproduces routing core p95 ≈ 0.02–0.03 ms, Lotus p95 ≈ 10 ms, Host idle CPU ≤ 0.02% and 119 MB across 3 runs; UI, frame time, voice, TTFT and battery are not instrumented |
 | No critical/high release blocker | FAIL | Signing + attended gates open (E6R-R4) |
-| Mandatory capabilities reachable in production paths | FAIL | 19 MISSING, 21 PARTIAL |
+| Mandatory capabilities reachable in production paths | FAIL | 15 MISSING, 21 PARTIAL, 3 BLOCKED |
+
+## Progress log
+
+| Item | Result | Evidence |
+|---|---|---|
+| RTR-05 circuit breaker | Done: per-provider breaker in BunnyRouter; health failures only; wired into TaskManager | `provider-circuit.ts`, tests |
+| PRF-01 performance harness | Done for 4 metric groups; 3 reproducible runs | PERFORMANCE_BASELINE.md |
+| UIX-04 notch fullscreen yield | Done: event-driven; native build 0 warnings; unit checks pass; live fullscreen run NOT_RUN | `NotchFullscreen.cs` |
+| UIX-07 command palette | Done: Ctrl/Cmd+K on cmdk; verified in headless Chromium | `palette.tsx` |
+| MEM-06 memory explorer | Search added; correct/forget/export already existed (registry was stale) | `memory.tsx` |
+| RTR-03 routing benchmark | Corpora v1 (dev) + v2 (held-out) frozen; gate FAIL at 75%; privacy defect fixed | ROUTING_BENCHMARK.md |
 
 ## Dependency-ordered backlog (next work, unblocked first)
 
 Each item references a `FEATURE_SUPERSET.json` id. "Team" follows the letters in directive §23.
 
-1. **PRF-01** (Team I): performance harness on a disposable Host (`BUNNY_HOST_DATA_DIRECTORY` in scratch). Measures Host startup, idle CPU/memory, warm routing p95 and Lotus retrieval p95. Every §22 claim depends on it.
-2. **RTR-03** (C/J): define the held-out routing corpus (held-out, adversarial, ambiguous, shifted splits) and run the deterministic baseline. RTR-08 (JEPA) and RTR-10 are measured against this.
-3. **Competitor source audits** (B): openclaw, hermes-agent, cherry-studio, open-webui, jan, OpenHands, microsoft/UFO, pipecat, mem0, boring.notch, pinned to the SHAs in the snapshot. Adds capabilities the superset is missing.
-4. **RTR-05** (C): circuit breaker + provider health inside `routing.server.ts` / `connections.server.ts`. No new routing system.
-5. **UIX-04** (G): fullscreen-app awareness for the notch (Win32 foreground-window bounds vs monitor bounds), with a native test.
-6. **UIX-07** (G): command palette on the already-installed `cmdk`, searching Host entities.
-7. **MEM-06 / MEM-07** (E/G): memory explorer correct, delete and export flows on Lotus.
-8. **CMP-03** (F): selected-window OCR via the built-in `Windows.Media.Ocr` (no new dependency), gated by consent + Approval Center.
-9. **MEM-03** (E): hybrid retrieval, only if PRF-01 and a relevance benchmark show the lexical ranker is the bottleneck.
+1. **RTR-03 follow-up** (C/J): a classifier arm (e.g. a small local model, or a trained lightweight classifier) measured on a corpus v3 written by Team J; closes the 75% → 95% gap without tuning on v2.
+2. **Competitor source audits** (B): openclaw, hermes-agent, cherry-studio, open-webui, jan, OpenHands, microsoft/UFO, pipecat, mem0, boring.notch, pinned to the SHAs in the snapshot. Adds capabilities the superset is missing.
+3. **MEM-07** (E): user-configurable retention (LOTUS_LIMITS are constants today); revision-history viewer.
+4. **CMP-03** (F): selected-window OCR via the built-in `Windows.Media.Ocr` (no new dependency), gated by consent + Approval Center.
+5. **MEM-03** (E): hybrid retrieval, only if PRF-01 and a relevance benchmark show the lexical ranker is the bottleneck.
 
 **Blocked on the owner:** VOI-02 / UIX-08 / AND-03 attended sessions; SEC-04 signing; VOI-08 RECORD_AUDIO decision (PR #134); AND-04 new permissions; a JEPA artifact location for RTR-08; human evaluators for §25.
 
@@ -78,7 +87,7 @@ Each item references a `FEATURE_SUPERSET.json` id. "Team" follows the letters in
 - `microsoft/onnxruntime` returned HTTP 404 from the GitHub API on 2026-11-30. It is recorded as NOT FOUND pending a re-check; this may be a transient API anomaly.
 - `menloresearch/kat` does not resolve. The brief's `TDesktop/tdesktop` is `telegramdesktop/tdesktop`.
 - Seven brief repos are archived (autogen, Flowise, UI-TARS-desktop, bytebot, TGI, piper, Roo-Code). They are kept and marked; `OHF-Voice/piper1-gpl` was added as piper's successor.
-- 19 MISSING statuses and several PARTIAL ones rest on code search (`basis: search-only`). Each must be confirmed before its work starts.
+- Several MISSING and PARTIAL statuses rest on code search (`basis: search-only`). Each must be confirmed before its work starts.
 - The competitor watch runs manually. A scheduled workflow would consume CI minutes and is left for the owner to approve.
 
 ## Final verdict

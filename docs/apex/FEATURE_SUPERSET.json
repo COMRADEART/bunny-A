@@ -66,12 +66,14 @@
       "status": "PARTIAL",
       "basis": "code+tests",
       "bunnyEvidence": [
-        "src/lib/bunny-host/routing-eval.test.ts"
+        "scripts/apex-routing-benchmark.mjs",
+        "docs/apex/routing-benchmark/corpus-v2.json",
+        "docs/apex/ROUTING_BENCHMARK.md"
       ],
       "competitorRefs": [
         "lm-sys/RouteLLM"
       ],
-      "gap": "95% held-out target never measured; six-way comparison (§7) not run",
+      "gap": "Held-out v2: 75% (gate 95%), 0 safety violations after the privacy fix; only the deterministic arm exists; corpora written by the implementing agent",
       "team": "J",
       "acceptance": "Six-arm comparison report with latency, calibration and resource cost"
     },
@@ -147,7 +149,7 @@
         "open-webui/open-webui",
         "janhq/jan"
       ],
-      "gap": "",
+      "gap": "Benchmark found explicit privacy instructions (incl. non-English) routed to cloud; fixed in router-requirements.ts with tests. Broader sensitive-content detection without an explicit instruction stays out of scope by design",
       "team": "C/I",
       "acceptance": "Adversarial test: no private-tagged context reaches a cloud provider"
     },
