@@ -633,3 +633,19 @@ test("T13.3 F §17: owner priority reorders eligible candidates only; balanced l
   assert.ok(toolsNeeded.filter((c) => c.provider_id === "ollama").every((c) => c.eligibility !== "eligible"), "cost preference cannot route tool work to a tool-less model");
   assert.equal(selectRoutingCandidate({ candidates: toolsNeeded, requirements: heavy }).selected?.provider_id, "claude", "heavy tool work still selects the stronger authorized provider");
 });
+
+// ── APEX RTR-05 circuit breaker ──────────────────────────────────────────────
+test("RTR-05: an open provider circuit excludes its candidates with the circuit note; closed circuits report failures", async () => {
+  const { ProviderCircuit } = await import("./provider-circuit.ts");
+  const circuit = new ProviderCircuit();
+  for (let i = 0; i < 3; i++) circuit.failure("claude", "TRANSIENT_TRANSPORT", now + i);
+  circuit.failure("codex", "PROVIDER_UNAVAILABLE", now);
+  const candidates = buildCandidates(baseInput({ modelSnapshot: snapshot([codexSnapshot([codexFact("gpt-fixture", true)])]), circuit: (provider) => circuit.view(provider, now + 10) }));
+  const claude = claudeOf(candidates);
+  assert.equal(claude.eligibility, "excluded");
+  assert.ok(claude.exclusion_reasons.some((reason) => reason.startsWith("Circuit open")));
+  const codex = codexOf(candidates);
+  assert.equal(codex.eligibility, "eligible");
+  assert.equal(codex.recent_failure_state.failedOutcomes, 1);
+  assert.equal(selectRoutingCandidate({ candidates, requirements: research }).selected?.provider_id, "codex");
+});
