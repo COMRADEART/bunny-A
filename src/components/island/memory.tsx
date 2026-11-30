@@ -18,6 +18,9 @@ export function AgentMemory({ slot, name, memories }: { slot: SlotId; name: stri
   const [editing, setEditing] = useState<{ id: string; value: string } | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [query, setQuery] = useState("");
+  const needle = query.trim().toLowerCase();
+  const shown = needle ? memories.filter((m) => `${m.key} ${m.value}`.toLowerCase().includes(needle)) : memories;
   const act = async (action: string, data: Record<string, unknown>) => {
     setBusy(true);
     setRefusal(null);
@@ -45,8 +48,14 @@ export function AgentMemory({ slot, name, memories }: { slot: SlotId; name: stri
         </button>
       </div>
       <p className="caption">Only you can make a model's note or pasted outside text a lasting fact. Credentials are never kept.</p>
+      {memories.length > 0 && (
+        <label style={{ display: "block", marginTop: 8 }}>
+          <span className="cx-muted">Search {name}'s memory</span>
+          <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} style={{ width: "100%" }} />
+        </label>
+      )}
       <ul aria-labelledby={`memory-${slot}`} style={{ listStyle: "none", padding: 0, margin: "8px 0", display: "grid", gap: 8 }}>
-        {memories.map((memory) => (
+        {shown.map((memory) => (
           <li key={memory.id} className="ap-row" style={{ alignItems: "flex-start", flexWrap: "wrap", gap: 8 }}>
             <span style={{ flex: "1 1 240px", minWidth: 0 }}>
               <strong>{memory.key}</strong>
@@ -97,6 +106,7 @@ export function AgentMemory({ slot, name, memories }: { slot: SlotId; name: stri
           </li>
         ))}
         {!memories.length && <li className="cx-muted">Nothing remembered yet.</li>}
+        {memories.length > 0 && !shown.length && <li className="cx-muted" role="status">No memory matches “{query.trim()}”.</li>}
       </ul>
       <form
         className="ap-actions"

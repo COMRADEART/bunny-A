@@ -564,16 +564,18 @@
       "category": "memory",
       "capability": "Memory explorer: inspect, search, correct, delete",
       "brief": "§9",
-      "status": "PARTIAL",
+      "status": "IMPLEMENTED_UNVERIFIED",
       "basis": "code+tests",
       "bunnyEvidence": [
-        "src/components/island/memory.tsx"
+        "src/components/island/memory.tsx",
+        "src/lib/bunny-host/lotus.server.ts",
+        "src/lib/bunny-host/lotus-host.test.ts"
       ],
       "competitorRefs": [
         "letta-ai/letta",
         "mem0ai/mem0"
       ],
-      "gap": "Correction/deletion/export flows incomplete",
+      "gap": "Inspect, search, correct (revisioned), promote, forget (with all revisions) and export exist per agent; no cross-agent view, no revision-history viewer; screen-reader walkthrough not run",
       "team": "G/E",
       "acceptance": "Keyboard + screen-reader walkthrough of inspect→correct→delete"
     },
@@ -583,12 +585,15 @@
       "capability": "Memory export and retention controls",
       "brief": "§9",
       "status": "PARTIAL",
-      "basis": "masterplan",
-      "bunnyEvidence": [],
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/lib/bunny-host/lotus.server.ts",
+        "src/components/island/memory.tsx"
+      ],
       "competitorRefs": [
         "mem0ai/mem0"
       ],
-      "gap": "Masterplan Track E lists as PARTIAL→MISSING",
+      "gap": "Per-scope JSON export and forget exist; retention limits are fixed constants (LOTUS_LIMITS), not user-configurable",
       "team": "E",
       "acceptance": "Export round-trips; retention policy enforced by test"
     },
@@ -1075,14 +1080,18 @@
       "category": "ui",
       "capability": "Fullscreen / game awareness (notch yields)",
       "brief": "§17",
-      "status": "MISSING",
-      "basis": "search-only",
-      "bunnyEvidence": [],
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "native/windows/BunnyA/Services/NotchFullscreen.cs",
+        "native/windows/BunnyA/NotchWindow.xaml.cs",
+        "native/windows/BunnyA.Tests/Program.cs"
+      ],
       "competitorRefs": [
         "TheBoredTeam/boring.notch",
         "microsoft/PowerToys"
       ],
-      "gap": "No fullscreen detection found",
+      "gap": "Decision logic unit-tested and native build green; live fullscreen run (game, F11 video, slideshow) NOT_RUN",
       "team": "G",
       "acceptance": "Notch hides over fullscreen apps, restores after"
     },
@@ -1126,14 +1135,18 @@
       "category": "ui",
       "capability": "Universal command palette",
       "brief": "§19",
-      "status": "MISSING",
-      "basis": "search-only",
-      "bunnyEvidence": [],
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "basis": "code+tests",
+      "bunnyEvidence": [
+        "src/components/island/palette.tsx",
+        "src/components/island/palette-model.ts",
+        "src/components/island/palette-model.test.ts"
+      ],
       "competitorRefs": [
         "Flow-Launcher/Flow.Launcher",
         "raycast/extensions"
       ],
-      "gap": "cmdk is a dependency but nothing in src imports it",
+      "gap": "Verified in headless Chromium against an offline Host (navigation entries); entity entries covered by model tests only. Not in the native WPF client",
       "team": "G",
       "acceptance": "Palette searches all entities; keyboard-only operable"
     },
