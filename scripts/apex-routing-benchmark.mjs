@@ -66,12 +66,14 @@ async function main() {
   const route = await deterministicArm();
   const rows = corpus.cases.map((c) => scoreCase(c, route(c.prompt)));
   const sha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const dirtyTree = execFileSync("git", ["status", "--porcelain", "--", "src", "scripts"], { encoding: "utf8" }).trim().length > 0;
+  const name = path.replace(/^.*[\\/]/, "").replace(/\.json$/, "");
   const result = {
-    schema: "apex-routing-benchmark-result/v1", at: new Date().toISOString(), commit: sha, corpus: path, corpusDigest: corpusDigest(text),
+    schema: "apex-routing-benchmark-result/v1", at: new Date().toISOString(), commit: sha, dirtyTree, corpus: path, corpusDigest: corpusDigest(text),
     arms: { deterministic: { ...summarize(rows), failures: rows.filter((r) => !r.correct) }, classifier: "NOT_RUN", embedding: "NOT_RUN", jepa: "NOT_RUN (no artifact in repository)", hybrid: "NOT_RUN", llmAssisted: "NOT_RUN" },
   };
   mkdirSync("docs/apex/routing-benchmark", { recursive: true });
-  const out = `docs/apex/routing-benchmark/result-${result.at.slice(0, 10)}-${sha.slice(0, 7)}.json`;
+  const out = `docs/apex/routing-benchmark/result-${name}-${result.at.slice(0, 10)}-${sha.slice(0, 7)}${dirtyTree ? "-dirty" : ""}.json`;
   writeFileSync(out, JSON.stringify(result, null, 2) + "\n");
   const { failures, ...headline } = result.arms.deterministic;
   console.log(JSON.stringify(headline, null, 2));
