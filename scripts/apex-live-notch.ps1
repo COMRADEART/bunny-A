@@ -3,6 +3,7 @@
 # fullscreen window on the notch's monitor (brought to the foreground the way user input would) and checks that the
 # notch hides and comes back. Prints one JSON line. Build first: native/windows/build.ps1.
 
+param([ValidateSet('Debug','Release')][string]$Configuration = 'Debug')
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $scratch = Join-Path $env:TEMP ("apex-live-" + [guid]::NewGuid().ToString('N').Substring(0,8))
@@ -37,7 +38,7 @@ try {
   while ($true) { try { if ((Invoke-WebRequest "http://127.0.0.1:$port/health" -UseBasicParsing -TimeoutSec 2).StatusCode -eq 200) { break } } catch {}; if ((Get-Date) -gt $deadline) { throw 'host did not start' }; Start-Sleep -Milliseconds 100 }
   $env:BUNNY_HOST_CREDENTIALS_FILE = Join-Path $data 'credentials.json'; $env:BUNNY_CONFIG_DIRECTORY = $cfg
   $sw = [Diagnostics.Stopwatch]::StartNew()
-  $app = Start-Process "$repo\native\windows\BunnyA\bin\Debug\net8.0-windows\BunnyA.exe" -PassThru
+  $app = Start-Process "$repo\native\windows\BunnyA\bin\$Configuration\net8.0-windows\BunnyA.exe" -PassThru
   $main = [IntPtr]::Zero; $notch = [IntPtr]::Zero
   while ($sw.Elapsed.TotalSeconds -lt 30 -and ($main -eq [IntPtr]::Zero -or $notch -eq [IntPtr]::Zero -or -not [W]::IsWindowVisible($notch))) {
     if ($main -eq [IntPtr]::Zero) { $main = [W]::Find([uint32]$app.Id, 'Bunny A — Native Workstation'); if ($main -ne [IntPtr]::Zero) { $out.mainWindowMs = $sw.ElapsedMilliseconds } }
