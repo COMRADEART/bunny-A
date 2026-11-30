@@ -50,6 +50,7 @@ public partial class NotchWindow : Window
         // Shown again: apply what the Host reported while hidden. Hidden: drop the chips, which stops every animation.
         IsVisibleChanged += (_, _) =>
         {
+            if (IsVisible) yieldedToFullscreen = false; // any show (ours or the owner's) ends a fullscreen yield
             if (IsVisible && pendingRoot is JsonElement root) { pendingRoot = null; UpdateSnapshot(root); }
             else if (!IsVisible) { HorizontalAgentsPanel.Children.Clear(); VerticalAgentsPanel.Children.Clear(); chipSignature = ""; }
         };
@@ -72,9 +73,58 @@ public partial class NotchWindow : Window
             return IntPtr.Zero;
         });
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { RestoreForeground(); e.Handled = true; } };
+        SourceInitialized += (_, _) => StartFullscreenWatch();
+        Closed += (_, _) => StopFullscreenWatch();
     }
 
     private void OnDisplayChanged(object? sender, EventArgs e) => Dispatcher.BeginInvoke(Place);
+
+    // ==========================================
+    // FULLSCREEN YIELD (APEX UIX-04)
+    // ==========================================
+
+    // Event-driven: foreground switches and foreground-window moves/resizes (F11, a game going fullscreen), no polling.
+    private delegate void WinEventProc(IntPtr hook, uint evt, IntPtr hwnd, int idObject, int idChild, uint thread, uint time);
+    [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, WinEventProc proc, uint pid, uint tid, uint flags);
+    [DllImport("user32.dll")] private static extern bool UnhookWinEvent(IntPtr hook);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder name, int max);
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+    [DllImport("shell32.dll")] private static extern int SHQueryUserNotificationState(out int state);
+    private const uint EVENT_SYSTEM_FOREGROUND = 0x0003, EVENT_OBJECT_LOCATIONCHANGE = 0x800B, WINEVENT_OUTOFCONTEXT = 0;
+    private WinEventProc? winEventProc; // held in a field so the GC never collects the native callback
+    private IntPtr foregroundHook, locationHook;
+    private bool yieldedToFullscreen;
+
+    private void StartFullscreenWatch()
+    {
+        winEventProc = OnWinEvent;
+        // Out-of-context hooks call back on this (UI) thread's message loop.
+        foregroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, winEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+        locationHook = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, IntPtr.Zero, winEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+    }
+
+    private void StopFullscreenWatch()
+    {
+        if (foregroundHook != IntPtr.Zero) UnhookWinEvent(foregroundHook);
+        if (locationHook != IntPtr.Zero) UnhookWinEvent(locationHook);
+        foregroundHook = locationHook = IntPtr.Zero;
+    }
+
+    private void OnWinEvent(IntPtr hook, uint evt, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
+    {
+        if (idObject != 0 /* OBJID_WINDOW */ || hwnd == IntPtr.Zero || hwnd != GetForegroundWindow() || dragging) return;
+        if (SHQueryUserNotificationState(out var quns) != 0) quns = 0;
+        GetWindowRect(hwnd, out var fg);
+        var cls = new System.Text.StringBuilder(64);
+        GetClassName(hwnd, cls, cls.Capacity);
+        var info = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+        GetMonitorInfo(MonitorFromWindow(Hwnd, MONITOR_DEFAULTTONEAREST), ref info);
+        var yield = NotchFullscreen.ShouldYield(new PxRect(fg.Left, fg.Top, fg.Right, fg.Bottom), cls.ToString(), hwnd == Hwnd,
+            new PxRect(info.rcMonitor.Left, info.rcMonitor.Top, info.rcMonitor.Right, info.rcMonitor.Bottom), quns);
+        if (yield && IsVisible) { Hide(); yieldedToFullscreen = true; }
+        else if (!yield && yieldedToFullscreen) Show(); // ShowActivated=False: returning never steals focus
+    }
     private void OnSystemParameterChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(SystemParameters.WorkArea)) Dispatcher.BeginInvoke(Place);
