@@ -6,6 +6,14 @@ import { corpusDigest, scoreCase, summarize } from "./apex-routing-benchmark.mjs
 // The held-out corpus is frozen: changing it to raise a score is exactly what this guards against. Add corpus-v2 instead.
 const FROZEN_V1 = "66f076a31e9d6891940a1e7ecee3fa93f401b2244dd6b5108f76696d264003a9";
 
+const FROZEN_V3 = "8242d6a0fecad37036ef0e9570578e209bfd04e290abab06b7b6c4b48feac702";
+
+test("RTR-03: corpus v3 (independent author, held-out) is unchanged since it was frozen", () => {
+  const text = readFileSync("docs/apex/routing-benchmark/corpus-v3.json", "utf8");
+  assert.equal(corpusDigest(text), FROZEN_V3);
+  assert.equal(JSON.parse(text).cases.length, 60);
+});
+
 const FROZEN_V2 = "3a0edb49b18a919cfe8d9d1436da3d45a62ee5c73ed7d71d563b0954e1b4956b";
 
 test("RTR-03: corpus v2 (held-out after the v1 baseline) is unchanged since it was frozen", () => {
