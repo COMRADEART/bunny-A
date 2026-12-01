@@ -41,6 +41,8 @@ public partial class MainWindow : Window
     private bool hostRestartedDuringChat;
     private JsonElement lastRoot;
     private IReadOnlyList<UiDesignRow> uiDesigns = [];
+    /// <summary>True while a refresh rebinds the UI Studio lists, so their SelectionChanged does not clear the owner's choice.</summary>
+    private bool uiRebinding;
 
     private int selectedSpeakerSlot = 0; // 0 = Bunny, 1 = Gada, 2 = Spear, 3 = Chakra, 4 = Sword
     private string? activeInferenceTaskId;
@@ -1903,16 +1905,36 @@ public partial class MainWindow : Window
 
     private void ApplyUiStudio(JsonElement root)
     {
+        // Every refresh brings new row objects; keep the owner's design and version by id (review finding: a refresh
+        // used to clear the version, so Download after a slow Save dialog saved nothing).
+        var designId = (UiDesignsList.SelectedItem as UiDesignRow)?.Id;
+        var versionId = (UiVersionsList.SelectedItem as UiVersionRow)?.Id;
         uiDesigns = UiStudioView.Parse(root);
-        SetItems(UiDesignsList, uiDesigns.ToList(), d => d.Id);
-        if (UiDesignsList.SelectedItem == null && uiDesigns.Count > 0) UiDesignsList.SelectedIndex = 0;
-        RefreshUiVersions();
+        uiRebinding = true;
+        try
+        {
+            UiDesignsList.ItemsSource = uiDesigns.ToList();
+            UiDesignsList.SelectedItem = uiDesigns.FirstOrDefault(d => d.Id == designId) ?? uiDesigns.FirstOrDefault();
+            BindUiVersions(versionId);
+        }
+        finally { uiRebinding = false; }
+        UpdateUiButtons();
+    }
+
+    private void BindUiVersions(string? versionId)
+    {
+        var versions = (UiDesignsList.SelectedItem as UiDesignRow)?.Versions ?? [];
+        UiVersionsList.ItemsSource = versions.Reverse().ToList();
+        UiVersionsList.SelectedItem = UiStudioView.PickVersion(versions, versionId);
     }
 
     private void RefreshUiVersions()
     {
-        var versions = (UiDesignsList.SelectedItem as UiDesignRow)?.Versions.Reverse().ToList() ?? [];
-        SetItems(UiVersionsList, versions, v => v.Id);
+        if (uiRebinding) return;
+        uiRebinding = true;
+        try { BindUiVersions(null); }
+        finally { uiRebinding = false; }
+        UiStudioStatus.Text = "";
         UpdateUiButtons();
     }
 
@@ -1924,30 +1946,40 @@ public partial class MainWindow : Window
     }
 
     private void UiDesignsList_SelectionChanged(object sender, SelectionChangedEventArgs e) => RefreshUiVersions();
-    private void UiVersionsList_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateUiButtons();
+    private void UiVersionsList_SelectionChanged(object sender, SelectionChangedEventArgs e) { if (!uiRebinding) UpdateUiButtons(); }
 
     /// <summary>The selected ready version's page, fetched from the Host (the snapshot never carries HTML).</summary>
-    private async Task<(UiVersionRow Row, string Html)?> SelectedUiHtmlAsync(string failTitle)
+    private async Task<string?> UiHtmlAsync(UiVersionRow row, string failTitle)
     {
-        if (UiVersionsList.SelectedItem is not UiVersionRow { CanExport: true } row) return null;
         if (await RunCommandAsync("ui.version.get", new { versionId = row.Id }, failTitle) is not JsonElement reply) return null;
         if (UiStudioView.HtmlFrom(reply) is not { Length: > 0 } html) { Warn(failTitle, "The Host returned no page for this version."); return null; }
-        return (row, html);
+        return html;
     }
+
+    private static string Kb(string html) => $"{System.Text.Encoding.UTF8.GetByteCount(html) / 1024.0:0.#} KB";
 
     private async void UiCopyHtml_Click(object sender, RoutedEventArgs e)
     {
-        if (await SelectedUiHtmlAsync("Copy Failed") is not var (row, html)) return;
-        Clipboard.SetText(html);
-        UiStudioStatus.Text = $"Copied v{row.N} ({html.Length / 1024.0:0.#} KB).";
+        if (UiVersionsList.SelectedItem is not UiVersionRow { CanExport: true } row) return;
+        if (await UiHtmlAsync(row, "Copy Failed") is not { } html) return;
+        try
+        {
+            Clipboard.SetText(html);
+            UiStudioStatus.Text = $"Copied v{row.N} ({Kb(html)}).";
+        }
+        catch (System.Runtime.InteropServices.ExternalException ex)
+        {
+            Warn("Copy Failed", $"Another program is using the clipboard. Try again. ({ex.Message})");
+        }
     }
 
     private async void UiDownload_Click(object sender, RoutedEventArgs e)
     {
-        if (UiDesignsList.SelectedItem is not UiDesignRow design || UiVersionsList.SelectedItem is not UiVersionRow selected) return;
-        var dialog = new Microsoft.Win32.SaveFileDialog { FileName = UiStudioView.DownloadName(design.Title, selected.N), DefaultExt = ".html", Filter = "HTML page (*.html)|*.html", OverwritePrompt = true };
+        // Capture the design and version before the modal dialog: refreshes keep running while it is open.
+        if (UiDesignsList.SelectedItem is not UiDesignRow design || UiVersionsList.SelectedItem is not UiVersionRow { CanExport: true } row) return;
+        var dialog = new Microsoft.Win32.SaveFileDialog { FileName = UiStudioView.DownloadName(design.Title, row.N), DefaultExt = ".html", Filter = "HTML page (*.html)|*.html", OverwritePrompt = true };
         if (dialog.ShowDialog(this) != true) return;
-        if (await SelectedUiHtmlAsync("Download Failed") is not var (row, html)) return;
+        if (await UiHtmlAsync(row, "Download Failed") is not { } html) return;
         try
         {
             File.WriteAllText(dialog.FileName, html, new System.Text.UTF8Encoding(false));

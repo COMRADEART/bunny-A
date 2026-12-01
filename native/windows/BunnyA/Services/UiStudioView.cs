@@ -9,7 +9,14 @@ namespace BunnyA.Services;
 public sealed record UiVersionRow(string Id, int N, string State, string Instruction)
 {
     public bool CanExport => State == "Ready";
-    public string ShortInstruction => Instruction.Length > 60 ? Instruction[..59] + "…" : Instruction;
+    public string ShortInstruction
+    {
+        get
+        {
+            var text = Regex.Replace(Instruction, @"\s+", " ").Trim();
+            return text.Length > 60 ? text[..59] + "…" : text;
+        }
+    }
     public override string ToString() => $"v{N} · {State} · {ShortInstruction}";
 }
 
@@ -38,6 +45,12 @@ public static class UiStudioView
                     .Select(v => new UiVersionRow(v.Json("id")!, (int)v.JsonLong("n"), States.GetValueOrDefault(v.Json("state") ?? "", "Unknown"), v.Json("instruction") ?? ""))
                     .ToList()))
             .ToList();
+
+    /// <summary>The version to select: the owner's choice while it still exists, else the newest ready one, else the newest.</summary>
+    public static UiVersionRow? PickVersion(IReadOnlyList<UiVersionRow> versions, string? previousId) =>
+        versions.FirstOrDefault(v => v.Id == previousId)
+        ?? versions.Where(v => v.CanExport).MaxBy(v => v.N)
+        ?? versions.MaxBy(v => v.N);
 
     /// <summary>The page from a `ui.version.get` reply, or null when it carries none.</summary>
     public static string? HtmlFrom(JsonElement reply) => reply.JsonObj("data").JsonObj("version").Json("html");

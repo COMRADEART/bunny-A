@@ -327,5 +327,14 @@ Eq("ui studio: no html when the reply has none", null, UiStudioView.HtmlFrom(J("
 Eq("ui studio: download name matches the web", "bakery-landing-v3.html", UiStudioView.DownloadName("Bakery  Landing!", 3));
 Eq("ui studio: download name falls back", "design-v1.html", UiStudioView.DownloadName("***", 1));
 Eq("ui studio: long instructions are shortened in the list", 60, (studio[0].Versions[0] with { Instruction = new string('x', 300) }).ShortInstruction.Length);
+
+// Review fixes: the selection survives a refresh; the newest ready version is picked by default; rows are one line.
+var picks = new List<UiVersionRow> { new("a", 1, "Ready", "x"), new("b", 2, "Ready", "y"), new("c", 3, "Generating", "z") };
+Eq("ui studio: the owner's selection is kept", "a", UiStudioView.PickVersion(picks, "a")?.Id);
+Eq("ui studio: a vanished selection falls back to the newest ready version", "b", UiStudioView.PickVersion(picks, "gone")?.Id);
+Eq("ui studio: no selection picks the newest ready version", "b", UiStudioView.PickVersion(picks, null)?.Id);
+Eq("ui studio: nothing ready picks the newest version", "z2", UiStudioView.PickVersion([new("z1", 1, "Failed", ""), new("z2", 2, "Generating", "")], null)?.Id);
+Eq("ui studio: no versions picks nothing", null, UiStudioView.PickVersion([], null)?.Id);
+Eq("ui studio: list rows are one line", "line one line two", new UiVersionRow("r", 1, "Ready", "line one\n  line two").ShortInstruction);
 Console.WriteLine(failures == 0 ? "ALL PASSED" : $"{failures} FAILED");
 return failures;
