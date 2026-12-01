@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- UI Studio preview shell. Loaded in <iframe sandbox="allow-scripts"> (opaque origin). frame-src 'none' is inherited
+     by the srcdoc child and blocks it from navigating anywhere; the child's own CSP is injected by previewDoc(). -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; child-src 'none'; form-action 'none'; base-uri 'none'">
+<title>UI Studio preview</title>
+<style>html,body{margin:0;height:100%;background:#fff}iframe{border:0;width:100%;height:100%;display:block}</style>
+</head>
+<body>
+<script>
+addEventListener("message", function (event) {
+  if (event.source !== window.parent || !event.data || typeof event.data.html !== "string") return;
+  var frame = document.createElement("iframe");
+  frame.setAttribute("sandbox", "allow-scripts");
+  frame.setAttribute("title", "Generated page");
+  frame.srcdoc = event.data.html;
+  document.body.replaceChildren(frame);
+});
+</script>
+</body>
+</html>

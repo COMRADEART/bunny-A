@@ -1672,3 +1672,20 @@
   }
 }
 
+
+/* UI Studio */
+.t8-app .us-layout { display: grid; grid-template-columns: minmax(220px, 300px) 1fr; gap: 16px; align-items: start; }
+.t8-app .us-list { display: flex; flex-direction: column; gap: 8px; padding: 12px; }
+.t8-app .us-list ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.t8-app .us-list [aria-current="true"] { font-weight: 600; }
+.t8-app .us-field { display: flex; flex-direction: column; gap: 4px; }
+.t8-app .us-field textarea, .t8-app .us-field input, .t8-app .us-field select { font: inherit; }
+.t8-app .us-check { display: flex; gap: 6px; align-items: center; }
+.t8-app .us-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.t8-app .us-toolbar, .t8-app .us-refine { display: flex; flex-wrap: wrap; gap: 6px; align-items: end; }
+.t8-app .us-refine .us-field { flex: 1; }
+.t8-app .us-stage { display: flex; justify-content: center; min-height: 480px; }
+.t8-app .us-frame { height: 70vh; border: 1px solid var(--line, #8884); border-radius: 8px; background: #fff; max-width: 100%; }
+.t8-app .us-code { max-height: 40vh; overflow: auto; white-space: pre-wrap; font-size: 12px; padding: 12px; }
+.t8-app .us-problems, .t8-app .us-save { padding: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+@media (max-width: 900px) { .t8-app .us-layout { grid-template-columns: 1fr; } }
