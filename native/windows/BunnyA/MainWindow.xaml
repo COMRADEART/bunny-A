@@ -60,6 +60,7 @@
             <Button x:Name="NavVoice" Content="🎙️  Voice Studio" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="Voice" Margin="0,2"/>
             <Button x:Name="NavHistory" Content="📜  Task History" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="History" Margin="0,2"/>
             <Button x:Name="NavLotus" Content="🪷  Lotus Memory" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="Lotus" Margin="0,2"/>
+            <Button x:Name="NavUiStudio" Content="🎨  UI Studio" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="UiStudio" Margin="0,2"/>
             <Button x:Name="NavModels" Content="🧠  Models &amp; AI" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="Models" Margin="0,2"/>
             <Button x:Name="NavDevices" Content="📱  Device Pairing" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="Devices" Margin="0,2"/>
             <Button x:Name="NavSettings" Content="⚙️  Settings &amp; Policy" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="Settings" Margin="0,2"/>
@@ -596,6 +597,43 @@
             <ListBox x:Name="LotusMemoriesList" Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextBrush}" AutomationProperties.Name="Lotus memories"/>
           </DockPanel>
         </Border>
+      </Grid>
+
+      <!-- UI STUDIO (read and export; designs are created and refined in the web Island) -->
+      <Grid x:Name="ScreenUiStudio" Visibility="Collapsed">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="*"/>
+          <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <TextBlock Text="UI Studio" FontSize="24" FontWeight="SemiBold" Margin="0,0,0,8"/>
+        <TextBlock Grid.Row="1" TextWrapping="Wrap" Opacity="0.8" Margin="0,0,0,16"
+                   Text="Designs are created, refined and polished in the web Island (Advanced → UI Studio), where pages preview in a sandbox. Here you can copy or download a ready version."/>
+        <Grid Grid.Row="2">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="16"/>
+            <ColumnDefinition Width="2*"/>
+          </Grid.ColumnDefinitions>
+          <Border Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="12">
+            <DockPanel>
+              <TextBlock DockPanel.Dock="Top" Text="Designs" FontWeight="SemiBold" Margin="0,0,0,8"/>
+              <ListBox x:Name="UiDesignsList" Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextBrush}" AutomationProperties.Name="UI Studio designs" SelectionChanged="UiDesignsList_SelectionChanged"/>
+            </DockPanel>
+          </Border>
+          <Border Grid.Column="2" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="12">
+            <DockPanel>
+              <TextBlock DockPanel.Dock="Top" Text="Versions" FontWeight="SemiBold" Margin="0,0,0,8"/>
+              <ListBox x:Name="UiVersionsList" Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextBrush}" AutomationProperties.Name="Versions of the selected design" SelectionChanged="UiVersionsList_SelectionChanged"/>
+            </DockPanel>
+          </Border>
+        </Grid>
+        <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,16,0,0">
+          <Button x:Name="UiCopyHtmlButton" Content="Copy HTML" Style="{StaticResource PrimaryButtonStyle}" Margin="0,0,10,0" IsEnabled="False" Click="UiCopyHtml_Click" ToolTip="Copy the selected ready version's page to the clipboard"/>
+          <Button x:Name="UiDownloadButton" Content="Download…" Margin="0,0,10,0" IsEnabled="False" Click="UiDownload_Click" ToolTip="Save the selected ready version as an .html file"/>
+          <TextBlock x:Name="UiStudioStatus" VerticalAlignment="Center" Opacity="0.8" AutomationProperties.LiveSetting="Polite"/>
+        </StackPanel>
       </Grid>
 
       <!-- 8. MODELS & PROVIDERS SCREEN -->

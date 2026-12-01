@@ -40,6 +40,7 @@ public partial class MainWindow : Window
     private bool rebinding;
     private bool hostRestartedDuringChat;
     private JsonElement lastRoot;
+    private IReadOnlyList<UiDesignRow> uiDesigns = [];
 
     private int selectedSpeakerSlot = 0; // 0 = Bunny, 1 = Gada, 2 = Spear, 3 = Chakra, 4 = Sword
     private string? activeInferenceTaskId;
@@ -132,6 +133,7 @@ public partial class MainWindow : Window
         ScreenVoice.Visibility = tabName == "Voice" ? Visibility.Visible : Visibility.Collapsed;
         ScreenHistory.Visibility = tabName == "History" ? Visibility.Visible : Visibility.Collapsed;
         ScreenLotus.Visibility = tabName == "Lotus" ? Visibility.Visible : Visibility.Collapsed;
+        ScreenUiStudio.Visibility = tabName == "UiStudio" ? Visibility.Visible : Visibility.Collapsed;
         ScreenModels.Visibility = tabName == "Models" ? Visibility.Visible : Visibility.Collapsed;
         ScreenDevices.Visibility = tabName == "Devices" ? Visibility.Visible : Visibility.Collapsed;
         ScreenSettings.Visibility = tabName == "Settings" ? Visibility.Visible : Visibility.Collapsed;
@@ -288,6 +290,7 @@ public partial class MainWindow : Window
         Section("agents", () => ApplyAgents(root));
         Section("projects", () => ApplyProjects(root));
         Section("memory", () => ApplyLotus(root));
+        Section("UI Studio", () => ApplyUiStudio(root));
         Section("models", () => ApplyModels(root));
         Section("devices", () => ApplyDevices(root));
         Section("voice", () => ApplyVoice(root));
@@ -1892,6 +1895,68 @@ public partial class MainWindow : Window
     {
         if (LotusMemoriesList.SelectedItem is LotusMemoryRow mem && Confirm("Forget Memory", $"Forget “{mem.Key}”?"))
             await RunCommandAsync("lotus.forget", new { id = mem.Id }, "Forget Failed");
+    }
+
+    // ==========================================
+    // UI STUDIO (read and export)
+    // ==========================================
+
+    private void ApplyUiStudio(JsonElement root)
+    {
+        uiDesigns = UiStudioView.Parse(root);
+        SetItems(UiDesignsList, uiDesigns.ToList(), d => d.Id);
+        if (UiDesignsList.SelectedItem == null && uiDesigns.Count > 0) UiDesignsList.SelectedIndex = 0;
+        RefreshUiVersions();
+    }
+
+    private void RefreshUiVersions()
+    {
+        var versions = (UiDesignsList.SelectedItem as UiDesignRow)?.Versions.Reverse().ToList() ?? [];
+        SetItems(UiVersionsList, versions, v => v.Id);
+        UpdateUiButtons();
+    }
+
+    private void UpdateUiButtons()
+    {
+        var exportable = UiVersionsList.SelectedItem is UiVersionRow { CanExport: true };
+        UiCopyHtmlButton.IsEnabled = exportable;
+        UiDownloadButton.IsEnabled = exportable;
+    }
+
+    private void UiDesignsList_SelectionChanged(object sender, SelectionChangedEventArgs e) => RefreshUiVersions();
+    private void UiVersionsList_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateUiButtons();
+
+    /// <summary>The selected ready version's page, fetched from the Host (the snapshot never carries HTML).</summary>
+    private async Task<(UiVersionRow Row, string Html)?> SelectedUiHtmlAsync(string failTitle)
+    {
+        if (UiVersionsList.SelectedItem is not UiVersionRow { CanExport: true } row) return null;
+        if (await RunCommandAsync("ui.version.get", new { versionId = row.Id }, failTitle) is not JsonElement reply) return null;
+        if (UiStudioView.HtmlFrom(reply) is not { Length: > 0 } html) { Warn(failTitle, "The Host returned no page for this version."); return null; }
+        return (row, html);
+    }
+
+    private async void UiCopyHtml_Click(object sender, RoutedEventArgs e)
+    {
+        if (await SelectedUiHtmlAsync("Copy Failed") is not var (row, html)) return;
+        Clipboard.SetText(html);
+        UiStudioStatus.Text = $"Copied v{row.N} ({html.Length / 1024.0:0.#} KB).";
+    }
+
+    private async void UiDownload_Click(object sender, RoutedEventArgs e)
+    {
+        if (UiDesignsList.SelectedItem is not UiDesignRow design || UiVersionsList.SelectedItem is not UiVersionRow selected) return;
+        var dialog = new Microsoft.Win32.SaveFileDialog { FileName = UiStudioView.DownloadName(design.Title, selected.N), DefaultExt = ".html", Filter = "HTML page (*.html)|*.html", OverwritePrompt = true };
+        if (dialog.ShowDialog(this) != true) return;
+        if (await SelectedUiHtmlAsync("Download Failed") is not var (row, html)) return;
+        try
+        {
+            File.WriteAllText(dialog.FileName, html, new System.Text.UTF8Encoding(false));
+            UiStudioStatus.Text = $"Saved v{row.N} to {dialog.FileName}.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Warn("Download Failed", ex.Message);
+        }
     }
 
     // ==========================================
