@@ -36,6 +36,7 @@ import { effortRequirement, type TaskRequirements ,
 } from "../orch/router-requirements.ts";
 import { ADAPTER_TOOL_CONTRACTS, ROUTING_POLICY_VERSION, PROVIDER_EFFORT_CONTRACTS, buildCandidates, selectRoutingCandidate, safeDecisionRecord, preLaunchRevalidate, codexCompatibilityFresh, classifyFailure, planRecovery, exhaustionNote, STOP_WRITE_PAUSE, OUTCOME_UNCERTAIN_PAUSE, writePause, RECOVERY_BOUNDS, ROUTING_PRIORITIES, type RoutingDecisionRecord, type RoutingFailureTaxonomy, type RoutingPriority,
 } from "./routing.server.ts";
+import { ProviderCircuit } from "./provider-circuit.ts";
 import { RoutingDecisionStore } from "./routing-store.server.ts";
 import { DEFAULT_TIMING, ProviderRegistry, type RegistryTiming } from "./registry.server.ts";
 import { ProviderUsageService } from "./provider-usage.server.ts";
@@ -176,6 +177,8 @@ export class TaskManager {
   /** MA5-S2 P4-2: spoken turns admitted by approveVoiceTurn; read once (and dropped) when the task's hooks are built. */
   private readonly voiceTurns = new Set<string>();
   /** M-A-3 T10: voice listens to a task's real token deltas and terminal state. Listeners carry no authority. */
+  /** APEX RTR-05: provider health circuit; in-memory, resets with the Host. */
+  private readonly circuit = new ProviderCircuit();
   private readonly taskOutputListeners = new Map<string, Set<(event: TaskOutputEvent) => void>>();
   instanceId: string = crypto.randomUUID();
   sessions = new Map<string, RunningSession>();
@@ -992,6 +995,7 @@ export class TaskManager {
         }
         const gate=this.connections.evaluate({kind:"advice",provider,model,projectId:input.projectId??null,origin:"workstation",route:null});return gate.ok?null:gate.reason;
       },
+      circuit: (provider) => this.circuit.view(provider, Date.now()),
     });
     const selection = selectRoutingCandidate({ candidates, requirements });
     return { requirements, candidates, selection, modelSnapshot, usage, learning };
@@ -2426,6 +2430,7 @@ export class TaskManager {
                 ? `Completed and verified by Bunny-A: ${verification.detail}`
                 : "Provider process completed; no independent verification was requested."
               : (error ?? `Provider process ${state}.`);
+          if (state === "completed") this.circuit.success(current.provider);
           if (state === "failed") {
             const verificationFailed =
               verification != null &&
@@ -2437,6 +2442,7 @@ export class TaskManager {
               exitCode: result.exitCode,
               verificationFailed,
             });
+            this.circuit.failure(current.provider, taxonomy, Date.now());
             attempted.push({
               provider_id: current.provider,
               model_id: current.model === "auto" ? null : current.model,

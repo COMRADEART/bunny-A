@@ -1,0 +1,31 @@
+# APEX §29: weekly competitor watch. Read-only: it never commits, never installs competitor code, and only reads
+# public repository metadata. Results (registry + deduplicated watch log) are attached to the run for review.
+name: competitor-watch
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Validate and pin competitors
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/apex-competitors.mjs
+      - name: Summarise watch log
+        run: |
+          node -e 'const s=require("./docs/apex/competitor-snapshot.json");const open=s.watch.filter(w=>w.status==="needs-review");console.log("## Competitor watch\n");console.log(open.length?open.map(w=>"- "+w.repo+": "+w.type+" "+w.detail).join("\n"):"Nothing new since the last pin.")' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: competitor-registry
+          path: |
+            docs/apex/COMPETITOR_REGISTRY.md
+            docs/apex/competitor-snapshot.json

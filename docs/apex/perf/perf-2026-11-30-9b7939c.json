@@ -1,0 +1,52 @@
+{
+  "schema": "apex-perf/v1",
+  "at": "2026-11-30T20:46:43.507Z",
+  "commit": "9b7939c5b5bd56216f4d886eb6c8fe4d748fda24",
+  "dirtyTree": false,
+  "machine": {
+    "platform": "win32",
+    "cpu": "Intel(R) Core(TM) Ultra 9 185H",
+    "logicalCores": 22,
+    "totalMemGB": 32,
+    "node": "v26.13.1"
+  },
+  "routing": {
+    "unit": "ms",
+    "scope": "analyzeModelTask + buildCandidates + selectRoutingCandidate, in-process, 3 providers / 8 candidates, 30 prompts × 50 rounds after 300 warm-up",
+    "selectedRate": 1,
+    "n": 1500,
+    "p50": 0.01,
+    "p95": 0.032,
+    "p99": 0.082,
+    "max": 1.854
+  },
+  "lotus": {
+    "unit": "ms",
+    "scope": "rank() over 5760 memories (9 scopes at storage limits), 200 seeded queries, limit 6",
+    "corpus": 5760,
+    "meanHits": 6,
+    "n": 200,
+    "p50": 8.612,
+    "p95": 10.044,
+    "p99": 10.669,
+    "max": 11.67
+  },
+  "host": {
+    "port": 65342,
+    "startupMs": 1252,
+    "idle": {
+      "windowSeconds": 30.5,
+      "settleSeconds": 15,
+      "logicalCores": 22,
+      "cpuPercentOfMachine": 0.005,
+      "cpuPercentOfOneCore": 0.102,
+      "workingSetMB": 119,
+      "privateMB": 72,
+      "processes": [
+        "conhost",
+        "node"
+      ]
+    },
+    "error": null
+  }
+}

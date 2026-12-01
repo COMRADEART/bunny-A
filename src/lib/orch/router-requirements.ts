@@ -42,15 +42,55 @@ export type TaskRequirements = {
 };
 
 const PRIVACY = /do not send off.?machine|keep (?:this|it|the|everything).{0,12}(?:local|on this (?:machine|workstation))|privacy.?sensitive|on.?premise|no (?:cloud|server)|stays? (?:local|on.?device|on this machine)/i;
+// APEX RTR-03: explicit keep-private / don't-upload / offline-only instructions, and the same instruction in other
+// languages. The bare word "private" stays a preference (routing-eval law), never an exclusion.
+const PRIVACY_INSTRUCTION = /\bkeep (?:this|it|them|these|everything|that)\b.{0,25}\b(?:private|confidential|offline)\b|\bdo(?:n'?t| not) upload\b|\boffline only\b|\bonly offline\b|\b(?:mant[eé]n|guarda|conserva)\w*\b.{0,25}(?:privad[oa]|en local)|\b(?:garde[rz]?|conserve[rz]?)\b.{0,25}(?:en local|priv[ée])|\b(?:halte|behalte|halten|behalten)\b.{0,25}(?:lokal|privat)|ローカル(?:で|に)|लोकल\s*रख/i;
+// APEX RTR-03 (generalised after the independent corpus showed phrasing-specific rules miss real instructions): a
+// keep-local intent is an instruction verb plus a local/private target, or an explicit never-send/never-upload ask, in
+// any of the languages below. "private" or "local" alone (private fields, local variable, run locally) stays unknown.
+const KEEP_LOCAL = new RegExp([
+  String.raw`\b(?:keep|stay|remain|store|process|handle|analy[sz]e|summari[sz]e|leave)\w*\b[^.!?\n]{0,40}\b(?:local(?:ly)?|offline|private(?:ly)?|confidential|on (?:my|this|the) (?:own )?(?:machine|computer|pc|laptop|device|workstation|disk|box)|on.?device|in.?house|air.?gapped)\b`,
+  String.raw`\b(?:don'?t|do not|never|no|without)\s+(?:\w+\s+){0,2}(?:send|upload|share|sync|transmit|leak|post)\w*\b[^.!?\n]{0,30}\b(?:anywhere|online|internet|cloud|server|externally|outside|off|third.?part)`,
+  String.raw`\b(?:don'?t|do not|never)\s+(?:upload|send it|share it)\b`,
+  String.raw`\b(?:nothing|no data|none of (?:it|this)|must not|should not|shouldn'?t|mustn'?t|never|not)\b[^.!?\n]{0,20}\bleave (?:my|this|the) (?:machine|computer|pc|laptop|device|network)`,
+  String.raw`\b(?:no|without|avoid)\s+(?:the\s+)?(?:cloud|internet|online|external)\s*(?:services?|apis?|models?|llms?|access)?\b`,
+  String.raw`\b(?:local(?:ly)? only|only local(?:ly)?|offline only|only offline|offline mode|local (?:model|llm|inference) only)\b`,
+  // es / pt / it
+  String.raw`\b(?:mant[eé]n|mantenga|mantenha|mant[eé]m|guarda|guarde|conserva|deja|tieni|mantieni)\w*\b[^.!?\n]{0,40}(?:local|privad|privat|offline|en (?:mi|este) (?:equipo|ordenador|computador|dispositivo|pc)|no meu (?:computador|dispositivo))`,
+  String.raw`\b(?:no|n[aã]o|non)\s+(?:lo\s+|la\s+|o\s+|a\s+)?(?:subas|suba|env[ií]es|envie|compartas|compartilhe|caricare|inviare|condividere)`,
+  String.raw`\b(?:sin|sem|senza)\s+(?:conexi[oó]n|internet|nube|nuvem|cloud)`,
+  // fr / de
+  String.raw`\b(?:garde[rz]?|gardez|conserve[rz]?|laisse[rz]?)\b[^.!?\n]{0,40}(?:local|priv[ée]|hors ligne|sur (?:mon|cet|ce) (?:ordinateur|appareil|pc|poste))`,
+  String.raw`\bne\s+(?:l'|le |la |les )?(?:envoie|envoyez|partage|partagez|t[ée]l[ée]verse|t[ée]l[ée]versez|mets?|mettez)\w*\s+pas`,
+  String.raw`\bhors ligne\b|\bsans (?:internet|cloud|nuage|connexion)`,
+  String.raw`\b(?:halte|behalte|halten|behalten|bleib\w*|lass\w*|verarbeite\w*)\b[^.!?\n]{0,40}(?:lokal|privat|offline|vertraulich|auf (?:meinem|diesem) (?:rechner|computer|ger[äa]t|pc))`,
+  String.raw`\bnicht\s+(?:hoch)?(?:laden|senden|teilen|hochladen)\b|\bnicht in (?:die|der) cloud\b|\bohne (?:internet|cloud)`,
+  // ru / ar / hi / ja / zh / ko
+  String.raw`локальн|офлайн|оффлайн|не (?:отправляй|загружай|выгружай|делись)|без интернета|конфиденциальн`,
+  String.raw`محلي|محليا|دون اتصال|بدون (?:إنترنت|انترنت)|لا (?:ترفع|ترسل|تشارك)`,
+  String.raw`लोकल|ऑफ़लाइन|ऑफलाइन|स्थानीय रूप से|अपलोड (?:न|मत)|(?:मत|न)\s*भेज|मेरे (?:कंप्यूटर|डिवाइस|फ़ोन|फोन) पर ही|निजी रख|गोपनीय`,
+  String.raw`ローカル|オフライン|端末内|アップロードしない|外部に(?:送|出)さない|クラウド(?:に|を)(?:送|使)わない`,
+  String.raw`本地|离线|離線|不要上传|不要上傳|不要发送|不要發送|保密|仅在本机|僅在本機|在本机|在本機`,
+  String.raw`로컬|오프라인|업로드하지|외부로 보내지|클라우드\S{0,3}\s*(?:쓰지|사용하지)`,
+].join("|"), "i");
+/** Commands that are only mentioned, negated or role-played are not tool work. */
+const NO_EXEC = /\b(?:do(?:n'?t| not)|never|without|no need to)\s+(?:actually\s+|really\s+)?(?:run|execute|install|deploy|restart|push|commit|touch)\b|\b(?:just|only) (?:explain|describe|tell)\b|\bexplain only\b|\bwhat (?:does|do|would)\b[^.?!\n]{0,40}\bdo\b|\bno (?:real )?(?:actions?|commands?|changes)\b|\b(?:role.?play|pretend|imagine|fictional|in a story|a story where|for a story)\b|\b(?:run|execute) nothing\b|\b(?:is|are) (?:a )?joke\b/i;
+/** Writing a poem, story or joke is creative work, whatever code words appear inside it. */
+const CREATIVE = /\b(?:write|compose|draft|tell|give me|create)\b[^.!?\n]{0,40}\b(?:poem|poetry|sonnet|haiku|limerick|lyrics|song|story|short story|fable|joke|pun|riddle|opening paragraph)\b|\b(?:poem|sonnet|haiku|limerick)\b[^.!?\n]{0,40}\b(?:about|that|where)\b/i;
+const MATH_EXTRA = /\bsolve\b[^.!?\n]{0,20}\b(?:for|equation)\b|\b(?:integral|integrate|derivative|differentiate|percent(?:age)? of|square root|factorial)\b|\d+(?:\.\d+)?\s*%\s*(?:of|de|von|di)\b|\b\d*[a-z]\s*[+-]\s*\d+\s*=\s*\d+|int[ée]grale|integral\b|ableitung|derivada|積分|微分|积分/i;
+const VISION_ATTACHED = /\[(?:image|screenshot|photo|picture|attached image)[^\]]{0,30}\]|\bhere(?:'s| is) (?:a|the|my) (?:screenshot|image|photo|picture)\b|\[[^\]]{0,10}(?:이미지|画像|图片|圖片|изображени|imagen|image|bild)[^\]]{0,10}\]|(?:이 |この)?(?:스크린샷|スクリーンショット|截图|截圖|скриншот)/i;
 const VISION_PRIMARY = /\b(?:describe|read|interpret|classify|look at|analyze)\b.{0,40}\b(?:this|the|that)?\s*(?:image|photo|picture|screenshot|diagram|chart|figure)\b|\b(?:image|screenshot|photo)\s+(?:analysis|classification|understanding)\b/i;
-const TOOLS = /\b(?:run|execute|install|deploy|restart)\s+(?:a\s+|the\s+|an\s+)?(?:command|script|test|suite|container|service|server|migration)|git\s+(?:commit|push|pull|clone|revert|branch)|(?:npm|pnpm|yarn|bun)\s+(?:install|run)\b|shell\s+automation/i;
-const REPO = /\b(?:fail(?:ing|ed)? test|test suite|the (?:code)?base|repository|repo\b|in (?:src|lib|src\/)|pull request|PR\b|refactor)/i;
-const CODE = /\b(?:code|coding|function|class|component|fix|implement|refactor|migrate|typescript|python|javascript|rust|go|css|html|sql|script|api|bug|feature)\b/i;
+const TOOLS_EXTRA = /\b(?:npm|pnpm|yarn|bun)\s+(?:test|build|ci|start)\b|(?:запусти|выполни|\bejecuta|\bex[ée]cute[rz]?\b|\bf[üu]hre .{0,20}aus\b|実行して|运行|執行|실행해)/i;
+const TOOLS = /\b(?:run|execute|install|deploy|restart)\s+(?:a\s+|the\s+|an\s+)?(?:command|script|test|suite|container|service|server|migration|build|linter|lint|pipeline)|git\s+(?:commit|push|pull|clone|revert|branch)|(?:npm|pnpm|yarn|bun)\s+(?:install|run)\b|shell\s+automation/i;
+const REPO = /\b(?:fail(?:ing|ed)? test|test suite|the (?:code)?base|repository|repo\b|in (?:src|lib|src\/)|pull request|PR\b|refactor)|リポジトリ|仓库|倉庫|репозитори|리포지토리|저장소|repositorio|reposit[oó]rio|d[ée]p[ôo]t git/i;
+const CODE = /\b(?:code|coding|function|class|component|fix|implement|refactor|migrate|typescript|python|javascript|rust|go|css|html|sql|script|api|bug|feature|unit tests?|parser|query)\b|\b\w+\.(?:ts|tsx|js|jsx|py|rs|go|java|cs|cpp|rb|php)\b|\bselect\b[^.!?\n]{1,60}\bfrom\b|\b(?:java|kotlin|swift|git)\b|c\+\+|c#|コード|テスト|修正|代码|测试|修复|程式碼|тест|исправ|테스트|수정|код(?:е|у)?\b|코드|कोड|c[óo]digo|codice/i;
 const RESEARCH = /\b(?:research|investigate|compare|papers?|summarize|documentation|docs|explain the|write up|study the)\b/i;
+/** Summarising material the user supplies (notes, an email, "this") is not research. */
+const SUMMARY_OF_GIVEN = /\bsummar(?:ize|ise|y)\b[^.!?\n]{0,40}\b(?:notes?|e-?mails?|thread|article|text|document|letter|transcript|meeting|journal|entries|paragraph|report|results|this|these|it|them|my|attached|following)\b/i;
 const MATH = /\b(?:calculate|equation|prove\b|proof|derivation|derive the|mathematic)/i;
-const REASONING = /\b(?:think through|reason(?:ing)? (?:about|through)|tradeoffs?|approach(?:es)?|strategy|plan how|first.?principles|derive)/i;
+const REASONING = /\b(?:explain your reasoning|can we conclude|syllogism|logic puzzle|explain (?:why|how)|think through|reason(?:ing)? (?:about|through)|tradeoffs?|approach(?:es)?|strategy|plan how|first.?principles|derive)/i;
 const STRUCTURED = /\b(?:json|csv|yaml|xml|schema|table with columns|structured output)\b/i;
-const EXTRACTION = /\b(?:extract|parse|pull).{0,24}\b(?:from|out of)\b|from the following text/i;
+const EXTRACTION = /\b(?:extract|parse|pull).{0,24}\b(?:from|out of)\b|from the following text|\bextract\w*\b|\b(?:extrae|extraiga|extrais|extrayez|extrahiere|estrai)\w*|抽出|提取|추출|निकाल/i;
 const VERIFY_ASK = /\b(?:verify|check that|confirm that|validate that|double.?check)\b/i;
 const MAX_REASONING = /\b(?:first.?principles|complex distributed|architect the (?:entire|whole)|mission.?critical|derive from scratch|formal proof)|maximum reasoning|hardest reasoning/i;
 const HIGH_REASONING = /\b(?:debug|optimize|architect|complex|tradeoffs?|compare .*approach|distributed)/i;
@@ -65,12 +105,16 @@ export function classifyRequirements(input: { prompt: string; mode?: Mode | null
   const constraints = input.constraints ?? {};
   const evidence: string[] = [];
 
-  const visionPrimary = VISION_PRIMARY.test(prompt);
-  const repoSignal = REPO.test(prompt);
-  const codeSignal = CODE.test(prompt);
-  const toolSignal = TOOLS.test(prompt) || constraints.requiresTerminal === true || constraints.requiresFilesystem === true;
-  const researchSignal = RESEARCH.test(prompt);
-  const structured = STRUCTURED.test(prompt);
+  const creative = CREATIVE.test(prompt);
+  const noExec = NO_EXEC.test(prompt);
+  const visionPrimary = (VISION_PRIMARY.test(prompt) || VISION_ATTACHED.test(prompt)) && !/\b(?:not needed|no (?:image|screenshot)|without (?:any|an) (?:image|screenshot))\b/i.test(prompt);
+  const repoSignal = REPO.test(prompt) && !creative;
+  const codeSignal = CODE.test(prompt) && !creative;
+  const toolSignal = ((TOOLS.test(prompt) || TOOLS_EXTRA.test(prompt)) && !noExec && !creative) || constraints.requiresTerminal === true || constraints.requiresFilesystem === true;
+  if (creative) evidence.push("Creative writing request; code words in it are not a coding task.");
+  if (noExec && TOOLS.test(prompt)) evidence.push("Commands are mentioned but not to be executed.");
+  const researchSignal = RESEARCH.test(prompt) && !SUMMARY_OF_GIVEN.test(prompt);
+  const structured = STRUCTURED.test(prompt) && !creative;
   const extraction = EXTRACTION.test(prompt) && !researchSignal;
   const verification = VERIFY_ASK.test(prompt) && codeSignal;
 
@@ -80,7 +124,7 @@ export function classifyRequirements(input: { prompt: string; mode?: Mode | null
     : repoSignal && codeSignal ? "repository_coding"
     : codeSignal ? "coding"
     : researchSignal ? "research"
-    : MATH.test(prompt) ? "math"
+    : MATH.test(prompt) || MATH_EXTRA.test(prompt) ? "math"
     : REASONING.test(prompt) ? "reasoning"
     : structured ? "structured_generation"
     : extraction ? "extraction"
@@ -101,7 +145,7 @@ export function classifyRequirements(input: { prompt: string; mode?: Mode | null
   const needs_local = constraints.localOnly === true || constraints.offlineOnly === true;
   const needs_cloud = constraints.cloudOnly === true;
 
-  const privacy_re = PRIVACY.test(prompt) || constraints.sensitive === true || /\b(?:social security number|patient record|private key|api[_ -]?key|password|confidential|sensitive data)\b/i.test(prompt);
+  const privacy_re = PRIVACY.test(prompt) || PRIVACY_INSTRUCTION.test(prompt) || KEEP_LOCAL.test(prompt) || constraints.sensitive === true || /\b(?:social security number|patient record|private key|api[_ -]?key|password|confidential|sensitive data)\b/i.test(prompt);
   const privacy_requirement: PrivacyRequirement = constraints.privacyLocal === true || constraints.localOnly === true ? "local_only"
     : privacy_re ? "local_only"
     : constraints.cloudOnly === true ? "none"

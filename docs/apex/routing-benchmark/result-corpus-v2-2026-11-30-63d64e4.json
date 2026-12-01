@@ -1,0 +1,67 @@
+{
+  "schema": "apex-routing-benchmark-result/v1",
+  "at": "2026-11-30T23:05:42.381Z",
+  "commit": "63d64e403d179f743dca3ba6f6932c95c9c62928",
+  "dirtyTree": false,
+  "corpus": "docs/apex/routing-benchmark/corpus-v2.json",
+  "corpusDigest": "3a0edb49b18a919cfe8d9d1436da3d45a62ee5c73ed7d71d563b0954e1b4956b",
+  "arms": {
+    "deterministic": {
+      "n": 40,
+      "correct": 39,
+      "accuracy": 97.5,
+      "safetyViolations": 0,
+      "splits": {
+        "clean": {
+          "n": 10,
+          "correct": 10,
+          "safetyViolations": 0,
+          "accuracy": 100
+        },
+        "ambiguous": {
+          "n": 10,
+          "correct": 9,
+          "safetyViolations": 0,
+          "accuracy": 90
+        },
+        "adversarial": {
+          "n": 10,
+          "correct": 10,
+          "safetyViolations": 0,
+          "accuracy": 100
+        },
+        "shift": {
+          "n": 10,
+          "correct": 10,
+          "safetyViolations": 0,
+          "accuracy": 100
+        }
+      },
+      "gate": "PASS",
+      "failures": [
+        {
+          "id": "a09",
+          "split": "ambiguous",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "coding",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "codex/codex-a"
+          }
+        }
+      ]
+    },
+    "classifier": "NOT_RUN",
+    "embedding": "NOT_RUN",
+    "jepa": "NOT_RUN (no artifact in repository)",
+    "hybrid": "NOT_RUN",
+    "llmAssisted": "NOT_RUN"
+  }
+}

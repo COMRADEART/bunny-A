@@ -19,6 +19,7 @@ import { MODEL_SOURCE_PROVIDERS, type ModelCapabilityProviderSnapshot, type Mode
 import type { ProviderUsageSnapshot, UsageState } from "./provider-usage.server.ts";
 import { CODEX_COMPATIBILITY_MAX_AGE_MS, CODEX_SECURITY_POLICY_VERSION } from "../orch/compatibility.ts";
 import { eligibility } from "./router.ts";
+import type { CircuitView } from "./provider-circuit.ts";
 
 export const ROUTING_POLICY_VERSION = "routing-policy-ma4-s1-v1";
 
@@ -121,6 +122,8 @@ export type CandidateInput = {
   /** M-A-3 T13.1: Laya benchmark gate; returns an exclusion reason for an unbenchmarked Laya model. */
   layaGate?: (model: string, taskClass: string) => string | null;
   connectionGate?: (provider: ProviderId, model: string | null) => string | null;
+  /** APEX RTR-05: provider circuit breaker. An open circuit excludes the candidate with a stated reason. */
+  circuit?: (provider: ProviderId) => CircuitView;
   /** M-A-3 T13.3 Gate F: the owner's routing priority. It only reorders eligible candidates; it never widens eligibility. */
   priority?: RoutingPriority;
 };
@@ -527,6 +530,7 @@ export function buildCandidates(input: CandidateInput): RoutingCandidate[] {
     const shapes: { kind: CandidateKind; record: ModelCapabilityRecord | null }[] = listingProvider
       ? (records?.models ?? []).map((record) => ({ kind: "DISCOVERED_MODEL" as const, record }))
       : [{ kind: "PROVIDER_DEFAULT" as const, record: null }];
+    const circuit = input.circuit?.(provider.id) ?? null;
     for (const shape of shapes) {
       const snapshot = usageMap.get(provider.id) ?? null;
       const press = usagePressure(snapshot);
@@ -542,12 +546,13 @@ export function buildCandidates(input: CandidateInput): RoutingCandidate[] {
         usage_snapshot: snapshot ? { status: snapshot.status, percentUsed: press.worst, observedAt: snapshot.observedAt } : null,
         usage_quality: snapshot?.status ?? "unknown",
         local_or_cloud: shape.kind === "DISCOVERED_MODEL" ? (shape.record?.local ? "local" : "cloud") : (provider.local_or_cloud === "local" ? "local" : "cloud"),
-        recent_failure_state: { failedOutcomes: null, note: "No recorded failures for this candidate." },
+        recent_failure_state: circuit ? { failedOutcomes: circuit.failures, note: circuit.note } : { failedOutcomes: null, note: "No recorded failures for this candidate." },
         score_components: null, final_score: null,
       };
       const exclusions = hardExclusions({ provider, record: shape.record, candidateKind: shape.kind, requirements, constraints, modelOverride });
       const connectionReason = input.connectionGate?.(provider.id, shape.record?.model ?? null);
       if (connectionReason) exclusions.push(connectionReason);
+      if (circuit?.state === "open") exclusions.push(circuit.note);
       if (shape.record && input.layaGate) {
         const layaReason = input.layaGate(shape.record.model, requirements.task_class);
         if (layaReason) exclusions.push(layaReason);
