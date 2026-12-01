@@ -302,5 +302,39 @@ Check("fullscreen: fullscreen on another monitor keeps the notch", !NotchFullscr
 Check("fullscreen: the desktop never counts", !NotchFullscreen.ShouldYield(new PxRect(0, 0, 2560, 1600), "Progman", false, mon, NotchFullscreen.QUNS_BUSY));
 Check("fullscreen: the notch itself never counts", !NotchFullscreen.ShouldYield(new PxRect(0, 0, 2560, 1600), "HwndWrapper", true, mon, NotchFullscreen.QUNS_BUSY));
 Check("fullscreen: a partial window keeps the notch", !NotchFullscreen.ShouldYield(new PxRect(0, 0, 2560, 1500), "App", false, mon, NotchFullscreen.QUNS_BUSY));
+
+// UI Studio (Windows read-and-export tab): the uiStudio section of /state, never a guess.
+var studio = UiStudioView.Parse(J("""
+{ "uiStudio": { "designs": [
+  { "id": "d1", "title": "Bakery landing", "versions": [
+    { "id": "v1", "n": 1, "state": "ready", "instruction": "a bakery landing page", "kind": "generate" },
+    { "id": "v2", "n": 2, "state": "generating", "instruction": "Polish: phone", "kind": "polish", "stage": "critique" },
+    { "id": "v3", "n": 3, "state": "exploded", "instruction": "x" } ] },
+  { "id": "d2", "title": "Pricing", "versions": [ { "id": "w1", "n": 1, "state": "rejected", "instruction": "pricing" } ] },
+  { "title": "no id is skipped", "versions": [] } ] } }
+"""));
+Eq("ui studio: two designs with ids", "d1,d2", string.Join(",", studio.Select(d => d.Id)));
+Eq("ui studio: versions keep the Host order", "1,2,3", string.Join(",", studio[0].Versions.Select(v => v.N)));
+Eq("ui studio: known states read as labels", "Ready,Generating", string.Join(",", studio[0].Versions.Take(2).Select(v => v.State)));
+Eq("ui studio: an unknown state reads as Unknown", "Unknown", studio[0].Versions[2].State);
+Eq("ui studio: rejected", "Rejected", studio[1].Versions[0].State);
+Eq("ui studio: instruction kept", "Polish: phone", studio[0].Versions[1].Instruction);
+Check("ui studio: only a ready version can be exported", studio[0].Versions[0].CanExport && !studio[0].Versions[1].CanExport && !studio[1].Versions[0].CanExport);
+Eq("ui studio: a damaged section yields no designs", 0, UiStudioView.Parse(J("""{ "uiStudio": { "designs": "oops" } }""")).Count);
+Eq("ui studio: a missing section yields no designs", 0, UiStudioView.Parse(J("""{ }""")).Count);
+Eq("ui studio: html from ui.version.get", "<html>ok</html>", UiStudioView.HtmlFrom(J("""{ "ok": true, "data": { "version": { "id": "v1", "html": "<html>ok</html>" } } }""")));
+Eq("ui studio: no html when the reply has none", null, UiStudioView.HtmlFrom(J("""{ "ok": true, "data": { "version": { "id": "v1", "html": null } } }""")));
+Eq("ui studio: download name matches the web", "bakery-landing-v3.html", UiStudioView.DownloadName("Bakery  Landing!", 3));
+Eq("ui studio: download name falls back", "design-v1.html", UiStudioView.DownloadName("***", 1));
+Eq("ui studio: long instructions are shortened in the list", 60, (studio[0].Versions[0] with { Instruction = new string('x', 300) }).ShortInstruction.Length);
+
+// Review fixes: the selection survives a refresh; the newest ready version is picked by default; rows are one line.
+var picks = new List<UiVersionRow> { new("a", 1, "Ready", "x"), new("b", 2, "Ready", "y"), new("c", 3, "Generating", "z") };
+Eq("ui studio: the owner's selection is kept", "a", UiStudioView.PickVersion(picks, "a")?.Id);
+Eq("ui studio: a vanished selection falls back to the newest ready version", "b", UiStudioView.PickVersion(picks, "gone")?.Id);
+Eq("ui studio: no selection picks the newest ready version", "b", UiStudioView.PickVersion(picks, null)?.Id);
+Eq("ui studio: nothing ready picks the newest version", "z2", UiStudioView.PickVersion([new("z1", 1, "Failed", ""), new("z2", 2, "Generating", "")], null)?.Id);
+Eq("ui studio: no versions picks nothing", null, UiStudioView.PickVersion([], null)?.Id);
+Eq("ui studio: list rows are one line", "line one line two", new UiVersionRow("r", 1, "Ready", "line one\n  line two").ShortInstruction);
 Console.WriteLine(failures == 0 ? "ALL PASSED" : $"{failures} FAILED");
 return failures;
