@@ -76,7 +76,7 @@ export function studioHtmlProblems(html: string): string[] {
   return problems;
 }
 
-type TaskFacts = { state: string; output: string; error: string | null; provider: string; model: string };
+export type TaskFacts = { state: string; output: string; error: string | null; provider: string; model: string };
 export type SettledVersion = Pick<UiVersion, "state" | "html" | "htmlSha256" | "problems" | "rawReply" | "provider" | "model">;
 
 /**
