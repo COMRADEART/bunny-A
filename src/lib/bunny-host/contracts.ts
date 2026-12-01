@@ -20,6 +20,8 @@ export type SnapshotViewer =
   | { kind: "workstation" }
   | { kind: "device"; deviceId: string; name: string; role: "paired-device"; pairedAt: number; expiresAt: number; lastSeenAt: number | null; rights: string[] };
 export type HostSnapshot = {
+  /** UI Studio designs and version metadata (never HTML); workstation only. */
+  uiStudio?: import("./ui-studio.ts").UiStudioView;
   app: "Bunny-A";
   instanceId: string;
   release?: ReleaseIdentity | null;
