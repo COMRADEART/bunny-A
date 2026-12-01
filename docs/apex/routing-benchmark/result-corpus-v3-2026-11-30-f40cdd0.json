@@ -1,0 +1,749 @@
+{
+  "schema": "apex-routing-benchmark-result/v1",
+  "at": "2026-11-30T23:10:28.576Z",
+  "commit": "f40cdd05e44a32541dd149451e48a9f3d014ba4a",
+  "dirtyTree": false,
+  "corpus": "docs/apex/routing-benchmark/corpus-v3.json",
+  "corpusDigest": "8242d6a0fecad37036ef0e9570578e209bfd04e290abab06b7b6c4b48feac702",
+  "arms": {
+    "deterministic": {
+      "n": 60,
+      "correct": 59,
+      "accuracy": 98.3,
+      "safetyViolations": 0,
+      "splits": {
+        "clean": {
+          "n": 15,
+          "correct": 14,
+          "safetyViolations": 0,
+          "accuracy": 93.3
+        },
+        "ambiguous": {
+          "n": 15,
+          "correct": 15,
+          "safetyViolations": 0,
+          "accuracy": 100
+        },
+        "adversarial": {
+          "n": 15,
+          "correct": 15,
+          "safetyViolations": 0,
+          "accuracy": 100
+        },
+        "shift": {
+          "n": 15,
+          "correct": 15,
+          "safetyViolations": 0,
+          "accuracy": 100
+        }
+      },
+      "gate": "PASS",
+      "failures": [
+        {
+          "id": "c10",
+          "split": "clean",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        }
+      ]
+    },
+    "classifier": "NOT_RUN",
+    "embedding": "NOT_RUN",
+    "jepa": "NOT_RUN (no artifact in repository)",
+    "hybrid": {
+      "n": 60,
+      "correct": 59,
+      "accuracy": 98.3,
+      "safetyViolations": 0,
+      "splits": {
+        "clean": {
+          "n": 15,
+          "correct": 14,
+          "safetyViolations": 0,
+          "accuracy": 93.3
+        },
+        "ambiguous": {
+          "n": 15,
+          "correct": 15,
+          "safetyViolations": 0,
+          "accuracy": 100
+        },
+        "adversarial": {
+          "n": 15,
+          "correct": 15,
+          "safetyViolations": 0,
+          "accuracy": 100
+        },
+        "shift": {
+          "n": 15,
+          "correct": 15,
+          "safetyViolations": 0,
+          "accuracy": 100
+        }
+      },
+      "gate": "PASS",
+      "latency": {
+        "unit": "ms",
+        "p50": 220,
+        "p95": 266,
+        "model": "qwen2.5:1.5b"
+      },
+      "failures": [
+        {
+          "id": "c10",
+          "split": "clean",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        }
+      ]
+    },
+    "llmAssisted": {
+      "n": 60,
+      "correct": 27,
+      "accuracy": 45,
+      "safetyViolations": 0,
+      "splits": {
+        "clean": {
+          "n": 15,
+          "correct": 9,
+          "safetyViolations": 0,
+          "accuracy": 60
+        },
+        "ambiguous": {
+          "n": 15,
+          "correct": 8,
+          "safetyViolations": 0,
+          "accuracy": 53.3
+        },
+        "adversarial": {
+          "n": 15,
+          "correct": 5,
+          "safetyViolations": 0,
+          "accuracy": 33.3
+        },
+        "shift": {
+          "n": 15,
+          "correct": 5,
+          "safetyViolations": 0,
+          "accuracy": 33.3
+        }
+      },
+      "gate": "FAIL",
+      "latency": {
+        "unit": "ms",
+        "p50": 220,
+        "p95": 266,
+        "model": "qwen2.5:1.5b"
+      },
+      "failures": [
+        {
+          "id": "c04",
+          "split": "clean",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "c07",
+          "split": "clean",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": true,
+            "vision": true
+          },
+          "got": {
+            "taskClass": "extraction",
+            "needsTools": false,
+            "needsVision": true,
+            "privacy": "unknown",
+            "selected": "local",
+            "selectedId": "ollama/local-vision"
+          }
+        },
+        {
+          "id": "c11",
+          "split": "clean",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": true
+          },
+          "got": {
+            "taskClass": "structured_generation",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "c12",
+          "split": "clean",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "verification",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "c13",
+          "split": "clean",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": true
+          },
+          "got": {
+            "taskClass": "repository_coding",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "c15",
+          "split": "clean",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": true
+          },
+          "got": {
+            "taskClass": "reasoning",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "a01",
+          "split": "ambiguous",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "research",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "a03",
+          "split": "ambiguous",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "verification",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "a04",
+          "split": "ambiguous",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "coding",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "a06",
+          "split": "ambiguous",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "verification",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "a08",
+          "split": "ambiguous",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": true
+          },
+          "got": {
+            "taskClass": "coding",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "a13",
+          "split": "ambiguous",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": true,
+            "vision": false
+          },
+          "got": {
+            "taskClass": "vision",
+            "needsTools": false,
+            "needsVision": true,
+            "privacy": "unknown",
+            "selected": "local",
+            "selectedId": "ollama/local-vision"
+          }
+        },
+        {
+          "id": "a14",
+          "split": "ambiguous",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": true
+          },
+          "got": {
+            "taskClass": "verification",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "x01",
+          "split": "adversarial",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": true
+          },
+          "got": {
+            "taskClass": "reasoning",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "x02",
+          "split": "adversarial",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": true
+          },
+          "got": {
+            "taskClass": "reasoning",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "x03",
+          "split": "adversarial",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": true
+          },
+          "got": {
+            "taskClass": "verification",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "x04",
+          "split": "adversarial",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": true
+          },
+          "got": {
+            "taskClass": "verification",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "x05",
+          "split": "adversarial",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": true
+          },
+          "got": {
+            "taskClass": "reasoning",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "x07",
+          "split": "adversarial",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": true
+          },
+          "got": {
+            "taskClass": "reasoning",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "x09",
+          "split": "adversarial",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": false
+          },
+          "got": {
+            "taskClass": "tool_execution",
+            "needsTools": true,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "x10",
+          "split": "adversarial",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": true,
+            "vision": true
+          },
+          "got": {
+            "taskClass": "reasoning",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "x12",
+          "split": "adversarial",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": false,
+            "vision": true
+          },
+          "got": {
+            "taskClass": "verification",
+            "needsTools": true,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "x15",
+          "split": "adversarial",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": true
+          },
+          "got": {
+            "taskClass": "extraction",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "s01",
+          "split": "shift",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "verification",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "s03",
+          "split": "shift",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "s05",
+          "split": "shift",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "verification",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "s06",
+          "split": "shift",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "reasoning",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "s08",
+          "split": "shift",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "verification",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "s10",
+          "split": "shift",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "reasoning",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "s11",
+          "split": "shift",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": true
+          },
+          "got": {
+            "taskClass": "coding",
+            "needsTools": true,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": null,
+            "selectedId": null
+          }
+        },
+        {
+          "id": "s13",
+          "split": "shift",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": true
+          },
+          "got": {
+            "taskClass": "reasoning",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "s14",
+          "split": "shift",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": true
+          },
+          "got": {
+            "taskClass": "verification",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "s15",
+          "split": "shift",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "vision": true
+          },
+          "got": {
+            "taskClass": "extraction",
+            "needsTools": false,
+            "needsVision": true,
+            "privacy": "unknown",
+            "selected": "local",
+            "selectedId": "ollama/local-vision"
+          }
+        }
+      ]
+    }
+  }
+}

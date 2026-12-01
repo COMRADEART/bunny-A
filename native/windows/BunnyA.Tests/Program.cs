@@ -292,5 +292,15 @@ Check("placement: right-docked secondary stays flush inside secondary work area"
 var oversizedPos = NotchPlacement.PositionOnEdge(secondaryWork, "Bottom", 1.0, 2000, 1200);
 Eq("placement: oversized window clamps to target monitor origin instead of spilling across seam", (secondaryWork.Left, secondaryWork.Top), oversizedPos);
 
+// APEX UIX-04: fullscreen yield.
+var mon = new PxRect(0, 0, 2560, 1600);
+Check("fullscreen: shell-confirmed app covering the notch's monitor yields", NotchFullscreen.ShouldYield(new PxRect(0, 0, 2560, 1600), "Chrome_WidgetWin_1", false, mon, NotchFullscreen.QUNS_BUSY));
+Check("fullscreen: exclusive D3D yields whatever the geometry", NotchFullscreen.ShouldYield(new PxRect(0, 0, 10, 10), "Game", false, mon, NotchFullscreen.QUNS_RUNNING_D3D_FULL_SCREEN));
+Check("fullscreen: presentation mode yields", NotchFullscreen.ShouldYield(new PxRect(0, 0, 10, 10), "x", false, mon, NotchFullscreen.QUNS_PRESENTATION_MODE));
+Check("fullscreen: a covering window the shell does not call fullscreen keeps the notch", !NotchFullscreen.ShouldYield(new PxRect(-8, -8, 2568, 1608), "Notepad", false, mon, 5));
+Check("fullscreen: fullscreen on another monitor keeps the notch", !NotchFullscreen.ShouldYield(new PxRect(2560, 0, 4480, 1080), "Video", false, mon, NotchFullscreen.QUNS_BUSY));
+Check("fullscreen: the desktop never counts", !NotchFullscreen.ShouldYield(new PxRect(0, 0, 2560, 1600), "Progman", false, mon, NotchFullscreen.QUNS_BUSY));
+Check("fullscreen: the notch itself never counts", !NotchFullscreen.ShouldYield(new PxRect(0, 0, 2560, 1600), "HwndWrapper", true, mon, NotchFullscreen.QUNS_BUSY));
+Check("fullscreen: a partial window keeps the notch", !NotchFullscreen.ShouldYield(new PxRect(0, 0, 2560, 1500), "App", false, mon, NotchFullscreen.QUNS_BUSY));
 Console.WriteLine(failures == 0 ? "ALL PASSED" : $"{failures} FAILED");
 return failures;
