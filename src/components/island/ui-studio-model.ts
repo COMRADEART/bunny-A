@@ -40,4 +40,8 @@ export function findingRows(findings: readonly UiFinding[] | null): { key: strin
   return (findings ?? []).map((finding, index) => ({ key: `${index}-${finding.area}`, severity: finding.severity, area: finding.area, text: `${finding.summary} → ${finding.fix}` }));
 }
 
-export const versionLabel = (version: UiVersionMeta): string => `v${version.n} · ${version.instruction}`;
+/** The version picker line; long create/refine instructions are shortened (the caption shows the whole text). */
+export function versionLabel(version: UiVersionMeta): string {
+  const text = version.instruction.replace(/\s+/g, " ").trim();
+  return `v${version.n} · ${text.length > 60 ? `${text.slice(0, 59)}…` : text}`;
+}

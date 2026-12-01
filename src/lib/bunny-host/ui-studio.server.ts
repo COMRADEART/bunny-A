@@ -82,9 +82,13 @@ export class UiStudioStore {
     const kind = input.kind ?? (input.baseVersionId ? "refine" : "generate");
     this.db.db.prepare("INSERT INTO ui_versions(id,design_id,n,instruction,base_version_id,problems,state,created_at,kind,stage,focus) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
       .run(id, designId, n, input.instruction, input.baseVersionId, "[]", "generating", now, kind, kind === "polish" ? "critique" : null, input.focus ?? null);
-    // Keep version 1 (the original brief), the new version's base (a running refine or polish reads it) and the newest ones.
+    // Keep version 1 (the original brief), the new version's base, the base of every running polish (it reads its base
+    // again when it starts the revise step), and the newest ones.
     const ids = (this.db.db.prepare("SELECT id FROM ui_versions WHERE design_id=? ORDER BY n").all(designId) as { id: string }[]).map((row) => row.id);
-    const prunable = ids.slice(1).filter((candidate) => candidate !== input.baseVersionId && candidate !== id);
+    const keep = new Set<string>([id, ...(input.baseVersionId ? [input.baseVersionId] : [])]);
+    for (const row of this.db.db.prepare("SELECT base_version_id FROM ui_versions WHERE design_id=? AND state='generating' AND kind='polish'").all(designId) as { base_version_id: string | null }[])
+      if (row.base_version_id) keep.add(row.base_version_id);
+    const prunable = ids.slice(1).filter((candidate) => !keep.has(candidate));
     const excess = ids.length - UI_STUDIO_LIMITS.versionsPerDesign;
     for (const extra of prunable.slice(0, Math.max(0, excess))) this.db.db.prepare("DELETE FROM ui_versions WHERE id=?").run(extra);
     this.touch(designId, now);

@@ -72,3 +72,11 @@ test("findingRows null is empty", () => {
 test("versionLabel", () => {
   assert.equal(versionLabel({ ...v(5, "ready"), instruction: "Polish: phone" }), "v5 · Polish: phone");
 });
+
+test("versionLabel shortens long instructions to 60 characters", () => {
+  const label = versionLabel({ ...v(2, "ready"), instruction: `  ${"word ".repeat(800)}` });
+  assert.ok(label.startsWith("v2 · word word"));
+  assert.ok(label.endsWith("…"));
+  assert.equal(label.length, "v2 · ".length + 60);
+  assert.equal(versionLabel({ ...v(3, "ready"), instruction: "x".repeat(60) }), `v3 · ${"x".repeat(60)}`);
+});

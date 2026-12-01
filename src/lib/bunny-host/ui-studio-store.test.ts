@@ -189,3 +189,16 @@ test("beginRevise on a deleted design returns null", () => {
   s.deleteDesign(d.id);
   assert.equal(s.beginRevise(p.id, [finding], 3), null);
 });
+
+test("pruning keeps the base of a polish that is still running when another version is added", () => {
+  const s = store();
+  const d = s.createDesign({ title: "x", projectId: null, localOnly: false }, 1);
+  const ids: string[] = [];
+  for (let i = 1; i <= 50; i++) ids.push(s.addVersion(d.id, { instruction: `v${i}`, baseVersionId: null }, i).id);
+  for (const id of ids) s.settle(id, ready(), 60);
+  const running = s.addVersion(d.id, { instruction: "Polish", baseVersionId: ids[1], kind: "polish" }, 61);
+  s.addVersion(d.id, { instruction: "darker", baseVersionId: ids[49] }, 62);
+  assert.ok(s.version(ids[1]), "the running polish's base survives a later version");
+  assert.ok(s.version(running.id), "the running polish itself survives");
+  assert.equal(s.view().designs[0].versions.length, 50);
+});

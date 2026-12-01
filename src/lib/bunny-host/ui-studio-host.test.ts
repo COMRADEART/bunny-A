@@ -500,3 +500,29 @@ test("UI Studio polish: retry of a rejected polish starts a new polish of the sa
     assert.equal((await settlePolish(h, again.id)).state, "ready");
   } finally { await done(h, dir); }
 });
+
+test("UI Studio polish: restart recovery in the revise stage", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bunny-ui-studio-"));
+  const control: Control = { reply: PAGE, hold: false };
+  let h = await boot(dir, 43937, control);
+  try {
+    const { v1 } = await readyDesign(h, control);
+    control.replies = [critique({ severity: "high", summary: "cards overflow" })];
+    const started = (await h.command("ui.version.polish", { versionId: v1.id })).body.data.version;
+    const critiqueId = await until(async () => versionOf(await h.state(), started.id)?.critiqueTaskId, "critique link");
+    if ((await h.state()).tasks.find((t: Body) => t.id === critiqueId)?.state === "waiting_for_approval") await h.command("approve", { id: critiqueId });
+    await until(async () => ((await h.state()).tasks.find((t: Body) => t.id === critiqueId)?.state === "completed" ? true : null), "critique completes");
+    control.hold = true;
+    const reviseId = await until(async () => { const v = versionOf(await h.state(), started.id); return v?.stage === "revise" ? v.taskId : null; }, "revise submitted");
+    if ((await h.state()).tasks.find((t: Body) => t.id === reviseId)?.state === "waiting_for_approval") await h.command("approve", { id: reviseId });
+    await until(async () => (control.held?.length ? true : null), "revise launch");
+    await h.close();
+    control.hold = false;
+    h = await boot(dir, 43938, control);
+    const after = await until(async () => { const v = versionOf(await h.state(), started.id); return v && v.state !== "generating" ? v : null; }, "restart settle");
+    assert.equal(after.state, "failed");
+    assert.ok(after.problems.includes("the Host restarted before this finished"), JSON.stringify(after.problems));
+    assert.equal(after.stage, null);
+    assert.equal(after.findings.length, 1, "the findings survive the restart");
+  } finally { await done(h, dir); }
+});
