@@ -202,6 +202,7 @@ export function commandCaption(result: { code: string; message: string; outcome?
 
 /** Read actions never carry an operation id or an epoch expectation. */
 export const READ_ACTIONS = new Set([
+  "ui.version.get",
   "agent.list",
   "agent.get",
   "mission.get",

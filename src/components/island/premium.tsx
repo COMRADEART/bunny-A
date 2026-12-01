@@ -33,6 +33,7 @@ import {
   Users,
   WifiOff,
   type LucideIcon,
+  LayoutTemplate,
 } from "lucide-react";
 import { liveProviders, useIsland, type Sheet } from "@/store/use-island";
 import {
@@ -82,6 +83,7 @@ import { COMPANION_LABEL, resolveCompanion } from "./companion-model";
 import { activeNavView, deepLinkFromSearch, NAV_ADVANCED, NAV_PRIMARY, type NavView } from "./nav-model";
 import { CommandPalette } from "./palette";
 import { WidgetSurface, type WidgetOpeners } from "./widgets";
+import { UiStudio } from "./ui-studio";
 import {
   AgentsHome,
   CharactersHome,
@@ -126,6 +128,7 @@ const NAV_ICONS: Record<NavView, LucideIcon> = {
   teams: Users,
   agents: Bot,
   studio: PenLine,
+  "ui-studio": LayoutTemplate,
   widgets: LayoutGrid,
   characters: Sparkles,
   projects: Folder,
@@ -414,6 +417,8 @@ export function Island() {
               <AgentsHome now={now} />
             ) : page === "studio" ? (
               <StudioHome />
+            ) : page === "ui-studio" ? (
+              <UiStudio />
             ) : page === "characters" ? (
               <CharactersHome now={now} />
             ) : page === "widgets" ? (
