@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { HostDatabase } from "./persistence.server.ts";
 import { UiStudioRefusal, UiStudioStore } from "./ui-studio.server.ts";
 import { settleVersion, UI_STUDIO_LIMITS } from "./ui-studio.ts";
+import type { UiFinding } from "./ui-studio-polish.ts";
 
 const store = () => new UiStudioStore(new HostDatabase(":memory:"));
 const html = "<!doctype html><html><head></head><body>ok</body></html>";
@@ -95,4 +96,96 @@ test("designs are listed newest-updated first", () => {
   const b = s.createDesign({ title: "b", projectId: null, localOnly: false }, 2);
   s.addVersion(a.id, { instruction: "touch", baseVersionId: null }, 3);
   assert.deepEqual(s.view().designs.map((d) => d.id), [a.id, b.id]);
+});
+
+const V1_SCHEMA = `CREATE TABLE IF NOT EXISTS ui_designs(id TEXT PRIMARY KEY, title TEXT NOT NULL, project_id TEXT, local_only INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS ui_versions(id TEXT PRIMARY KEY, design_id TEXT NOT NULL, n INTEGER NOT NULL, instruction TEXT NOT NULL, base_version_id TEXT, html TEXT, html_sha256 TEXT,
+        problems TEXT NOT NULL, raw_reply TEXT, task_id TEXT, state TEXT NOT NULL, provider TEXT, model TEXT, created_at INTEGER NOT NULL, finished_at INTEGER);
+      CREATE INDEX IF NOT EXISTS ui_versions_design ON ui_versions(design_id, n);`;
+const finding: UiFinding = { area: "responsive", severity: "high", summary: "Cards overflow below 400px", fix: "Stack them in one column" };
+
+test("v1 database migrates: old rows read as generate/refine and new columns are null", () => {
+  const db = new HostDatabase(":memory:");
+  db.db.exec(V1_SCHEMA);
+  db.db.prepare("INSERT INTO ui_designs VALUES ('d','t',NULL,0,1,1)").run();
+  db.db.prepare("INSERT INTO ui_versions(id,design_id,n,instruction,base_version_id,problems,state,created_at) VALUES ('a','d',1,'make',NULL,'[]','ready',1)").run();
+  db.db.prepare("INSERT INTO ui_versions(id,design_id,n,instruction,base_version_id,problems,state,created_at) VALUES ('b','d',2,'darker','a','[]','ready',2)").run();
+  const s = new UiStudioStore(db);
+  const a = s.version("a")!, b = s.version("b")!;
+  assert.equal(a.kind, "generate");
+  assert.equal(b.kind, "refine");
+  for (const v of [a, b]) {
+    assert.equal(v.stage, null);
+    assert.equal(v.findings, null);
+    assert.equal(v.focus, null);
+    assert.equal(v.critiqueTaskId, null);
+  }
+  assert.ok(db.db.prepare("SELECT 1 FROM migrations WHERE key='bunny-a.ui-studio.v2'").get());
+  assert.doesNotThrow(() => new UiStudioStore(db));
+});
+
+test("polish versions round-trip stage, critique task, findings and focus", () => {
+  const s = store();
+  const d = s.createDesign({ title: "x", projectId: null, localOnly: false }, 1);
+  const v1 = s.addVersion(d.id, { instruction: "make", baseVersionId: null }, 1);
+  assert.equal(v1.kind, "generate");
+  const p = s.addVersion(d.id, { instruction: "Polish: phone", baseVersionId: v1.id, kind: "polish", focus: "phone" }, 2);
+  assert.equal(p.kind, "polish");
+  assert.equal(p.stage, "critique");
+  assert.equal(p.focus, "phone");
+  s.linkCritiqueTask(p.id, "task-c");
+  assert.equal(s.version(p.id)!.critiqueTaskId, "task-c");
+  const revising = s.beginRevise(p.id, [finding], 3)!;
+  assert.equal(revising.stage, "revise");
+  assert.deepEqual(revising.findings, [finding]);
+  const done = s.settle(p.id, ready(), 4)!;
+  assert.equal(done.state, "ready");
+  assert.equal(done.stage, null);
+  assert.deepEqual(done.findings, [finding]);
+  const meta = s.view().designs[0].versions.find((v) => v.id === p.id)! as Record<string, unknown>;
+  assert.deepEqual(meta.findings, [finding]);
+  assert.equal(meta.critiqueTaskId, "task-c");
+  assert.equal("html" in meta, false);
+});
+
+test("settle with findings [] stores an empty list", () => {
+  const s = store();
+  const d = s.createDesign({ title: "x", projectId: null, localOnly: false }, 1);
+  const v1 = s.addVersion(d.id, { instruction: "make", baseVersionId: null }, 1);
+  const p = s.addVersion(d.id, { instruction: "Polish", baseVersionId: v1.id, kind: "polish" }, 2);
+  const rejected = { state: "rejected" as const, html: null, htmlSha256: null, problems: ["The reviewer found nothing to fix."], rawReply: null, provider: null, model: null };
+  assert.deepEqual(s.settle(p.id, rejected, 3, [])!.findings, []);
+});
+
+test("polishRunning is true only while a polish version is generating", () => {
+  const s = store();
+  const d = s.createDesign({ title: "x", projectId: null, localOnly: false }, 1);
+  const v1 = s.addVersion(d.id, { instruction: "make", baseVersionId: null }, 1);
+  s.addVersion(d.id, { instruction: "darker", baseVersionId: v1.id }, 2);
+  assert.equal(s.polishRunning(d.id), false);
+  const p = s.addVersion(d.id, { instruction: "Polish", baseVersionId: v1.id, kind: "polish" }, 3);
+  assert.equal(s.polishRunning(d.id), true);
+  s.settle(p.id, ready(), 4);
+  assert.equal(s.polishRunning(d.id), false);
+});
+
+test("pruning never removes the new version's base", () => {
+  const s = store();
+  const d = s.createDesign({ title: "x", projectId: null, localOnly: false }, 1);
+  const ids = [];
+  for (let i = 1; i <= 50; i++) ids.push(s.addVersion(d.id, { instruction: `v${i}`, baseVersionId: null }, i).id);
+  const p = s.addVersion(d.id, { instruction: "Polish", baseVersionId: ids[1], kind: "polish" }, 51);
+  assert.ok(s.version(ids[0]), "v1 kept");
+  assert.ok(s.version(ids[1]), "the base kept");
+  assert.ok(s.version(p.id));
+  assert.equal(s.view().designs[0].versions.length, 50);
+});
+
+test("beginRevise on a deleted design returns null", () => {
+  const s = store();
+  const d = s.createDesign({ title: "x", projectId: null, localOnly: false }, 1);
+  const v1 = s.addVersion(d.id, { instruction: "make", baseVersionId: null }, 1);
+  const p = s.addVersion(d.id, { instruction: "Polish", baseVersionId: v1.id, kind: "polish" }, 2);
+  s.deleteDesign(d.id);
+  assert.equal(s.beginRevise(p.id, [finding], 3), null);
 });

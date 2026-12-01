@@ -4,6 +4,7 @@
  */
 import { createHash } from "node:crypto";
 import { extractOutput } from "../bunny-missions/team.ts";
+import type { UiFinding, UiPolishStage, UiVersionKind } from "./ui-studio-polish.ts";
 export { previewDoc, UI_STUDIO_PREVIEW_CSP } from "./ui-studio-preview.ts";
 
 export const UI_STUDIO_LIMITS = { title: 120, instruction: 4000, htmlBytes: 524288, versionsPerDesign: 50, designs: 200, refineBaseBytes: 24576, rawReplyChars: 65536 } as const;
@@ -14,6 +15,8 @@ export type UiVersion = {
   id: string; designId: string; n: number; instruction: string; baseVersionId: string | null;
   html: string | null; htmlSha256: string | null; problems: string[]; rawReply: string | null;
   taskId: string | null; state: UiVersionState; provider: string | null; model: string | null; createdAt: number; finishedAt: number | null;
+  /** Polish (spec 2026-12-01): how the version was made, the running stage, the critique task, the reviewer's findings and the owner's focus. */
+  kind: UiVersionKind; stage: UiPolishStage | null; critiqueTaskId: string | null; findings: UiFinding[] | null; focus: string | null;
 };
 export type UiVersionMeta = Omit<UiVersion, "html" | "rawReply">;
 export type UiStudioView = { designs: (UiDesign & { versions: UiVersionMeta[] })[] };

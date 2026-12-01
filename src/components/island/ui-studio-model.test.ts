@@ -5,6 +5,7 @@ import type { UiStudioView, UiVersionMeta } from "../../lib/bunny-host/ui-studio
 
 const v = (n: number, state: UiVersionMeta["state"], taskId: string | null = null): UiVersionMeta => ({
   id: `v${n}`, designId: "d1", n, instruction: `i${n}`, baseVersionId: null, htmlSha256: null, problems: [], taskId, state, provider: null, model: null, createdAt: n, finishedAt: null,
+  kind: "generate", stage: null, critiqueTaskId: null, findings: null, focus: null,
 });
 const view = (versions: UiVersionMeta[]): UiStudioView => ({ designs: [{ id: "d1", title: "T", projectId: null, localOnly: false, createdAt: 1, updatedAt: 1, versions }] });
 
