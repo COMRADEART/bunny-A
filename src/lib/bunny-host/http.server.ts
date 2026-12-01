@@ -73,7 +73,8 @@ import { UiThemeStore } from "./ui-theme.server.ts";
 import { UI_THEMES } from "./ui-theme.ts";
 import { WidgetStore } from "./widgets.server.ts";
 import { UiStudioStore } from "./ui-studio.server.ts";
-import { checkSaveTarget, cleanTitle, createPrompt, refinePrompt, settleVersion, UI_STUDIO_LIMITS, type SettledVersion, type UiVersion } from "./ui-studio.ts";
+import { checkSaveTarget, cleanTitle, createPrompt, refinePrompt, settleVersion, UI_STUDIO_LIMITS, type SettledVersion, type UiDesign, type UiVersion } from "./ui-studio.ts";
+import { cleanFocus, critiquePrompt, critiqueRoutingPrompt, polishInstruction, revisePrompt, reviseRoutingPrompt, settleCritique } from "./ui-studio-polish.ts";
 import { canonical as canonicalPath, within as withinPath } from "../bunny-missions/paths.server.ts";
 import {
   FEEDBACK_RATINGS, SPEAKER_IDS, STYLE_VERBOSITY, personalizedInstruction, speakerFor, speakerId, voiceAdvice,
@@ -973,15 +974,71 @@ async function openHost(
     // "done" is announced before the manager saves the terminal record; settle on the next tick.
     const off = manager.onTaskOutput(taskId, (event) => { if ("done" in event) { off(); setImmediate(() => settleUiSafely(versionId, taskId)); } });
   };
-  /** Submits one generation as an ordinary tool-free task; the design's project is never the task's project. */
+  /** One ordinary tool-free, read-scope task; the design's project is never the task's project. */
+  const submitUiTask = (prompt: string, routingPrompt: string, localOnly: boolean): string =>
+    manager.submit({ prompt, routingPrompt, mode: "balanced", override: "auto", constraints: { localOnly }, executionScope: { access: "read" } }).id;
+  /** Submits one generation and settles the version when it ends. */
   const submitUi = (version: UiVersion, prompt: string, routingPrompt: string, localOnly: boolean): UiVersion => {
     try {
-      const task = manager.submit({ prompt, routingPrompt, mode: "balanced", override: "auto", constraints: { localOnly }, executionScope: { access: "read" } });
+      const task = { id: submitUiTask(prompt, routingPrompt, localOnly) };
       uiStudioStore.linkTask(version.id, task.id);
       if (UI_TERMINAL.has(manager.db.get(task.id).state)) settleUiSafely(version.id, task.id);
       else watchUiTask(version.id, task.id);
     } catch (error) {
       uiStudioStore.settle(version.id, uiFailed([error instanceof Error ? error.message : "The Host could not start this generation."]), Date.now());
+    }
+    return uiStudioStore.version(version.id)!;
+  };
+  // Polish (spec 2026-12-01): critique task → findings → revise task → the normal generation settle.
+  /** A finished critique: stop if the design went away, settle the version, or submit the revise step. */
+  const settleCritiqueStep = (versionId: string, taskId: string, prefix: string[] = []) => {
+    const version = uiStudioStore.version(versionId);
+    const design = version ? uiStudioStore.design(version.designId) : null;
+    if (!version || !design || version.state !== "generating" || version.stage !== "critique") return;
+    let task: ReturnType<typeof manager.db.get> | null = null;
+    try { task = manager.db.get(taskId); } catch { task = null; }
+    const outcome = task ? settleCritique({ state: task.state, output: task.output, error: task.error, provider: task.provider, model: task.model }) : { kind: "settled" as const, result: uiFailed([UI_RESTARTED]), findings: null };
+    if (outcome.kind === "settled") {
+      const result = prefix.length && outcome.result.state === "failed" ? { ...outcome.result, problems: [...prefix, ...outcome.result.problems] } : outcome.result;
+      const saved = uiStudioStore.settle(versionId, result, Date.now(), outcome.findings ?? undefined);
+      if (saved) manager.emit(db.event("ui_studio.version", taskId, `UI Studio version ${saved.n} is ${saved.state}.`));
+      return;
+    }
+    const base = version.baseVersionId ? uiStudioStore.version(version.baseVersionId) : null;
+    if (!base?.html) { uiStudioStore.settle(versionId, uiFailed(["The version being polished is no longer available."]), Date.now(), outcome.findings); return; }
+    if (!uiStudioStore.beginRevise(versionId, outcome.findings, Date.now())) return;
+    try {
+      // The design's local-only switch as it is now, not as it was when the polish started.
+      const reviseId = submitUiTask(revisePrompt(base.html, outcome.findings), reviseRoutingPrompt(design.title), design.localOnly);
+      uiStudioStore.linkTask(versionId, reviseId);
+      if (UI_TERMINAL.has(manager.db.get(reviseId).state)) settleUiSafely(versionId, reviseId);
+      else watchUiTask(versionId, reviseId);
+    } catch (error) {
+      uiStudioStore.settle(versionId, uiFailed([error instanceof Error ? error.message : "The Host could not start the revision."]), Date.now());
+    }
+  };
+  /** Like settleUiSafely: a critique that cannot be read fails the version and never stops the Host. */
+  const settleCritiqueSafely = (versionId: string, taskId: string, prefix: string[] = []) => {
+    try {
+      settleCritiqueStep(versionId, taskId, prefix);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ERR_INVALID_STATE") return;
+      console.warn(`UI Studio could not settle the review for ${versionId}: ${error instanceof Error ? error.message : String(error)}`);
+      try { uiStudioStore.settle(versionId, uiFailed([...prefix, "Bunny could not read the result of this review."]), Date.now()); } catch { /* the next boot pass retries */ }
+    }
+  };
+  const watchCritique = (versionId: string, taskId: string) => {
+    const off = manager.onTaskOutput(taskId, (event) => { if ("done" in event) { off(); setImmediate(() => settleCritiqueSafely(versionId, taskId)); } });
+  };
+  const startPolish = (design: UiDesign, base: UiVersion, focus: string | null): UiVersion => {
+    const version = uiStudioStore.addVersion(design.id, { instruction: polishInstruction(focus), baseVersionId: base.id, kind: "polish", focus }, Date.now());
+    try {
+      const critiqueId = submitUiTask(critiquePrompt(base.html ?? "", focus), critiqueRoutingPrompt(design.title), design.localOnly);
+      uiStudioStore.linkCritiqueTask(version.id, critiqueId);
+      if (UI_TERMINAL.has(manager.db.get(critiqueId).state)) settleCritiqueSafely(version.id, critiqueId);
+      else watchCritique(version.id, critiqueId);
+    } catch (error) {
+      uiStudioStore.settle(version.id, uiFailed([error instanceof Error ? error.message : "The Host could not start this review."]), Date.now());
     }
     return uiStudioStore.version(version.id)!;
   };
@@ -1025,9 +1082,22 @@ async function openHost(
         if (previous.state !== "rejected" && previous.state !== "failed") throw new Error("Only a rejected or failed version can be tried again.");
         const design = uiDesign(previous.designId);
         const base = previous.baseVersionId ? uiStudioStore.version(previous.baseVersionId) : null;
+        if (previous.kind === "polish") {
+          if (!base || base.state !== "ready" || !base.html) throw new Error("The version being polished is no longer available.");
+          if (uiStudioStore.polishRunning(design.id)) throw new Error("A polish is already running for this design.");
+          return { version: startPolish(design, base, previous.focus) };
+        }
         if (previous.baseVersionId && (!base || base.state !== "ready" || !base.html)) throw new Error("The version this one refined is no longer available.");
         const prompt = base?.html ? refinePrompt(base.html, previous.instruction) : createPrompt(previous.instruction);
         return { version: submitUi(uiStudioStore.addVersion(design.id, { instruction: previous.instruction, baseVersionId: previous.baseVersionId }, Date.now()), prompt, previous.instruction, design.localOnly) };
+      }
+      case "ui.version.polish": {
+        const base = uiVersion(data.versionId);
+        const design = uiDesign(base.designId);
+        if (base.state !== "ready" || !base.html) throw new Error("Polish starts from a ready version of this design.");
+        if (new TextEncoder().encode(base.html).length > UI_STUDIO_LIMITS.refineBaseBytes) throw new Error("This page is too large to polish reliably; polish an earlier, smaller version.");
+        if (uiStudioStore.polishRunning(design.id)) throw new Error("A polish is already running for this design.");
+        return { version: startPolish(design, base, cleanFocus(data.focus)) };
       }
       case "ui.design.rename":
         return { design: uiStudioStore.rename(uiDesign(data.designId).id, uiText(data.title), Date.now()) };
@@ -1836,6 +1906,7 @@ async function openHost(
           case "ui.design.create":
           case "ui.design.refine":
           case "ui.version.retry":
+          case "ui.version.polish":
           case "ui.design.rename":
           case "ui.design.delete":
           case "ui.design.set_local_only":
@@ -2599,6 +2670,14 @@ async function openHost(
   await manager.discover();
   // UI Studio: settle generations that ended while the Host was down; re-watch the ones still pending.
   for (const version of uiStudioStore.generating()) {
+    if (version.stage === "critique") {
+      let critiqueTask: ReturnType<typeof manager.db.get> | null = null;
+      try { critiqueTask = version.critiqueTaskId ? manager.db.get(version.critiqueTaskId) : null; } catch { critiqueTask = null; }
+      if (!critiqueTask) uiStudioStore.settle(version.id, uiFailed([UI_RESTARTED]), Date.now());
+      else if (UI_TERMINAL.has(critiqueTask.state)) settleCritiqueSafely(version.id, critiqueTask.id, [UI_RESTARTED]);
+      else watchCritique(version.id, critiqueTask.id);
+      continue;
+    }
     let task: ReturnType<typeof manager.db.get> | null = null;
     try { task = version.taskId ? manager.db.get(version.taskId) : null; } catch { task = null; }
     if (!task) uiStudioStore.settle(version.id, uiFailed([UI_RESTARTED]), Date.now());

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useIsland } from "@/store/use-island";
 import { previewDoc } from "@/lib/bunny-host/ui-studio-preview";
 import type { UiVersion } from "@/lib/bunny-host/ui-studio";
-import { downloadName, selectedVersion, studioStatus } from "./ui-studio-model";
+import { downloadName, findingRows, selectedVersion, studioStatus, versionLabel } from "./ui-studio-model";
 
 const WIDTHS = [{ label: "Desktop", width: "100%" }, { label: "Tablet", width: "768px" }, { label: "Phone", width: "390px" }] as const;
 const LOCAL_OFF_CONFIRM = "Later versions of this design may be sent to cloud models";
@@ -16,6 +16,7 @@ export function UiStudio() {
   const [prompt, setPrompt] = useState("");
   const [localOnly, setLocalOnly] = useState(false);
   const [instruction, setInstruction] = useState("");
+  const [focus, setFocus] = useState("");
   const [width, setWidth] = useState<string>("100%");
   const [full, setFull] = useState<UiVersion | null>(null);
   const [showCode, setShowCode] = useState(false);
@@ -57,6 +58,11 @@ export function UiStudio() {
     if (!design || !version) return;
     const data = (await run("ui.design.refine", { designId: design.id, fromVersion: version.id, instruction })) as { version?: { id: string } } | null;
     if (data?.version) { setVersionId(data.version.id); setInstruction(""); }
+  };
+  const polish = async () => {
+    if (!version) return;
+    const data = (await run("ui.version.polish", { versionId: version.id, focus })) as { version?: { id: string } } | null;
+    if (data?.version) { setVersionId(data.version.id); setFocus(""); }
   };
   const download = () => {
     if (!full?.html || !design) return;
@@ -112,7 +118,7 @@ export function UiStudio() {
           <section className="us-main" aria-label={design.title}>
             <div className="us-toolbar">
               <select aria-label="Version" value={version?.id ?? ""} onChange={(event) => setVersionId(event.target.value)}>
-                {design.versions.map((row) => <option key={row.id} value={row.id}>v{row.n} · {studioStatus(row, store.tasks).label}</option>)}
+                {design.versions.map((row) => <option key={row.id} value={row.id}>{versionLabel(row)} · {studioStatus(row, store.tasks).label}</option>)}
               </select>
               {WIDTHS.map((item) => <button key={item.label} type="button" className="btn quiet" aria-pressed={width === item.width} onClick={() => setWidth(item.width)}>{item.label}</button>)}
               <button type="button" className="btn quiet" aria-pressed={showCode} onClick={() => setShowCode(!showCode)}>View code</button>
@@ -123,6 +129,12 @@ export function UiStudio() {
               <button type="button" className="btn quiet" onClick={() => { if (window.confirm(`Delete "${design.title}" and all its versions?`)) void run("ui.design.delete", { designId: design.id }); }}>Delete</button>
             </div>
             {version ? <p className="caption" aria-live="polite">v{version.n}: {studioStatus(version, store.tasks).label}. {version.instruction}</p> : null}
+            {version?.findings?.length ? (
+              <section className="t8-surface us-findings" aria-label="What the reviewer found">
+                <h2>What the reviewer found</h2>
+                <ol>{findingRows(version.findings).map((row) => <li key={row.key}><strong>{row.severity}</strong> · {row.area}: {row.text}</li>)}</ol>
+              </section>
+            ) : null}
             {version && (version.state === "rejected" || version.state === "failed") ? (
               <div className="t8-surface us-problems">
                 <ul>{version.problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>
@@ -151,6 +163,12 @@ export function UiStudio() {
                 <input value={instruction} maxLength={4000} onChange={(event) => setInstruction(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && instruction.trim() && ready) void refine(); }} placeholder="Make the header sticky and use a darker palette" />
               </label>
               <button type="button" className="btn primary" disabled={!ready || !instruction.trim()} onClick={() => void refine()}>Refine</button>
+            </div>
+            <div className="us-refine">
+              <label className="us-field"><span>Polish: a reviewer critiques the page, then Bunny applies the fixes (focus optional)</span>
+                <input value={focus} maxLength={300} onChange={(event) => setFocus(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && ready) void polish(); }} placeholder="Mostly the phone layout" />
+              </label>
+              <button type="button" className="btn primary" disabled={!ready} onClick={() => void polish()}>Polish</button>
             </div>
           </section>
         ) : <p className="caption">No designs yet. Describe one to start.</p>}
