@@ -1,11 +1,20 @@
 import type { UiStudioView, UiVersionMeta } from "../../lib/bunny-host/ui-studio.ts";
+import type { UiFinding } from "../../lib/bunny-host/ui-studio-polish.ts";
 
 export type StudioTone = "busy" | "ok" | "warn" | "error";
 
-/** How one version reads in the list. A generation whose task waits for the owner says so. */
+/** How one version reads in the list. A generation (or the running polish step) whose task waits for the owner says so. */
 export function studioStatus(version: UiVersionMeta, tasks: readonly { id: string; state: string }[]): { label: string; tone: StudioTone } {
-  if (version.state === "generating")
-    return tasks.find((task) => task.id === version.taskId)?.state === "waiting_for_approval" ? { label: "Waiting for your approval", tone: "warn" } : { label: "Generating…", tone: "busy" };
+  if (version.state === "generating") {
+    const current = version.stage === "critique" ? version.critiqueTaskId : version.taskId;
+    if (tasks.find((task) => task.id === current)?.state === "waiting_for_approval") return { label: "Waiting for your approval", tone: "warn" };
+    if (version.stage === "critique") return { label: "Reviewing the page…", tone: "busy" };
+    if (version.stage === "revise") {
+      const count = version.findings?.length ?? 0;
+      return { label: `Applying ${count} ${count === 1 ? "fix" : "fixes"}…`, tone: "busy" };
+    }
+    return { label: "Generating…", tone: "busy" };
+  }
   if (version.state === "ready") return { label: "Ready", tone: "ok" };
   if (version.state === "rejected") return { label: "Rejected", tone: "warn" };
   return { label: "Failed", tone: "error" };
@@ -25,3 +34,10 @@ export function selectedVersion(view: UiStudioView | null, designId: string | nu
     ?? design.versions.at(-1)
     ?? null;
 }
+
+/** The reviewer's findings as list rows, in the stored (severity) order. */
+export function findingRows(findings: readonly UiFinding[] | null): { key: string; severity: string; area: string; text: string }[] {
+  return (findings ?? []).map((finding, index) => ({ key: `${index}-${finding.area}`, severity: finding.severity, area: finding.area, text: `${finding.summary} → ${finding.fix}` }));
+}
+
+export const versionLabel = (version: UiVersionMeta): string => `v${version.n} · ${version.instruction}`;
