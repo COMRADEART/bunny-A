@@ -58,6 +58,20 @@ test("settleVersion completed with prose but a full unfenced document is ready",
   assert.equal(settleVersion(done(`Sure! ${page("hello")} Hope it helps.`)).state, "ready");
 });
 
+test("settleVersion takes the one complete page when a reply adds a second html snippet", () => {
+  const output = "Here is the page:\n```html\n" + page("full") + "\n```\nTo restyle, edit:\n```html\n<style>h1{color:red}</style>\n```";
+  const r = settleVersion(done(output));
+  assert.equal(r.state, "ready", r.problems.join("|"));
+  assert.ok(r.html!.includes("<body>full</body>"));
+});
+
+test("settleVersion joins a page split across two html fences", () => {
+  const output = "```html\n<!doctype html><html><head><title>t</title></head>\n```\nand the body:\n```html\n<body>split</body></html>\n```";
+  const r = settleVersion(done(output));
+  assert.equal(r.state, "ready", r.problems.join("|"));
+  assert.ok(r.html!.includes("<body>split</body>") && !r.html!.includes("```"));
+});
+
 test("settleVersion truncated reply is rejected with the exact reason", () => {
   const output = "```html\n<!doctype html><html><head></head><body><div>cut";
   const r = settleVersion(done(output));
@@ -99,7 +113,7 @@ test("settleVersion failed or stopped task is failed with the task error", () =>
 test("checkSaveTarget accepts safe relative html paths and refuses tricks", () => {
   assert.deepEqual(checkSaveTarget("site/index.html"), { ok: true, path: "site/index.html" });
   assert.deepEqual(checkSaveTarget("site\\Page.HTM"), { ok: true, path: "site/Page.HTM" });
-  for (const bad of ["../x.html", "/abs/x.html", "C:\\x.html", "a/../../x.html", "a/./x.html", "x.txt", "", "x\u0000.html", "x.html ", " x.html", "a//x.html"])
+  for (const bad of ["x.html:ads.html", "CON.html", "a/nul.htm", "com1.html", "LPT9.HTML", "../x.html", "/abs/x.html", "C:\\x.html", "a/../../x.html", "a/./x.html", "x.txt", "", "x\u0000.html", "x.html ", " x.html", "a//x.html"])
     assert.equal(checkSaveTarget(bad).ok, false, JSON.stringify(bad));
 });
 

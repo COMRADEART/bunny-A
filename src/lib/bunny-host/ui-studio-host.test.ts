@@ -12,7 +12,8 @@ type Body = Record<string, any>;
 const PAGE = "<!doctype html><html><head><title>t</title></head><body><h1>Studio</h1></body></html>";
 
 /** A cloud-default adapter whose reply the test controls; "hold" keeps the session open (restart scenarios). */
-function scripted(control: { reply: string; hold: boolean }): ProviderAdapter {
+type Control = { reply: string; hold: boolean; held?: (() => void)[] };
+function scripted(control: Control): ProviderAdapter {
   return {
     id: "claude",
     detect: async () => ({ ...providerBase("claude"), installed: true, authenticated: true, availability: "ready", capabilities: ["text"], current_model: "fixture" }),
@@ -20,13 +21,15 @@ function scripted(control: { reply: string; hold: boolean }): ProviderAdapter {
       let finish!: (result: AdapterResult) => void;
       const done = new Promise<AdapterResult>((resolve) => (finish = resolve));
       hooks.session("ui-studio-fixture", null);
-      if (!control.hold) setTimeout(() => { hooks.output(control.reply); finish({ ok: true, output: control.reply }); }, 5);
+      const answer = () => { hooks.output(control.reply); finish({ ok: true, output: control.reply }); };
+      if (!control.hold) setTimeout(answer, 5);
+      else (control.held ??= []).push(answer);
       return { done, stop: async () => finish({ ok: false, output: "", stopped: true }) };
     },
   };
 }
 
-async function boot(directory: string, port: number, control: { reply: string; hold: boolean }) {
+async function boot(directory: string, port: number, control: Control) {
   const root = join(directory, "project");
   mkdirSync(root, { recursive: true });
   const host = await startHost({ dataDirectory: directory, root, port, adapters: [scripted(control)], missions: { adapters: [new FilesystemCapability(), new TerminalCapability(), new GitCapability(directory)] } });
@@ -201,6 +204,52 @@ test("UI Studio: restart while generating → failed with the restart reason; de
     assert.equal(after.state, "failed");
     assert.ok(after.problems.some((p: string) => /restarted/.test(p)), JSON.stringify(after.problems));
     assert.equal((await h.state()).uiStudio.designs.some((d: Body) => d.id === doomed.design.id), false, "a deleted design is not resurrected");
+  } finally {
+    await h.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("UI Studio: a design deleted while its generation runs is not resurrected when the reply lands", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bunny-ui-studio-"));
+  const control: Control = { reply: PAGE, hold: true };
+  const h = await boot(dir, 43947, control);
+  try {
+    const { design, version } = (await h.command("ui.design.create", { prompt: "doomed page" })).body.data;
+    const taskId = await until(async () => versionOf(await h.state(), version.id)?.taskId, "task link");
+    if ((await h.state()).tasks.find((t: Body) => t.id === taskId)?.state === "waiting_for_approval") await h.command("approve", { id: taskId });
+    await until(async () => (control.held?.length ? true : null), "provider launch");
+    assert.equal((await h.command("ui.design.delete", { designId: design.id })).status, 200);
+    control.held!.forEach((release) => release());
+    await until(async () => ((await h.state()).tasks.find((t: Body) => t.id === taskId)?.state === "completed" ? true : null), "task completes");
+    await new Promise((r) => setTimeout(r, 200));
+    const s = await h.state();
+    assert.equal(s.uiStudio.designs.some((d: Body) => d.id === design.id), false, "no resurrected design");
+    assert.equal(s.events.some((e: Body) => e.type === "ui_studio.version" && e.taskId === taskId), false, "no version event for a deleted design");
+  } finally {
+    await h.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("UI Studio: an unreadable finished task does not stop the Host from booting", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bunny-ui-studio-"));
+  const control: Control = { reply: PAGE, hold: true };
+  let h = await boot(dir, 43948, control);
+  let versionId = "";
+  try {
+    const { version } = (await h.command("ui.design.create", { prompt: "broken record" })).body.data;
+    versionId = version.id;
+    const taskId = await until(async () => versionOf(await h.state(), versionId)?.taskId, "task link");
+    await h.close();
+    const { DatabaseSync } = await import("node:sqlite");
+    const sqlite = new DatabaseSync(join(dir, "host.sqlite"));
+    const row = sqlite.prepare("SELECT record FROM tasks WHERE id=?").get(taskId) as { record: string };
+    sqlite.prepare("UPDATE tasks SET record=? WHERE id=?").run(JSON.stringify({ ...JSON.parse(row.record), state: "completed", output: 5 }), taskId);
+    sqlite.close();
+    h = await boot(dir, 43949, control);
+    const after = await until(async () => { const v = versionOf(await h.state(), versionId); return v && v.state !== "generating" ? v : null; }, "settle after bad record");
+    assert.equal(after.state, "failed");
   } finally {
     await h.close();
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });

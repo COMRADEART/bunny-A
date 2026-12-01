@@ -58,13 +58,28 @@ export function studioHtmlProblems(html: string): string[] {
 type TaskFacts = { state: string; output: string; error: string | null; provider: string; model: string };
 export type SettledVersion = Pick<UiVersion, "state" | "html" | "htmlSha256" | "problems" | "rawReply" | "provider" | "model">;
 
+/**
+ * extractOutput rejects several html fences (right for the team engine). Chatty replies here often add a snippet
+ * fence after the page, or split one page across fences: take the single complete page, else join the fence bodies.
+ */
+function extractStudioHtml(output: string) {
+  const first = extractOutput("html", output);
+  if (first.ok) return first;
+  const fences = [...output.matchAll(/```html[ \t]*\r?\n([\s\S]*?)```/gi)].map((match) => match[1]);
+  if (fences.length < 2) return first;
+  const whole = fences.map((body) => extractOutput("html", body)).filter((result) => result.ok);
+  if (whole.length === 1) return whole[0];
+  const joined = extractOutput("html", fences.join("\n"));
+  return joined.ok ? joined : first;
+}
+
 /** A finished task's reply → the version's outcome. */
 export function settleVersion(task: TaskFacts): SettledVersion {
   const base = { provider: task.provider || null, model: task.model || null };
   const output = task.output ?? "";
   if (task.state !== "completed") return { ...base, state: "failed", html: null, htmlSha256: null, problems: [task.error ?? `The task ended ${task.state}.`], rawReply: null };
   const rejected = (problems: string[]): SettledVersion => ({ ...base, state: "rejected", html: null, htmlSha256: null, problems, rawReply: output.slice(-UI_STUDIO_LIMITS.rawReplyChars) });
-  const extracted = extractOutput("html", output);
+  const extracted = extractStudioHtml(output);
   if (!extracted.ok) return rejected([/<html[\s>]|<!doctype html/i.test(output) && !/<\/html>/i.test(output) ? UI_STUDIO_TRUNCATED : extracted.reason]);
   const html = extracted.text;
   if (new TextEncoder().encode(html).length > UI_STUDIO_LIMITS.htmlBytes) return rejected(["The page is larger than 512 KB."]);
@@ -83,6 +98,9 @@ export function checkSaveTarget(relativePath: string): { ok: true; path: string 
   if (path.length > 240) return refuse("The path is too long.");
   if (path.startsWith("/") || /^[A-Za-z]:/.test(path)) return refuse("Use a path relative to the project folder.");
   if (path.split("/").some((part) => part === "" || part === "." || part === "..")) return refuse("The path must stay inside the project folder.");
+  // ":" would write an NTFS alternate data stream; device names (CON, NUL, COM1…) are not files on Windows.
+  if (path.includes(":")) return refuse("The path must not contain \":\".");
+  if (path.split("/").some((part) => /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i.test(part))) return refuse("That name is reserved on Windows.");
   if (!/\.html?$/i.test(path)) return refuse("Only .html or .htm files can be saved.");
   return { ok: true, path };
 }

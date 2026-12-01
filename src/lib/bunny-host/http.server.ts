@@ -959,19 +959,26 @@ async function openHost(
     const saved = uiStudioStore.settle(versionId, prefix.length && result.state === "failed" ? { ...result, problems: [...prefix, ...result.problems] } : result, Date.now());
     if (saved) manager.emit(db.event("ui_studio.version", taskId, `UI Studio version ${saved.n} is ${saved.state}.`));
   };
+  /** Settling never stops the Host: an unreadable result fails the version instead (closed database: next boot settles it). */
+  const settleUiSafely = (versionId: string, taskId: string, prefix: string[] = []) => {
+    try {
+      settleUi(versionId, taskId, prefix);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ERR_INVALID_STATE") return;
+      console.warn(`UI Studio could not settle version ${versionId}: ${error instanceof Error ? error.message : String(error)}`);
+      try { uiStudioStore.settle(versionId, uiFailed([...prefix, "Bunny could not read the result of this generation."]), Date.now()); } catch { /* the next boot pass retries */ }
+    }
+  };
   const watchUiTask = (versionId: string, taskId: string) => {
     // "done" is announced before the manager saves the terminal record; settle on the next tick.
-    const off = manager.onTaskOutput(taskId, (event) => { if ("done" in event) { off(); setImmediate(() => {
-      // A Host shutting down stops the task after its database closed; the boot pass settles the version instead.
-      try { settleUi(versionId, taskId); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ERR_INVALID_STATE") throw error; }
-    }); } });
+    const off = manager.onTaskOutput(taskId, (event) => { if ("done" in event) { off(); setImmediate(() => settleUiSafely(versionId, taskId)); } });
   };
   /** Submits one generation as an ordinary tool-free task; the design's project is never the task's project. */
   const submitUi = (version: UiVersion, prompt: string, routingPrompt: string, localOnly: boolean): UiVersion => {
     try {
       const task = manager.submit({ prompt, routingPrompt, mode: "balanced", override: "auto", constraints: { localOnly }, executionScope: { access: "read" } });
       uiStudioStore.linkTask(version.id, task.id);
-      if (UI_TERMINAL.has(manager.db.get(task.id).state)) settleUi(version.id, task.id);
+      if (UI_TERMINAL.has(manager.db.get(task.id).state)) settleUiSafely(version.id, task.id);
       else watchUiTask(version.id, task.id);
     } catch (error) {
       uiStudioStore.settle(version.id, uiFailed([error instanceof Error ? error.message : "The Host could not start this generation."]), Date.now());
@@ -2595,7 +2602,7 @@ async function openHost(
     let task: ReturnType<typeof manager.db.get> | null = null;
     try { task = version.taskId ? manager.db.get(version.taskId) : null; } catch { task = null; }
     if (!task) uiStudioStore.settle(version.id, uiFailed([UI_RESTARTED]), Date.now());
-    else if (UI_TERMINAL.has(task.state)) settleUi(version.id, task.id, [UI_RESTARTED]);
+    else if (UI_TERMINAL.has(task.state)) settleUiSafely(version.id, task.id, [UI_RESTARTED]);
     else watchUiTask(version.id, task.id);
   }
   const poll = async () => {
