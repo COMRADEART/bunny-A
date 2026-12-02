@@ -170,6 +170,18 @@ export function Onboarding({ onOpenDevices }: { onOpenDevices: () => void }) {
         </label>
       ) : null}
       {record.stageId === "local-model-readiness" || record.stageId === "model-selection" ? <p className="caption">{readiness.userGuidance}</p> : null}
+      {record.stageId === "local-model-readiness" && store.freeMesh ? (
+        <div className="caption">
+          <p>{store.scheduler?.priority === "auto_free" ? "Bunny starts in free-only mode (AUTO_FREE): nothing paid or plan-metered runs until you change Routing priority in Usage & limits." : "Free-only mode (AUTO_FREE) is off. You can turn it on in Usage & limits."}</p>
+          <p>
+            No local model? Create your own free key on a provider's site:{" "}
+            {store.freeMesh.vendors.map((v, i) => (
+              <span key={v.vendor}>{i ? " · " : ""}<a href={v.keyUrl} target="_blank" rel="noreferrer">{v.name}</a></span>
+            ))}
+            . Save it in AI & Models → Connected Accounts, then confirm it on the FreeMesh tab.
+          </p>
+        </div>
+      ) : null}
       {record.stageId === "model-selection" ? <p className="caption">This saves a preference, not a hard pin. If that model is unavailable, pick another local model from this list. Bunny will not substitute one.</p> : null}
       {record.stageId === "model-selection" ? readiness.runnableLocalModels.map((model) => (
         <button key={model} type="button" className={record.preferences.selectedLocalModel === model ? "btn primary" : "btn secondary"} onClick={() => setRecord({ ...record, preferences: { ...record.preferences, selectedLocalModel: model } })}>{model}</button>

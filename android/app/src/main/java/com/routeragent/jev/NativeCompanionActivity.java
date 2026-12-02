@@ -549,6 +549,7 @@ public final class NativeCompanionActivity extends Activity {
         statusView=text(statusLine(), 12, lastFailure==null ? MUTED : WARN);
         add(body, statusView, 6);
         banner(body, "🛡️ Workstation authority", "Approvals, file changes and tools are decided on Windows. This phone can watch and stop work.", WARN, washWarn);
+        showFreeMesh(body);
 
         int approvals=0;
         JSONArray missions=snapshot.optJSONObject("missions")==null ? null : snapshot.optJSONObject("missions").optJSONArray("missions");
@@ -593,6 +594,31 @@ public final class NativeCompanionActivity extends Activity {
         if(approvals>0) banner(body, "⚖️ " + approvals + " waiting for approval", "Open Bunny A on Windows to review and decide.", ACCENT, washAccent);
         if(shown==0) add(body, text("No missions or tasks on the workstation.", 14, FG), 20);
         add(body, button("Refresh Now", true, v -> schedulePoll(0)), 20);
+    }
+
+    /** FreeMesh zero-cost status (read-only; confirmations and AUTO_FREE are owner actions on Windows). */
+    private void showFreeMesh(LinearLayout body) {
+        JSONObject mesh=snapshot.optJSONObject("freeMesh");
+        if(mesh==null) return;
+        JSONArray endpoints=mesh.optJSONArray("endpoints");
+        int total=0, usable=0;
+        for(int i=0; endpoints!=null && i<endpoints.length(); i++) {
+            JSONObject e=endpoints.optJSONObject(i);
+            if(e==null || e.optString("model","").isEmpty()) continue;
+            total++;
+            if(!"BLOCKED".equals(e.optString("zeroCost"))) usable++;
+        }
+        JSONObject totals=mesh.optJSONObject("totals");
+        banner(body, "🆓 FreeMesh", FreeMeshSummary.summary(usable, total, "ready".equals(mesh.optString("localFallback")), totals==null ? 0 : totals.optLong("requestsToday")), MUTED, washAccent);
+        for(int i=0; endpoints!=null && i<Math.min(endpoints.length(),12); i++) {
+            JSONObject e=endpoints.optJSONObject(i);
+            if(e==null || e.optString("model","").isEmpty()) continue;
+            JSONObject q=e.optJSONObject("quota");
+            Double headroom=q==null || q.isNull("headroom") || !q.has("headroom") ? null : q.optDouble("headroom");
+            Long limit=q==null || q.isNull("dailyLimit") || !q.has("dailyLimit") ? null : q.optLong("dailyLimit");
+            String reason=e.isNull("reason") ? null : e.optString("reason", null);
+            addCard(body, e.optString("model"), FreeMeshSummary.row(e.optString("zeroCost"), reason, headroom, q==null ? 0 : q.optLong("requestsToday"), limit, q!=null && "published".equals(q.optString("dailyLimitSource"))), null, null);
+        }
     }
 
     private void addCard(LinearLayout body, String title, String detail, String stopAction, String id) {

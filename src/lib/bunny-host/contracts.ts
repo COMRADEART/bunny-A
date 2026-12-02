@@ -52,6 +52,8 @@ export type HostSnapshot = {
   /** M-A-3 T2 normalized provider usage truth (derived from registry state and Bunny's own counters). Optional: older clients ignore it. */
   providerUsage?: ProviderUsageServiceSnapshot;
   /** MA4 owner diagnostics; additive, no credentials/prompts/benchmark answers. Device projections omit it. */
+  /** BunnyRouter FreeMesh (AUTO_FREE) view: zero-cost status, quotas, health, attestations. Devices get it without loopback URLs/config. */
+  freeMesh?: import("./freemesh.server.ts").FreeMeshView;
   modelIntelligence?: { version: 1; configuration: import("./ma4/registry.ts").Configuration; models: import("./ma4/registry.ts").ModelMetadata[]; cooldownUntil: number };
   /** MA4-S2-T1 persistent tasks: privacy-safe views (no step inputs or outputs), policy and local notifications. */
   persistentTasks?: ReturnType<import("./ma4/task-runtime.server.ts").PersistentTaskRuntime["snapshot"]>;

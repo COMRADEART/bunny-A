@@ -404,6 +404,10 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
     projects: (snapshot.projects ?? []).map((project) => ({ ...project, path: "[Project folder on the Windows Host]" })),
     // UI Studio stays on the workstation in v1.
     uiStudio: undefined,
+    // FreeMesh: a phone sees availability, quotas, health and zero-cost status, never loopback URLs or account settings.
+    freeMesh: snapshot.freeMesh
+      ? { ...snapshot.freeMesh, config: { cloudflareAccountId: null, vendorConcurrency: snapshot.freeMesh.config.vendorConcurrency }, localRuntimes: snapshot.freeMesh.localRuntimes.map((r) => ({ ...r, baseUrl: "[loopback runtime on the Windows Host]" })) }
+      : undefined,
     devices: (snapshot.devices ?? [])
       .filter((device) => device.id === principal.id)
       .map((device) => ({ ...device, expiresAt: principal.expiresAt, lastSeenAt: presence.lastSeen(principal.id) })),

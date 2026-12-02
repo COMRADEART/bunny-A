@@ -80,6 +80,9 @@ Run-Checked 'javac' @('--release','8','-d',$tests,(Join-Path $sourceDirectory 'j
 Run-Checked 'java' @('-cp',$tests,'com.routeragent.jev.HostExchangeTest')
 Run-Checked 'javac' @('--release','8','-encoding','UTF-8','-d',$tests,(Join-Path $sourceDirectory 'java/com/routeragent/jev/HostExchange.java'),(Join-Path $sourceDirectory 'java/com/routeragent/jev/ChatTurn.java'),(Join-Path $workspace 'android/tests/HostExchangeTest.java'),(Join-Path $workspace 'android/tests/ChatTurnTest.java'))
 Run-Checked 'java' @('-cp',$tests,'com.routeragent.jev.ChatTurnTest')
+# FreeMesh: phone status lines keep UNKNOWN as UNKNOWN.
+Run-Checked 'javac' @('--release','8','-encoding','UTF-8','-d',$tests,(Join-Path $sourceDirectory 'java/com/routeragent/jev/FreeMeshSummary.java'),(Join-Path $workspace 'android/tests/FreeMeshSummaryTest.java'))
+Run-Checked 'java' @('-cp',$tests,'com.routeragent.jev.FreeMeshSummaryTest')
 Run-Checked 'javac' @('--release','8','-d',$tests,(Join-Path $workspace 'android/tests/ManifestLauncherTest.java'))
 Run-Checked 'java' @('-cp',$tests,'com.routeragent.jev.ManifestLauncherTest',(Join-Path $sourceDirectory 'AndroidManifest.xml'))
 # E3-A: the device-local appearance model (strict schema reads, the published Glass Intensity mapping, fixed palettes).

@@ -336,5 +336,21 @@ Eq("ui studio: no selection picks the newest ready version", "b", UiStudioView.P
 Eq("ui studio: nothing ready picks the newest version", "z2", UiStudioView.PickVersion([new("z1", 1, "Failed", ""), new("z2", 2, "Generating", "")], null)?.Id);
 Eq("ui studio: no versions picks nothing", null, UiStudioView.PickVersion([], null)?.Id);
 Eq("ui studio: list rows are one line", "line one line two", new UiVersionRow("r", 1, "Ready", "line one\n  line two").ShortInstruction);
+// FreeMesh (Models screen, read-only): the freeMesh section of /state; UNKNOWN is never a number.
+var mesh = J("""
+{ "freeMesh": { "localFallback": "ready", "totals": { "requestsToday": 4 }, "endpoints": [
+  { "model": "groq/openai/gpt-oss-120b", "zeroCost": "VERIFIED_FREE", "reason": null, "quota": { "headroom": 0.5, "requestsToday": 3, "dailyLimit": 1000, "dailyLimitSource": "published" } },
+  { "model": "google/gemini-3.8-flash", "zeroCost": "BLOCKED", "reason": "not confirmed", "quota": { "headroom": null, "requestsToday": 0, "dailyLimit": 100, "dailyLimitSource": "bunny_ceiling" } },
+  { "model": "local/llama/q.gguf", "zeroCost": "LOCAL", "reason": null, "quota": {} },
+  { "zeroCost": "LOCAL" } ] } }
+""");
+var meshRows = FreeMeshView.Rows(mesh);
+Eq("freemesh: rows with a model only", 3, meshRows.Count);
+Eq("freemesh: verified row", "groq/openai/gpt-oss-120b · Verified free · 3 today · 1000/day · 50% headroom", meshRows[0].ToString());
+Eq("freemesh: blocked row keeps its reason and UNKNOWN headroom", "google/gemini-3.8-flash · Not eligible — not confirmed · 0 today · 100/day (Bunny ceiling) · headroom UNKNOWN", meshRows[1].ToString());
+Eq("freemesh: local row", "Local · this PC", meshRows[2].Status);
+Eq("freemesh: summary", "FreeMesh · AUTO_FREE on · 2 of 3 usable at zero cost · local fallback ready · today 4 requests, $0.00", FreeMeshView.Summary(mesh, "auto_free"));
+Eq("freemesh: an older Host has no summary", null, FreeMeshView.Summary(J("""{ }"""), "balanced"));
+Eq("freemesh: a damaged section yields no rows", 0, FreeMeshView.Rows(J("""{ "freeMesh": { "endpoints": "oops" } }""")).Count);
 Console.WriteLine(failures == 0 ? "ALL PASSED" : $"{failures} FAILED");
 return failures;

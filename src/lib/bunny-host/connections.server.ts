@@ -323,7 +323,9 @@ export class ConnectionRegistry {
   /** Host-only inference credential access. Reuse DPAPI; never export to child tools or shared snapshots. */
   async inferenceKey(id: string): Promise<string> {
     const row = this.records.get(id);
-    if (this.closed || !row || row.catalog !== "openrouter" || row.mode !== "api_key" || row.lifecycle !== "active" || row.session !== "signed_in" || !row.consent.allowTasks || !row.consent.billingOptIn) throw new Error("Inference connection is not approved.");
+    // OpenRouter spends credits, so it needs the billing opt-in; FreeMesh free-tier keys never carry a billing opt-in.
+    const approvedBilling = row?.catalog === "openrouter" ? row.consent.billingOptIn : row?.billing === "free_tier";
+    if (this.closed || !row || row.mode !== "api_key" || !approvedBilling || row.lifecycle !== "active" || row.session !== "signed_in" || !row.consent.allowTasks) throw new Error("Inference connection is not approved.");
     const keyRow = this.options.db.db.prepare("SELECT ciphertext,protector FROM connection_credentials WHERE connection_id=?").get(id) as { ciphertext: Uint8Array; protector: string } | undefined;
     if (!keyRow) throw new Error("No inference credential.");
     const protector = this.options.protector ?? new DpapiProtector(`Bunny-A/Connections/${row.catalog}/${row.mode}/v1`);
@@ -385,6 +387,15 @@ export class ConnectionRegistry {
       approvedAt: this.clock(),
       approvedBy,
     };
+  }
+  /** FreeMesh loopback runtimes: the probe result is the local_runtime connection's tool state (no account). */
+  observeLocalRuntime(ready: boolean, detail: string) {
+    const id = connectionId("localruntime", "local_runtime");
+    const row = this.records.get(id);
+    if (!row || this.closed) return;
+    const tool = ready ? ("ready" as const) : ("offline" as const);
+    if (row.tool === tool && row.detail === detail) return;
+    this.save({ ...row, tool, status: ready ? "connected" : "offline", lastCheckedAt: this.clock(), detail });
   }
   ingestProviderLive(
     live: readonly ProviderLive[],
@@ -581,13 +592,16 @@ export class ConnectionRegistry {
       "google",
       "github",
       "openrouter",
+      "groq",
+      "cloudflare",
+      "cohere",
       "local",
     ];
     if (
       !p ||
       p.version !== 1 ||
       !Array.isArray(p.switchAllowlist) ||
-      p.switchAllowlist.length > 11 ||
+      p.switchAllowlist.length > vendors.length ||
       !p.switchAllowlist.every((v) => vendors.includes(v)) ||
       !["same_vendor_or_local", "ask"].includes(p.failover) ||
       !Number.isInteger(p.retentionDays) ||
@@ -818,6 +832,9 @@ export class ConnectionRegistry {
         header: "x-goog-api-key",
       },
       openrouter: { url: "https://openrouter.ai/api/v1/key", header: "Authorization" },
+      groq: { url: "https://api.groq.com/openai/v1/models", header: "Authorization" },
+      cloudflare: { url: "https://api.cloudflare.com/client/v4/user/tokens/verify", header: "Authorization" },
+      cohere: { url: "https://api.cohere.com/v1/models", header: "Authorization" },
     };
     const endpoint = endpoints[row.catalog];
     if (!endpoint) throw new Error("No approved metadata-check endpoint exists.");
@@ -861,7 +878,7 @@ export class ConnectionRegistry {
       ...row,
       lastCheckedAt: this.clock(),
       authVerifiedAt: status >= 200 && status < 300 ? this.clock() : null,
-      ...(row.catalog === "openrouter" ? { tool: "not_applicable" as const } : {}),
+      ...(row.catalog === "openrouter" || row.billing === "free_tier" ? { tool: "not_applicable" as const } : {}),
       session:
         status >= 200 && status < 300
           ? "signed_in"
