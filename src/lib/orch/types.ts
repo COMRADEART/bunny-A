@@ -2,7 +2,7 @@ import type { CodexCompatibilityProfile } from "./compatibility.ts";
 
 export type Mode = "fast" | "balanced" | "deep";
 
-export type ProviderId = "codex" | "claude" | "ollama" | "opencode" | "cline" | "cursor" | "openrouter";
+export type ProviderId = "codex" | "claude" | "ollama" | "opencode" | "cline" | "cursor" | "openrouter" | "freemesh";
 
 export type TaskType = "coding" | "debug" | "research" | "writing" | "ops" | "general";
 

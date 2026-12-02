@@ -78,9 +78,9 @@ export type RoutingCandidate = {
  * - The Ollama adapter performs single-shot text generation only — it cannot
  *   drive tool calls regardless of what a model's metadata claims.
  */
-export const ADAPTER_TOOL_CONTRACTS: Partial<Record<ProviderId, boolean>> = { codex: true, claude: true, ollama: false, openrouter: false };
+export const ADAPTER_TOOL_CONTRACTS: Partial<Record<ProviderId, boolean>> = { codex: true, claude: true, ollama: false, openrouter: false, freemesh: false };
 
-const DISPLAY_ORDER: ProviderId[] = ["codex", "claude", "ollama", "opencode", "cline", "cursor", "openrouter"];
+const DISPLAY_ORDER: ProviderId[] = ["codex", "claude", "ollama", "opencode", "cline", "cursor", "openrouter", "freemesh"];
 
 /**
  * Versioned candidate scoring policy (T3 §12). Weights are points out of 100,
@@ -98,6 +98,7 @@ export const ROUTING_POLICY = {
 export type ProviderEffortContract = { supported: boolean; native: Partial<Record<NormalizedEffort, string>> | null; note?: string };
 export const PROVIDER_EFFORT_CONTRACTS: Record<ProviderId, ProviderEffortContract> = {
   openrouter: { supported: false, native: null, note: "No inference effort override is asserted by this adapter." },
+  freemesh: { supported: false, native: null, note: "No inference effort override is asserted by this adapter." },
   codex: { supported: true, native: { LOW: "low", MEDIUM: "medium", HIGH: "high", MAX: "xhigh" } },
   claude: { supported: false, native: null, note: "The verified claude adapter passes no effort or model override (PROVIDER_DEFAULT only)." },
   ollama: { supported: false, native: null, note: "Ollama generate exposes no reasoning-effort knob." },
@@ -124,6 +125,10 @@ export type CandidateInput = {
   connectionGate?: (provider: ProviderId, model: string | null) => string | null;
   /** APEX RTR-05: provider circuit breaker. An open circuit excludes the candidate with a stated reason. */
   circuit?: (provider: ProviderId) => CircuitView;
+  /** FreeMesh AUTO_FREE: null = verified zero cost for this exact candidate; otherwise the fail-closed reason. Only consulted under auto_free. */
+  zeroCost?: (provider: ProviderId, model: string | null) => string | null;
+  /** FreeMesh measured signals (quota headroom, settled success rate, latency) for freemesh candidates. */
+  freeMesh?: (model: string | null) => { points: number; detail: string } | null;
   /** M-A-3 T13.3 Gate F: the owner's routing priority. It only reorders eligible candidates; it never widens eligibility. */
   priority?: RoutingPriority;
 };
@@ -187,7 +192,7 @@ export function routingProfileFor(provider: ProviderId, record: ModelCapabilityR
     if (preferred) tags.push("catalogue-default");
     return { provider_id: provider, model_id: record!.model, candidate_kind: candidateKind, provenance: "POLICY_DEFAULT", coding_rank: preferred ? 91 : 86, reasoning_rank: preferred ? 88 : 84, latency_rank: 48, quality_rank: preferred ? 90 : 86, specialization_tags: tags, note: record?.isDefault === true ? "Codex catalogue-preferred model." : undefined };
   }
-  if (provider === "openrouter") return { provider_id: provider, model_id: record!.model, candidate_kind: candidateKind, provenance: "POLICY_DEFAULT", coding_rank: 50, reasoning_rank: 50, latency_rank: 50, quality_rank: 50, specialization_tags: tags, note: "Neutral policy prior; no measured capability is inferred from a model name." };
+  if (provider === "openrouter" || provider === "freemesh") return { provider_id: provider, model_id: record!.model, candidate_kind: candidateKind, provenance: "POLICY_DEFAULT", coding_rank: 50, reasoning_rank: 50, latency_rank: 50, quality_rank: 50, specialization_tags: tags, note: "Neutral policy prior; no measured capability is inferred from a model name." };
   // Ollama local models: modest priors, adjusted only by verified probe facts.
   const context = typeof record?.contextWindow === "number" ? record.contextWindow : null;
   if (context && context >= 100_000) tags.push("large-context");
@@ -221,7 +226,7 @@ export function resolveCapability(provider: ProviderId, record: ModelCapabilityR
 export function hardExclusions(input: { provider: ProviderLive; record: ModelCapabilityRecord | null; candidateKind: CandidateKind; requirements: TaskRequirements; constraints: TaskConstraints; modelOverride?: string | null }): string[] {
   const { provider, record, candidateKind, requirements, constraints } = input;
   const reasons: string[] = [];
-  if (constraints.maxCostUsd !== undefined && provider.id !== "openrouter" && record?.local !== true) reasons.push("A strict monetary budget requires known per-request pricing; unavailable for this candidate.");
+  if (constraints.maxCostUsd !== undefined && provider.id !== "openrouter" && provider.id !== "freemesh" && record?.local !== true) reasons.push("A strict monetary budget requires known per-request pricing; unavailable for this candidate.");
   if (constraints.sensitive && !record?.local) reasons.push("Sensitive data requires local inference.");
   if (constraints.requiresAudio) reasons.push("No installed execution adapter has a verified audio input contract.");
   if (constraints.language && !record?.languages?.includes(constraints.language)) reasons.push("Required language support is unverified.");
@@ -334,6 +339,11 @@ export function scoreCandidate(candidate: RoutingCandidate, requirements: TaskRe
     components.push({ name: "reliability", points: r.points, detail: `${category}: ${r.detail}` });
   }
 
+  if (candidate.provider_id === "freemesh" && input.freeMesh) {
+    let mesh: { points: number; detail: string } | null = null;
+    try { mesh = input.freeMesh(candidate.model_id); } catch { mesh = null; }
+    if (mesh) components.push({ name: "freemesh", points: mesh.points, detail: mesh.detail });
+  }
   const priority = priorityComponent(candidate, requirements, input.priority);
   if (priority) components.push(priority);
 
@@ -553,6 +563,11 @@ export function buildCandidates(input: CandidateInput): RoutingCandidate[] {
       const connectionReason = input.connectionGate?.(provider.id, shape.record?.model ?? null);
       if (connectionReason) exclusions.push(connectionReason);
       if (circuit?.state === "open") exclusions.push(circuit.note);
+      if (input.priority === "auto_free") {
+        // Local models run on this PC at no charge; everything else must be proven zero-cost by its own gate.
+        const free = shape.record?.local === true ? null : input.zeroCost ? input.zeroCost(provider.id, shape.record?.model ?? null) : "AUTO_FREE: zero cost is not verified for this candidate.";
+        if (free) exclusions.push(free.startsWith("AUTO_FREE") ? free : `AUTO_FREE: ${free}`);
+      }
       if (shape.record && input.layaGate) {
         const layaReason = input.layaGate(shape.record.model, requirements.task_class);
         if (layaReason) exclusions.push(layaReason);

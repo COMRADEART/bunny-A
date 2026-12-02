@@ -647,6 +647,11 @@
 
         <Border Grid.Row="1" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="20">
           <DockPanel>
+            <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+              <TextBlock x:Name="FreeMeshSummaryText" TextWrapping="Wrap" FontWeight="SemiBold" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+              <ItemsControl x:Name="FreeMeshList" Foreground="{StaticResource TextBrush}" AutomationProperties.Name="FreeMesh zero-cost models"/>
+              <TextBlock x:Name="FreeMeshHint" Text="Confirm free-tier accounts, add local runtimes and turn on AUTO_FREE in the Island: AI &amp; Models → FreeMesh." Opacity="0.7" TextWrapping="Wrap" Visibility="Collapsed"/>
+            </StackPanel>
             <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,16">
               <Button Content="Discover Ollama Models" Style="{StaticResource PrimaryButtonStyle}" Margin="0,0,12,0" Click="DiscoverModels_Click"/>
               <Button Content="Test TypeSafe (hosted) Connection" Click="TestModelConnection_Click" ToolTip="Tests the optional hosted TypeSafe decision service. Local Ollama models are listed below."/>

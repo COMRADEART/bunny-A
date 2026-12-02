@@ -5,6 +5,7 @@ import { ConnectedAccounts, RoutingPrivacy } from "./accounts";
 import { HarnessManager } from "./harness-manager";
 import { SessionUsage } from "./session-usage";
 import { RoutingImprovement } from "./routing-improvement";
+import { FreeMesh } from "./free-mesh";
 import type { IntelligenceSnapshot } from "@/lib/bunny-host/intelligence-snapshot";
 import type { JevPolicy } from "@/lib/bunny-host/intelligence";
 import {
@@ -23,7 +24,7 @@ import {
   type Tone,
 } from "./intelligence-model";
 
-const SECTIONS = ["Connected Accounts", "Harness Manager", "Local & advice", "Routing & Privacy", "Routing preferences", "Routing improvement", "Usage & limits"] as const;
+const SECTIONS = ["Connected Accounts", "Harness Manager", "Local & advice", "Routing & Privacy", "Routing preferences", "Routing improvement", "Usage & limits", "FreeMesh"] as const;
 type Section = (typeof SECTIONS)[number];
 const REVEAL_MS = 20_000;
 
@@ -112,6 +113,8 @@ export function AiModelsSettings() {
           <RoutingPreferences key={JSON.stringify(intelligence?.jev.thresholds ?? null)} intelligence={intelligence} />
         ) : section === "Routing improvement" ? (
           <RoutingImprovement />
+        ) : section === "FreeMesh" ? (
+          <FreeMesh />
         ) : section === "Usage & limits" ? (
           <>
             <SessionUsage />

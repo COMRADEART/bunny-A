@@ -17,6 +17,7 @@ import { MissionManager, type MissionManagerOptions } from "../bunny-missions/ma
 import { MISSION_ACTIONS, missionCommand } from "../bunny-missions/commands.server.ts";
 import { MISSION_ACTIVE } from "../bunny-missions/machine.ts";
 import { hostStatePaths, refreshStateMarker } from "./state-paths.server.ts";
+import { seedZeroCostFirstRun } from "./freemesh.server.ts";
 import { CommandRefusedError, HostContainment, HostUnavailableError, registerDiagnosticSecret, safeError, supervisedLoop ,
 } from "./failure.server.ts";
 import type { ProviderAdapter, HostEvent } from "./contracts.ts";
@@ -114,7 +115,7 @@ function voiceMissionFact(mission: { id: string; title: string; state: string; u
   return { id: mission.id, title: mission.title, status: mission.state, updatedAt: mission.updatedAt, origin: mission.origin, steps: [] };
 }
 
-const PROVIDERS: ProviderId[]=["codex","claude","ollama","opencode","cline","cursor","openrouter"];
+const PROVIDERS: ProviderId[]=["codex","claude","ollama","opencode","cline","cursor","openrouter","freemesh"];
 // Input validators: bad input executed nothing, so each failure is a refusal ("REFUSED"), never a Host failure.
 function record(value: unknown): Record<string,unknown> {if(!value || typeof value!=="object" || Array.isArray(value)) throw new CommandRefusedError("Expected an object.");return value as Record<string,unknown>;}
 function text(value: unknown,max=100000): string {if(typeof value!=="string" || !value.trim() || value.length>max) throw new CommandRefusedError("Invalid or oversized text.");return value;}
@@ -349,6 +350,8 @@ type HostOptions = {
      * not written, so no transcript or answer reaches the disposable data directory. Never reachable from HTTP.
      */
     ephemeral?: boolean;
+    /** Real entry points only: a brand-new Host starts in AUTO_FREE (zero-cost) routing. Tests leave it off. */
+    zeroCostFirstRun?: boolean;
     /** M-A-3 T13.1 test-only intelligence seams (fake transport/protector). Never reachable from HTTP. */
     intelligence?: ManagerOptions["intelligence"];
     connections?: ManagerOptions["connections"];
@@ -436,6 +439,7 @@ async function openHost(
   undo.push(() => db.close());
   // M-A-3 T9: additive device tables exist before the state marker is reconciled below; never on a request path.
   ensureDeviceSchema(db.db);
+  if (options.zeroCostFirstRun && !options.ephemeral) seedZeroCostFirstRun(db);
   containment.options.persist = (type, detail, owner) => {
     db.event(type, owner.taskId ?? null, detail, owner.missionId ?? null);
   };
@@ -1646,6 +1650,15 @@ async function openHost(
             task = manager.submit({ ...submitted, decisionAssistance, ...(device ? { submittedBy: { deviceId: device.id, name: device.name } } : {}) });
             break;
           }
+          case "freemesh.configure":
+          case "freemesh.attest":
+          case "freemesh.revoke":
+          case "freemesh.reverify":
+          case "freemesh.probe":
+            // Account attestations, re-verification and runtime endpoints are owner authority: never a paired device.
+            if (!local) throw new WorkstationRequiredError("FreeMesh changes require the Windows owner.");
+            await manager.freeMeshCommand(action, data);
+            break;
           case "ma4.configure":
             if (!local) throw new WorkstationRequiredError("Model activation requires the Windows owner.");
             manager.configureMA4(data.configuration);

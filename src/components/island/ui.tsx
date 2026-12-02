@@ -24,6 +24,7 @@ import { hostHealthMessage, publicEventLabel, taskStatus } from "@/lib/bunny-hos
 
 export const NAMES: Record<ProviderId, string> = {
   openrouter: "OpenRouter",
+  freemesh: "FreeMesh",
   codex: "Codex",
   claude: "Claude",
   ollama: "Ollama",
