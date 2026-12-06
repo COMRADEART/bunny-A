@@ -125,7 +125,8 @@ export function changeset(baseline: Map<string, PulledFile>, snapshot: BoxSnapsh
     seen.add(file.path);
     const before = baseline.get(file.path);
     if (before && file.sha256 === before.sha256) { unchanged++; continue; }
-    if (before && file.omitted && file.size === before.size) { unchanged++; continue; } // too large to compare inline; treat as unchanged only if size matches
+    // A body left out of the snapshot is compared by its sha256 above. Only an old-style entry with no hash falls back to size.
+    if (before && file.omitted && file.sha256 === undefined && file.size === before.size) { unchanged++; continue; }
     const afterData = file.content !== undefined ? Buffer.from(file.content, "base64") : null;
     const beforeText = before ? textOf(before.content) : "";
     const afterText = afterData ? textOf(afterData) : null;

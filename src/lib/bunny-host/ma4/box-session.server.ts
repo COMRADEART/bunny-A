@@ -74,11 +74,14 @@ const ProbeSchema = z.object({ op: z.literal("probe"), ok: z.boolean(), checks: 
 export const REQUIRED_CHECKS = ["userns", "cgroupLimits", "seccomp", "noAutomount", "noInterop", "noWindowsPath"] as const;
 export type BoxAvailability = { available: true; backend: string; kernel: string } | { available: false; reason: string; checks?: Record<string, boolean> };
 
+/** The longest protocol line the Host reads from a box. box-launcher.py keeps every snapshot under MAX_SNAPSHOT_LINE, below this. */
+export const MAX_LINE_CHARS = 16_000_000;
+
 function lines(onLine: (line: string) => void) {
   let buffer = "";
   return (chunk: Buffer) => {
     buffer += chunk.toString("utf8");
-    if (buffer.length > 16_000_000) { buffer = ""; onLine("\u0000overflow"); return; }
+    if (buffer.length > MAX_LINE_CHARS) { buffer = ""; onLine("\u0000overflow"); return; }
     let index: number;
     while ((index = buffer.indexOf("\n")) >= 0) { const line = buffer.slice(0, index); buffer = buffer.slice(index + 1); if (line.trim()) onLine(line); }
   };

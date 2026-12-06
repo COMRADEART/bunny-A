@@ -25,7 +25,9 @@ BACKEND = "wsl2-box-userns-pivot_root-cgroupv2"
 LIMITS = {"memoryMb": (64, 4096, 1024), "pids": (8, 512, 128), "diskMb": (16, 2048, 512)}
 EXEC_LIMITS = {"timeoutMs": (100, 1_800_000, 120_000), "outputBytes": (1024, 4_194_304, 1_048_576)}
 MAX_PUT_BYTES = 64 * 1024 * 1024
-MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
+# One snapshot is one JSON line, and the Host stops a box that sends a line longer than 16,000,000 characters
+# (MAX_LINE_CHARS in box-session.server.ts; a test keeps this below it). File bodies go inline only while the line fits.
+MAX_SNAPSHOT_LINE = 12_000_000
 MAX_SNAPSHOT_FILES = 5000
 MAX_INLINE_FILE = 2 * 1024 * 1024
 PROGRAM = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$")
@@ -69,6 +71,26 @@ def install_seccomp():
 
 def emit(message):
     os.write(1, (json.dumps(message, separators=(",", ":")) + "\n").encode())
+
+
+def line_cost(entry):
+    """Characters an entry adds to the snapshot line, as emit() writes it (plus its comma)."""
+    return len(json.dumps(entry, separators=(",", ":"))) + 1
+
+
+def file_digest(path):
+    """sha256 and size of a whole file, read in chunks; the body only when it is small enough to send inline."""
+    h, size, body = hashlib.sha256(), 0, bytearray()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(1 << 20)
+            if not chunk:
+                break
+            h.update(chunk)
+            size += len(chunk)
+            if size <= MAX_INLINE_FILE:
+                body += chunk
+    return h.hexdigest(), size, (bytes(body) if size <= MAX_INLINE_FILE else None)
 
 
 def limit(source, key, table):
@@ -173,30 +195,35 @@ class Supervisor:
         emit({"op": "put", "id": req["id"], "ok": True, "written": len(decoded), "bytes": total})
 
     def snapshot(self, req):
-        files, total, truncated = [], 0, False
+        # Every file carries its size and sha256, so the Host can tell a changed file from an unchanged one even when its
+        # body is left out. Bodies go inline until the line budget is spent; past that a file is listed as omitted, and
+        # if even the listing would not fit, the snapshot stops and says truncated (the Host then reports no deletions).
+        files, used, truncated = [], 256, False
         for dirpath, dirnames, filenames in os.walk("/work", followlinks=False):
             dirnames.sort()
             for name in sorted(filenames):
-                full = os.path.join(dirpath, name)
-                rel = os.path.relpath(full, "/work")
-                if os.path.islink(full) or not os.path.isfile(full):
-                    files.append({"path": rel, "kind": "link" if os.path.islink(full) else "other"})
-                    continue
                 if len(files) >= MAX_SNAPSHOT_FILES:
                     truncated = True
                     break
-                with open(full, "rb") as f:
-                    body = f.read(MAX_INLINE_FILE + 1)
-                    rest = len(f.read()) if len(body) > MAX_INLINE_FILE else 0
-                size = len(body) + rest
-                entry = {"path": rel, "kind": "file", "size": size}
-                if size <= MAX_INLINE_FILE and total + size <= MAX_SNAPSHOT_BYTES:
-                    entry["sha256"] = hashlib.sha256(body).hexdigest()
-                    entry["content"] = base64.b64encode(body).decode()
-                    total += size
+                full = os.path.join(dirpath, name)
+                rel = os.path.relpath(full, "/work")
+                if os.path.islink(full) or not os.path.isfile(full):
+                    entry = {"path": rel, "kind": "link" if os.path.islink(full) else "other"}
                 else:
-                    entry["omitted"] = True
+                    digest, size, body = file_digest(full)
+                    entry = {"path": rel, "kind": "file", "size": size, "sha256": digest, "omitted": True}
+                    if body is not None:
+                        inline = {"path": rel, "kind": "file", "size": size, "sha256": digest, "content": base64.b64encode(body).decode()}
+                        if used + line_cost(inline) <= MAX_SNAPSHOT_LINE:
+                            entry = inline
+                cost = line_cost(entry)
+                if used + cost > MAX_SNAPSHOT_LINE:
+                    truncated = True
+                    break
+                used += cost
                 files.append(entry)
+            if truncated:
+                break
         emit({"op": "snapshot", "id": req["id"], "files": files, "truncated": truncated})
 
     def start(self, req):

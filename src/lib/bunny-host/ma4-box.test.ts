@@ -14,7 +14,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BOX_BACKEND, BOX_DISTRO, BoxSession, BoxBlocked, boxAvailability, bootstrapSource, loadLauncher, wslArgs, type BoxChild, type BoxSpawner } from "./ma4/box-session.server.ts";
+import { BOX_BACKEND, BOX_DISTRO, BoxSession, BoxBlocked, MAX_LINE_CHARS, boxAvailability, bootstrapSource, loadLauncher, wslArgs, type BoxChild, type BoxSpawner } from "./ma4/box-session.server.ts";
 import { changeset, isSecretName, lineDiff, pullIn, sha256 } from "./ma4/box-files.server.ts";
 import { BoxManager } from "./ma4/box-manager.server.ts";
 
@@ -39,6 +39,14 @@ test("both launchers deny the same syscalls", () => {
     return [...block.matchAll(/(\d+):\s*"(\w+)"/g)].map(m => `${m[1]}:${m[2]}`).sort();
   };
   assert.deepEqual(deny("./ma4/box-launcher.py"), deny("./ma4/sandbox-launcher.py"));
+});
+
+test("a box snapshot always fits on one line the Host reads", () => {
+  const src = readFileSync(here("./ma4/box-launcher.py"), "utf8");
+  const budget = Number(/^MAX_SNAPSHOT_LINE = ([\d_]+)$/m.exec(src)![1].replaceAll("_", ""));
+  // Headroom for the snapshot's own wrapper: the launcher already reserves it inside the budget.
+  assert.ok(budget > 0 && budget < MAX_LINE_CHARS, `MAX_SNAPSHOT_LINE ${budget} must stay below the Host's ${MAX_LINE_CHARS}`);
+  assert.ok(!/MAX_SNAPSHOT_BYTES/.test(src), "the snapshot is bounded by its line length, not by raw bytes");
 });
 
 const py = spawnSync("/usr/bin/python3", ["-c", "print(1)"]).status === 0;
@@ -154,6 +162,19 @@ test("the diff shows added, modified and deleted files with context, and never t
   assert.equal(changeset(base, { op: "snapshot", id: 2, truncated: true, files: [] }).changes.length, 0);
 });
 
+test("a file whose body was left out of the snapshot is compared by its hash, not its size", () => {
+  const text = "x".repeat(100);
+  const base = new Map([["big.txt", { path: "big.txt", size: text.length, sha256: sha256(Buffer.from(text)), content: Buffer.from(text) }], ["same.txt", { path: "same.txt", size: text.length, sha256: sha256(Buffer.from(text)), content: Buffer.from(text) }]]);
+  const edited = "y".repeat(100); // same size, different bytes
+  const c = changeset(base, { op: "snapshot", id: 1, truncated: false, files: [
+    { path: "big.txt", kind: "file", size: edited.length, sha256: sha256(Buffer.from(edited)), omitted: true },
+    { path: "same.txt", kind: "file", size: text.length, sha256: sha256(Buffer.from(text)), omitted: true },
+  ] });
+  assert.deepEqual(c.changes.map(x => `${x.change}:${x.path}`), ["modified:big.txt"], "same size is not the same file");
+  assert.equal(c.changes[0].tooLarge, true, "a left-out body is shown as too large, never as an empty diff");
+  assert.equal(c.unchanged, 1);
+});
+
 // ---- Linux kernel tests: the real launcher under unshare (no systemd scope, no wsl.conf). ----
 const userns = process.platform === "linux" && py && spawnSync("unshare", ["--user", "--map-root-user", "--mount", "--pid", "--net", "--fork", "true"]).status === 0;
 const linuxSkip = userns ? false : "SKIPPED (not passed): needs Linux with unprivileged user namespaces";
@@ -220,6 +241,39 @@ print(json.dumps(out))`]);
     rmSync(home, { recursive: true, force: true }); rmSync(project, { recursive: true, force: true });
   }
   assert.ok(events.includes("box.started") && events.includes("box.pulled") && events.includes("box.diff"));
+});
+
+test("Linux kernel: a diff of a project bigger than one protocol line keeps the box running", { skip: linuxSkip, timeout: 120_000 }, async () => {
+  const home = mkdtempSync(join(tmpdir(), "box-home-"));
+  const project = mkdtempSync(join(tmpdir(), "box-project-"));
+  writeFileSync(join(project, "app.py"), "def add(a, b):\n    return a - b\n");
+  // 24 files of 1 MiB: their bodies alone are about 33 million characters of base64, twice what the Host reads per line.
+  const mib = (i: number) => Array.from({ length: 17_500 }, (_, n) => `file ${i} line ${String(n).padStart(6, "0")} ${"=".repeat(40)}`).join("\n").slice(0, 1 << 20);
+  for (let i = 0; i < 24; i++) writeFileSync(join(project, `big-${String(i).padStart(2, "0")}.txt`), mib(i));
+  const boxes = new BoxManager({ resolveProject: () => ({ id: "p1", name: "Big", path: project }), emit: () => undefined, spawner: linuxSpawner(home), launcher, availability: proven });
+  try {
+    await boxes.command("box.start", { agentId: "agent-big", projectId: "p1", limits: { memoryMb: 512, pids: 32, diskMb: 128 } });
+    const pulled = await boxes.command("box.pull", { agentId: "agent-big" }) as { files: number };
+    assert.equal(pulled.files, 25);
+    const run = async (argv: string[]) => {
+      const { runId } = await boxes.command("box.exec", { agentId: "agent-big", argv, timeoutMs: 15_000 }) as { runId: number };
+      for (let i = 0; i < 300; i++) { const r = boxes.view().boxes[0].runs.find(x => x.id === runId)!; if (r.state !== "running") return r; await new Promise(res => setTimeout(res, 50)); }
+      throw new Error("run did not finish");
+    };
+    assert.equal((await run(["sed", "-i", "s/a - b/a + b/", "app.py"])).exitCode, 0);
+    assert.equal((await run(["sed", "-i", "1s/file 20/FILE 20/", "big-20.txt"])).exitCode, 0); // same size, late in the walk
+    const diff = await boxes.command("box.diff", { agentId: "agent-big" }) as { changes: { path: string; change: string; tooLarge: boolean; added: number }[]; unchanged: number; truncated: boolean };
+    assert.equal(boxes.view().boxes[0].state, "ready", "taking a diff must not stop the box");
+    assert.equal(diff.truncated, false);
+    assert.deepEqual(diff.changes.map(c => `${c.change}:${c.path}`), ["modified:app.py", "modified:big-20.txt"]);
+    assert.equal(diff.changes[0].added, 1, "small files still come back with their lines");
+    assert.equal(diff.unchanged, 23, "files whose bodies were left out are still matched by hash");
+    assert.equal((await run(["echo", "alive"])).exitCode, 0);
+  } finally {
+    await boxes.command("box.stop", { agentId: "agent-big" }).catch(() => undefined);
+    await new Promise(res => setTimeout(res, 300));
+    rmSync(home, { recursive: true, force: true }); rmSync(project, { recursive: true, force: true });
+  }
 });
 
 test("Linux kernel: time limits, cancel and output limits end the command, not the box", { skip: linuxSkip, timeout: 60_000 }, async () => {
