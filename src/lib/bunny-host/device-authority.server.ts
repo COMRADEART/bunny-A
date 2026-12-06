@@ -404,6 +404,8 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
     projects: (snapshot.projects ?? []).map((project) => ({ ...project, path: "[Project folder on the Windows Host]" })),
     // UI Studio stays on the workstation in v1.
     uiStudio: undefined,
+    // Agent boxes run code on the workstation; devices neither see nor drive them.
+    boxes: undefined,
     devices: (snapshot.devices ?? [])
       .filter((device) => device.id === principal.id)
       .map((device) => ({ ...device, expiresAt: principal.expiresAt, lastSeenAt: presence.lastSeen(principal.id) })),
