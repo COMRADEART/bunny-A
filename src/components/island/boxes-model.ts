@@ -16,14 +16,18 @@ export function boxStatus(box: BoxRecord): { label: string; tone: Tone } {
  */
 export function parseCommand(line: string): string[] | null {
   const argv: string[] = [];
-  let word = "", quote: '"' | "'" | null = null, started = false;
+  let word = "", quote: '"' | "'" | null = null, started = false, escaped = false;
   for (const char of line) {
+    // Backslashes follow sh rules: outside quotes one escapes any character; inside double quotes only " \ $ and `
+    // (so python3 -c "print(\"hi\")" works and "a\nb" keeps its \n); inside single quotes nothing is special.
+    if (escaped) { word += quote === '"' && !'"\\$`'.includes(char) ? "\\" + char : char; escaped = false; started = true; continue; }
+    if (char === "\\" && quote !== "'") { escaped = true; started = true; continue; }
     if (quote) { if (char === quote) quote = null; else word += char; continue; }
     if (char === '"' || char === "'") { quote = char; started = true; continue; }
     if (/\s/.test(char)) { if (started) { argv.push(word); word = ""; started = false; } continue; }
     word += char; started = true;
   }
-  if (quote) return null;
+  if (quote || escaped) return null;
   if (started) argv.push(word);
   return argv.length ? argv : null;
 }

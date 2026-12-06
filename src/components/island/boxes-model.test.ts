@@ -21,6 +21,14 @@ test("typed commands become argv with quotes and no shell expansion", () => {
   assert.equal(parseCommand("   "), null);
 });
 
+test("backslashes follow sh rules, so escaped quotes inside double quotes reach the program intact", () => {
+  assert.deepEqual(parseCommand(String.raw`python3 -c "print(\"hi there\")"`), ["python3", "-c", 'print("hi there")'], "the case that broke on the Windows PC run");
+  assert.deepEqual(parseCommand(String.raw`python3 -c "print('a\nb')"`), ["python3", "-c", String.raw`print('a\nb')`], "\\n inside double quotes stays for Python");
+  assert.deepEqual(parseCommand(String.raw`echo "a\\b" 'c\d' e\ f`), ["echo", String.raw`a\b`, String.raw`c\d`, "e f"]);
+  assert.deepEqual(parseCommand(String.raw`echo \"x`), ["echo", '"x'], "an escaped quote outside quotes does not open one");
+  assert.equal(parseCommand("echo x\\"), null, "a trailing backslash is an unfinished command");
+});
+
 test("summaries for the diff, the pull-in and the console", () => {
   assert.equal(diffSummary(null), "No diff taken yet.");
   assert.equal(diffSummary({ changes: [], unchanged: 3, ignoredLinks: [], truncated: false, at: 0 }), "No changes in the box.");
