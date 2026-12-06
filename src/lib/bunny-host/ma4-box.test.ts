@@ -244,13 +244,36 @@ test("Linux kernel: time limits, cancel and output limits end the command, not t
   } finally { session.stop(); await new Promise(res => setTimeout(res, 300)); rmSync(home, { recursive: true, force: true }); }
 });
 
+test("a Windows drive counts only when mounted: an empty /mnt/c folder from first boot does not block boxes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "bunny-mounts-"));
+  try {
+    const table = (rows: string[]) => { const f = join(dir, `m${Math.random().toString(36).slice(2)}`); writeFileSync(f, rows.join("\n") + "\n"); return f; };
+    const clean = table(["none / ext4 rw 0 0", "none /mnt/wsl tmpfs rw 0 0", "drivers /usr/lib/wsl/drivers 9p ro 0 0", "proc /proc proc rw 0 0"]);
+    const drive = table(["none / ext4 rw 0 0", "C:\\134 /mnt/c 9p rw,dirsync,aname=drvfs 0 0"]);
+    const nested = table(["none / ext4 rw 0 0", "D:\\134 /mnt/d/data 9p rw 0 0"]);
+    const code = `import importlib.util,json,sys
+s=importlib.util.spec_from_file_location("bl",sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
+print(json.dumps([m.windows_drive_mounts(p) for p in sys.argv[2:]]))`;
+    const r = spawnSync("python3", ["-I", "-c", code, here("./ma4/box-launcher.py"), clean, drive, nested, join(dir, "missing")], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    const [a, b, c, d] = JSON.parse(r.stdout);
+    assert.deepEqual(a, [], "an empty /mnt/c folder (not in the mount table), /mnt/wsl and WSL's driver mount are not drives");
+    assert.deepEqual(b, ["/mnt/c"]);
+    assert.deepEqual(c, ["/mnt/d/data"]);
+    assert.equal(d.length, 1, "an unreadable mount table fails closed");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // ---- Windows live tests: the dedicated distro itself. Skipped (not passed) without it. ----
 const live = await boxAvailability();
 const winSkip = live.available ? false : `SKIPPED (not passed): ${"reason" in live ? live.reason : ""}`;
 
 test("Windows live: the BunnyA-Sandbox distro has automount and interop off", { skip: winSkip, timeout: 120_000 }, () => {
   const sh = (cmd: string) => spawnSync("wsl.exe", ["-d", BOX_DISTRO, "--exec", "/bin/sh", "-c", cmd], { encoding: "utf8" });
-  assert.equal(sh("test -e /mnt/c && echo yes || echo no").stdout.trim(), "no", "the distro must not mount C:");
+  // A mount, not a folder: first boot leaves an empty /mnt/c behind (setup runs before wsl.conf applies).
+  assert.equal(sh("awk '$2 ~ /^\\/mnt\\/[A-Za-z](\\/|$)/ { f = 1 } END { print (f ? \"yes\" : \"no\") }' /proc/self/mounts").stdout.trim(), "no", "the distro must not mount C:");
   assert.equal(sh("test -e /proc/sys/fs/binfmt_misc/WSLInterop && echo yes || echo no").stdout.trim(), "no", "the distro must not run Windows programs");
   assert.notEqual(sh("cmd.exe /c ver").status, 0, "cmd.exe must not start from the distro");
   assert.match(sh("cat /etc/wsl.conf").stdout, /\[automount\][^[]*enabled\s*=\s*false[\s\S]*\[interop\][^[]*enabled\s*=\s*false/);

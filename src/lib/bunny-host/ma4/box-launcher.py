@@ -9,7 +9,7 @@ One long-lived box per agent. Isolation is enforced by the Linux kernel, as in s
   * every command: all capabilities dropped, no_new_privs, seccomp-BPF, rlimits, its own session, wall-clock SIGKILL
 
 The dedicated distro adds a second wall: its wsl.conf turns automount and Windows interop off, so even the distro itself
-has no /mnt/c and cannot start Windows programs. --probe reports both, and the Host refuses a distro where either is on.
+mounts no Windows drive and cannot start Windows programs. --probe reports both, and the Host refuses a distro where either is on.
 
 The box never sees a Windows path. Files arrive only through 'put' requests from the Host, which has already checked
 them against the folders the owner approved for this agent; changes leave only through 'snapshot'.
@@ -372,6 +372,21 @@ def box_config(argv_json):
     return {k: limit(req, k, LIMITS) for k in LIMITS}
 
 
+def windows_drive_mounts(mounts="/proc/self/mounts"):
+    """Mount points of Windows drives (/mnt/<letter> and below). An empty /mnt/c folder that WSL left from the first
+    boot (automount was still on then) is not a mount, and /mnt/wsl is WSL's own tmpfs, not a drive."""
+    try:
+        with open(mounts) as f:
+            points = [line.split()[1] for line in f if len(line.split()) >= 2]
+    except OSError:
+        return ["(mount table unreadable)"]
+    return [p for p in points if re.match(r"^/mnt/[A-Za-z](/|$)", p)]
+
+
+def windows_interop():
+    return os.path.exists("/proc/sys/fs/binfmt_misc/WSLInterop") or os.path.exists("/proc/sys/fs/binfmt_misc/WSLInterop-late")
+
+
 def outer(config_json):
     """Runs in the distro as the 'bunny' user. Starts the box's systemd scope and namespaces; stdin/stdout pass through."""
     try:
@@ -379,7 +394,7 @@ def outer(config_json):
     except (ValueError, json.JSONDecodeError) as e:
         emit({"op": "fatal", "error": str(e)[:300]})
         sys.exit(2)
-    if os.path.exists("/mnt/c") or os.path.exists("/proc/sys/fs/binfmt_misc/WSLInterop"):
+    if windows_drive_mounts() or windows_interop():
         emit({"op": "fatal", "error": "this distro still mounts Windows drives or runs Windows programs; re-run the Bunny sandbox distro setup"})
         sys.exit(2)
     base = tempfile.mkdtemp(prefix="bunny-box-")
@@ -418,8 +433,8 @@ def probe():
         checks["cgroupLimits"] = False
     checks["arch"] = os.uname().machine == "x86_64"
     # The dedicated distro's own walls: no Windows drives, no Windows interop, no Windows PATH.
-    checks["noAutomount"] = not os.path.exists("/mnt/c") and not any(re.match(r"^[a-z]$", d) for d in (os.listdir("/mnt") if os.path.isdir("/mnt") else []))
-    checks["noInterop"] = not os.path.exists("/proc/sys/fs/binfmt_misc/WSLInterop") and not os.path.exists("/proc/sys/fs/binfmt_misc/WSLInterop-late")
+    checks["noAutomount"] = not windows_drive_mounts()
+    checks["noInterop"] = not windows_interop()
     checks["noWindowsPath"] = "/mnt/" not in os.environ.get("PATH", "")
     try:
         r = subprocess.run([sys.executable, "-I", os.path.abspath(__file__), "--seccomp-selftest"], capture_output=True, text=True, timeout=10)
