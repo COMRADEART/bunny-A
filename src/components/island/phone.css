@@ -4,10 +4,10 @@
    contrast in both themes. Body text is at least 4.5:1 on every surface. Targets are at least 44 px. */
 
 .pc-root {
-  --pc-bg: #0a0d16;
+  --pc-bg: #0b0d12;
   --pc-wash:
-    radial-gradient(120% 60% at 12% -8%, rgba(156, 123, 255, 0.2), transparent 60%),
-    radial-gradient(90% 50% at 100% 0%, rgba(127, 176, 255, 0.15), transparent 60%);
+    radial-gradient(120% 60% at 12% -8%, rgba(40, 52, 80, 0.35), transparent 60%),
+    radial-gradient(90% 50% at 100% 0%, rgba(36, 56, 90, 0.3), transparent 60%);
   --pc-card: rgba(20, 24, 38, 0.66);
   --pc-card-solid: #141824;
   --pc-chip: rgba(255, 255, 255, 0.06);
@@ -43,10 +43,10 @@
 .pc-root[data-theme="light"],
 :root[data-theme="light"] .pc-root,
 .pc-root[data-theme="system"] {
-  --pc-bg: #eef2fb;
+  --pc-bg: #f3f5f9;
   --pc-wash:
-    radial-gradient(120% 60% at 12% -8%, rgba(201, 194, 255, 0.55), transparent 60%),
-    radial-gradient(90% 50% at 100% 0%, rgba(191, 216, 255, 0.5), transparent 60%);
+    radial-gradient(120% 60% at 12% -8%, rgba(214, 222, 236, 0.6), transparent 60%),
+    radial-gradient(90% 50% at 100% 0%, rgba(222, 230, 242, 0.55), transparent 60%);
   --pc-card: rgba(255, 255, 255, 0.64);
   --pc-card-solid: #f6f7fb;
   --pc-chip: rgba(18, 23, 38, 0.06);
@@ -74,10 +74,10 @@
 }
 @media (prefers-color-scheme: dark) {
   .pc-root[data-theme="system"] {
-    --pc-bg: #0a0d16;
+    --pc-bg: #0b0d12;
     --pc-wash:
-      radial-gradient(120% 60% at 12% -8%, rgba(156, 123, 255, 0.2), transparent 60%),
-      radial-gradient(90% 50% at 100% 0%, rgba(127, 176, 255, 0.15), transparent 60%);
+      radial-gradient(120% 60% at 12% -8%, rgba(40, 52, 80, 0.35), transparent 60%),
+      radial-gradient(90% 50% at 100% 0%, rgba(36, 56, 90, 0.3), transparent 60%);
     --pc-card: rgba(20, 24, 38, 0.66);
     --pc-card-solid: #141824;
     --pc-chip: rgba(255, 255, 255, 0.06);

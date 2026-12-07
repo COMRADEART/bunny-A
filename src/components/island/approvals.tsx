@@ -39,7 +39,7 @@ export function Approvals() {
                   : "Approvals are loading"}
           </h1>
           <p>
-            Each ask is listed once. Closing this window does not stop a Mission. Asks wait on your Host until you answer them.
+            Asks wait on your Host until you answer them. Closing this window doesn&apos;t stop a Mission.
           </p>
         </div>
       </div>
