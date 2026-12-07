@@ -22,6 +22,8 @@ export type SnapshotViewer =
 export type HostSnapshot = {
   /** UI Studio designs and version metadata (never HTML); workstation only. */
   uiStudio?: import("./ui-studio.ts").UiStudioView;
+  /** Agent boxes (sandbox phase 1): status, console, pull-in summary and diff; workstation only. */
+  boxes?: import("./ma4/box-types.ts").BoxesView;
   app: "Bunny-A";
   instanceId: string;
   release?: ReleaseIdentity | null;

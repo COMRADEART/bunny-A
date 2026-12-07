@@ -1741,6 +1741,20 @@
 .t8-app .us-code { max-height: 40vh; overflow: auto; white-space: pre-wrap; font-size: 12px; padding: 12px; }
 .t8-app .us-problems, .t8-app .us-save { padding: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
 @media (max-width: 900px) { .t8-app .us-layout { grid-template-columns: 1fr; } }
+/* Agent boxes (sandbox phase 1) */
+.t8-app .box-console { height: 40vh; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 12px; padding: 12px; margin: 0; border: 1px solid var(--line, #8884); border-radius: 8px; background: var(--surface-2, rgba(127,127,127,.08)); }
+.t8-app .box-command { flex: 1; min-width: 200px; font: 12px/1.4 ui-monospace, monospace; }
+.t8-app .box-heading { font-size: 14px; margin: 8px 0 0; }
+.t8-app .box-file { padding: 8px 12px; }
+.t8-app .box-hunk { margin: 6px 0 0; font-size: 12px; overflow: auto; white-space: pre; }
+.t8-app .box-line { display: block; }
+.t8-app .box-line-add { background: color-mix(in srgb, #2da44e 18%, transparent); }
+.t8-app .box-line-del { background: color-mix(in srgb, #cf222e 18%, transparent); }
+.t8-app .box-tone { font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; }
+.t8-app .box-tone-ok { color: #2da44e; }
+.t8-app .box-tone-busy { color: #bf8700; }
+.t8-app .box-tone-warn { color: #cf222e; }
+.t8-app .box-tone-off { opacity: .7; }
 /* APEX UIX-07 command palette */
 .command-palette { width: min(640px, calc(100vw - 32px)); padding: 0; }
 .command-palette [cmdk-input] { width: 100%; padding: 14px 16px; border: 0; border-bottom: 1px solid var(--line, rgba(127,127,127,.25)); background: transparent; color: inherit; font: inherit; outline: none; }
