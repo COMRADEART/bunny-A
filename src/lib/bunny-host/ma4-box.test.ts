@@ -14,7 +14,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BOX_BACKEND, BOX_DISTRO, BoxSession, BoxBlocked, MAX_LINE_CHARS, boxAvailability, bootstrapSource, loadLauncher, wslArgs, type BoxChild, type BoxSpawner } from "./ma4/box-session.server.ts";
+import { BOX_BACKEND, BOX_DISTRO, BoxSession, BoxBlocked, MAX_LINE_CHARS, availabilityMemo, boxAvailability, bootstrapSource, loadLauncher, wslArgs, type BoxAvailability, type BoxChild, type BoxSpawner } from "./ma4/box-session.server.ts";
 import { changeset, isSecretName, lineDiff, pullIn, sha256 } from "./ma4/box-files.server.ts";
 import { BoxManager } from "./ma4/box-manager.server.ts";
 
@@ -104,6 +104,51 @@ test("availability fails closed: off Windows, a distro that still mounts C: or r
   assert.equal((await boxAvailability(good.spawner, launcher, "win32")).available, true);
   assert.deepEqual(good.calls[0].slice(-1), ["--probe"]);
   assert.equal(good.stdin.join(""), launcher.source.toString(), "the launcher is delivered over stdin");
+});
+
+test("a failed distro check is not remembered: the next check can clear Blocked without a Host restart", async () => {
+  // First probe: distro missing (no answer). Second: distro installed and proven. Later: never probed again.
+  let probes = 0;
+  const distro = fakeSpawner(() => (++probes === 1 ? [] : [probeLine(allChecks)]));
+  const memo = availabilityMemo(() => boxAvailability(distro.spawner, launcher, "win32"));
+  const first = await memo.get();
+  assert.equal(first.available, false);
+  assert.match((first as { reason: string }).reason, /not installed/);
+  const second = await memo.get();
+  assert.equal(second.available, true, "a later check must be able to pass after a failed one");
+  assert.equal(probes, 2, "the failure was probed again, not served from a cache");
+  assert.equal((await memo.get()).available, true);
+  assert.equal(probes, 2, "a passing check is kept, so box starts do not re-probe the distro");
+
+  // Callers that ask while a probe runs share it; a probe that throws is Blocked (fail closed) and then retried.
+  let calls = 0;
+  let release!: (v: BoxAvailability) => void;
+  const shared = availabilityMemo(() => { calls++; return calls === 1 ? new Promise<BoxAvailability>(r => { release = r; }) : calls === 2 ? Promise.reject(new Error("wsl.exe vanished")) : Promise.resolve({ available: true as const, backend: BOX_BACKEND, kernel: "k" }); });
+  const a = shared.get(), b = shared.get();
+  assert.equal(a, b);
+  release({ available: false, reason: "timed out" });
+  assert.equal((await a).available, false);
+  const thrown = await shared.get();
+  assert.equal(thrown.available, false);
+  assert.match((thrown as { reason: string }).reason, /wsl\.exe vanished/);
+  assert.equal((await shared.get()).available, true);
+  assert.equal(calls, 3);
+});
+
+test("box.start retries after Blocked: the same agent's box comes up once the distro passes", async () => {
+  let probes = 0;
+  const memo = availabilityMemo(async () => (++probes === 1 ? { available: false as const, reason: "The BunnyA-Sandbox distro is not installed (test)." } : { available: true as const, backend: BOX_BACKEND, kernel: "k" }));
+  const box = fakeSpawner(args => (args.includes("--box") ? [JSON.stringify({ op: "ready", backend: BOX_BACKEND, limits: { memoryMb: 256 } })] : []));
+  const boxes = new BoxManager({ resolveProject: () => ({ id: "p1", name: "Demo", path: tmpdir() }), emit: () => undefined, spawner: box.spawner, launcher, availability: () => memo.get() });
+  try {
+    const blocked = (await boxes.command("box.start", { agentId: "agent-1", projectId: "p1" })) as { state: string };
+    assert.equal(blocked.state, "blocked");
+    assert.equal(box.calls.length, 0, "a blocked box starts nothing");
+    const ready = (await boxes.command("box.start", { agentId: "agent-1", projectId: "p1" })) as { state: string };
+    assert.equal(ready.state, "ready", "starting again re-checks the distro instead of staying Blocked");
+    assert.equal(box.calls.length, 1);
+    assert.equal(boxes.view().boxes.length, 1);
+  } finally { boxes.close(); }
 });
 
 test("a blocked box sends nothing; a box that speaks outside the protocol is stopped", async () => {
