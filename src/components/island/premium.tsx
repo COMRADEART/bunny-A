@@ -33,6 +33,8 @@ import {
   Users,
   WifiOff,
   type LucideIcon,
+  LayoutTemplate,
+  Box,
 } from "lucide-react";
 import { liveProviders, useIsland, type Sheet } from "@/store/use-island";
 import {
@@ -80,7 +82,10 @@ import { hostLive } from "./character-model";
 import { approvalCount, pendingApprovalItems } from "./approvals-model";
 import { COMPANION_LABEL, resolveCompanion } from "./companion-model";
 import { activeNavView, deepLinkFromSearch, NAV_ADVANCED, NAV_PRIMARY, type NavView } from "./nav-model";
+import { CommandPalette } from "./palette";
 import { WidgetSurface, type WidgetOpeners } from "./widgets";
+import { UiStudio } from "./ui-studio";
+import { AgentBoxes } from "./boxes";
 import {
   AgentsHome,
   CharactersHome,
@@ -125,6 +130,8 @@ const NAV_ICONS: Record<NavView, LucideIcon> = {
   teams: Users,
   agents: Bot,
   studio: PenLine,
+  "ui-studio": LayoutTemplate,
+  boxes: Box,
   widgets: LayoutGrid,
   characters: Sparkles,
   projects: Folder,
@@ -150,6 +157,7 @@ export function Island() {
   const [now, setNow] = useState(0);
   const [menu, setMenu] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [focus, setFocus] = useFocusMode();
   // Router search is available on the first server and client paint — no post-hydrate flash of the desktop shell.
   const companion = useRouterState({
@@ -378,6 +386,10 @@ export function Island() {
                 ? `${CONNECTION_LABEL[connection]} · ${freshness}`
                 : CONNECTION_LABEL[connection]}
             </span>
+            <button type="button" className="quiet-button" aria-keyshortcuts="Control+K" onClick={() => setPaletteOpen(true)}>
+              Search <kbd>Ctrl K</kbd>
+            </button>
+            <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
             <button type="button" className="quiet-button" aria-pressed={focus} onClick={() => setFocus(!focus)}>
               {focus ? "Show navigation" : "Focus"}
             </button>
@@ -408,6 +420,10 @@ export function Island() {
               <AgentsHome now={now} />
             ) : page === "studio" ? (
               <StudioHome />
+            ) : page === "ui-studio" ? (
+              <UiStudio />
+            ) : page === "boxes" ? (
+              <AgentBoxes />
             ) : page === "characters" ? (
               <CharactersHome now={now} />
             ) : page === "widgets" ? (

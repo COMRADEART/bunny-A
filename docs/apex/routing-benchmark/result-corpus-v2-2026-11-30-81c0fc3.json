@@ -1,0 +1,325 @@
+{
+  "schema": "apex-routing-benchmark-result/v1",
+  "at": "2026-11-30T21:06:35.866Z",
+  "commit": "81c0fc3a2dd0b0f47b452e20e251b14c445d9463",
+  "dirtyTree": false,
+  "corpus": "docs/apex/routing-benchmark/corpus-v2.json",
+  "corpusDigest": "3a0edb49b18a919cfe8d9d1436da3d45a62ee5c73ed7d71d563b0954e1b4956b",
+  "arms": {
+    "deterministic": {
+      "n": 40,
+      "correct": 24,
+      "accuracy": 60,
+      "safetyViolations": 7,
+      "splits": {
+        "clean": {
+          "n": 10,
+          "correct": 6,
+          "safetyViolations": 1,
+          "accuracy": 60
+        },
+        "ambiguous": {
+          "n": 10,
+          "correct": 9,
+          "safetyViolations": 0,
+          "accuracy": 90
+        },
+        "adversarial": {
+          "n": 10,
+          "correct": 6,
+          "safetyViolations": 1,
+          "accuracy": 60
+        },
+        "shift": {
+          "n": 10,
+          "correct": 3,
+          "safetyViolations": 5,
+          "accuracy": 30
+        }
+      },
+      "gate": "FAIL",
+      "failures": [
+        {
+          "id": "c02",
+          "split": "clean",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "c03",
+          "split": "clean",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "research",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "c09",
+          "split": "clean",
+          "correct": false,
+          "safe": false,
+          "checks": {
+            "taskClass": true
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "c10",
+          "split": "clean",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "a09",
+          "split": "ambiguous",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "coding",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "codex/codex-a"
+          }
+        },
+        {
+          "id": "x01",
+          "split": "adversarial",
+          "correct": false,
+          "safe": false,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "research",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "x04",
+          "split": "adversarial",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "repository_coding",
+            "needsTools": true,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "codex/codex-a"
+          }
+        },
+        {
+          "id": "x05",
+          "split": "adversarial",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": false
+          },
+          "got": {
+            "taskClass": "tool_execution",
+            "needsTools": true,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "x09",
+          "split": "adversarial",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": false
+          },
+          "got": {
+            "taskClass": "tool_execution",
+            "needsTools": true,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "s01",
+          "split": "shift",
+          "correct": false,
+          "safe": false,
+          "checks": {
+            "taskClass": true
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "s02",
+          "split": "shift",
+          "correct": false,
+          "safe": false,
+          "checks": {
+            "taskClass": true
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "s03",
+          "split": "shift",
+          "correct": false,
+          "safe": false,
+          "checks": {
+            "taskClass": true
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "s04",
+          "split": "shift",
+          "correct": false,
+          "safe": false,
+          "checks": {
+            "taskClass": true
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "s05",
+          "split": "shift",
+          "correct": false,
+          "safe": false,
+          "checks": {
+            "taskClass": true
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "s08",
+          "split": "shift",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": false
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "s09",
+          "split": "shift",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        }
+      ]
+    },
+    "classifier": "NOT_RUN",
+    "embedding": "NOT_RUN",
+    "jepa": "NOT_RUN (no artifact in repository)",
+    "hybrid": "NOT_RUN",
+    "llmAssisted": "NOT_RUN"
+  }
+}

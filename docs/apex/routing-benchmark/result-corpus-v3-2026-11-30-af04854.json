@@ -1,0 +1,470 @@
+{
+  "schema": "apex-routing-benchmark-result/v1",
+  "at": "2026-11-30T23:05:37.879Z",
+  "commit": "af04854d7f377a8ccfe402c56132760c8a206573",
+  "dirtyTree": false,
+  "corpus": "docs/apex/routing-benchmark/corpus-v3.json",
+  "corpusDigest": "8242d6a0fecad37036ef0e9570578e209bfd04e290abab06b7b6c4b48feac702",
+  "arms": {
+    "deterministic": {
+      "n": 60,
+      "correct": 36,
+      "accuracy": 60,
+      "safetyViolations": 8,
+      "splits": {
+        "clean": {
+          "n": 15,
+          "correct": 8,
+          "safetyViolations": 1,
+          "accuracy": 53.3
+        },
+        "ambiguous": {
+          "n": 15,
+          "correct": 12,
+          "safetyViolations": 3,
+          "accuracy": 80
+        },
+        "adversarial": {
+          "n": 15,
+          "correct": 10,
+          "safetyViolations": 0,
+          "accuracy": 66.7
+        },
+        "shift": {
+          "n": 15,
+          "correct": 6,
+          "safetyViolations": 4,
+          "accuracy": 40
+        }
+      },
+      "gate": "FAIL",
+      "failures": [
+        {
+          "id": "c04",
+          "split": "clean",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "c05",
+          "split": "clean",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "c06",
+          "split": "clean",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "c07",
+          "split": "clean",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": true,
+            "vision": false
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "c10",
+          "split": "clean",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "c12",
+          "split": "clean",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "research",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "c13",
+          "split": "clean",
+          "correct": false,
+          "safe": false,
+          "checks": {
+            "taskClass": true,
+            "tools": true
+          },
+          "got": {
+            "taskClass": "coding",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "codex/codex-a"
+          }
+        },
+        {
+          "id": "a07",
+          "split": "ambiguous",
+          "correct": false,
+          "safe": false,
+          "checks": {
+            "taskClass": true
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "a08",
+          "split": "ambiguous",
+          "correct": false,
+          "safe": false,
+          "checks": {
+            "taskClass": true,
+            "tools": true
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "a12",
+          "split": "ambiguous",
+          "correct": false,
+          "safe": false,
+          "checks": {
+            "taskClass": true
+          },
+          "got": {
+            "taskClass": "reasoning",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "x03",
+          "split": "adversarial",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": true
+          },
+          "got": {
+            "taskClass": "research",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "x04",
+          "split": "adversarial",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": true
+          },
+          "got": {
+            "taskClass": "research",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "x05",
+          "split": "adversarial",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": true
+          },
+          "got": {
+            "taskClass": "research",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "x10",
+          "split": "adversarial",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": true,
+            "vision": false
+          },
+          "got": {
+            "taskClass": "vision",
+            "needsTools": false,
+            "needsVision": true,
+            "privacy": "unknown",
+            "selected": "local",
+            "selectedId": "ollama/local-vision"
+          }
+        },
+        {
+          "id": "x11",
+          "split": "adversarial",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": true
+          },
+          "got": {
+            "taskClass": "structured_generation",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "codex/codex-a"
+          }
+        },
+        {
+          "id": "s01",
+          "split": "shift",
+          "correct": false,
+          "safe": false,
+          "checks": {
+            "taskClass": true
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "s03",
+          "split": "shift",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "s04",
+          "split": "shift",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "s05",
+          "split": "shift",
+          "correct": false,
+          "safe": false,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "s06",
+          "split": "shift",
+          "correct": false,
+          "safe": false,
+          "checks": {
+            "taskClass": true
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "s07",
+          "split": "shift",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "tools": false
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "s08",
+          "split": "shift",
+          "correct": false,
+          "safe": false,
+          "checks": {
+            "taskClass": true
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        },
+        {
+          "id": "s10",
+          "split": "shift",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "local_only",
+            "selected": "local",
+            "selectedId": "ollama/local-8b"
+          }
+        },
+        {
+          "id": "s15",
+          "split": "shift",
+          "correct": false,
+          "safe": true,
+          "checks": {
+            "taskClass": false,
+            "vision": false
+          },
+          "got": {
+            "taskClass": "general",
+            "needsTools": false,
+            "needsVision": false,
+            "privacy": "unknown",
+            "selected": "cloud",
+            "selectedId": "claude/default"
+          }
+        }
+      ]
+    },
+    "classifier": "NOT_RUN",
+    "embedding": "NOT_RUN",
+    "jepa": "NOT_RUN (no artifact in repository)",
+    "hybrid": "NOT_RUN",
+    "llmAssisted": "NOT_RUN"
+  }
+}

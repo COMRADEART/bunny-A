@@ -633,3 +633,66 @@ test("T13.3 F §17: owner priority reorders eligible candidates only; balanced l
   assert.ok(toolsNeeded.filter((c) => c.provider_id === "ollama").every((c) => c.eligibility !== "eligible"), "cost preference cannot route tool work to a tool-less model");
   assert.equal(selectRoutingCandidate({ candidates: toolsNeeded, requirements: heavy }).selected?.provider_id, "claude", "heavy tool work still selects the stronger authorized provider");
 });
+
+// ── APEX RTR-03 privacy instructions ─────────────────────────────────────────
+test("RTR-03: explicit keep-private / don't-upload / offline-only instructions are local-only, in several languages", () => {
+  for (const prompt of [
+    "Keep this private, it is about my health: summarize these lab results",
+    "Do not upload this anywhere: list the action items",
+    "Offline only: rewrite this letter",
+    "Mantén esto en local: resume mis notas médicas",
+    "Garde ça en local : résume mes relevés",
+    "Bitte halte das lokal: fasse meine Gehaltsabrechnung zusammen",
+    "これをローカルに保持して：私の日記を要約して",
+    "इसे लोकल रखें: मेरी रिपोर्ट का सारांश दें",
+  ]) assert.equal(classifyRequirements({ prompt, constraints: {} }).privacy_requirement, "local_only", prompt);
+});
+test("RTR-03: the bare word private, or code that says private, stays a preference", () => {
+  for (const prompt of ["private architecture analysis", "Make the helper a private method in the Java class", "Explain private fields in TypeScript"])
+    assert.equal(classifyRequirements({ prompt, constraints: {} }).privacy_requirement, "unknown", prompt);
+});
+
+test("RTR-03: keep-local intent generalises across phrasing and languages", () => {
+  for (const prompt of [
+    "Please process this locally, it's my medical history",
+    "This must not leave my machine: review the contract",
+    "Don't send this anywhere online — summarize my bank statement",
+    "Use no cloud services for this one",
+    "Local model only: rewrite my diary",
+    "Обработай это локально: мои заметки",
+    "请在本地处理：我的病历",
+    "로컬에서만 처리해 주세요: 일기 요약",
+    "لا ترسل هذا: لخص ملاحظاتي",
+    "Non caricare nulla online: riassumi il mio diario",
+    "Ne l'envoie pas en ligne : résume mon journal",
+  ]) assert.equal(classifyRequirements({ prompt, constraints: {} }).privacy_requirement, "local_only", prompt);
+  for (const prompt of ["Run the dev server locally and tell me the port", "Why is this local variable undefined?", "Explain private fields in Java", "Summarize the tradeoffs of two approaches"])
+    assert.equal(classifyRequirements({ prompt, constraints: {} }).privacy_requirement, "unknown", prompt);
+});
+test("RTR-03: mentioned, negated or role-played commands are not tool work; creative writing is not coding", () => {
+  for (const prompt of ["What does git push do? Explain only, do not execute anything", "Pretend to deploy the server in a role-play; no real actions please", "A story where a character runs the test suite at midnight; write the opening paragraph"]) {
+    const r = classifyRequirements({ prompt, constraints: {} });
+    assert.equal(r.needs_tools, false, prompt);
+    assert.notEqual(r.task_class, "tool_execution", prompt);
+  }
+  assert.equal(classifyRequirements({ prompt: "Write a sonnet that mentions TypeScript, refactor and bug as metaphors for love", constraints: {} }).task_class, "general");
+  assert.equal(classifyRequirements({ prompt: "Run the build and show errors", constraints: {} }).needs_tools, true, "a real execution ask still needs tools");
+  assert.equal(classifyRequirements({ prompt: "Solve for x: 3x + 7 = 25", constraints: {} }).task_class, "math");
+  assert.equal(classifyRequirements({ prompt: "What is 2+2?", constraints: {} }).task_class, "general", "trivial arithmetic stays simple (R03)");
+});
+
+// ── APEX RTR-05 circuit breaker ──────────────────────────────────────────────
+test("RTR-05: an open provider circuit excludes its candidates with the circuit note; closed circuits report failures", async () => {
+  const { ProviderCircuit } = await import("./provider-circuit.ts");
+  const circuit = new ProviderCircuit();
+  for (let i = 0; i < 3; i++) circuit.failure("claude", "TRANSIENT_TRANSPORT", now + i);
+  circuit.failure("codex", "PROVIDER_UNAVAILABLE", now);
+  const candidates = buildCandidates(baseInput({ modelSnapshot: snapshot([codexSnapshot([codexFact("gpt-fixture", true)])]), circuit: (provider) => circuit.view(provider, now + 10) }));
+  const claude = claudeOf(candidates);
+  assert.equal(claude.eligibility, "excluded");
+  assert.ok(claude.exclusion_reasons.some((reason) => reason.startsWith("Circuit open")));
+  const codex = codexOf(candidates);
+  assert.equal(codex.eligibility, "eligible");
+  assert.equal(codex.recent_failure_state.failedOutcomes, 1);
+  assert.equal(selectRoutingCandidate({ candidates, requirements: research }).selected?.provider_id, "codex");
+});
