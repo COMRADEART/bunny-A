@@ -31,3 +31,11 @@ spacing (4, 8, 12, 16, 24, 32, 48, 64 px), radii (8, 12, 16, 24 px) and motion (
 `node scripts/ui-polish-captures.mjs <base-url> <label>` writes Home, Tasks, Approvals, Agents and Settings in light and
 dark at 1440, 768 and 390 px to `docs/ux/ui-polish/<label>/`. Run it once on `main` as `before` and once on the polish
 branch as `after`, with the same Host state, to compare.
+
+## Round 2 (after the first PC screenshots)
+
+- Dark mode: glass sheen and rim run at a fraction of their light-mode strength, so panels no longer show a white top edge.
+- Starters sit inside the compose card as its footer row on the single-column homes (stack, focus); other compositions keep their own cell.
+- A notice toast gives the page extra bottom room, so the last row can scroll clear of it.
+- A disabled primary (empty box, unpaired device) is a plain neutral control; solid blue only means "this will run".
+- Guided setup moved below the question and its starters, as a compact card.

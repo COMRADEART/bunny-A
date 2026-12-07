@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Layers, Mic } from "lucide-react";
 import { useIsland } from "@/store/use-island";
 import { Composer, Routing } from "./task";
@@ -20,7 +21,9 @@ const CHIP_PREFIX: Record<"web" | "files" | "code", string> = {
  * The Chat landing: one question, the composer, prefill starters, the Host's real recent Missions, and ordinary Tasks.
  * Voice appears only where this viewer may use it. The question is asked once: the composer is embedded and drops its own.
  */
-export function ChatHome({ now }: { now: number }) {
+/** `setup` is the guided-setup card. It sits below the question and its starters, so "What should Bunny work on?" leads
+    the page and setup reads as the secondary job it is. */
+export function ChatHome({ now, setup }: { now: number; setup?: ReactNode }) {
   const systemReduced = usePrefersReducedMotion();
 
   const store = useIsland();
@@ -55,21 +58,10 @@ export function ChatHome({ now }: { now: number }) {
             </button>
           ))}
         </div>
+        <Starters placement="in" />
       </section>
-      <section className="ch-quick" aria-label="Starters">
-        {QUICK_ACTIONS.map((action) => (
-          <button
-            key={action.id}
-            type="button"
-            onClick={() => {
-              if (action.kind === "prefill") store.setPrompt(action.prompt);
-              else store.setSheet(sheetForView(action.view));
-            }}
-          >
-            {action.label}
-          </button>
-        ))}
-      </section>
+      <Starters placement="out" />
+      {setup ? <div className="ch-setup">{setup}</div> : null}
       {slots.length > 0 && (
         // The four Personal Agents as a dashboard module. Every state shown is the Host's presentation fact for that slot.
         <section className="t8-section ch-agents" aria-labelledby="home-agents">
@@ -161,5 +153,29 @@ export function ChatHome({ now }: { now: number }) {
         </div>
       </section>
     </div>
+  );
+}
+
+/* The starters render twice and the composition CSS shows exactly one: inside the compose card for the single-column
+   homes (stack, focus), and in their own grid cell for the compositions that place them separately (bento, grid…).
+   The hidden copy is display:none, so it is out of the tab order and the accessibility tree. */
+function Starters({ placement }: { placement: "in" | "out" }) {
+  const store = useIsland();
+  const Tag = placement === "in" ? "div" : "section";
+  return (
+    <Tag className="ch-quick" data-placement={placement} role={placement === "in" ? "group" : undefined} aria-label="Starters">
+      {QUICK_ACTIONS.map((action) => (
+        <button
+          key={action.id}
+          type="button"
+          onClick={() => {
+            if (action.kind === "prefill") store.setPrompt(action.prompt);
+            else store.setSheet(sheetForView(action.view));
+          }}
+        >
+          {action.label}
+        </button>
+      ))}
+    </Tag>
   );
 }

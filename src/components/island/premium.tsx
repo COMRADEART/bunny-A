@@ -467,10 +467,7 @@ export function Island() {
                 <Approval task={task} />
               </div>
             ) : (
-              <>
-                <Onboarding onOpenDevices={() => store.setSheet("devices")} />
-                <ChatHome now={now} />
-              </>
+              <ChatHome now={now} setup={<Onboarding onOpenDevices={() => store.setSheet("devices")} />} />
             )}
             {widgetLayout === "board" && page !== "widgets" && <WidgetSurface mode="board" page={page} openers={widgetOpeners} />}
           </main>
