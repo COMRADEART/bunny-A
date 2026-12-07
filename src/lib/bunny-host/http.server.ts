@@ -85,6 +85,7 @@ import { launchVoiceWorker } from "./voice/voice-worker.server.ts";
 import { hostFactsFrom, pendingApprovalFacts, type ApprovalFact } from "./voice/voice-answers.server.ts";
 import type { MissionState } from "../bunny-missions/types.ts";
 import { ProjectService } from "./project-service.server.ts";
+import { BOX_ACTIONS, BoxManager, type BoxAction, type BoxDeps } from "./ma4/box-manager.server.ts";
 import {
   actorOf, APPROVAL_ON_HOST, assertDeviceAction, authenticateDevice, CodedRefusal, deviceArtifactRead, deviceExpiresAt, DEVICE_SESSION_MS,
   deviceMayLaunch, DevicePresence, deviceSnapshot, deviceStillValid, DeviceStreams, deviceTask, ensureDeviceSchema,
@@ -366,6 +367,8 @@ type HostOptions = {
     connected?: ConnectedOptions;
     /** MA4-S2-T3 test-only proactive seams (recorded synthetic sources, a fake clock, a short idle sleep). Never reachable from HTTP. */
     proactive?: Partial<Pick<ProactiveDeps, "sources" | "now" | "maxSleepMs">>;
+    /** Sandbox phase 1 test-only agent box seams (a fake wsl.exe spawner and probe). Never reachable from HTTP. */
+    boxes?: Partial<Pick<BoxDeps, "spawner" | "launcher" | "availability">>;
 };
 
 export async function startHost(options: HostOptions = {}) {
@@ -522,6 +525,14 @@ async function openHost(
   });
   manager.setExecutionRuntime({ ptasks, connected, proactive });
   const projects = new ProjectService(missions, agents);
+  // Sandbox phase 1: one isolated box per agent in the BunnyA-Sandbox distro. Only a registered, verified project folder
+  // can be pulled in, read-only; nothing a box produces is written back here (the diff is for the owner to review).
+  const boxes = new BoxManager({
+    resolveProject: (id) => { const p = projects.registry.forExecution(id); return { id: p.id, name: p.name, path: p.path }; },
+    emit: (type, detail) => manager.emit(db.event(type, null, detail)),
+    ...options.boxes,
+  });
+  undo.push(() => boxes.close());
   // M-A-3 T13.3: Personal Agent ownership, profiles and conversations. Context only; it owns no execution.
   const personalContext = new PersonalAgentContextStore(db);
   const refused = <T,>(work: () => T): T => {
@@ -910,6 +921,7 @@ async function openHost(
       uiTheme: uiThemeStore.view(),
       widgets: widgetStore.view(),
       uiStudio: uiStudioStore.view(),
+      boxes: boxes.view(),
       personalAgentContext: (() => {
         const byId = new Map((canonical.agents?.agents ?? []).map((agent) => [agent.id, agent]));
         return {
@@ -1928,6 +1940,21 @@ async function openHost(
             if (!local) throw new WorkstationRequiredError("UI Studio is used on the workstation (Windows Host).");
             const action = input.action;
             extra = { data: refused(() => uiStudioCommand(action, data)) as never };
+            break;
+          }
+          case "box.start":
+          case "box.pull":
+          case "box.exec":
+          case "box.cancel":
+          case "box.diff":
+          case "box.stop":
+          case "box.clear": {
+            // Agent boxes run code; they are started, driven and reviewed only on the workstation.
+            if (!local) throw new WorkstationRequiredError("Agent boxes are used on the workstation (Windows Host).");
+            const action = input.action as BoxAction;
+            if (!(BOX_ACTIONS as readonly string[]).includes(action)) throw new Error("Unknown box action.");
+            try { extra = { data: (await boxes.command(action, data)) as never }; }
+            catch (error) { refused(() => { throw error; }); }
             break;
           }
           case "widgets.layout":

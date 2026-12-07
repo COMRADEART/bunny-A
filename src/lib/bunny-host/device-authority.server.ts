@@ -408,6 +408,8 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
     freeMesh: snapshot.freeMesh
       ? { ...snapshot.freeMesh, config: { cloudflareAccountId: null, vendorConcurrency: snapshot.freeMesh.config.vendorConcurrency }, localRuntimes: snapshot.freeMesh.localRuntimes.map((r) => ({ ...r, baseUrl: "[loopback runtime on the Windows Host]" })) }
       : undefined,
+    // Agent boxes run code on the workstation; devices neither see nor drive them.
+    boxes: undefined,
     devices: (snapshot.devices ?? [])
       .filter((device) => device.id === principal.id)
       .map((device) => ({ ...device, expiresAt: principal.expiresAt, lastSeenAt: presence.lastSeen(principal.id) })),

@@ -71,6 +71,7 @@ import {
 } from "@/lib/bunny-host/widgets";
 import type { IntelligenceSnapshot } from "@/lib/bunny-host/intelligence-snapshot";
 import type { UiStudioView } from "@/lib/bunny-host/ui-studio";
+import type { BoxesView } from "@/lib/bunny-host/ma4/box-types";
 import {
   parseAccountIntent,
   type CatalogId,
@@ -303,6 +304,8 @@ type Island = Preferences & {
   deviceWidgets: WidgetPreference | null;
   /** UI Studio designs and version metadata (workstation only; HTML is fetched per version). */
   uiStudio: UiStudioView | null;
+  /** Agent boxes: status, live console, pull-in summary and diff (workstation only). */
+  boxes: BoxesView | null;
   /** The layout this window edits: the device's own, or the Host's. */
   shownWidgets: () => WidgetPreference;
   /** `baseRevision` is the Host revision the edit started from, so a draft opened before another window's change is refused. */
@@ -878,6 +881,7 @@ export const useIsland = create<Island>((set, get) => {
       uiTheme: hostView(snapshot.uiTheme) ?? state.uiTheme,
       widgets: widgetHostView(snapshot.widgets) ?? state.widgets,
       uiStudio: snapshot.uiStudio ?? null,
+      boxes: snapshot.boxes ?? null,
       intelligence: snapshot.intelligence ?? null,
       connections: snapshot.connections ?? null,
       deviceConnections: snapshot.deviceConnections ?? [],
@@ -954,6 +958,7 @@ export const useIsland = create<Island>((set, get) => {
       routingLedger: null,
       widgets: null,
       uiStudio: null,
+      boxes: null,
       routingLearning: null,
       voicePersonalization: null,
       characterAppearance: null,
@@ -1399,6 +1404,7 @@ export const useIsland = create<Island>((set, get) => {
     widgets: null,
     deviceWidgets: null,
     uiStudio: null,
+    boxes: null,
     shownTheme: () => effectivePreference(themeInputs()),
     setUiTheme: async (patch, onRefused) => {
       const state = get();
