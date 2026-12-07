@@ -87,11 +87,35 @@ function lines(onLine: (line: string) => void) {
   };
 }
 
-let cached: Promise<BoxAvailability> | null = null;
+/**
+ * Remembers a passing probe for the Host's lifetime, but never a failing one: a failure is forgotten as soon as it
+ * settles, so the next box start probes again. Installing the distro after the Host started, or one probe that timed
+ * out, therefore no longer leaves every box Blocked until the Host restarts. Callers that ask while a probe is still
+ * running share it, so a burst of box starts runs one probe, not one each.
+ */
+export function availabilityMemo(probe: () => Promise<BoxAvailability>): { get(): Promise<BoxAvailability>; reset(): void } {
+  let current: Promise<BoxAvailability> | null = null;
+  return {
+    get() {
+      if (current) return current;
+      const run = probe().catch((e: unknown): BoxAvailability => ({ available: false, reason: `The sandbox distro probe failed: ${e instanceof Error ? e.message : String(e)}` }));
+      current = run;
+      void run.then(r => { if (!r.available && current === run) current = null; });
+      return run;
+    },
+    reset() { current = null; },
+  };
+}
+
+const wslAvailability = availabilityMemo(() => probeBox(wslSpawner, undefined, process.platform));
 /** Runs the launcher's --probe in the dedicated distro. Fails closed on any error, timeout or missing check. */
 export function boxAvailability(spawner: BoxSpawner = wslSpawner, launcher?: Launcher, platform = process.platform): Promise<BoxAvailability> {
-  if (spawner === wslSpawner && cached) return cached;
-  const result = new Promise<BoxAvailability>(resolve => {
+  return spawner === wslSpawner ? wslAvailability.get() : probeBox(spawner, launcher, platform);
+}
+export function resetBoxAvailability(): void { wslAvailability.reset(); }
+
+function probeBox(spawner: BoxSpawner, launcher: Launcher | undefined, platform: string): Promise<BoxAvailability> {
+  return new Promise<BoxAvailability>(resolve => {
     if (platform !== "win32") return resolve({ available: false, reason: "Agent boxes need a Windows host with WSL2 and the BunnyA-Sandbox distro." });
     let child: BoxChild;
     const last: string[] = [];
@@ -119,10 +143,7 @@ export function boxAvailability(spawner: BoxSpawner = wslSpawner, launcher?: Lau
       done({ available: false, reason: `The sandbox distro probe failed: ${e instanceof Error ? e.message : String(e)}` });
     }
   });
-  if (spawner === wslSpawner) cached = result;
-  return result;
 }
-export function resetBoxAvailability(): void { cached = null; }
 
 const SnapshotFile = z.object({
   path: z.string(), kind: z.enum(["file", "link", "other"]), size: z.number().int().optional(),
