@@ -8,6 +8,7 @@ import {
   Bell,
   Bot,
   CalendarClock,
+  ChevronRight,
   Cpu,
   FileText,
   Folder,
@@ -340,6 +341,7 @@ export function Island() {
             aria-controls="advanced-navigation"
             onClick={() => setAdvancedOpen((open) => !open)}
           >
+            <ChevronRight size={14} aria-hidden="true" />
             Advanced
           </button>
           {advancedOpen && (
@@ -359,7 +361,6 @@ export function Island() {
           )}
         </nav>
         <div className="sidebar-bottom">
-          <p className="caption">Work stays with your Host.</p>
           <div>
             <span className="connection-dot" data-online={store.host === "online"} />
             <span>{health}</span>
@@ -367,10 +368,10 @@ export function Island() {
           <button
             className="quiet-button"
             onClick={() => store.setTheme(store.theme === "dark" ? "light" : "dark")}
-            aria-label={store.theme === "dark" ? "Light appearance: switch theme" : "Dark appearance: switch theme"}
+            aria-label={store.theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
           >
             {store.theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
-            <span>{store.theme === "dark" ? "Light appearance" : "Dark appearance"}</span>
+            <span>{store.theme === "dark" ? "Light mode" : "Dark mode"}</span>
           </button>
         </div>
       </aside>
@@ -412,6 +413,9 @@ export function Island() {
         )}
         <div className="workspace-split" data-cols={placements.columns} ref={splitRef}>
           <main id="bunny-content" className="workspace-content" tabIndex={-1}>
+            {/* The notice is part of the page, not a layer over it: it takes its own space at the top of the workspace and
+                sticks there while scrolling, so it never sits over a button, link or the Context panel. */}
+            <Notice />
             {page === "missions" || page === "agentic" ? (
               <AgenticWorkspace />
             ) : page === "teams" ? (
@@ -471,10 +475,7 @@ export function Island() {
                 <Approval task={task} />
               </div>
             ) : (
-              <>
-                <Onboarding onOpenDevices={() => store.setSheet("devices")} />
-                <ChatHome now={now} />
-              </>
+              <ChatHome now={now} setup={<Onboarding onOpenDevices={() => store.setSheet("devices")} />} />
             )}
             {widgetLayout === "board" && page !== "widgets" && <WidgetSurface mode="board" page={page} openers={widgetOpeners} />}
           </main>
@@ -521,12 +522,7 @@ export function Island() {
           )}
         </div>
         {widgetLayout === "drawer" && <WidgetSurface mode="drawer" page={page} openers={widgetOpeners} />}
-        <footer className="workspace-footer">
-          <span>Bunny-A</span>
-          <span>Host authority · independently verified results</span>
-        </footer>
       </div>
-      <Notice />
     </div>
   );
 }

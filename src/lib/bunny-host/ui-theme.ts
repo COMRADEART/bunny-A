@@ -391,7 +391,7 @@ const T: ThemeManifest[] = [
   {
     id: "glass", number: 9, name: "Glassmorphism",
     philosophy: "The accepted Bunny A glass: translucent, spatial and calm.",
-    description: "Frosted panels over a soft aurora, thin luminous edges and subtle spatial depth. The system default and the fallback for every theme.",
+    description: "Frosted panels over a quiet neutral page, thin edges and one blue accent. The system default and the fallback for every theme.",
     variants: ["light", "dark"], defaultVariant: "light", layout: "sidebar", home: "stack", studio: "cards", nav: "pill", phoneNav: "bar",
     material: "glass", blur: 24,
     typography: { body: "segoe", display: "segoe", mono: "mono", headingWeight: 650, headingTracking: "-0.01em", headingCase: "none", displayScale: 1, bodyScale: 1 },
@@ -401,22 +401,22 @@ const T: ThemeManifest[] = [
     notch: { shape: "pill", radius: 22, border: 1, glow: false, font: "Segoe UI Variable Display", description: "The accepted black glossy glass capsule." },
     palettes: {
       light: {
-        page: "#eef2fb", washA: "#c9c2ff", washB: "#bfd8ff", fg: "#121726", muted: "#4b5468", panel: "rgba(255, 255, 255, 0.64)", panelSolid: "#f6f7fb",
+        page: "#f3f5f9", washA: "#e3e8f1", washB: "#e8edf5", fg: "#121726", muted: "#4b5468", panel: "rgba(255, 255, 255, 0.64)", panelSolid: "#f6f7fb",
         elevated: "rgba(255, 255, 255, 0.82)", field: "rgba(255, 255, 255, 0.78)", border: "rgba(30, 40, 80, 0.14)", edge: "rgba(255, 255, 255, 0.75)",
-        hover: "rgba(91, 108, 255, 0.08)", pressed: "rgba(91, 108, 255, 0.16)", action: "#4a5be0", actionInk: "#ffffff", focus: "#3550d6",
-        working: "#3550d6", workingSoft: "#e6ebff", positive: "#1a6e44", negative: "#b42335", warning: "#8a5a00", decor: "#9c7bff",
+        hover: "rgba(20, 30, 60, 0.05)", pressed: "rgba(20, 30, 60, 0.1)", action: "#2a56c6", actionInk: "#ffffff", focus: "#2448b0",
+        working: "#2448b0", workingSoft: "#e8eefc", positive: "#1a6e44", negative: "#b42335", warning: "#8a5a00", decor: "#7f9bd6",
         ...sh("0 8px 30px rgba(30, 40, 80, 0.1)", "0 16px 48px rgba(30, 40, 80, 0.16)"),
       },
       dark: {
-        page: "#0a0d16", washA: "#2a2f7a", washB: "#1b3a6b", fg: "#eef1fa", muted: "#a6afc3", panel: "rgba(20, 24, 38, 0.66)", panelSolid: "#141824",
+        page: "#0b0d12", washA: "#161b28", washB: "#131c2b", fg: "#eef1fa", muted: "#a6afc3", panel: "rgba(20, 24, 38, 0.66)", panelSolid: "#141824",
         elevated: "rgba(34, 39, 58, 0.86)", field: "rgba(10, 13, 22, 0.6)", border: "rgba(160, 175, 230, 0.16)", edge: "rgba(255, 255, 255, 0.1)",
-        hover: "rgba(142, 162, 255, 0.1)", pressed: "rgba(142, 162, 255, 0.2)", action: "#8ea2ff", actionInk: "#0a0d16", focus: "#b7c4ff",
-        working: "#a9bcff", workingSoft: "#1f2a4d", positive: "#8fd7b0", negative: "#ffb4b0", warning: "#f0cf8f", decor: "#9c7bff",
+        hover: "rgba(200, 215, 255, 0.06)", pressed: "rgba(200, 215, 255, 0.12)", action: "#9ab6ff", actionInk: "#0b0d12", focus: "#b8ccff",
+        working: "#9ab6ff", workingSoft: "#1a2540", positive: "#8fd7b0", negative: "#ffb4b0", warning: "#f0cf8f", decor: "#7f9bd6",
         ...sh("0 8px 30px rgba(0, 0, 0, 0.4)", "0 16px 48px rgba(0, 0, 0, 0.5)"),
       },
     },
     performance: { heavy: ["backdrop blur"], fallback: "Opaque glass-solid surfaces (the T13 accessibility fallback)." },
-    assets: "The accepted T13 glass tokens; procedural aurora gradients.",
+    assets: "The T13 glass material with the calm neutral page (UI polish pass); faint procedural washes.",
   },
   {
     id: "neumorph", number: 10, name: "Neumorphism",
@@ -1111,7 +1111,8 @@ export function resolveTheme(preference: UiThemePreference, systemDark = false):
 }
 
 // Glass keeps its accepted uppercase context labels; the others are styles built on tracked capitals.
-const UPPERCASE_LABELS = new Set<UiThemeId>(["cybercore", "synthwave", "cyberpunk", "luxury", "glass"]);
+// The default glass theme labels in sentence case: tracked capitals read as decoration, not structure.
+const UPPERCASE_LABELS = new Set<UiThemeId>(["cybercore", "synthwave", "cyberpunk", "luxury"]);
 const DENSITY_SCALE = { compact: 0.82, comfortable: 1, spacious: 1.16 } as const;
 const px = (n: number) => `${Math.round(n * 100) / 100}px`;
 

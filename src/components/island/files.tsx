@@ -51,9 +51,8 @@ export function Files() {
     <>
       <div className="page-heading">
         <div>
-          <p className="eyebrow">Files</p>
           <h1>Files from your Missions</h1>
-          <p>Results your Host produced, grouped by what Bunny-A verified. Verified files open here.</p>
+          <p>Results your Host produced, grouped by what Bunny verified. Verified files open here.</p>
         </div>
       </div>
       {!rows.length &&

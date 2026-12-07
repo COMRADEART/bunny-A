@@ -122,28 +122,29 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 var(--s3) var(--s6);
+  padding: 0 var(--s3) var(--s5);
 }
 .t8-app .brand-button {
-  font-size: 1.15rem;
+  font-size: var(--text-title);
   font-weight: 650;
-  gap: var(--s3);
+  gap: var(--s2);
 }
 .t8-app .brand-button .bunny-mark {
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
 }
 .app-sidebar nav {
   display: flex;
   flex-direction: column;
-  gap: var(--s1);
+  gap: 2px;
 }
+/* Desktop rows are 36px (a mouse target); phones and touch screens get the 44px thumb bar below. */
 .app-sidebar nav button {
   display: flex;
   align-items: center;
   gap: var(--s3);
-  min-height: 44px;
-  padding: var(--s3);
+  min-height: 36px;
+  padding: var(--s2) var(--s3);
   border-radius: var(--r-sm);
   font-size: var(--text-sm);
   color: var(--muted);
@@ -160,10 +161,21 @@
 }
 .nav-count {
   margin-left: auto;
+  min-width: 20px;
   padding: 0 6px;
   font-size: var(--text-xs);
-  border: 1px solid var(--border);
-  border-radius: var(--r-sm);
+  font-weight: 600;
+  line-height: 20px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: var(--action-ink);
+  background: var(--action);
+  border-radius: 999px;
+}
+@media (pointer: coarse) {
+  .app-sidebar nav button {
+    min-height: 44px;
+  }
 }
 .nav-separator {
   border-top: 1px solid var(--border);
@@ -204,8 +216,9 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: var(--s3) var(--s6);
-  min-height: 64px;
+  gap: var(--s4);
+  padding: var(--s2) var(--s6);
+  min-height: 56px;
   border-bottom: 1px solid var(--border);
   color: var(--muted);
   font-size: var(--text-xs);
@@ -1412,13 +1425,35 @@
 .t8-app .bunny-toast span {
   overflow-wrap: anywhere;
 }
-/* E5D: on the phone profiles the fixed toast rises above the bottom dock strip (the ws-drawer reopen controls sit
-   at var(--s3) + a 44px control), so it never covers the dock's quick actions or the reopen controls. It stays
-   fixed and visible; desktop keeps the bottom-centre toast. The companion phone surface owns its own dock — none. */
-@media (max-width: 767px), (max-height: 500px) and (min-width: 768px) {
-  .t8-app:not([data-surface="companion"]) .bunny-toast {
-    bottom: calc(var(--s3) + 52px);
+/* Desktop shell, every width: the notice renders inside the workspace (premium.tsx) as an in-flow banner that sticks
+   to the top while scrolling. It takes its own space instead of floating over content, so it never covers a control
+   or the Context panel. The companion phone surface keeps its own fixed toast above its dock. */
+.t8-app:not([data-surface="companion"]) .bunny-toast {
+  position: sticky;
+  top: var(--s3);
+  left: auto;
+  right: auto;
+  bottom: auto;
+  transform: none;
+  justify-content: space-between;
+  width: 100%;
+  max-width: none;
+  margin: 0 0 var(--s4);
+  animation-name: bunny-toast-in;
+}
+@keyframes bunny-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
   }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+/* E5D: phone-profile fixes. The desktop shell's notice is an in-flow banner at every width (see above), so it never
+   covers the dock's quick actions or the reopen controls and needs no lift here. */
+@media (max-width: 767px), (max-height: 500px) and (min-width: 768px) {
   /* E5D: the stale-pairing note is a real control on these profiles too — it keeps its loopback-only origin truth
      (settings.tsx renders it only there) while the reveal button reaches the 44px thumb bar. */
   .t8-app .offline-note .button {
@@ -1596,17 +1631,31 @@
 }
 
 .nav-group-label {
-  margin: 12px 8px 4px;
-  padding: 6px 8px;
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  margin: var(--s4) 0 var(--s1);
+  padding: var(--s1) var(--s3);
   border: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 12px;
-  font-weight: 650;
-  letter-spacing: 0.04em;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: var(--eyebrow-tracking, 0);
   text-align: left;
-  text-transform: uppercase;
+  text-transform: var(--eyebrow-case, none);
   cursor: pointer;
+}
+.nav-group-label svg {
+  transition: transform var(--quick) var(--ease);
+}
+.nav-group-label[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .nav-group-label svg {
+    transition: none;
+  }
 }
 .nav-advanced {
   display: flex;
