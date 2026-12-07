@@ -183,9 +183,9 @@ export function Onboarding({ onOpenDevices }: { onOpenDevices: () => void }) {
       <div className="onboarding-actions">
         {record.stageIndex > 0 ? <button type="button" className="btn secondary" onClick={() => go(record.stageIndex - 1)}>Back</button> : null}
         {record.stageIndex < GUIDED_ONBOARDING_STAGE_IDS.length - 1 ? (
-          <button type="button" className="btn primary" onClick={() => go(record.stageIndex + 1)}>Continue</button>
+          <button type="button" className="btn secondary" onClick={() => go(record.stageIndex + 1)}>Continue</button>
         ) : (
-          <button type="button" className="btn primary" onClick={() => void save(resolveGuidedOnboardingState({ status: "done", stageIndex: record.stageIndex, preferences: { ...record.preferences, preferredName: name } }))}>Finish</button>
+          <button type="button" className="btn secondary" onClick={() => void save(resolveGuidedOnboardingState({ status: "done", stageIndex: record.stageIndex, preferences: { ...record.preferences, preferredName: name } }))}>Finish</button>
         )}
         {record.stageId === "first-safe-workflow" ? (
           <button type="button" className="btn secondary" onClick={() => { store.setSheet("chat"); document.getElementById("task-prompt")?.focus(); }}>Write a task</button>

@@ -39,3 +39,9 @@ branch as `after`, with the same Host state, to compare.
 - A notice toast gives the page extra bottom room, so the last row can scroll clear of it.
 - A disabled primary (empty box, unpaired device) is a plain neutral control; solid blue only means "this will run".
 - Guided setup moved below the question and its starters, as a compact card.
+
+## Round 3
+
+- Guided setup's Continue and Finish are secondary buttons, so the composer's Queue task is the only solid-blue action on Home.
+- On desktop the notice toast sits in the bottom-right corner instead of bottom-centre over the main column's buttons; phone keeps its band.
+- Context chips and starters share one row of same-size pills, split by a hairline.

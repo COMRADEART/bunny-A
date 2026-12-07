@@ -50,15 +50,18 @@ export function ChatHome({ now, setup }: { now: number; setup?: ReactNode }) {
       </section>
       <section className="t8-surface chat-compose" aria-label="Ask Bunny">
         {store.submitting ? <Routing /> : <Composer embedded />}
-        <div className="ch-chips" role="group" aria-label="Add context">
-          {chips.map((chip) => (
-            <button key={chip.id} className="ch-chip" type="button" onClick={() => onChip(chip.id)} aria-label={chip.id === "voice" ? "Start voice" : `Add ${chip.label} context`}>
-              {chip.id === "voice" ? <Mic size={14} /> : null}
-              {chip.label}
-            </button>
-          ))}
+        {/* One row under the box: context chips, then the starters (on the single-column homes). */}
+        <div className="ch-tools">
+          <div className="ch-chips" role="group" aria-label="Add context">
+            {chips.map((chip) => (
+              <button key={chip.id} className="ch-chip" type="button" onClick={() => onChip(chip.id)} aria-label={chip.id === "voice" ? "Start voice" : `Add ${chip.label} context`}>
+                {chip.id === "voice" ? <Mic size={14} /> : null}
+                {chip.label}
+              </button>
+            ))}
+          </div>
+          <Starters placement="in" />
         </div>
-        <Starters placement="in" />
       </section>
       <Starters placement="out" />
       {setup ? <div className="ch-setup">{setup}</div> : null}

@@ -1429,6 +1429,28 @@
 .t8-app:has(.bunny-toast) .workspace-content {
   padding-bottom: calc(var(--s6) + 72px);
 }
+/* Desktop (everything outside the phone band below): the notice sits in the bottom-right corner, over the context
+   column's empty foot, not bottom-centre over the main column's buttons. It stays fixed, visible and dismissable. */
+@media (min-width: 768px) and (min-height: 501px) {
+  .t8-app:not([data-surface="companion"]) .bunny-toast {
+    left: auto;
+    right: var(--s5);
+    bottom: var(--s5);
+    transform: none;
+    max-width: min(380px, calc(100vw - 32px));
+    animation-name: bunny-toast-corner;
+  }
+}
+@keyframes bunny-toast-corner {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
 /* E5D: on the phone profiles the fixed toast rises above the bottom dock strip (the ws-drawer reopen controls sit
    at var(--s3) + a 44px control), so it never covers the dock's quick actions or the reopen controls. It stays
    fixed and visible; desktop keeps the bottom-centre toast. The companion phone surface owns its own dock — none. */
