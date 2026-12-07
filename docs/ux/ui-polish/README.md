@@ -45,3 +45,7 @@ branch as `after`, with the same Host state, to compare.
 - Guided setup's Continue and Finish are secondary buttons, so the composer's Queue task is the only solid-blue action on Home.
 - On desktop the notice toast sits in the bottom-right corner instead of bottom-centre over the main column's buttons; phone keeps its band.
 - Context chips and starters share one row of same-size pills, split by a hairline.
+
+## Round 4
+
+- The desktop shell's notice is no longer a floating popup. It renders at the top of the workspace as an in-flow banner that sticks while scrolling, at every width, so it never covers a button, a link or the Context panel. The companion phone surface keeps its own toast above its dock.

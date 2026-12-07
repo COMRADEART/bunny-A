@@ -1425,39 +1425,35 @@
 .t8-app .bunny-toast span {
   overflow-wrap: anywhere;
 }
-/* While a notice is up, the page gets room to scroll its last row clear of the fixed toast instead of sitting under it. */
-.t8-app:has(.bunny-toast) .workspace-content {
-  padding-bottom: calc(var(--s6) + 72px);
+/* Desktop shell, every width: the notice renders inside the workspace (premium.tsx) as an in-flow banner that sticks
+   to the top while scrolling. It takes its own space instead of floating over content, so it never covers a control
+   or the Context panel. The companion phone surface keeps its own fixed toast above its dock. */
+.t8-app:not([data-surface="companion"]) .bunny-toast {
+  position: sticky;
+  top: var(--s3);
+  left: auto;
+  right: auto;
+  bottom: auto;
+  transform: none;
+  justify-content: space-between;
+  width: 100%;
+  max-width: none;
+  margin: 0 0 var(--s4);
+  animation-name: bunny-toast-in;
 }
-/* Desktop (everything outside the phone band below): the notice sits in the bottom-right corner, over the context
-   column's empty foot, not bottom-centre over the main column's buttons. It stays fixed, visible and dismissable. */
-@media (min-width: 768px) and (min-height: 501px) {
-  .t8-app:not([data-surface="companion"]) .bunny-toast {
-    left: auto;
-    right: var(--s5);
-    bottom: var(--s5);
-    transform: none;
-    max-width: min(380px, calc(100vw - 32px));
-    animation-name: bunny-toast-corner;
-  }
-}
-@keyframes bunny-toast-corner {
+@keyframes bunny-toast-in {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(-4px);
   }
   to {
     opacity: 1;
     transform: translateY(0);
   }
 }
-/* E5D: on the phone profiles the fixed toast rises above the bottom dock strip (the ws-drawer reopen controls sit
-   at var(--s3) + a 44px control), so it never covers the dock's quick actions or the reopen controls. It stays
-   fixed and visible; desktop keeps the bottom-centre toast. The companion phone surface owns its own dock — none. */
+/* E5D: phone-profile fixes. The desktop shell's notice is an in-flow banner at every width (see above), so it never
+   covers the dock's quick actions or the reopen controls and needs no lift here. */
 @media (max-width: 767px), (max-height: 500px) and (min-width: 768px) {
-  .t8-app:not([data-surface="companion"]) .bunny-toast {
-    bottom: calc(var(--s3) + 52px);
-  }
   /* E5D: the stale-pairing note is a real control on these profiles too — it keeps its loopback-only origin truth
      (settings.tsx renders it only there) while the reveal button reaches the 44px thumb bar. */
   .t8-app .offline-note .button {

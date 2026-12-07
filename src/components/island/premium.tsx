@@ -410,6 +410,9 @@ export function Island() {
         )}
         <div className="workspace-split" data-cols={placements.columns} ref={splitRef}>
           <main id="bunny-content" className="workspace-content" tabIndex={-1}>
+            {/* The notice is part of the page, not a layer over it: it takes its own space at the top of the workspace and
+                sticks there while scrolling, so it never sits over a button, link or the Context panel. */}
+            <Notice />
             {page === "missions" || page === "agentic" ? (
               <AgenticWorkspace />
             ) : page === "teams" ? (
@@ -515,7 +518,6 @@ export function Island() {
         </div>
         {widgetLayout === "drawer" && <WidgetSurface mode="drawer" page={page} openers={widgetOpeners} />}
       </div>
-      <Notice />
     </div>
   );
 }
