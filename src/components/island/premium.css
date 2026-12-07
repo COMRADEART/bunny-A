@@ -1672,3 +1672,45 @@
   }
 }
 
+
+/* UI Studio */
+.t8-app .us-layout { display: grid; grid-template-columns: minmax(220px, 300px) 1fr; gap: 16px; align-items: start; }
+.t8-app .us-list { display: flex; flex-direction: column; gap: 8px; padding: 12px; }
+.t8-app .us-list ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.t8-app .us-list [aria-current="true"] { font-weight: 600; }
+.t8-app .us-field { display: flex; flex-direction: column; gap: 4px; }
+.t8-app .us-field textarea, .t8-app .us-field input, .t8-app .us-field select { font: inherit; }
+.t8-app .us-check { display: flex; gap: 6px; align-items: center; }
+.t8-app .us-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.t8-app .us-toolbar, .t8-app .us-refine { display: flex; flex-wrap: wrap; gap: 6px; align-items: end; }
+.t8-app .us-refine .us-field { flex: 1; }
+.t8-app .us-stage { display: flex; justify-content: center; min-height: 480px; }
+.t8-app .us-frame { height: 70vh; border: 1px solid var(--line, #8884); border-radius: 8px; background: #fff; max-width: 100%; }
+.t8-app .us-findings { padding: 12px; }
+.t8-app .us-findings h2 { font-size: 14px; margin: 0 0 6px; }
+.t8-app .us-findings ol { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+.t8-app .us-code { max-height: 40vh; overflow: auto; white-space: pre-wrap; font-size: 12px; padding: 12px; }
+.t8-app .us-problems, .t8-app .us-save { padding: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+@media (max-width: 900px) { .t8-app .us-layout { grid-template-columns: 1fr; } }
+/* Agent boxes (sandbox phase 1) */
+.t8-app .box-console { height: 40vh; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 12px; padding: 12px; margin: 0; border: 1px solid var(--line, #8884); border-radius: 8px; background: var(--surface-2, rgba(127,127,127,.08)); }
+.t8-app .box-command { flex: 1; min-width: 200px; font: 12px/1.4 ui-monospace, monospace; }
+.t8-app .box-heading { font-size: 14px; margin: 8px 0 0; }
+.t8-app .box-file { padding: 8px 12px; }
+.t8-app .box-hunk { margin: 6px 0 0; font-size: 12px; overflow: auto; white-space: pre; }
+.t8-app .box-line { display: block; }
+.t8-app .box-line-add { background: color-mix(in srgb, #2da44e 18%, transparent); }
+.t8-app .box-line-del { background: color-mix(in srgb, #cf222e 18%, transparent); }
+.t8-app .box-tone { font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; }
+.t8-app .box-tone-ok { color: #2da44e; }
+.t8-app .box-tone-busy { color: #bf8700; }
+.t8-app .box-tone-warn { color: #cf222e; }
+.t8-app .box-tone-off { opacity: .7; }
+/* APEX UIX-07 command palette */
+.command-palette { width: min(640px, calc(100vw - 32px)); padding: 0; }
+.command-palette [cmdk-input] { width: 100%; padding: 14px 16px; border: 0; border-bottom: 1px solid var(--line, rgba(127,127,127,.25)); background: transparent; color: inherit; font: inherit; outline: none; }
+.command-palette [cmdk-list] { max-height: min(60vh, 420px); overflow: auto; padding: 6px; }
+.command-palette [cmdk-group-heading] { padding: 8px 10px 4px; font-size: .75rem; opacity: .7; }
+.command-palette [cmdk-item] { display: flex; justify-content: space-between; gap: 12px; padding: 8px 10px; border-radius: 8px; cursor: pointer; }
+.command-palette [cmdk-item][data-selected="true"] { background: var(--surface-hover, rgba(127,127,127,.16)); }
+.command-palette [cmdk-empty] { padding: 16px; opacity: .7; }
