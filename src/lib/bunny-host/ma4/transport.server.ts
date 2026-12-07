@@ -48,6 +48,8 @@ export async function boundedJson(response: Response, signal: AbortSignal, maxBy
 export type GenerationRequest = {
   requestId: string; model: string; prompt: string; maxTokens: number; timeoutMs: number; signal?: AbortSignal;
   structured?: boolean; providerOptions?: Record<string, unknown>;
+  /** FreeMesh: provider rate-limit headers, read on success and on refusal (never logged). */
+  onHeaders?: (headers: Headers) => void;
 };
 export type Generation = { text: string; model: string; inputTokens: number | null; outputTokens: number | null };
 export interface ModelProvider {
@@ -90,11 +92,12 @@ export class CompatibleProvider implements ModelProvider {
         body: JSON.stringify({ model: request.model, messages: [{ role: "user", content: request.prompt }], max_tokens: request.maxTokens,
           stream: false, ...(request.structured ? { response_format: { type: "json_object" } } : {}), ...(request.providerOptions ? { provider: request.providerOptions } : {}) }),
       });
+      request.onHeaders?.(response.headers);
       if (!response.ok) { await response.body?.cancel(); throw new InferenceError(response.status, retryAfter(response.headers.get("retry-after"))); }
       const raw = await boundedJson(response, signal);
       if (!record(raw) || raw.error || !Array.isArray(raw.choices) || !record(raw.choices[0])) throw new InferenceError(502);
       const choice = raw.choices[0];
-      if (!record(choice.message) || typeof choice.message.content !== "string" || !choice.message.content.trim() || !["stop", "eos"].includes(String(choice.finish_reason)) || (typeof raw.model === "string" && raw.model !== request.model)) throw new InferenceError(502);
+      if (!record(choice.message) || typeof choice.message.content !== "string" || !choice.message.content.trim() || !["stop", "eos"].includes(String(choice.finish_reason)) || (typeof raw.model === "string" && raw.model.replace(/^models\//, "") !== request.model)) throw new InferenceError(502);
       const text = redactOutput(choice.message.content, key ? [key] : []);
       if (request.structured) { try { const j: unknown = JSON.parse(text); if (!record(j)) throw new Error(); } catch { throw new InferenceError(422); } }
       return { text, model: request.model, inputTokens: record(raw.usage) ? count(raw.usage.prompt_tokens) : null, outputTokens: record(raw.usage) ? count(raw.usage.completion_tokens) : null };

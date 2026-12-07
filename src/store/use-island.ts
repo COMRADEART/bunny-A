@@ -255,6 +255,10 @@ type Island = Preferences & {
   /** M-A-3 T13.3 Gate F: this Host run's usage ledger and the scheduler settings (workstation only; null on devices). */
   sessionLedger: SessionLedgerView | null;
   scheduler: SchedulerView | null;
+  /** BunnyRouter FreeMesh (AUTO_FREE) view; null until a Host that knows it answers. */
+  freeMesh: NonNullable<HostSnapshot["freeMesh"]> | null;
+  /** One `freemesh.*` command (workstation only); the Host's answer or null when refused. */
+  freeMeshCommand: (action: string, data: Record<string, unknown>, onRefused?: (caption: string) => void) => Promise<HostCommandOk | null>;
   /** One `scheduler.*` command; the Host's answer or null when refused. */
   schedulerCommand: (action: string, data: Record<string, unknown>, onRefused?: (caption: string) => void) => Promise<HostCommandOk | null>;
   /** MA4-S2-T1 persistent tasks as the Host projected them (null until a Host that knows them answers). */
@@ -518,6 +522,7 @@ export function liveProviders(state: {
       id,
       name: {
         openrouter: "OpenRouter",
+        freemesh: "FreeMesh",
         codex: "Codex",
         claude: "Claude Code",
         ollama: "Ollama",
@@ -867,6 +872,7 @@ export const useIsland = create<Island>((set, get) => {
       personalAgentContext: snapshot.personalAgentContext ?? null,
       harnesses: snapshot.harnesses?.harnesses ?? null,
       sessionLedger: snapshot.sessionLedger ?? null,
+      freeMesh: snapshot.freeMesh ?? null,
       scheduler: snapshot.scheduler ?? null,
       routingLearning: snapshot.routingLearning ?? null,
       routingLedger: snapshot.routingLedger ?? null,
@@ -947,6 +953,7 @@ export const useIsland = create<Island>((set, get) => {
       personalAgentContext: null,
       harnesses: null,
       sessionLedger: null,
+      freeMesh: null,
       scheduler: null,
       routingLedger: null,
       widgets: null,
@@ -1380,6 +1387,8 @@ export const useIsland = create<Island>((set, get) => {
     harnesses: null,
     harnessCommand: (action, data, onRefused) => command(action, data, "harness", onRefused),
     sessionLedger: null,
+    freeMesh: null,
+    freeMeshCommand: (action, data, onRefused) => command(action, data, "freemesh", onRefused),
     scheduler: null,
     schedulerCommand: (action, data, onRefused) => command(action, data, "scheduler", onRefused),
     routingLearning: null,

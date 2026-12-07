@@ -25,6 +25,7 @@ export const BILLING_LABEL: Record<ConnectionView["billing"], string> = {
   local_device: "On this device",
   unknown: "Billing unknown",
   no_execution: "No execution access",
+  free_tier: "Free plan (FreeMesh, $0 when eligible)",
 };
 export function accountFacts(row: ConnectionView) {
   return [
