@@ -203,9 +203,8 @@ export function TasksHome({ now }: { now: number }) {
     <>
       <div className="page-heading">
         <div>
-          <p className="eyebrow">What Bunny is doing</p>
           <h1>Tasks</h1>
-          <p>Requests this Host has accepted. Open one to see its result, or the full history for every event.</p>
+          <p>Requests this Host accepted. Open one for its result and full history.</p>
         </div>
         <button type="button" className="btn secondary" onClick={() => store.setSheet("activity")}>
           Execution history
@@ -240,9 +239,8 @@ export function AgentsHome({ now }: { now: number }) {
     <>
       <div className="page-heading">
         <div>
-          <p className="eyebrow">Your four companions</p>
           <h1>Agents</h1>
-          <p>Each slot shows the state the Host last reported. Names and looks do not change what an Agent may do.</p>
+          <p>Your four Personal Agents, as the Host last reported them. Names and looks don&apos;t change what an Agent may do.</p>
         </div>
         <button type="button" className="btn secondary" onClick={() => store.setSheet("studio")}>
           Open Studio
@@ -289,9 +287,8 @@ export function TeamsHome() {
     <>
       <div className="page-heading">
         <div>
-          <p className="eyebrow">Coordinated work</p>
           <h1>Agentic teams</h1>
-          <p>Teams the Host has actually formed. Internal members stay listed as roles, not as weapon characters.</p>
+          <p>Teams the Host has formed. Internal members are listed by role.</p>
         </div>
       </div>
       {teams.length ? <TeamsSection teams={teams} /> : <Empty title="No agent teams." detail="A team appears when a Mission has a coordinator and a team view from the Host." />}
@@ -311,7 +308,6 @@ export function CharactersHome({ now }: { now: number }) {
     <>
       <div className="page-heading">
         <div>
-          <p className="eyebrow">Visual identity</p>
           <h1>Characters</h1>
           <p>{mode.caption}</p>
         </div>
@@ -349,9 +345,8 @@ export function WidgetsPage({ openers }: { openers: WidgetOpeners }) {
     <>
       <div className="page-heading">
         <div>
-          <p className="eyebrow">At a glance</p>
           <h1>Widgets</h1>
-          <p>Cards show Host facts only. Apply saves the layout on the Host. Unapplied edits stay on this page.</p>
+          <p>Cards show Host facts only. Apply saves the layout to the Host; unapplied edits stay on this page.</p>
         </div>
       </div>
       <WidgetSurface mode="board" page="settings" openers={openers} />

@@ -8,6 +8,7 @@ import {
   Bell,
   Bot,
   CalendarClock,
+  ChevronRight,
   Cpu,
   FileText,
   Folder,
@@ -337,6 +338,7 @@ export function Island() {
             aria-controls="advanced-navigation"
             onClick={() => setAdvancedOpen((open) => !open)}
           >
+            <ChevronRight size={14} aria-hidden="true" />
             Advanced
           </button>
           {advancedOpen && (
@@ -356,7 +358,6 @@ export function Island() {
           )}
         </nav>
         <div className="sidebar-bottom">
-          <p className="caption">Work stays with your Host.</p>
           <div>
             <span className="connection-dot" data-online={store.host === "online"} />
             <span>{health}</span>
@@ -364,10 +365,10 @@ export function Island() {
           <button
             className="quiet-button"
             onClick={() => store.setTheme(store.theme === "dark" ? "light" : "dark")}
-            aria-label={store.theme === "dark" ? "Light appearance: switch theme" : "Dark appearance: switch theme"}
+            aria-label={store.theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
           >
             {store.theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
-            <span>{store.theme === "dark" ? "Light appearance" : "Dark appearance"}</span>
+            <span>{store.theme === "dark" ? "Light mode" : "Dark mode"}</span>
           </button>
         </div>
       </aside>
@@ -516,10 +517,6 @@ export function Island() {
           )}
         </div>
         {widgetLayout === "drawer" && <WidgetSurface mode="drawer" page={page} openers={widgetOpeners} />}
-        <footer className="workspace-footer">
-          <span>Bunny-A</span>
-          <span>Host authority · independently verified results</span>
-        </footer>
       </div>
       <Notice />
     </div>

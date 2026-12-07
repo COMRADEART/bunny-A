@@ -6,7 +6,7 @@ import { Empty } from "./ui";
 import { WeaponCharacter, usePrefersReducedMotion } from "./characters";
 import { appearanceFor } from "./character-style-model";
 import { displayState, hostLive } from "./character-model";
-import { CHAT_QUESTION, composerChips, greetingFor, QUICK_ACTIONS, recentMissionRows, RECENT_MISSIONS_EMPTY } from "./chat-model";
+import { CHAT_QUESTION, composerChips, QUICK_ACTIONS, recentMissionRows, RECENT_MISSIONS_EMPTY } from "./chat-model";
 import { sheetForView } from "./nav-model";
 
 /** Composer chips prefill a sentence about existing context. They attach nothing and start nothing by themselves. */
@@ -17,14 +17,13 @@ const CHIP_PREFIX: Record<"web" | "files" | "code", string> = {
 };
 
 /**
- * The Chat landing: a time-of-day greeting with no user name, the composer, quick actions that prefill or open an existing
- * surface, the Host's real recent Missions, and ordinary Tasks. Voice appears only where this viewer may use it.
+ * The Chat landing: one question, the composer, prefill starters, the Host's real recent Missions, and ordinary Tasks.
+ * Voice appears only where this viewer may use it. The question is asked once: the composer is embedded and drops its own.
  */
 export function ChatHome({ now }: { now: number }) {
   const systemReduced = usePrefersReducedMotion();
 
   const store = useIsland();
-  const hour = new Date(now || Date.now()).getHours();
   const live = hostLive(store.connection, now || Date.now());
   const isWorkstation = store.viewer?.kind !== "device";
   const voiceAvailable = isWorkstation && store.voiceSupported !== false;
@@ -44,12 +43,10 @@ export function ChatHome({ now }: { now: number }) {
   return (
     <div className="ch-home">
       <section className="ch-hero" aria-labelledby="chat-greeting">
-        <p className="eyebrow">{new Date(now || Date.now()).toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" })}</p>
-        <h1 id="chat-greeting">{greetingFor(hour)}</h1>
-        <p className="caption">{CHAT_QUESTION}</p>
+        <h1 id="chat-greeting">{CHAT_QUESTION}</h1>
       </section>
       <section className="t8-surface chat-compose" aria-label="Ask Bunny">
-        {store.submitting ? <Routing /> : <Composer />}
+        {store.submitting ? <Routing /> : <Composer embedded />}
         <div className="ch-chips" role="group" aria-label="Add context">
           {chips.map((chip) => (
             <button key={chip.id} className="ch-chip" type="button" onClick={() => onChip(chip.id)} aria-label={chip.id === "voice" ? "Start voice" : `Add ${chip.label} context`}>
@@ -59,7 +56,7 @@ export function ChatHome({ now }: { now: number }) {
           ))}
         </div>
       </section>
-      <section className="ch-quick" aria-label="Quick actions">
+      <section className="ch-quick" aria-label="Starters">
         {QUICK_ACTIONS.map((action) => (
           <button
             key={action.id}
@@ -148,7 +145,9 @@ export function ChatHome({ now }: { now: number }) {
         </div>
       </section>
       <section className="t8-section ch-tasks">
-        <h2>Recent ordinary Tasks</h2>
+        <div className="section-heading">
+          <h2>Recent tasks</h2>
+        </div>
         <div className="task-list t8-surface">
           {store.tasks
             .filter((row) => !row.mission)
@@ -157,7 +156,7 @@ export function ChatHome({ now }: { now: number }) {
               <TaskRow task={task} now={now} key={task.id} />
             ))}
           {!store.tasks.some((row) => !row.mission) && (
-            <Empty title="Start a conversation." detail="Replies and outcomes come from the supported Host Task path." />
+            <Empty title="No tasks yet." detail="Tasks you send from the box above show up here with their result." />
           )}
         </div>
       </section>

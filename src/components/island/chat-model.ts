@@ -8,7 +8,7 @@ import { WEAPON_LABEL } from "../../lib/bunny-host/personal-agents.ts";
 import type { PersonalAgentContextSnapshot } from "../../lib/bunny-host/personal-agent-context.ts";
 import type { NavView } from "./nav-model.ts";
 
-export const CHAT_QUESTION = "What would you like to do today?";
+export const CHAT_QUESTION = "What should Bunny work on?";
 
 /** Time-of-day greeting. Never includes a user name: the Host knows no display name for the viewer. */
 export function greetingFor(hour: number): "Good morning" | "Good afternoon" | "Good evening" {
@@ -23,13 +23,12 @@ export type QuickAction =
   | { id: string; label: string; kind: "prefill"; prompt: string }
   | { id: string; label: string; kind: "navigate"; view: NavView };
 
-/** Quick actions only prefill the composer or open an existing surface. None of them starts work by itself. */
+/** Quick actions only prefill the composer or open an existing surface. None of them starts work by itself. Home shows
+ *  prefill starters only: Projects and Files are already one click away in the sidebar, so Home does not repeat them. */
 export const QUICK_ACTIONS: readonly QuickAction[] = [
-  { id: "project", label: "Create a project", kind: "navigate", view: "projects" },
   { id: "analyze", label: "Analyze code", kind: "prefill", prompt: "Analyze the code in my project. Summarize its structure and point out risks." },
   { id: "fix", label: "Fix errors", kind: "prefill", prompt: "Find the errors in my project, fix them, and explain each change." },
-  { id: "research", label: "Research anything", kind: "prefill", prompt: "Research this and summarize what you find, with sources: " },
-  { id: "files", label: "Manage files", kind: "navigate", view: "files" },
+  { id: "research", label: "Research a topic", kind: "prefill", prompt: "Research this and summarize what you find, with sources: " },
 ];
 
 /** Composer chips. Web, Files and Code only attach or prefill existing context. Voice appears only where voice is available. */
