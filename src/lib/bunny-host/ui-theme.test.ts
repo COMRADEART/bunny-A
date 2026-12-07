@@ -213,13 +213,18 @@ test("OS accessibility media outrank the stored Glass Intensity: opaque surfaces
   assert.match(css, /--blur: 24px;/, "the blur(24px) default itself is untouched");
 });
 
-test("the glass theme reproduces the accepted T13 glass tokens exactly (no regression of the default)", () => {
+test("the glass theme keeps the T13 glass material on the calm neutral page (UI polish pass)", () => {
   const light = UI_THEMES.glass.palettes.light!, dark = UI_THEMES.glass.palettes.dark!;
-  assert.equal(light.page, "#eef2fb");
+  assert.equal(light.page, "#f3f5f9");
   assert.equal(light.panel, "rgba(255, 255, 255, 0.64)");
-  assert.equal(light.action, "#4a5be0");
-  assert.equal(dark.page, "#0a0d16");
-  assert.equal(dark.action, "#8ea2ff");
+  assert.equal(light.action, "#2a56c6");
+  assert.equal(dark.page, "#0b0d12");
+  assert.equal(dark.action, "#9ab6ff");
+  // No lilac aurora: the washes stay within a few points of the page so the glass reads as calm, not decorative.
+  for (const p of [light, dark]) for (const wash of [p.washA, p.washB]) assert.doesNotMatch(wash, /^#(c9c2ff|bfd8ff|2a2f7a|1b3a6b)$/);
+  // The default theme labels in sentence case.
+  const vars = themeCssVars(resolveTheme({ ...DEFAULT_UI_PREFERENCE, theme: "glass" }));
+  assert.equal(vars["--eyebrow-case"], "none");
 });
 
 test("the Notch receives flat, opaque #rrggbb tokens for both appearances and a Windows font", () => {
