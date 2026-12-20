@@ -25,14 +25,15 @@ test("T13 chat: the greeting follows the hour and never carries a user name", ()
   assert.equal(greetingFor(18), "Good evening");
   assert.equal(greetingFor(24), "Good evening", "24 wraps to midnight");
   assert.equal(greetingFor(Number.NaN), "Good morning", "a bad clock still greets without a name");
-  assert.equal(CHAT_QUESTION, "What would you like to do today?");
+  assert.equal(CHAT_QUESTION, "What should Bunny work on?");
 });
 
 test("T13 chat: quick actions either prefill a prompt or open an existing surface, and every target exists", () => {
-  assert.equal(QUICK_ACTIONS.length, 5);
+  // Home shows prefill starters only; Projects and Files are sidebar destinations and are not repeated here.
+  assert.equal(QUICK_ACTIONS.length, 3);
   assert.deepEqual(
     QUICK_ACTIONS.map((action) => action.label),
-    ["Create a project", "Analyze code", "Fix errors", "Research anything", "Manage files"],
+    ["Analyze code", "Fix errors", "Research a topic"],
   );
   for (const action of QUICK_ACTIONS) {
     if (action.kind === "navigate") assert.ok((NAV_VIEWS as readonly string[]).includes(action.view), `${action.label} opens a real view`);

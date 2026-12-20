@@ -61,7 +61,9 @@ function ComposeKindToggle() {
     </div>
   );
 }
-export function Composer({ phone = false }: { phone?: boolean }) {
+/** `embedded`: the surface around the composer already asks the question (Home), so the composer drops its own heading and
+ *  task shortcuts instead of asking twice. */
+export function Composer({ phone = false, embedded = false }: { phone?: boolean; embedded?: boolean }) {
   const store = useIsland();
   const providers = liveProviders(store);
   const [advanced, setAdvanced] = useState(false);
@@ -70,14 +72,15 @@ export function Composer({ phone = false }: { phone?: boolean }) {
   return (
     <form
       className="composer"
+      data-embedded={embedded || undefined}
       onSubmit={(e) => {
         e.preventDefault();
         store.submit();
       }}
     >
-      <p className="eyebrow">{phone ? "New task" : "Ask Bunny"}</p>
+      {!embedded && <p className="eyebrow">{phone ? "New task" : "Ask Bunny"}</p>}
       <ComposeKindToggle />
-      <h2>{phone ? "What should Bunny do?" : "What do you want Bunny to do?"}</h2>
+      {!embedded && <h2>{phone ? "What should Bunny do?" : "What do you want Bunny to do?"}</h2>}
       <label className="sr-only" htmlFor="task-prompt">
         Task description
       </label>
@@ -100,7 +103,7 @@ export function Composer({ phone = false }: { phone?: boolean }) {
           }
         }}
       />
-      <div className="composer-shortcuts" aria-label="Task shortcuts">
+      {!embedded && <div className="composer-shortcuts" aria-label="Task shortcuts">
         {[
           { label: "Deep Research", prompt: "Research ", mode: "deep" },
           { label: "Create PDF", prompt: "Create a PDF report about ", mode: "balanced" },
@@ -127,7 +130,7 @@ export function Composer({ phone = false }: { phone?: boolean }) {
         >
           <Mic size={15} />
         </button>
-      </div>
+      </div>}
       <div className="mode-selector" aria-label="Task depth">
         {(["fast", "balanced", "deep"] as Mode[]).map((mode) => (
           <button

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Layers, Mic } from "lucide-react";
 import { useIsland } from "@/store/use-island";
 import { Composer, Routing } from "./task";
@@ -6,7 +7,7 @@ import { Empty } from "./ui";
 import { WeaponCharacter, usePrefersReducedMotion } from "./characters";
 import { appearanceFor } from "./character-style-model";
 import { displayState, hostLive } from "./character-model";
-import { CHAT_QUESTION, composerChips, greetingFor, QUICK_ACTIONS, recentMissionRows, RECENT_MISSIONS_EMPTY } from "./chat-model";
+import { CHAT_QUESTION, composerChips, QUICK_ACTIONS, recentMissionRows, RECENT_MISSIONS_EMPTY } from "./chat-model";
 import { sheetForView } from "./nav-model";
 
 /** Composer chips prefill a sentence about existing context. They attach nothing and start nothing by themselves. */
@@ -17,14 +18,15 @@ const CHIP_PREFIX: Record<"web" | "files" | "code", string> = {
 };
 
 /**
- * The Chat landing: a time-of-day greeting with no user name, the composer, quick actions that prefill or open an existing
- * surface, the Host's real recent Missions, and ordinary Tasks. Voice appears only where this viewer may use it.
+ * The Chat landing: one question, the composer, prefill starters, the Host's real recent Missions, and ordinary Tasks.
+ * Voice appears only where this viewer may use it. The question is asked once: the composer is embedded and drops its own.
  */
-export function ChatHome({ now }: { now: number }) {
+/** `setup` is the guided-setup card. It sits below the question and its starters, so "What should Bunny work on?" leads
+    the page and setup reads as the secondary job it is. */
+export function ChatHome({ now, setup }: { now: number; setup?: ReactNode }) {
   const systemReduced = usePrefersReducedMotion();
 
   const store = useIsland();
-  const hour = new Date(now || Date.now()).getHours();
   const live = hostLive(store.connection, now || Date.now());
   const isWorkstation = store.viewer?.kind !== "device";
   const voiceAvailable = isWorkstation && store.voiceSupported !== false;
@@ -44,35 +46,25 @@ export function ChatHome({ now }: { now: number }) {
   return (
     <div className="ch-home">
       <section className="ch-hero" aria-labelledby="chat-greeting">
-        <p className="eyebrow">{new Date(now || Date.now()).toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" })}</p>
-        <h1 id="chat-greeting">{greetingFor(hour)}</h1>
-        <p className="caption">{CHAT_QUESTION}</p>
+        <h1 id="chat-greeting">{CHAT_QUESTION}</h1>
       </section>
       <section className="t8-surface chat-compose" aria-label="Ask Bunny">
-        {store.submitting ? <Routing /> : <Composer />}
-        <div className="ch-chips" role="group" aria-label="Add context">
-          {chips.map((chip) => (
-            <button key={chip.id} className="ch-chip" type="button" onClick={() => onChip(chip.id)} aria-label={chip.id === "voice" ? "Start voice" : `Add ${chip.label} context`}>
-              {chip.id === "voice" ? <Mic size={14} /> : null}
-              {chip.label}
-            </button>
-          ))}
+        {store.submitting ? <Routing /> : <Composer embedded />}
+        {/* One row under the box: context chips, then the starters (on the single-column homes). */}
+        <div className="ch-tools">
+          <div className="ch-chips" role="group" aria-label="Add context">
+            {chips.map((chip) => (
+              <button key={chip.id} className="ch-chip" type="button" onClick={() => onChip(chip.id)} aria-label={chip.id === "voice" ? "Start voice" : `Add ${chip.label} context`}>
+                {chip.id === "voice" ? <Mic size={14} /> : null}
+                {chip.label}
+              </button>
+            ))}
+          </div>
+          <Starters placement="in" />
         </div>
       </section>
-      <section className="ch-quick" aria-label="Quick actions">
-        {QUICK_ACTIONS.map((action) => (
-          <button
-            key={action.id}
-            type="button"
-            onClick={() => {
-              if (action.kind === "prefill") store.setPrompt(action.prompt);
-              else store.setSheet(sheetForView(action.view));
-            }}
-          >
-            {action.label}
-          </button>
-        ))}
-      </section>
+      <Starters placement="out" />
+      {setup ? <div className="ch-setup">{setup}</div> : null}
       {slots.length > 0 && (
         // The four Personal Agents as a dashboard module. Every state shown is the Host's presentation fact for that slot.
         <section className="t8-section ch-agents" aria-labelledby="home-agents">
@@ -148,7 +140,9 @@ export function ChatHome({ now }: { now: number }) {
         </div>
       </section>
       <section className="t8-section ch-tasks">
-        <h2>Recent ordinary Tasks</h2>
+        <div className="section-heading">
+          <h2>Recent tasks</h2>
+        </div>
         <div className="task-list t8-surface">
           {store.tasks
             .filter((row) => !row.mission)
@@ -157,10 +151,34 @@ export function ChatHome({ now }: { now: number }) {
               <TaskRow task={task} now={now} key={task.id} />
             ))}
           {!store.tasks.some((row) => !row.mission) && (
-            <Empty title="Start a conversation." detail="Replies and outcomes come from the supported Host Task path." />
+            <Empty title="No tasks yet." detail="Tasks you send from the box above show up here with their result." />
           )}
         </div>
       </section>
     </div>
+  );
+}
+
+/* The starters render twice and the composition CSS shows exactly one: inside the compose card for the single-column
+   homes (stack, focus), and in their own grid cell for the compositions that place them separately (bento, grid…).
+   The hidden copy is display:none, so it is out of the tab order and the accessibility tree. */
+function Starters({ placement }: { placement: "in" | "out" }) {
+  const store = useIsland();
+  const Tag = placement === "in" ? "div" : "section";
+  return (
+    <Tag className="ch-quick" data-placement={placement} role={placement === "in" ? "group" : undefined} aria-label="Starters">
+      {QUICK_ACTIONS.map((action) => (
+        <button
+          key={action.id}
+          type="button"
+          onClick={() => {
+            if (action.kind === "prefill") store.setPrompt(action.prompt);
+            else store.setSheet(sheetForView(action.view));
+          }}
+        >
+          {action.label}
+        </button>
+      ))}
+    </Tag>
   );
 }

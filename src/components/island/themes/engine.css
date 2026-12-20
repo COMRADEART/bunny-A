@@ -594,6 +594,59 @@
   padding-top: var(--s8);
   text-align: left;
 }
+/* Starters: the single-column homes keep them inside the compose card as its footer row, so they read as part of the
+   question; every other composition places them in their own "quick" cell. ChatHome renders both, exactly one shows. */
+.bunny-app.t8-app[data-ui-theme][data-material] .ch-quick[data-placement="in"] {
+  display: none;
+}
+.bunny-app.t8-app[data-ui-theme][data-material]:is([data-home="stack"], [data-home="focus"]) .ch-quick[data-placement="out"] {
+  display: none;
+}
+.bunny-app.t8-app[data-ui-theme][data-material]:is([data-home="stack"], [data-home="focus"]) .ch-quick[data-placement="in"] {
+  display: flex;
+  margin: 0;
+  padding: 0;
+}
+/* Chips and starters share one row of same-size pills, split by a hairline, so the card has one group of extras. */
+.bunny-app.t8-app[data-ui-theme][data-material] .ch-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+  margin-top: var(--s3);
+}
+.bunny-app.t8-app[data-ui-theme][data-material] .ch-tools > .ch-chips {
+  margin-top: 0;
+}
+.bunny-app.t8-app[data-ui-theme][data-material]:is([data-home="stack"], [data-home="focus"]) .ch-tools > .ch-quick[data-placement="in"] {
+  padding-left: var(--s3);
+  border-left: var(--bw) solid var(--border);
+}
+.bunny-app.t8-app[data-ui-theme][data-material]:is([data-home="stack"], [data-home="focus"]) .ch-quick[data-placement="in"] button {
+  min-height: 30px;
+  padding: 6px 12px;
+  border-radius: var(--r-pill);
+}
+/* Guided setup is secondary to the question: it spans the composition below the composer. The single-column homes
+   give it the "quick" cell (their starters live inside the card), so it lands right under the question, above the lists. */
+.bunny-app.t8-app[data-ui-theme][data-material] .ch-setup {
+  grid-column: 1 / -1;
+}
+.bunny-app.t8-app[data-ui-theme][data-material]:is([data-home="stack"], [data-home="focus"]) .ch-setup {
+  grid-area: quick;
+}
+.bunny-app.t8-app[data-ui-theme][data-material] .ch-setup:empty {
+  display: none;
+}
+.bunny-app.t8-app[data-ui-theme][data-material] .ch-setup .onboarding {
+  margin: var(--s4) 0 0;
+  padding: var(--s4) var(--s5);
+}
+.bunny-app.t8-app[data-ui-theme][data-material] .ch-setup .onboarding h2 {
+  font-size: var(--text-body);
+  font-weight: 600;
+  margin: 0;
+}
 
 /* ============================================================================================== Agent Studio frames */
 .bunny-app.t8-app[data-studio="gallery"][data-material] .st-grid {

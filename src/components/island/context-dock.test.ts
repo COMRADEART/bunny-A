@@ -34,14 +34,21 @@ test("E5D dock: the expanded dock joins the split's flow on the phone band, neve
   assert.ok(block[0].includes("max-height: none"), "the flow section is not height-clamped");
 });
 
-test("E5D dock: the phone toast band lifts the notice above the reopen strip and never over the companion dock", () => {
+test("Desktop shell notice: an in-flow banner inside the workspace, never a layer over controls or the dock", () => {
   const block = band(premium);
   assert.ok(block, "the premium.css phone band exists");
+  assert.ok(!block[0].includes(".bunny-toast"), "the phone band no longer positions the notice: it is in flow at every width");
+  const rule = /\.t8-app:not\(\[data-surface="companion"\]\) \.bunny-toast \{[\s\S]*?\n\}/.exec(premium);
+  assert.ok(rule, "the desktop-shell notice rule exists");
+  assert.ok(rule[0].includes("position: sticky"), "the notice takes its own space and sticks to the top while scrolling");
+  assert.ok(rule[0].includes("bottom: auto"), "no bottom anchoring that could sit over the page's last row");
+  const split = premiumPanel.slice(premiumPanel.indexOf('className="workspace-split"'));
   assert.ok(
-    block[0].includes(':not([data-surface="companion"]) .bunny-toast'),
-    "the companion phone surface keeps its own dock zone",
+    /<main id="bunny-content" className="workspace-content"[^>]*>[\s\S]*?<Notice \/>/.test(split.slice(0, 600)),
+    "the desktop shell renders the notice inside the workspace, first in the page",
   );
-  assert.ok(block[0].includes("bottom: calc(var(--s3) + 52px)"), "the toast stacks above the reopen-control strip");
+  const companion = premiumPanel.slice(premiumPanel.indexOf('data-surface="companion"'), premiumPanel.indexOf('className="workspace-split"'));
+  assert.ok(companion.includes("<Notice />"), "the companion surface keeps its own toast above its dock");
 });
 
 test("E6A dock: the expanded phone dock joins the drawer's Escape contract and focus return", () => {
