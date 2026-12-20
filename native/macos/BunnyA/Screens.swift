@@ -3,7 +3,7 @@ import AVFoundation
 import Speech
 import SwiftUI
 
-// MARK: - Main Workstation Shell (Sidebar + 12 Screens)
+// MARK: - Main Workstation Shell (Streamlined 5-Tab Minimal Shell)
 
 struct WorkstationRootView: View {
     @ObservedObject var store: AppStore
@@ -34,7 +34,7 @@ struct WorkstationRootView: View {
             }
         }
         .preferredColorScheme(.dark)
-        .frame(minWidth: 900, minHeight: 620)
+        .frame(minWidth: 820, minHeight: 560)
     }
 
     private var sidebar: some View {
@@ -82,52 +82,52 @@ struct WorkstationRootView: View {
             .cornerRadius(10)
             .padding(.horizontal, 10)
 
-            // Tabs
-            ScrollView {
-                VStack(spacing: 3) {
-                    ForEach(WorkstationTab.allCases) { tab in
-                        let selected = store.selectedTab == tab
-                        Button {
-                            store.selectedTab = tab
-                            if tab == .connected { Task { await store.loadConnectorRoots() } }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: tab.icon)
-                                    .font(.system(size: 12.5))
-                                    .frame(width: 18)
-                                Text(tab.label)
-                                    .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
-                                Spacer()
-                                if tab == .approvals && !store.pendingApprovals.isEmpty {
-                                    Text("\(store.pendingApprovals.count)")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundColor(.black)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(BunnyPalette.warning)
-                                        .clipShape(Capsule())
-                                } else if let d = tab.shortcutDigit {
-                                    Text("⌘\(d)")
-                                        .font(.system(size: 10, design: .monospaced))
-                                        .foregroundColor(BunnyPalette.subtle)
-                                }
-                            }
-                            .foregroundColor(selected ? .white : BunnyPalette.muted)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .background(selected ? BunnyPalette.action.opacity(0.9) : Color.clear)
-                            .cornerRadius(8)
+            // 5 Minimal Navigation Tabs
+            VStack(spacing: 4) {
+                ForEach(WorkstationTab.allCases) { tab in
+                    let selected = store.selectedTab == tab
+                    Button {
+                        store.selectedTab = tab
+                        if tab == .tasks && store.tasksSubTab == .connected {
+                            Task { await store.loadConnectorRoots() }
                         }
-                        .buttonStyle(.plain)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: tab.icon)
+                                .font(.system(size: 13))
+                                .frame(width: 18)
+                            Text(tab.label)
+                                .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                            Spacer()
+                            if tab == .approvals && !store.pendingApprovals.isEmpty {
+                                Text("\(store.pendingApprovals.count)")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundColor(.black)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(BunnyPalette.warning)
+                                    .clipShape(Capsule())
+                            } else if let d = tab.shortcutDigit {
+                                Text("⌘\(d)")
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundColor(BunnyPalette.subtle)
+                            }
+                        }
+                        .foregroundColor(selected ? .white : BunnyPalette.muted)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(selected ? BunnyPalette.action.opacity(0.9) : Color.clear)
+                        .cornerRadius(8)
                     }
+                    .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 8)
             }
+            .padding(.horizontal, 8)
 
             Spacer()
             Divider().background(BunnyPalette.border)
 
-            // Footer buttons
+            // Compact Footer Actions
             VStack(spacing: 6) {
                 Button(action: onToggleNotch) {
                     Label(store.notchVisible ? "Hide Glass Notch" : "Show Glass Notch", systemImage: "sparkles.rectangle.stack")
@@ -136,7 +136,7 @@ struct WorkstationRootView: View {
                 .buttonStyle(SidebarFooterButtonStyle())
 
                 Button { Task { await store.refreshState() } } label: {
-                    Label("Refresh State (⌘R)", systemImage: "arrow.clockwise")
+                    Label("Refresh (⌘R)", systemImage: "arrow.clockwise")
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(SidebarFooterButtonStyle())
@@ -150,7 +150,7 @@ struct WorkstationRootView: View {
             }
             .padding(10)
         }
-        .frame(width: 244)
+        .frame(width: 208)
         .background(BunnyPalette.sidebar)
     }
 
@@ -158,17 +158,78 @@ struct WorkstationRootView: View {
     private var contentView: some View {
         switch store.selectedTab {
         case .chat: ChatScreen(store: store)
-        case .agents: AgentsScreen(store: store)
-        case .projects: ProjectsScreen(store: store)
-        case .connected: ConnectedTaskScreen(store: store)
+        case .tasks: TasksHubScreen(store: store)
         case .approvals: ApprovalsScreen(store: store)
-        case .voice: VoiceScreen(store: store)
-        case .history: HistoryScreen(store: store)
-        case .lotus: LotusScreen(store: store)
-        case .uiStudio: UiStudioScreen(store: store)
-        case .models: ModelsScreen(store: store)
-        case .devices: DevicesScreen(store: store)
-        case .settings: SettingsScreen(store: store, onDockChanged: onDockChanged)
+        case .memory: LotusScreen(store: store)
+        case .settings: SettingsHubScreen(store: store, onDockChanged: onDockChanged)
+        }
+    }
+}
+
+struct TasksHubScreen: View {
+    @ObservedObject var store: AppStore
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Text("Tasks & Agents")
+                    .font(.system(size: 18, weight: .bold))
+                Spacer()
+                Picker("Tasks View", selection: $store.tasksSubTab) {
+                    ForEach(TasksSubTab.allCases) { sub in
+                        Text(sub.rawValue).tag(sub)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 340)
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 14)
+            .padding(.bottom, 8)
+            Divider().background(BunnyPalette.border)
+
+            switch store.tasksSubTab {
+            case .agents: AgentsScreen(store: store)
+            case .projects: ProjectsScreen(store: store)
+            case .connected: ConnectedTaskScreen(store: store)
+            case .history: HistoryScreen(store: store)
+            }
+        }
+        .onChange(of: store.tasksSubTab) {
+            if store.tasksSubTab == .connected { Task { await store.loadConnectorRoots() } }
+        }
+    }
+}
+
+struct SettingsHubScreen: View {
+    @ObservedObject var store: AppStore
+    let onDockChanged: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Text("Settings")
+                    .font(.system(size: 18, weight: .bold))
+                Spacer()
+                Picker("Settings View", selection: $store.settingsSubTab) {
+                    ForEach(SettingsSubTab.allCases) { sub in
+                        Text(sub.rawValue).tag(sub)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 380)
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 14)
+            .padding(.bottom, 8)
+            Divider().background(BunnyPalette.border)
+
+            switch store.settingsSubTab {
+            case .general: SettingsScreen(store: store, onDockChanged: onDockChanged)
+            case .models: ModelsScreen(store: store)
+            case .voice: VoiceScreen(store: store)
+            case .pairing: DevicesScreen(store: store)
+            }
         }
     }
 }
@@ -289,6 +350,79 @@ struct ChatScreen: View {
                 }
             }
 
+            // Inline Voice Quick Bar (Voice Studio folded into Chat + Settings -> Voice)
+            let v = store.voiceState
+            let voiceOpen = jsonBool(v, "open")
+            let voiceStateLabel = jsonStr(v, "state", default: "OFF")
+            let voiceMuted = jsonBool(v, "muted")
+            let voiceCapturing = jsonBool(v, "capturing")
+            HStack(spacing: 8) {
+                Button {
+                    Task {
+                        if !voiceOpen {
+                            let res = await store.sendCommand("voice.session.open", data: ["mode": "push_to_talk"])
+                            if res.ok {
+                                _ = await store.sendCommand("voice.listen.start", data: ["source": "chat_inline"])
+                            } else {
+                                store.showToast("Voice: \(res.error ?? "unavailable")")
+                            }
+                        } else if voiceCapturing {
+                            let tid = jsonStr(v, "activeTurnId")
+                            _ = await store.sendCommand("voice.listen.end", data: ["turnId": tid])
+                        } else {
+                            _ = await store.sendCommand("voice.listen.start", data: ["source": "chat_inline"])
+                        }
+                        await store.refreshState()
+                    }
+                } label: {
+                    Label(voiceCapturing ? "Stop Mic" : (voiceOpen ? "Listen" : "Voice"), systemImage: voiceCapturing ? "waveform.circle.fill" : "mic.fill")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .tint(voiceCapturing ? BunnyPalette.positive : BunnyPalette.action)
+                .disabled(!store.connected)
+
+                if voiceOpen {
+                    Button(voiceMuted ? "Unmute" : "Mute") {
+                        Task { _ = await store.sendCommand("voice.mute", data: ["muted": !voiceMuted]); await store.refreshState() }
+                    }
+                    .font(.system(size: 11))
+
+                    Button("Barge-In") {
+                        Task { _ = await store.sendCommand("voice.interrupt", data: ["source": "chat_inline"]); await store.refreshState() }
+                    }
+                    .font(.system(size: 11))
+
+                    Button("End") {
+                        Task { _ = await store.sendCommand("voice.session.close", data: ["source": "chat_inline"]); await store.refreshState() }
+                    }
+                    .font(.system(size: 11))
+                    .tint(BunnyPalette.negative)
+
+                    Text(voiceStateLabel)
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundColor(BunnyPalette.glow)
+                } else {
+                    Text("Voice ready · tap Mic or open Settings → Voice")
+                        .font(.system(size: 11))
+                        .foregroundColor(BunnyPalette.subtle)
+                }
+
+                Spacer()
+                Button("Voice Settings") {
+                    store.settingsSubTab = .voice
+                    store.selectedTab = .settings
+                }
+                .buttonStyle(.borderless)
+                .font(.system(size: 11))
+                .foregroundColor(BunnyPalette.muted)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(BunnyPalette.field)
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(BunnyPalette.border, lineWidth: 1))
+            .cornerRadius(9)
+
             // Composer
             HStack(spacing: 8) {
                 TextField("Message Bunny… (Enter to send)", text: $store.chatDraft)
@@ -304,14 +438,15 @@ struct ChatScreen: View {
                         .tint(BunnyPalette.negative)
                 }
 
-                Button("Delegate to Agent") {
+                Button("Delegate") {
                     let obj = store.chatDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !obj.isEmpty else { return }
                     store.chatDraft = ""
                     Task {
                         let res = await store.sendCommand("mission.create", data: ["objective": obj, "mode": "fast", "localOnly": store.localOnly])
-                        store.showToast(res.ok ? "Mission drafted — open Agent Dashboard" : "Failed: \(res.error ?? "error")")
-                        store.selectedTab = .agents
+                        store.showToast(res.ok ? "Mission drafted — open Tasks" : "Failed: \(res.error ?? "error")")
+                        store.tasksSubTab = .agents
+                        store.selectedTab = .tasks
                         await store.refreshState()
                     }
                 }
@@ -567,7 +702,8 @@ struct ProjectsScreen: View {
                                 let res = await store.sendCommand("mission.create", data: payload)
                                 store.showToast(res.ok ? "Plan proposed!" : "Error: \(res.error ?? "failed")")
                                 store.missionObjective = ""
-                                store.selectedTab = .agents
+                                store.tasksSubTab = .agents
+                                store.selectedTab = .tasks
                                 await store.refreshState()
                             }
                         }
@@ -600,7 +736,8 @@ struct ProjectsScreen: View {
                                 store.showToast(res.ok ? "Agent Team created (\(parsedReqs.count) requirements)" : "Error: \(res.error ?? "failed")")
                                 store.teamObjective = ""
                                 store.teamRequirementsText = ""
-                                store.selectedTab = .agents
+                                store.tasksSubTab = .agents
+                                store.selectedTab = .tasks
                                 await store.refreshState()
                             }
                         }
@@ -1147,87 +1284,7 @@ struct LotusScreen: View {
     }
 }
 
-// MARK: - 7b. UI Studio Screen
-
-struct UiStudioScreen: View {
-    @ObservedObject var store: AppStore
-
-    var body: some View {
-        HStack(spacing: 14) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("UI Studio Designs (\(store.uiDesigns.count))").font(.system(size: 18, weight: .bold))
-                ScrollView {
-                    VStack(spacing: 6) {
-                        ForEach(Array(store.uiDesigns.enumerated()), id: \.offset) { _, d in
-                            let id = jsonStr(d, "id")
-                            Button { store.selectedDesignId = id } label: {
-                                VStack(alignment: .leading) {
-                                    Text(jsonStr(d, "title", default: id)).font(.system(size: 13, weight: .semibold)).foregroundColor(BunnyPalette.text)
-                                    Text("\(jsonArray(d, "versions").count) versions").font(.system(size: 11)).foregroundColor(BunnyPalette.muted)
-                                }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(store.selectedDesignId == id ? BunnyPalette.action.opacity(0.35) : BunnyPalette.elevated.opacity(0.6))
-                                    .cornerRadius(8)
-                            }.buttonStyle(.plain)
-                        }
-                    }
-                }
-            }.frame(width: 280)
-
-            VStack(alignment: .leading, spacing: 10) {
-                if let design = store.uiDesigns.first(where: { jsonStr($0, "id") == store.selectedDesignId }) ?? store.uiDesigns.first {
-                    Text(jsonStr(design, "title")).font(.headline)
-                    ScrollView {
-                        VStack(spacing: 8) {
-                            ForEach(Array(jsonArray(design, "versions").reversed().enumerated()), id: \.offset) { _, v in
-                                let vid = jsonStr(v, "id")
-                                let n = jsonInt(v, "n")
-                                let st = jsonStr(v, "state")
-                                GlassCard {
-                                    HStack {
-                                        VStack(alignment: .leading) {
-                                            Text("Version v\(n) · \(st)").font(.system(size: 13, weight: .semibold))
-                                            Text(jsonStr(v, "instruction")).font(.system(size: 11)).foregroundColor(BunnyPalette.muted)
-                                        }
-                                        Spacer()
-                                        if st == "ready" {
-                                            Button("Copy HTML") {
-                                                Task {
-                                                    let res = await store.sendCommand("ui.version.get", data: ["versionId": vid])
-                                                    let html = jsonStr(jsonDict(jsonDict(res.data, "data") ?? res.data, "version") ?? [:], "html")
-                                                    NSPasteboard.general.clearContents()
-                                                    NSPasteboard.general.setString(html, forType: .string)
-                                                    store.showToast("Copied \(html.utf8.count / 1024) KB HTML")
-                                                }
-                                            }
-                                            Button("Download…") {
-                                                Task {
-                                                    let res = await store.sendCommand("ui.version.get", data: ["versionId": vid])
-                                                    let html = jsonStr(jsonDict(jsonDict(res.data, "data") ?? res.data, "version") ?? [:], "html")
-                                                    let panel = NSSavePanel()
-                                                    panel.nameFieldStringValue = "design-v\(n).html"
-                                                    if panel.runModal() == .OK, let url = panel.url {
-                                                        try? html.write(to: url, atomically: true, encoding: .utf8)
-                                                        store.showToast("Saved \(url.lastPathComponent)")
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    GlassCard { Text("No UI Studio designs yet.").foregroundColor(BunnyPalette.muted).frame(maxWidth: .infinity, alignment: .leading) }
-                }
-                Spacer()
-            }
-        }
-        .padding(18)
-    }
-}
-
-// MARK: - 8. Models & AI Screen
+// MARK: - 8. Models & AI Section (inside Settings)
 
 struct ModelsScreen: View {
     @ObservedObject var store: AppStore

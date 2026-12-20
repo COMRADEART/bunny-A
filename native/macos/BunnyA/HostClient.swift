@@ -19,6 +19,8 @@ struct CommandResult {
 final class AppStore: ObservableObject {
     @Published var config: AppConfiguration = AppConfiguration.load()
     @Published var selectedTab: WorkstationTab = .chat
+    @Published var tasksSubTab: TasksSubTab = .agents
+    @Published var settingsSubTab: SettingsSubTab = .general
     @Published var notchVisible: Bool = true
 
     // Host connectivity
@@ -80,7 +82,6 @@ final class AppStore: ObservableObject {
     @Published var lotusValue: String = ""
     @Published var lotusQuery: String = ""
     @Published var lotusRecallResult: String = ""
-    @Published var selectedDesignId: String? = nil
     @Published var selectedMissionId: String? = nil
     @Published var teamRequirementsText: String = ""
     @Published var historyReceiptChain: String = ""
@@ -419,7 +420,6 @@ final class AppStore: ObservableObject {
     var agents: [[String: Any]] { jsonArray(jsonDict(snapshot, "agents") ?? [:], "agents") }
     var projects: [[String: Any]] { jsonArray(snapshot, "projects") }
     var lotusMemories: [[String: Any]] { jsonArray(jsonDict(snapshot, "lotus") ?? [:], "memories") }
-    var uiDesigns: [[String: Any]] { jsonArray(jsonDict(snapshot, "uiStudio") ?? [:], "designs") }
     var devices: [[String: Any]] { jsonArray(snapshot, "devices") }
     var voiceState: [String: Any] { jsonDict(snapshot, "voice") ?? [:] }
     var thermalState: [String: Any] { jsonDict(snapshot, "thermal") ?? [:] }

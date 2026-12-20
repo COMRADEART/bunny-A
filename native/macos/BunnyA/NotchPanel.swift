@@ -230,11 +230,19 @@ struct NotchContentView: View {
                 HStack(spacing: 4) {
                     ForEach(visibleChips) { chip in
                         AnimatedChipView(chip: chip, isHorizontal: true, reducedMotion: reducedMotion, theme: th) {
-                            onOpenMain(chip.needsAttention ? .approvals : (chip.isActive ? .agents : .history))
+                            if chip.needsAttention {
+                                onOpenMain(.approvals)
+                            } else {
+                                store.tasksSubTab = chip.isActive ? .agents : .history
+                                onOpenMain(.tasks)
+                            }
                         }
                     }
                     if overflowCount > 0 {
-                        Button("+\(overflowCount)") { onOpenMain(.agents) }
+                        Button("+\(overflowCount)") {
+                            store.tasksSubTab = .agents
+                            onOpenMain(.tasks)
+                        }
                             .buttonStyle(.plain)
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundColor(th.ink)
@@ -274,7 +282,10 @@ struct NotchContentView: View {
                 }
 
                 let vi = voiceInfo
-                Button { onOpenMain(.voice) } label: {
+                Button {
+                    store.settingsSubTab = .voice
+                    onOpenMain(.chat)
+                } label: {
                     HStack(spacing: 5) {
                         Text("\(vi.glyph) \(vi.label)")
                             .font(.system(size: 11, weight: .medium))
@@ -335,7 +346,12 @@ struct NotchContentView: View {
 
             ForEach(visibleChips) { chip in
                 AnimatedChipView(chip: chip, isHorizontal: false, reducedMotion: reducedMotion, theme: th) {
-                    onOpenMain(chip.needsAttention ? .approvals : (chip.isActive ? .agents : .history))
+                    if chip.needsAttention {
+                        onOpenMain(.approvals)
+                    } else {
+                        store.tasksSubTab = chip.isActive ? .agents : .history
+                        onOpenMain(.tasks)
+                    }
                 }
             }
 
@@ -351,7 +367,7 @@ struct NotchContentView: View {
                         .background(BunnyPalette.warning)
                         .clipShape(Circle())
                 }
-                Button(voiceInfo.glyph) { onOpenMain(.voice) }
+                Button(voiceInfo.glyph) { onOpenMain(.chat) }
                     .buttonStyle(.plain)
                     .frame(width: 28, height: 28)
                     .background(voiceInfo.color)

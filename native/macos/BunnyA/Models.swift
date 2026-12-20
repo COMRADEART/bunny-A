@@ -249,50 +249,29 @@ struct ChipAppearance {
 
 enum WorkstationTab: String, CaseIterable, Identifiable {
     case chat = "Chat"
-    case agents = "Agents"
-    case projects = "Projects"
-    case connected = "Connected"
+    case tasks = "Tasks"
     case approvals = "Approvals"
-    case voice = "Voice"
-    case history = "History"
-    case lotus = "Lotus"
-    case uiStudio = "UiStudio"
-    case models = "Models"
-    case devices = "Devices"
+    case memory = "Memory"
     case settings = "Settings"
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .chat: return "Chat & Conversation"
-        case .agents: return "Agent Dashboard"
-        case .projects: return "Projects & Tasks"
-        case .connected: return "New Connected Task"
-        case .approvals: return "Approval Center"
-        case .voice: return "Voice Studio"
-        case .history: return "Task History"
-        case .lotus: return "Lotus Memory"
-        case .uiStudio: return "UI Studio"
-        case .models: return "Models & AI"
-        case .devices: return "Device Pairing"
-        case .settings: return "Settings & Policy"
+        case .chat: return "Chat"
+        case .tasks: return "Tasks"
+        case .approvals: return "Approvals"
+        case .memory: return "Memory"
+        case .settings: return "Settings"
         }
     }
 
     var icon: String {
         switch self {
         case .chat: return "bubble.left.and.bubble.right.fill"
-        case .agents: return "shield.lefthalf.filled"
-        case .projects: return "folder.fill"
-        case .connected: return "safari.fill"
+        case .tasks: return "square.stack.3d.up.fill"
         case .approvals: return "checkmark.seal.fill"
-        case .voice: return "mic.fill"
-        case .history: return "clock.arrow.circlepath"
-        case .lotus: return "sparkles"
-        case .uiStudio: return "paintpalette.fill"
-        case .models: return "cpu.fill"
-        case .devices: return "iphone.gen3"
+        case .memory: return "sparkles"
         case .settings: return "gearshape.fill"
         }
     }
@@ -300,18 +279,30 @@ enum WorkstationTab: String, CaseIterable, Identifiable {
     var shortcutDigit: String? {
         switch self {
         case .chat: return "1"
-        case .agents: return "2"
-        case .projects: return "3"
-        case .approvals: return "4"
-        case .voice: return "5"
-        case .history: return "6"
-        case .lotus: return "7"
-        case .models: return "8"
-        case .devices: return "9"
-        case .settings: return "0"
-        default: return nil
+        case .tasks: return "2"
+        case .approvals: return "3"
+        case .memory: return "4"
+        case .settings: return "5"
         }
     }
+}
+
+enum TasksSubTab: String, CaseIterable, Identifiable {
+    case agents = "Agents"
+    case projects = "Projects"
+    case connected = "Connected"
+    case history = "History"
+
+    var id: String { rawValue }
+}
+
+enum SettingsSubTab: String, CaseIterable, Identifiable {
+    case general = "General & Notch"
+    case models = "Models"
+    case voice = "Voice"
+    case pairing = "Pairing"
+
+    var id: String { rawValue }
 }
 
 // MARK: - Domain View Models

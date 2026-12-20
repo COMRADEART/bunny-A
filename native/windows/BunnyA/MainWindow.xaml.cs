@@ -18,7 +18,9 @@ namespace BunnyA;
 
 public partial class MainWindow : Window
 {
-    private static readonly string[] Tabs = { "Chat", "Agents", "Projects", "Approvals", "Voice", "History", "Lotus", "Models", "Devices", "Settings" };
+    private static readonly string[] Tabs = { "Chat", "Tasks", "Approvals", "Memory", "Settings" };
+    private string currentTasksSub = "Agents";
+    private string currentSettingsSub = "General";
     private static readonly HashSet<string> WorkingPresentation = new() { "PLANNING", "RESEARCHING", "CODING", "TESTING", "FILE_WORK", "ACTIVE", "VERIFYING" };
     private static readonly HashSet<string> WaitingPresentation = new() { "WAITING", "WAITING_FOR_USER", "PAUSED", "RECOVERING" };
 
@@ -40,9 +42,6 @@ public partial class MainWindow : Window
     private bool rebinding;
     private bool hostRestartedDuringChat;
     private JsonElement lastRoot;
-    private IReadOnlyList<UiDesignRow> uiDesigns = [];
-    /// <summary>True while a refresh rebinds the UI Studio lists, so their SelectionChanged does not clear the owner's choice.</summary>
-    private bool uiRebinding;
 
     private int selectedSpeakerSlot = 0; // 0 = Bunny, 1 = Gada, 2 = Spear, 3 = Chakra, 4 = Sword
     private string? activeInferenceTaskId;
@@ -126,25 +125,64 @@ public partial class MainWindow : Window
 
     public void SelectTab(string tabName)
     {
-        ScreenChat.Visibility = tabName == "Chat" ? Visibility.Visible : Visibility.Collapsed;
-        ScreenAgents.Visibility = tabName == "Agents" ? Visibility.Visible : Visibility.Collapsed;
-        ScreenProjects.Visibility = tabName == "Projects" ? Visibility.Visible : Visibility.Collapsed;
-        ScreenConnected.Visibility = tabName == "Connected" ? Visibility.Visible : Visibility.Collapsed;
-        if (tabName == "Connected") _ = LoadConnectedRootsAsync();
-        ScreenApprovals.Visibility = tabName == "Approvals" ? Visibility.Visible : Visibility.Collapsed;
-        ScreenVoice.Visibility = tabName == "Voice" ? Visibility.Visible : Visibility.Collapsed;
-        ScreenHistory.Visibility = tabName == "History" ? Visibility.Visible : Visibility.Collapsed;
-        ScreenLotus.Visibility = tabName == "Lotus" ? Visibility.Visible : Visibility.Collapsed;
-        ScreenUiStudio.Visibility = tabName == "UiStudio" ? Visibility.Visible : Visibility.Collapsed;
-        ScreenModels.Visibility = tabName == "Models" ? Visibility.Visible : Visibility.Collapsed;
-        ScreenDevices.Visibility = tabName == "Devices" ? Visibility.Visible : Visibility.Collapsed;
-        ScreenSettings.Visibility = tabName == "Settings" ? Visibility.Visible : Visibility.Collapsed;
+        // Map both streamlined 5-tab names and legacy internal screen names cleanly.
+        string topTab;
+        string screen;
+        switch (tabName)
+        {
+            case "Chat":
+                topTab = "Chat"; screen = "Chat"; break;
+            case "Tasks":
+                topTab = "Tasks"; screen = currentTasksSub; break;
+            case "Agents":
+            case "Projects":
+            case "Connected":
+            case "History":
+                topTab = "Tasks"; currentTasksSub = tabName; screen = tabName; break;
+            case "Approvals":
+                topTab = "Approvals"; screen = "Approvals"; break;
+            case "Memory":
+            case "Lotus":
+                topTab = "Memory"; screen = "Lotus"; break;
+            case "Settings":
+                topTab = "Settings"; screen = currentSettingsSub; break;
+            case "General":
+            case "Models":
+            case "Voice":
+            case "Devices":
+                topTab = "Settings"; currentSettingsSub = tabName; screen = tabName; break;
+            default:
+                topTab = "Chat"; screen = "Chat"; break;
+        }
 
-        foreach (var child in NavButtonsPanel.Children)
+        TasksSubNavBar.Visibility = topTab == "Tasks" ? Visibility.Visible : Visibility.Collapsed;
+        SettingsSubNavBar.Visibility = topTab == "Settings" ? Visibility.Visible : Visibility.Collapsed;
+
+        ScreenChat.Visibility = screen == "Chat" ? Visibility.Visible : Visibility.Collapsed;
+        ScreenAgents.Visibility = screen == "Agents" ? Visibility.Visible : Visibility.Collapsed;
+        ScreenProjects.Visibility = screen == "Projects" ? Visibility.Visible : Visibility.Collapsed;
+        ScreenConnected.Visibility = screen == "Connected" ? Visibility.Visible : Visibility.Collapsed;
+        if (screen == "Connected") _ = LoadConnectedRootsAsync();
+        ScreenApprovals.Visibility = screen == "Approvals" ? Visibility.Visible : Visibility.Collapsed;
+        ScreenVoice.Visibility = screen == "Voice" ? Visibility.Visible : Visibility.Collapsed;
+        ScreenHistory.Visibility = screen == "History" ? Visibility.Visible : Visibility.Collapsed;
+        ScreenLotus.Visibility = screen == "Lotus" ? Visibility.Visible : Visibility.Collapsed;
+        ScreenModels.Visibility = screen == "Models" ? Visibility.Visible : Visibility.Collapsed;
+        ScreenDevices.Visibility = screen == "Devices" ? Visibility.Visible : Visibility.Collapsed;
+        ScreenSettings.Visibility = screen == "General" ? Visibility.Visible : Visibility.Collapsed;
+
+        StyleNavButtons(NavButtonsPanel, topTab);
+        StyleNavButtons(TasksSubButtonsPanel, currentTasksSub);
+        StyleNavButtons(SettingsSubButtonsPanel, currentSettingsSub);
+    }
+
+    private void StyleNavButtons(Panel panel, string activeTag)
+    {
+        foreach (var child in panel.Children)
         {
             if (child is Button btn)
             {
-                var match = (string)btn.Tag == tabName;
+                var match = (string)btn.Tag == activeTag;
                 btn.Style = match ? (Style)FindResource("PrimaryButtonStyle") : (Style)FindResource(typeof(Button));
                 System.Windows.Automation.AutomationProperties.SetItemStatus(btn, match ? "current" : "");
             }
@@ -165,10 +203,10 @@ public partial class MainWindow : Window
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        // Ctrl+1..9, Ctrl+0 select screens; F5 refreshes from the Host.
-        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key is >= Key.D0 and <= Key.D9)
+        // Ctrl+1..5 select minimal tabs; F5 refreshes from the Host.
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key is >= Key.D1 and <= Key.D5)
         {
-            var index = e.Key == Key.D0 ? 9 : e.Key - Key.D1;
+            var index = e.Key - Key.D1;
             SelectTab(Tabs[index]);
             e.Handled = true;
         }
@@ -292,7 +330,6 @@ public partial class MainWindow : Window
         Section("agents", () => ApplyAgents(root));
         Section("projects", () => ApplyProjects(root));
         Section("memory", () => ApplyLotus(root));
-        Section("UI Studio", () => ApplyUiStudio(root));
         Section("models", () => ApplyModels(root));
         Section("devices", () => ApplyDevices(root));
         Section("voice", () => ApplyVoice(root));
@@ -630,6 +667,8 @@ public partial class MainWindow : Window
         HandsFreeButton.IsEnabled = voice.ValueKind == JsonValueKind.Object && !muted;
         VoiceTextBox.IsEnabled = VoiceTextSend.IsEnabled = open && !muted;
         if (open && voice.JsonBool("capturing")) VoiceStateText.Text += handsFree ? " · 🔴 hands-free microphone on" : " · 🔴 microphone on";
+        ChatVoiceMicButton.Content = voice.JsonBool("capturing") ? "■ Stop Mic" : (open ? "🎙️ Listen" : "🎙️ Voice");
+        ChatVoiceStatusText.Text = open ? VoiceStateText.Text : "Voice ready · click Voice or open Settings → Voice";
         if (open && voice.JsonBool("capturing")) { if (!voiceLevelTimer.IsEnabled && !isClosed) voiceLevelTimer.Start(); }
         else voiceLevelTimer.Stop();
 
@@ -1334,6 +1373,22 @@ public partial class MainWindow : Window
 
     private JsonElement Voice => lastRoot.ValueKind == JsonValueKind.Object ? lastRoot.JsonObj("voice") : default;
 
+    private async void ChatVoiceMic_Click(object sender, RoutedEventArgs e)
+    {
+        if (!Voice.JsonBool("open"))
+        {
+            if (await RunCommandAsync("voice.session.open", new { mode = "push_to_talk" }, "Voice Session Error") is not null)
+                await RunCommandAsync("voice.listen.start", new { source = "chat_inline" }, "Listen Failed");
+            return;
+        }
+        if (Voice.JsonBool("capturing"))
+            await RunCommandAsync("voice.listen.end", new { turnId = Voice.Json("inputTurnId") ?? Voice.Json("turnId") }, "Listen End Failed");
+        else
+            await RunCommandAsync("voice.listen.start", new { source = "chat_inline" }, "Listen Failed");
+    }
+
+    private void ChatVoiceSettings_Click(object sender, RoutedEventArgs e) => SelectTab("Voice");
+
     private async void ToggleVoiceSession_Click(object sender, RoutedEventArgs e)
     {
         if (Voice.JsonBool("open")) await RunCommandAsync("voice.session.close", new { source = "button" }, "Voice Session Error");
@@ -1897,98 +1952,6 @@ public partial class MainWindow : Window
     {
         if (LotusMemoriesList.SelectedItem is LotusMemoryRow mem && Confirm("Forget Memory", $"Forget “{mem.Key}”?"))
             await RunCommandAsync("lotus.forget", new { id = mem.Id }, "Forget Failed");
-    }
-
-    // ==========================================
-    // UI STUDIO (read and export)
-    // ==========================================
-
-    private void ApplyUiStudio(JsonElement root)
-    {
-        // Every refresh brings new row objects; keep the owner's design and version by id (review finding: a refresh
-        // used to clear the version, so Download after a slow Save dialog saved nothing).
-        var designId = (UiDesignsList.SelectedItem as UiDesignRow)?.Id;
-        var versionId = (UiVersionsList.SelectedItem as UiVersionRow)?.Id;
-        uiDesigns = UiStudioView.Parse(root);
-        uiRebinding = true;
-        try
-        {
-            UiDesignsList.ItemsSource = uiDesigns.ToList();
-            UiDesignsList.SelectedItem = uiDesigns.FirstOrDefault(d => d.Id == designId) ?? uiDesigns.FirstOrDefault();
-            BindUiVersions(versionId);
-        }
-        finally { uiRebinding = false; }
-        UpdateUiButtons();
-    }
-
-    private void BindUiVersions(string? versionId)
-    {
-        var versions = (UiDesignsList.SelectedItem as UiDesignRow)?.Versions ?? [];
-        UiVersionsList.ItemsSource = versions.Reverse().ToList();
-        UiVersionsList.SelectedItem = UiStudioView.PickVersion(versions, versionId);
-    }
-
-    private void RefreshUiVersions()
-    {
-        if (uiRebinding) return;
-        uiRebinding = true;
-        try { BindUiVersions(null); }
-        finally { uiRebinding = false; }
-        UiStudioStatus.Text = "";
-        UpdateUiButtons();
-    }
-
-    private void UpdateUiButtons()
-    {
-        var exportable = UiVersionsList.SelectedItem is UiVersionRow { CanExport: true };
-        UiCopyHtmlButton.IsEnabled = exportable;
-        UiDownloadButton.IsEnabled = exportable;
-    }
-
-    private void UiDesignsList_SelectionChanged(object sender, SelectionChangedEventArgs e) => RefreshUiVersions();
-    private void UiVersionsList_SelectionChanged(object sender, SelectionChangedEventArgs e) { if (!uiRebinding) UpdateUiButtons(); }
-
-    /// <summary>The selected ready version's page, fetched from the Host (the snapshot never carries HTML).</summary>
-    private async Task<string?> UiHtmlAsync(UiVersionRow row, string failTitle)
-    {
-        if (await RunCommandAsync("ui.version.get", new { versionId = row.Id }, failTitle) is not JsonElement reply) return null;
-        if (UiStudioView.HtmlFrom(reply) is not { Length: > 0 } html) { Warn(failTitle, "The Host returned no page for this version."); return null; }
-        return html;
-    }
-
-    private static string Kb(string html) => $"{System.Text.Encoding.UTF8.GetByteCount(html) / 1024.0:0.#} KB";
-
-    private async void UiCopyHtml_Click(object sender, RoutedEventArgs e)
-    {
-        if (UiVersionsList.SelectedItem is not UiVersionRow { CanExport: true } row) return;
-        if (await UiHtmlAsync(row, "Copy Failed") is not { } html) return;
-        try
-        {
-            Clipboard.SetText(html);
-            UiStudioStatus.Text = $"Copied v{row.N} ({Kb(html)}).";
-        }
-        catch (System.Runtime.InteropServices.ExternalException ex)
-        {
-            Warn("Copy Failed", $"Another program is using the clipboard. Try again. ({ex.Message})");
-        }
-    }
-
-    private async void UiDownload_Click(object sender, RoutedEventArgs e)
-    {
-        // Capture the design and version before the modal dialog: refreshes keep running while it is open.
-        if (UiDesignsList.SelectedItem is not UiDesignRow design || UiVersionsList.SelectedItem is not UiVersionRow { CanExport: true } row) return;
-        var dialog = new Microsoft.Win32.SaveFileDialog { FileName = UiStudioView.DownloadName(design.Title, row.N), DefaultExt = ".html", Filter = "HTML page (*.html)|*.html", OverwritePrompt = true };
-        if (dialog.ShowDialog(this) != true) return;
-        if (await UiHtmlAsync(row, "Download Failed") is not { } html) return;
-        try
-        {
-            File.WriteAllText(dialog.FileName, html, new System.Text.UTF8Encoding(false));
-            UiStudioStatus.Text = $"Saved v{row.N} to {dialog.FileName}.";
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            Warn("Download Failed", ex.Message);
-        }
     }
 
     // ==========================================

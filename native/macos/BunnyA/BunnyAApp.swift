@@ -35,7 +35,7 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         )
         let hosting = NSHostingController(rootView: rootView)
         mainWindow = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1180, height: 780),
+            contentRect: NSRect(x: 0, y: 0, width: 1040, height: 700),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -192,8 +192,7 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         navMenu.addItem(NSMenuItem.separator())
 
         let mapped: [(WorkstationTab, String)] = [
-            (.chat, "1"), (.agents, "2"), (.projects, "3"), (.approvals, "4"), (.voice, "5"),
-            (.history, "6"), (.lotus, "7"), (.models, "8"), (.devices, "9"), (.settings, "0")
+            (.chat, "1"), (.tasks, "2"), (.approvals, "3"), (.memory, "4"), (.settings, "5")
         ]
         for (idx, pair) in mapped.enumerated() {
             let item = NSMenuItem(title: pair.0.label, action: #selector(menuSelectTab(_:)), keyEquivalent: pair.1)
@@ -212,7 +211,7 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     @objc private func menuRefresh() { Task { await store.refreshState() } }
 
     @objc private func menuSelectTab(_ sender: NSMenuItem) {
-        let mapped: [WorkstationTab] = [.chat, .agents, .projects, .approvals, .voice, .history, .lotus, .models, .devices, .settings]
+        let mapped: [WorkstationTab] = [.chat, .tasks, .approvals, .memory, .settings]
         if sender.tag >= 0 && sender.tag < mapped.count {
             store.selectedTab = mapped[sender.tag]
             showMainWindow()

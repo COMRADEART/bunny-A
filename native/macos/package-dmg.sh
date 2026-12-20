@@ -11,9 +11,11 @@ trap 'rm -rf "$STAGE"' EXIT
 
 mkdir -p "$OUT_DIR"
 
-echo "==> Building native macOS helpers and BunnyA.app..."
-(cd "$ROOT" && npm run build:ownership && npm run build:voice)
-"$ROOT/native/macos/build.sh"
+if [ "${SKIP_BUILD:-0}" != "1" ]; then
+  echo "==> Building native macOS helpers and BunnyA.app..."
+  (cd "$ROOT" && npm run build:ownership && npm run build:voice)
+  "$ROOT/native/macos/build.sh"
+fi
 
 echo "==> Staging DMG layout..."
 cp -R "$ROOT/native/macos/build/BunnyA.app" "$STAGE/BunnyA.app"
