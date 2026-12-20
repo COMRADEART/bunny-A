@@ -2,6 +2,8 @@ import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import type { RootIdentity } from "./project-types.ts";
 
+const MACOS_SYSTEM_ROOT_LINKS = new Set(["/var", "/tmp", "/etc"]);
+
 /** Reject path grammars that cannot be safely represented by the local Host contract. */
 export function regularPath(path: string): string {
   if (
@@ -19,7 +21,16 @@ export function regularPath(path: string): string {
       path.split(/[\\/]/).some((part) => /[. ]$/.test(part) && part !== "." && part !== ".."))
   )
     throw new Error("UNC, device, alternate stream and ambiguous Windows paths are unsupported.");
-  return resolve(path);
+  let full = resolve(path);
+  if (process.platform === "darwin") {
+    for (const prefix of MACOS_SYSTEM_ROOT_LINKS) {
+      if (full === prefix || full.startsWith(`${prefix}/`)) {
+        full = `/private${full}`;
+        break;
+      }
+    }
+  }
+  return full;
 }
 export function noLinks(path: string): string {
   const full = regularPath(path);

@@ -1,0 +1,762 @@
+import Foundation
+import SwiftUI
+
+struct HostCredentials {
+    let port: Int
+    let token: String
+    let path: String
+}
+
+struct CommandResult {
+    let ok: Bool
+    let data: [String: Any]
+    let error: String?
+    let uncertain: Bool
+    let operationId: String
+}
+
+@MainActor
+final class AppStore: ObservableObject {
+    @Published var config: AppConfiguration = AppConfiguration.load()
+    @Published var selectedTab: WorkstationTab = .chat
+    @Published var notchVisible: Bool = true
+
+    // Host connectivity
+    @Published var connected: Bool = false
+    @Published var eventsConnected: Bool = false
+    @Published var statusText: String = "Connecting to Bunny Host…"
+    @Published var hostId: String = ""
+    @Published var hostEpoch: String = ""
+    @Published var cursor: Int64 = 0
+    @Published var revision: Int = 0
+    @Published var snapshot: [String: Any] = [:]
+
+    // Chat state
+    @Published var chatMessages: [ChatMessage] = []
+    @Published var chatSending: Bool = false
+    @Published var activeChatTaskId: String? = nil
+    @Published var selectedSpeakerSlot: Int = 0 // 0 = Bunny, 1..4 = Personal Agents
+    @Published var selectedModelId: String = "auto"
+    @Published var localOnly: Bool = true
+
+    // Voice live state & log
+    @Published var voiceLog: [String] = []
+    @Published var voiceRms: Double = 0
+    @Published var lastVoiceTranscript: String = ""
+    @Published var lastVoiceAnswer: String = ""
+
+    // Approval center state
+    @Published var approvalReceipts: [String] = []
+    @Published var inspectedAction: [String: Any]? = nil
+    @Published var inspectedActionKey: String? = nil
+
+    // Connector roots & Connected Task plan
+    @Published var connectorRoots: [[String: Any]] = []
+    @Published var pendingPlan: [String: Any]? = nil
+
+    // Pairing & notices
+    @Published var lastPairCode: String? = nil
+    @Published var toastMessage: String? = nil
+
+    // Screen form states (survive tab switches & avoid SwiftUIMacros dependency on CLT-only Macs)
+    @Published var chatDraft: String = ""
+    @Published var projFolderPath: String = ""
+    @Published var projName: String = ""
+    @Published var projDesc: String = ""
+    @Published var selectedProjectId: String = ""
+    @Published var missionObjective: String = ""
+    @Published var teamObjective: String = ""
+    @Published var teamOutputDir: String = ""
+    @Published var connGoal: String = ""
+    @Published var connSelectedModel: String = ""
+    @Published var connReviewed: Bool = false
+    @Published var connGenerating: Bool = false
+    @Published var selectedApprovalKey: String? = nil
+    @Published var voiceTextTurn: String = ""
+    @Published var historyDetailText: String = "Select a finished task or mission to inspect its canonical Host record."
+    @Published var selectedUncertainPtaskId: String? = nil
+    @Published var lotusLayer: String = "agent:1"
+    @Published var lotusKey: String = ""
+    @Published var lotusValue: String = ""
+    @Published var lotusQuery: String = ""
+    @Published var lotusRecallResult: String = ""
+    @Published var selectedDesignId: String? = nil
+    @Published var selectedMissionId: String? = nil
+    @Published var teamRequirementsText: String = ""
+    @Published var historyReceiptChain: String = ""
+    @Published var micAuthStatus: String = "unknown"
+    @Published var speechAuthStatus: String = "unknown"
+    @Published var macEcosystem: [String: Any] = [:]
+
+    private var refreshTimer: Timer? = nil
+    private var voiceTimer: Timer? = nil
+    private var sseTask: Task<Void, Never>? = nil
+    private var refreshSeq: Int = 0
+    private var appliedSeq: Int = 0
+    private var debounceTask: Task<Void, Never>? = nil
+
+    private let session: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpShouldSetCookies = false
+        cfg.connectionProxyDictionary = [:]
+        cfg.timeoutIntervalForRequest = 10
+        return URLSession(configuration: cfg)
+    }()
+
+    private let commandSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpShouldSetCookies = false
+        cfg.connectionProxyDictionary = [:]
+        cfg.timeoutIntervalForRequest = 30
+        return URLSession(configuration: cfg)
+    }()
+
+    private let longCommandSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpShouldSetCookies = false
+        cfg.connectionProxyDictionary = [:]
+        cfg.timeoutIntervalForRequest = 330
+        return URLSession(configuration: cfg)
+    }()
+
+    // MARK: - Credentials Discovery (re-read every call)
+
+    nonisolated func readCredentials() -> HostCredentials? {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+        var candidates: [String] = []
+        if let envPath = ProcessInfo.processInfo.environment["BUNNY_HOST_CREDENTIALS_FILE"], !envPath.isEmpty {
+            candidates.append(envPath)
+        }
+        candidates.append("\(home)/.local/state/Bunny-A/development/credentials.json")
+        candidates.append("\(home)/Library/Application Support/bunny-a/host-credentials.json")
+        candidates.append("\(home)/.bunny/host-credentials.json")
+
+        for p in candidates {
+            guard fm.fileExists(atPath: p),
+                  let data = try? Data(contentsOf: URL(fileURLWithPath: p)),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let token = obj["token"] as? String, !token.isEmpty else { continue }
+            let port: Int
+            if let pInt = obj["port"] as? Int { port = pInt }
+            else if let pDbl = obj["port"] as? Double { port = Int(pDbl) }
+            else { continue }
+            if port >= 1 && port <= 65535 {
+                return HostCredentials(port: port, token: token, path: p)
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Lifecycle
+
+    func start() {
+        Task { await refreshState() }
+        schedulePolling()
+        voiceTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                await self?.pollVoiceLevelIfCapturing()
+            }
+        }
+    }
+
+    func stop() {
+        refreshTimer?.invalidate()
+        voiceTimer?.invalidate()
+        sseTask?.cancel()
+        debounceTask?.cancel()
+    }
+
+    private func schedulePolling() {
+        refreshTimer?.invalidate()
+        let interval: TimeInterval = eventsConnected ? 15.0 : 3.0
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                await self?.refreshState()
+            }
+        }
+    }
+
+    func showToast(_ msg: String) {
+        toastMessage = msg
+        Task {
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            if toastMessage == msg { toastMessage = nil }
+        }
+    }
+
+    // MARK: - GET /state
+
+    @discardableResult
+    func refreshState() async -> Bool {
+        refreshSeq += 1
+        let seq = refreshSeq
+        guard let creds = readCredentials() else {
+            if seq >= appliedSeq {
+                appliedSeq = seq
+                connected = false
+                eventsConnected = false
+                statusText = "Host credentials not found — start Bunny Host"
+            }
+            return false
+        }
+        guard let url = URL(string: "http://127.0.0.1:\(creds.port)/state") else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("Bearer \(creds.token)", forHTTPHeaderField: "Authorization")
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            guard let http = response as? HTTPURLResponse else { return false }
+            if http.statusCode == 401 {
+                if seq >= appliedSeq {
+                    appliedSeq = seq
+                    connected = false
+                    statusText = "Host rejected credentials (401)"
+                }
+                return false
+            }
+            guard (200..<300).contains(http.statusCode),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let identity = obj["hostIdentity"] as? [String: Any],
+                  let newHostId = identity["hostId"] as? String, !newHostId.isEmpty,
+                  let newEpoch = identity["epoch"] as? String, !newEpoch.isEmpty else {
+                if seq >= appliedSeq {
+                    appliedSeq = seq
+                    connected = false
+                    statusText = "Host returned unreadable /state"
+                }
+                return false
+            }
+
+            if seq < appliedSeq { return true }
+            appliedSeq = seq
+
+            let hostChanged = (!hostId.isEmpty && (hostId != newHostId || hostEpoch != newEpoch))
+            hostId = newHostId
+            hostEpoch = newEpoch
+            if let c = obj["cursor"] as? Int64 { cursor = max(cursor, c) }
+            else if let c = obj["cursor"] as? Int { cursor = max(cursor, Int64(c)) }
+            revision = jsonInt(obj, "revision")
+            snapshot = obj
+            connected = true
+            statusText = "Connected"
+
+            if hostChanged {
+                inspectedAction = nil
+                inspectedActionKey = nil
+                pendingPlan = nil
+                approvalReceipts.insert("[\(timeString())] Host restarted (epoch \(newEpoch.prefix(8))) — review approvals again.", at: 0)
+            }
+
+            // Track voice transcript/answer log
+            if let v = jsonDict(obj, "voice") {
+                let ft = jsonStr(v, "finalTranscript")
+                if !ft.isEmpty && ft != lastVoiceTranscript {
+                    lastVoiceTranscript = ft
+                    voiceLog.append("[\(timeString())] You: \(ft)")
+                }
+                let ans = jsonStr(v, "answer")
+                if !ans.isEmpty && ans != lastVoiceAnswer {
+                    lastVoiceAnswer = ans
+                    voiceLog.append("[\(timeString())] Bunny: \(ans)")
+                }
+                if let lv = jsonDict(v, "level") {
+                    voiceRms = jsonDouble(lv, "rms")
+                }
+            }
+
+            if sseTask == nil { startEventsStream() }
+            return true
+        } catch {
+            if seq >= appliedSeq {
+                appliedSeq = seq
+                connected = false
+                eventsConnected = false
+                statusText = "Host unreachable on 127.0.0.1:\(creds.port)"
+                schedulePolling()
+            }
+            return false
+        }
+    }
+
+    // MARK: - GET /events (SSE)
+
+    private func startEventsStream() {
+        sseTask?.cancel()
+        sseTask = Task { [weak self] in
+            var backoffSec: UInt64 = 2
+            while !Task.isCancelled {
+                guard let self = self, let creds = self.readCredentials() else {
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    continue
+                }
+                let cur = await MainActor.run { self.cursor }
+                guard let url = URL(string: "http://127.0.0.1:\(creds.port)/events?after=\(cur)") else { break }
+                var req = URLRequest(url: url)
+                req.setValue("Bearer \(creds.token)", forHTTPHeaderField: "Authorization")
+                req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                req.timeoutInterval = 45
+
+                do {
+                    let (bytes, resp) = try await self.session.bytes(for: req)
+                    guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                        throw URLError(.badServerResponse)
+                    }
+                    backoffSec = 2
+                    await MainActor.run {
+                        self.eventsConnected = true
+                        self.schedulePolling()
+                    }
+                    for try await line in bytes.lines {
+                        if Task.isCancelled { break }
+                        if line.hasPrefix("id:") {
+                            let numStr = line.dropFirst(3).trimmingCharacters(in: .whitespaces)
+                            if let n = Int64(numStr) {
+                                await MainActor.run { if n > self.cursor { self.cursor = n } }
+                            }
+                        } else if line.hasPrefix("data:") {
+                            await MainActor.run { self.scheduleDebouncedRefresh() }
+                        }
+                    }
+                } catch {
+                    await MainActor.run {
+                        self.eventsConnected = false
+                        self.schedulePolling()
+                    }
+                }
+                try? await Task.sleep(nanoseconds: backoffSec * 1_000_000_000)
+                backoffSec = min(30, backoffSec * 2)
+            }
+        }
+    }
+
+    private func scheduleDebouncedRefresh() {
+        debounceTask?.cancel()
+        debounceTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            if !Task.isCancelled { await self?.refreshState() }
+        }
+    }
+
+    private func pollVoiceLevelIfCapturing() async {
+        guard connected,
+              let v = jsonDict(snapshot, "voice"),
+              jsonBool(v, "capturing") else { return }
+        let res = await sendCommand("voice.state", data: [:])
+        if res.ok, let vObj = jsonDict(res.data, "voice") ?? jsonDict(jsonDict(res.data, "data") ?? [:], "voice"),
+           let lv = jsonDict(vObj, "level") {
+            voiceRms = jsonDouble(lv, "rms")
+        }
+    }
+
+    // MARK: - POST /command
+
+    @discardableResult
+    func sendCommand(_ action: String, data payload: [String: Any], longTimeout: Bool = false) async -> CommandResult {
+        let opId = UUID().uuidString.lowercased()
+        guard let creds = readCredentials() else {
+            return CommandResult(ok: false, data: [:], error: "Host credentials missing.", uncertain: false, operationId: opId)
+        }
+        guard connected, !hostId.isEmpty, !hostEpoch.isEmpty else {
+            return CommandResult(ok: false, data: [:], error: "Host is not connected.", uncertain: false, operationId: opId)
+        }
+        guard let url = URL(string: "http://127.0.0.1:\(creds.port)/command") else {
+            return CommandResult(ok: false, data: [:], error: "Invalid Host URL.", uncertain: false, operationId: opId)
+        }
+        let body: [String: Any] = [
+            "action": action,
+            "data": payload,
+            "operationId": opId,
+            "expect": ["hostId": hostId, "epoch": hostEpoch]
+        ]
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else {
+            return CommandResult(ok: false, data: [:], error: "Failed to encode command JSON.", uncertain: false, operationId: opId)
+        }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(creds.token)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = bodyData
+
+        let sess = longTimeout ? longCommandSession : commandSession
+        do {
+            let (respData, resp) = try await sess.data(for: req)
+            guard let http = resp as? HTTPURLResponse else {
+                return CommandResult(ok: false, data: [:], error: "Uncertain outcome: invalid response.", uncertain: true, operationId: opId)
+            }
+            let obj = (try? JSONSerialization.jsonObject(with: respData) as? [String: Any]) ?? [:]
+            if (200..<300).contains(http.statusCode) {
+                let opState = jsonStr(jsonDict(obj, "operation") ?? [:], "state")
+                if opState == "failed" {
+                    return CommandResult(ok: false, data: obj, error: jsonStr(obj, "error", default: "Operation failed."), uncertain: false, operationId: opId)
+                }
+                return CommandResult(ok: true, data: obj, error: nil, uncertain: false, operationId: opId)
+            } else {
+                let code = jsonStr(obj, "code")
+                let errMsg = jsonStr(obj, "error", default: "HTTP \(http.statusCode)")
+                if code == "HOST_IDENTITY_CHANGED" || code == "HOST_EPOCH_CHANGED" {
+                    Task { await self.refreshState() }
+                }
+                let unc = http.statusCode >= 500 || code == "OPERATION_IN_PROGRESS"
+                return CommandResult(ok: false, data: obj, error: errMsg, uncertain: unc, operationId: opId)
+            }
+        } catch {
+            return CommandResult(ok: false, data: [:], error: error.localizedDescription, uncertain: true, operationId: opId)
+        }
+    }
+
+    // MARK: - Derived Views from /state
+
+    var providers: [[String: Any]] { jsonArray(snapshot, "providers") }
+    var tasks: [[String: Any]] { jsonArray(snapshot, "tasks") }
+    var missions: [[String: Any]] { jsonArray(jsonDict(snapshot, "missions") ?? [:], "missions") }
+    var missionsEnabled: Bool { jsonBool(jsonDict(snapshot, "missions") ?? [:], "enabled", default: true) }
+    var persistentTasks: [[String: Any]] { jsonArray(jsonDict(snapshot, "persistentTasks") ?? [:], "tasks") }
+    var persistentPolicy: [String: Any] { jsonDict(jsonDict(snapshot, "persistentTasks") ?? [:], "policy") ?? [:] }
+    var personalAgentSlots: [[String: Any]] { jsonArray(jsonDict(snapshot, "personalAgents") ?? [:], "slots") }
+    var agents: [[String: Any]] { jsonArray(jsonDict(snapshot, "agents") ?? [:], "agents") }
+    var projects: [[String: Any]] { jsonArray(snapshot, "projects") }
+    var lotusMemories: [[String: Any]] { jsonArray(jsonDict(snapshot, "lotus") ?? [:], "memories") }
+    var uiDesigns: [[String: Any]] { jsonArray(jsonDict(snapshot, "uiStudio") ?? [:], "designs") }
+    var devices: [[String: Any]] { jsonArray(snapshot, "devices") }
+    var voiceState: [String: Any] { jsonDict(snapshot, "voice") ?? [:] }
+    var thermalState: [String: Any] { jsonDict(snapshot, "thermal") ?? [:] }
+
+    var modelOptions: [ModelOption] {
+        var opts: [ModelOption] = [ModelOption(id: "auto", label: "Auto (Host Router)", provider: "auto", model: nil, isLocal: true)]
+        for p in providers {
+            let pid = jsonStr(p, "id")
+            let isLocalProv = (pid == "ollama" || jsonStr(p, "local_or_cloud") == "local")
+            let models = (p["models"] as? [String]) ?? []
+            for m in models {
+                let cloudTagged = m.contains(":cloud") || m.contains("-cloud")
+                let local = isLocalProv && !cloudTagged
+                if localOnly && !local { continue }
+                opts.append(ModelOption(id: "\(pid)::\(m)", label: "\(pid) · \(m)\(local ? " (local)" : " (cloud)")", provider: pid, model: m, isLocal: local))
+            }
+        }
+        return opts
+    }
+
+    var pendingApprovals: [PendingApproval] {
+        var list: [PendingApproval] = []
+        // 1. Direct task launches waiting_for_approval
+        for t in tasks where jsonStr(t, "state") == "waiting_for_approval" && t["missionId"] == nil {
+            let id = jsonStr(t, "id")
+            let prompt = jsonStr(t, "prompt", default: "Task")
+            let submitted = jsonDict(t, "submittedBy").map { " (from \(jsonStr($0, "name")))" } ?? ""
+            list.append(PendingApproval(
+                id: "task:\(id)", key: "task:\(id)", category: "task_launch",
+                title: "Task Launch\(submitted)", subtitle: String(prompt.prefix(80)),
+                targetId: id, actionId: nil, requestId: nil, planReference: nil, version: nil,
+                digest: nil, scopeSummary: "Provider: \(jsonStr(t, "provider", default: "auto")) · Model: \(jsonStr(t, "model", default: "auto"))",
+                diffText: prompt
+            ))
+        }
+        // 2 & 3. Mission / Team plans waiting_for_approval
+        for m in missions {
+            let mid = jsonStr(m, "id")
+            let mTitle = jsonStr(m, "title", default: jsonStr(m, "objective", default: "Mission"))
+            let mState = jsonStr(m, "state")
+            let planRef = m["planReference"] as? String
+            if mState == "waiting_for_approval" {
+                let tv = jsonDict(m, "teamView")
+                let isTeam = tv != nil && jsonStr(tv!, "phase") == "review"
+                let coordId = tv.map { jsonStr($0, "coordinatorId") } ?? mid
+                list.append(PendingApproval(
+                    id: "mission:\(mid)", key: "mission:\(mid):\(planRef ?? "")",
+                    category: isTeam ? "team_plan" : "agent_plan",
+                    title: isTeam ? "Team Plan: \(mTitle)" : "Mission Plan: \(mTitle)",
+                    subtitle: "Plan review required before execution",
+                    targetId: isTeam ? coordId : mid, actionId: nil, requestId: nil,
+                    planReference: planRef, version: nil, digest: planRef,
+                    scopeSummary: "Mission \(mid.prefix(8)) · Plan ref: \(planRef ?? "missing")",
+                    diffText: prettyJSON(m["steps"] ?? [])
+                ))
+            }
+            // 4. Consequential mission permission requests
+            for r in jsonArray(m, "requests") where jsonStr(r, "status") == "pending" || r["decision"] == nil {
+                let rid = jsonStr(r, "id")
+                let reason = jsonStr(r, "reason", default: jsonStr(r, "action", default: "Permission required"))
+                let digest = jsonDict(r, "promotion").flatMap { $0["contentHash"] as? String }
+                    ?? jsonDict(r, "desktopOperation").flatMap { $0["digest"] as? String }
+                list.append(PendingApproval(
+                    id: "req:\(rid)", key: "req:\(rid):\(digest ?? "")",
+                    category: "consequential",
+                    title: "Permission Request (\(mTitle))", subtitle: reason,
+                    targetId: mid, actionId: nil, requestId: rid, planReference: nil, version: nil,
+                    digest: digest, scopeSummary: "Action: \(jsonStr(r, "action", default: "consequential"))",
+                    diffText: prettyJSON(r)
+                ))
+            }
+        }
+        // 5 & 6. Persistent tasks AWAITING_APPROVAL
+        for pt in persistentTasks where jsonStr(pt, "state") == "AWAITING_APPROVAL" {
+            let pid = jsonStr(pt, "id")
+            let pTitle = jsonStr(pt, "title", default: "Connected Task")
+            let ver = jsonInt(pt, "version")
+            if let pa = jsonDict(pt, "pendingAction") {
+                let aid = jsonStr(pa, "id")
+                let sha = pa["payloadSha256"] as? String
+                list.append(PendingApproval(
+                    id: "action:\(pid):\(aid)", key: "action:\(pid):\(aid):\(sha ?? "")",
+                    category: "action", title: "Action: \(pTitle)",
+                    subtitle: jsonStr(pa, "summary", default: "Inspect required before approval"),
+                    targetId: pid, actionId: aid, requestId: nil, planReference: nil, version: ver,
+                    digest: sha, scopeSummary: "Persistent task action (must inspect)",
+                    diffText: nil
+                ))
+            } else {
+                list.append(PendingApproval(
+                    id: "ptask:\(pid)", key: "ptask:\(pid):v\(ver)",
+                    category: "ptask_launch", title: "Connected Task: \(pTitle)",
+                    subtitle: "Version \(ver) awaiting launch approval",
+                    targetId: pid, actionId: nil, requestId: nil, planReference: nil, version: ver,
+                    digest: nil, scopeSummary: "Version \(ver)", diffText: prettyJSON(pt)
+                ))
+            }
+        }
+        return list
+    }
+
+    var notchChips: [NotchChipItem] {
+        var chips: [NotchChipItem] = []
+        let activeStates: Set<String> = ["thinking", "planning", "executing", "delegating", "running", "RUNNING", "ACTIVE"]
+        let attnStates: Set<String> = ["waiting_for_approval", "waiting_for_user", "needs_check", "AWAITING_APPROVAL", "WAITING_FOR_USER"]
+        let weapons = ["gada", "spear", "chakra", "sword"]
+        let appearanceSlots = jsonArray(jsonDict(snapshot, "characterAppearance") ?? [:], "slots")
+        let osHC = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+
+        func appearanceFor(slotIndex: Int, weapon: String) -> ChipAppearance {
+            if slotIndex >= 0 && slotIndex < appearanceSlots.count {
+                let s = appearanceSlots[slotIndex]
+                let style = jsonStr(s, "style", default: ChipAppearance.defaultStyle(for: weapon)).lowercased()
+                let intensity = jsonStr(s, "intensity", default: "full").lowercased()
+                let hc = osHC || jsonBool(s, "highContrast")
+                return ChipAppearance(style: style, intensity: intensity, highContrast: hc)
+            }
+            return ChipAppearance(style: ChipAppearance.defaultStyle(for: weapon), intensity: "full", highContrast: osHC)
+        }
+
+        for (idx, slot) in personalAgentSlots.prefix(4).enumerated() {
+            let pres = jsonDict(slot, "presentation") ?? [:]
+            let st = jsonStr(pres, "state", default: "idle").lowercased()
+            let lbl = jsonStr(pres, "label", default: "Slot \(idx + 1)")
+            let weapon = jsonStr(slot, "weapon", default: weapons[idx % 4]).lowercased()
+            let slotNum = jsonInt(slot, "slot", default: idx + 1)
+            chips.append(NotchChipItem(
+                id: "slot:\(slotNum)", weapon: weapon, label: lbl, state: st,
+                kind: "slot", itemId: "\(slotNum)",
+                isActive: activeStates.contains(st),
+                needsAttention: attnStates.contains(st),
+                isFailed: st == "failed",
+                isCompleted: st == "completed",
+                appearance: appearanceFor(slotIndex: idx, weapon: weapon)
+            ))
+        }
+        for t in tasks {
+            let st = jsonStr(t, "state").lowercased()
+            if st == "completed" || st == "failed" || st == "stopped" { continue }
+            let tid = jsonStr(t, "id")
+            chips.append(NotchChipItem(
+                id: "orch:\(tid)", weapon: "task",
+                label: String(jsonStr(t, "prompt", default: "Task").prefix(28)),
+                state: st, kind: "orch", itemId: tid,
+                isActive: activeStates.contains(st),
+                needsAttention: attnStates.contains(st),
+                isFailed: false, isCompleted: false,
+                appearance: appearanceFor(slotIndex: -1, weapon: "task")
+            ))
+        }
+        return chips
+    }
+
+    var activeStoppableItem: (kind: String, id: String)? {
+        if let m = missions.first(where: { ["running", "planning", "waiting_for_approval"].contains(jsonStr($0, "state").lowercased()) }) {
+            return ("mission", jsonStr(m, "id"))
+        }
+        if let pt = persistentTasks.first(where: { ["RUNNING", "AWAITING_APPROVAL"].contains(jsonStr($0, "state")) }) {
+            return ("ptask", jsonStr(pt, "id"))
+        }
+        if let t = tasks.first(where: { ["running", "queued", "waiting_for_approval"].contains(jsonStr($0, "state").lowercased()) }) {
+            return ("orch", jsonStr(t, "id"))
+        }
+        return nil
+    }
+
+    // MARK: - High-Level Actions
+
+    func sendChat(prompt: String) async {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !chatSending else { return }
+        chatSending = true
+        defer { chatSending = false }
+
+        let speakerName = selectedSpeakerSlot == 0 ? "Bunny" : ["", "Gada", "Spear", "Chakra", "Sword"][selectedSpeakerSlot]
+        chatMessages.append(ChatMessage(speaker: "You", isUser: true, text: trimmed))
+
+        if selectedSpeakerSlot > 0 {
+            let res = await sendCommand("personal_agent.converse", data: ["slot": selectedSpeakerSlot, "text": trimmed])
+            if res.ok {
+                let reply = jsonDict(jsonDict(res.data, "data") ?? res.data, "reply")
+                let text = reply.map { jsonStr($0, "text") } ?? jsonStr(res.data, "text", default: "(No reply)")
+                chatMessages.append(ChatMessage(speaker: speakerName, isUser: false, text: text))
+            } else {
+                chatMessages.append(ChatMessage(speaker: speakerName, isUser: false, text: "Error: \(res.error ?? "Failed")"))
+            }
+            await refreshState()
+            return
+        }
+
+        let opt = modelOptions.first(where: { $0.id == selectedModelId })
+        var payload: [String: Any] = [
+            "prompt": trimmed,
+            "mode": "fast",
+            "override": opt?.provider ?? "auto"
+        ]
+        if let m = opt?.model { payload["modelOverride"] = m }
+        if localOnly { payload["constraints"] = ["localOnly": true, "offlineOnly": true] }
+
+        let sub = await sendCommand("submit", data: payload)
+        guard sub.ok else {
+            chatMessages.append(ChatMessage(speaker: "Bunny", isUser: false, text: "Refused: \(sub.error ?? "Unknown error")"))
+            return
+        }
+        let taskObj = jsonDict(sub.data, "task") ?? jsonDict(jsonDict(sub.data, "data") ?? [:], "task") ?? [:]
+        let taskId = jsonStr(taskObj, "id")
+        let provider = jsonStr(taskObj, "provider")
+        let model = jsonStr(taskObj, "model")
+        let state = jsonStr(taskObj, "state")
+        activeChatTaskId = taskId
+
+        // Auto-approve ONLY local non-cloud Ollama tool-free launches (Host rule)
+        let isLocalLaunch = (provider == "ollama" && !model.contains(":cloud") && !model.contains("-cloud"))
+        if state == "waiting_for_approval" && isLocalLaunch {
+            _ = await sendCommand("approve", data: ["id": taskId])
+        }
+
+        let placeholderIdx = chatMessages.count
+        chatMessages.append(ChatMessage(speaker: "Bunny", isUser: false, text: state == "waiting_for_approval" && !isLocalLaunch ? "Waiting in Approval Center…" : "Thinking…", meta: "\(provider) · \(model)"))
+
+        // Poll until complete
+        let deadline = Date().addingTimeInterval(180)
+        while Date() < deadline && activeChatTaskId == taskId {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            _ = await refreshState()
+            if let live = tasks.first(where: { jsonStr($0, "id") == taskId }) {
+                let st = jsonStr(live, "state")
+                let out = jsonStr(live, "output")
+                if !out.isEmpty {
+                    chatMessages[placeholderIdx].text = out
+                }
+                if ["completed", "failed", "stopped"].contains(st) {
+                    let err = jsonStr(live, "error")
+                    if out.isEmpty && !err.isEmpty { chatMessages[placeholderIdx].text = "Error: \(err)" }
+                    var metaParts = ["\(jsonStr(live, "provider", default: provider)) · \(jsonStr(live, "model", default: model))"]
+                    if let u = jsonDict(live, "usage") {
+                        let iTok = jsonInt(u, "inputTokens")
+                        let oTok = jsonInt(u, "outputTokens")
+                        if iTok > 0 || oTok > 0 { metaParts.append("\(iTok) in / \(oTok) out tok") }
+                    }
+                    if let sm = jsonDict(live, "servedModel"), !jsonStr(sm, "digest").isEmpty {
+                        metaParts.append("digest \(jsonStr(sm, "digest").prefix(12))")
+                    }
+                    chatMessages[placeholderIdx].meta = metaParts.joined(separator: " · ")
+                    break
+                }
+            }
+        }
+        activeChatTaskId = nil
+    }
+
+    func stopActive() async {
+        guard let item = activeStoppableItem else { return }
+        switch item.kind {
+        case "mission": _ = await sendCommand("mission.stop", data: ["id": item.id])
+        case "ptask": _ = await sendCommand("ptask.cancel", data: ["id": item.id])
+        default: _ = await sendCommand("stop", data: ["id": item.id, "reason": "user_stop"])
+        }
+        activeChatTaskId = nil
+        await refreshState()
+    }
+
+    func inspectAction(_ item: PendingApproval) async {
+        guard let aid = item.actionId else { return }
+        let res = await sendCommand("action.inspect", data: ["id": item.targetId, "actionId": aid])
+        if res.ok {
+            inspectedAction = jsonDict(res.data, "data") ?? res.data
+            inspectedActionKey = item.key
+        } else {
+            showToast("Inspect failed: \(res.error ?? "unknown")")
+        }
+    }
+
+    func decideApproval(_ item: PendingApproval, approve: Bool) async {
+        let epochBefore = hostEpoch
+        guard await refreshState(), hostEpoch == epochBefore else {
+            showToast("Host restarted — review approval again.")
+            return
+        }
+        guard pendingApprovals.contains(where: { $0.key == item.key }) else {
+            showToast("Approval request changed or ended — nothing sent.")
+            return
+        }
+
+        let res: CommandResult
+        switch item.category {
+        case "task_launch":
+            res = approve
+                ? await sendCommand("approve", data: ["id": item.targetId])
+                : await sendCommand("stop", data: ["id": item.targetId, "reason": "denied"])
+        case "team_plan":
+            res = approve
+                ? await sendCommand("agent.team.approve", data: ["id": item.targetId, "planReference": item.planReference ?? ""])
+                : await sendCommand("agent.stop", data: ["id": item.targetId])
+        case "agent_plan":
+            res = approve
+                ? await sendCommand("mission.approve", data: ["id": item.targetId, "start": true, "plan": item.planReference ?? ""])
+                : await sendCommand("mission.stop", data: ["id": item.targetId])
+        case "consequential":
+            res = await sendCommand("mission.respond", data: ["requestId": item.requestId ?? "", "decision": approve ? "allow_once" : "deny"])
+        case "action":
+            if approve {
+                guard inspectedActionKey == item.key else {
+                    showToast("Inspect action before approving.")
+                    return
+                }
+                let sha = jsonDict(inspectedAction ?? [:], "action").flatMap { $0["payloadSha256"] as? String } ?? item.digest ?? ""
+                res = await sendCommand("action.approve", data: ["id": item.targetId, "actionId": item.actionId ?? "", "payloadSha256": sha])
+            } else {
+                res = await sendCommand("action.deny", data: ["id": item.targetId, "actionId": item.actionId ?? ""])
+            }
+        case "ptask_launch":
+            res = approve
+                ? await sendCommand("ptask.approve", data: ["id": item.targetId, "version": item.version ?? 1])
+                : await sendCommand("ptask.cancel", data: ["id": item.targetId])
+        default:
+            return
+        }
+
+        let verb = approve ? "APPROVED" : "DENIED"
+        let receipt = "[\(timeString())] \(verb) \(item.title) · op \(res.operationId.prefix(8)) · \(res.ok ? "ok" : (res.error ?? "failed"))"
+        approvalReceipts.insert(receipt, at: 0)
+        if approvalReceipts.count > 20 { approvalReceipts = Array(approvalReceipts.prefix(20)) }
+        await refreshState()
+    }
+
+    func loadConnectorRoots() async {
+        let res = await sendCommand("connector.roots.list", data: [:])
+        if res.ok {
+            let d = jsonDict(res.data, "data") ?? res.data
+            connectorRoots = jsonArray(d, "roots")
+        }
+    }
+
+    private func timeString() -> String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f.string(from: Date())
+    }
+}

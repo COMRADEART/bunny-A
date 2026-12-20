@@ -14,9 +14,9 @@ import { fileURLToPath } from "node:url";
 import { OwnedProcessGroup, outputPipe, type OwnedSnapshot } from "../owned-process-group.server.ts";
 import type { WorkerCommand, WorkerEvent } from "./voice-protocol.ts";
 
-export const WORKER_RELATIVE = "native/voice/bunny-voice-worker.exe";
-export const WORKER_RECORD_RELATIVE = "native/voice/bunny-voice-worker.json";
-export const WORKER_SOURCE_RELATIVE = "native/voice/BunnyVoiceWorker.cs";
+export const WORKER_RELATIVE = process.platform === "darwin" ? "native/voice/bunny-voice-worker-macos" : "native/voice/bunny-voice-worker.exe";
+export const WORKER_RECORD_RELATIVE = process.platform === "darwin" ? "native/voice/bunny-voice-worker-macos.json" : "native/voice/bunny-voice-worker.json";
+export const WORKER_SOURCE_RELATIVE = process.platform === "darwin" ? "native/voice/BunnyVoiceWorkerMac.swift" : "native/voice/BunnyVoiceWorker.cs";
 export const MAX_LINE_BYTES = 64 * 1024;
 export const MAX_BUFFERED_BYTES = 256 * 1024;
 
@@ -241,6 +241,15 @@ export function selectSpeechEngine(root: string = repoRoot, options: { cpuCount?
 export const WORKER_ENV_ALLOWLIST = ["SystemRoot", "windir"] as const;
 
 export function workerEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (process.platform === "darwin") {
+    const env: NodeJS.ProcessEnv = {
+      PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+      LANG: source.LANG ?? "en_US.UTF-8",
+    };
+    if (source.HOME) env.HOME = source.HOME;
+    if (source.TMPDIR) env.TMPDIR = source.TMPDIR;
+    return env;
+  }
   const byName = new Map<string, string>();
   for (const [key, value] of Object.entries(source)) if (typeof value === "string") byName.set(key.toUpperCase(), value);
   const env: NodeJS.ProcessEnv = {};
@@ -482,7 +491,7 @@ export class VoiceWorkerProcess implements VoiceWorkerPort {
  * Refused on non-Windows: there is no uncontained fallback.
  */
 export async function launchVoiceWorker(options: VoiceWorkerLaunchOptions): Promise<VoiceWorkerProcess> {
-  if (process.platform !== "win32") throw new VoiceWorkerError("NOT_WINDOWS", "Voice requires the Windows Host; no uncontained worker is started.");
+  if (process.platform !== "win32" && process.platform !== "darwin") throw new VoiceWorkerError("NOT_WINDOWS", "Voice requires a Windows or macOS Host; no uncontained worker is started.");
   // Early refusal before any pipe exists. The exe is verified again below, after the awaits, and spawned in the same tick.
   verifyWorkerIntegrity(options.root);
   const report = options.onProtocolError ?? (() => {});
@@ -499,7 +508,7 @@ export async function launchVoiceWorker(options: VoiceWorkerLaunchOptions): Prom
   const { exePath } = verifyWorkerIntegrity(options.root);
   // The recognizer is chosen after the awaits too: the whisper DLLs and shim are re-hashed right before the spawn, and the
   // model is re-checked by its cached stat. Any failure selects SAPI with a reason; it never blocks the launch.
-  const speech = selectSpeechEngine(options.root ?? repoRoot);
+  const speech: SpeechEngineSelection = process.platform === "darwin" ? { engine: "sapi", reason: null } : selectSpeechEngine(options.root ?? repoRoot);
   const group = new OwnedProcessGroup(exePath, options.root ?? repoRoot, { action: "voice.worker", dataDirectory: options.dataDirectory });
   const contained = new VoiceWorkerProcess(group, options.shutdownGraceMs ?? 2_000, report);
   contained.sttNotice = speech.engine === "sapi" && speech.reason !== null ? whisperFallbackMessage(speech.reason) : null;

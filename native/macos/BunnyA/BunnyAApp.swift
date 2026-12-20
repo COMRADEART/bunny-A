@@ -1,0 +1,231 @@
+import AppKit
+import Combine
+import SwiftUI
+
+@MainActor
+final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    let store = AppStore()
+    var mainWindow: NSWindow!
+    var notchPanel: GlassNotchPanel!
+    var statusItem: NSStatusItem?
+    private var cancellables = Set<AnyCancellable>()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Single-instance enforcement (matches Windows Global\BunnyA_Workstation_SingleInstance_Mutex)
+        if let bundleId = Bundle.main.bundleIdentifier {
+            let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId)
+                .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+            if let existing = running.first {
+                existing.activate(options: [.activateAllWindows])
+                NSApp.terminate(nil)
+                return
+            }
+        }
+
+        NSApp.setActivationPolicy(.regular)
+        setupMainMenu()
+        setupStatusBarItem()
+
+        // 1. Main Workstation Window (closing hides it; Glass Notch & Menu Bar stay alive)
+        let rootView = WorkstationRootView(
+            store: store,
+            onToggleNotch: { [weak self] in self?.toggleNotch() },
+            onDockChanged: { [weak self] in self?.redockNotch() },
+            onQuit: { NSApp.terminate(nil) }
+        )
+        let hosting = NSHostingController(rootView: rootView)
+        mainWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1180, height: 780),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        mainWindow.title = "Bunny A — Local AI Workstation"
+        mainWindow.titlebarAppearsTransparent = true
+        mainWindow.backgroundColor = NSColor(red: 10/255, green: 13/255, blue: 22/255, alpha: 1.0)
+        mainWindow.contentViewController = hosting
+        mainWindow.center()
+        mainWindow.delegate = self
+        mainWindow.isReleasedWhenClosed = false
+
+        // 2. Floating Glass Notch Panel
+        let notchView = NotchContentView(
+            store: store,
+            onOpenMain: { [weak self] tab in
+                guard let self = self else { return }
+                if let t = tab { self.store.selectedTab = t }
+                self.showMainWindow()
+            },
+            onCycleEdge: { [weak self] in
+                guard let self = self else { return }
+                self.store.config.edge = self.store.config.edge.next
+                self.store.config.save()
+                self.redockNotch()
+            },
+            onToggleCollapse: { [weak self] in
+                guard let self = self else { return }
+                self.store.config.notchCollapsed.toggle()
+                self.store.config.save()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.redockNotch() }
+            }
+        )
+        notchPanel = GlassNotchPanel(rootView: notchView)
+        notchPanel.onSnapComplete = { [weak self] edge, ratio in
+            guard let self = self else { return }
+            self.store.config.edge = edge
+            self.store.config.notchOffsetRatio = ratio
+            self.store.config.save()
+        }
+
+        // Update menu bar title badge reactively when approvals or connectivity change
+        store.$snapshot
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.refreshStatusItemTitle() }
+            .store(in: &cancellables)
+        store.$connected
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.refreshStatusItemTitle() }
+            .store(in: &cancellables)
+
+        store.start()
+
+        notchPanel.userWantsVisible = true
+        notchPanel.orderFrontRegardless()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            self?.redockNotch()
+        }
+        showMainWindow()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        store.stop()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showMainWindow()
+        return true
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if sender == mainWindow {
+            mainWindow.orderOut(nil)
+            if !store.notchVisible {
+                store.notchVisible = true
+                notchPanel.userWantsVisible = true
+                notchPanel.orderFrontRegardless()
+                redockNotch()
+            }
+            return false
+        }
+        return true
+    }
+
+    private func setupStatusBarItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.title = "🐰"
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Open Bunny A Workstation", action: #selector(menuShowMain), keyEquivalent: "")
+        menu.addItem(withTitle: "Open Approval Center", action: #selector(menuOpenApprovals), keyEquivalent: "")
+        menu.addItem(withTitle: "Toggle Glass Notch", action: #selector(menuToggleNotch), keyEquivalent: "")
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(withTitle: "Refresh Host State", action: #selector(menuRefresh), keyEquivalent: "")
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(withTitle: "Quit Bunny A", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        item.menu = menu
+        statusItem = item
+    }
+
+    private func refreshStatusItemTitle() {
+        guard let btn = statusItem?.button else { return }
+        if !store.connected {
+            btn.title = "🐰 ·"
+        } else {
+            let count = store.pendingApprovals.count
+            btn.title = count > 0 ? "🐰 !\(count)" : "🐰"
+        }
+    }
+
+    private func showMainWindow() {
+        mainWindow.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func toggleNotch() {
+        store.notchVisible.toggle()
+        notchPanel.userWantsVisible = store.notchVisible
+        if store.notchVisible {
+            notchPanel.orderFrontRegardless()
+            redockNotch()
+        } else {
+            notchPanel.orderOut(nil)
+        }
+    }
+
+    private func redockNotch() {
+        notchPanel.dock(edge: store.config.edge, offsetRatio: store.config.notchOffsetRatio)
+    }
+
+    private func setupMainMenu() {
+        let mainMenu = NSMenu()
+
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu(title: "Bunny A")
+        appMenu.addItem(withTitle: "Show Workstation", action: #selector(menuShowMain), keyEquivalent: "")
+        appMenu.addItem(withTitle: "Toggle Glass Notch", action: #selector(menuToggleNotch), keyEquivalent: "g")
+        appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(withTitle: "Quit Bunny A", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        mainMenu.addItem(appItem)
+
+        let editItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+        mainMenu.addItem(editItem)
+
+        let navItem = NSMenuItem()
+        let navMenu = NSMenu(title: "Navigate")
+        navMenu.addItem(withTitle: "Refresh State", action: #selector(menuRefresh), keyEquivalent: "r")
+        navMenu.addItem(NSMenuItem.separator())
+
+        let mapped: [(WorkstationTab, String)] = [
+            (.chat, "1"), (.agents, "2"), (.projects, "3"), (.approvals, "4"), (.voice, "5"),
+            (.history, "6"), (.lotus, "7"), (.models, "8"), (.devices, "9"), (.settings, "0")
+        ]
+        for (idx, pair) in mapped.enumerated() {
+            let item = NSMenuItem(title: pair.0.label, action: #selector(menuSelectTab(_:)), keyEquivalent: pair.1)
+            item.tag = idx
+            navMenu.addItem(item)
+        }
+        navItem.submenu = navMenu
+        mainMenu.addItem(navItem)
+
+        NSApp.mainMenu = mainMenu
+    }
+
+    @objc private func menuShowMain() { showMainWindow() }
+    @objc private func menuOpenApprovals() { store.selectedTab = .approvals; showMainWindow() }
+    @objc private func menuToggleNotch() { toggleNotch() }
+    @objc private func menuRefresh() { Task { await store.refreshState() } }
+
+    @objc private func menuSelectTab(_ sender: NSMenuItem) {
+        let mapped: [WorkstationTab] = [.chat, .agents, .projects, .approvals, .voice, .history, .lotus, .models, .devices, .settings]
+        if sender.tag >= 0 && sender.tag < mapped.count {
+            store.selectedTab = mapped[sender.tag]
+            showMainWindow()
+        }
+    }
+}
+
+@main
+struct BunnyAMain {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = BunnyAppDelegate()
+        app.delegate = delegate
+        app.run()
+    }
+}

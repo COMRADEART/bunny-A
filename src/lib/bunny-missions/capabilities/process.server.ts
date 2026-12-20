@@ -66,8 +66,8 @@ export type RunOptions = { cwd: string; signal: AbortSignal; timeoutMs: number; 
 /** Runs one owned process (argv, no shell) with bounded output; abort ends exactly that process tree. */
 export function runProcess(resolved: Resolved, args: string[], options: RunOptions): Promise<RunResult> {
   if(options.owned || resolved.owned) options={...options,env:{...(options.env??process.env),GIT_TERMINAL_PROMPT:"0",GCM_INTERACTIVE:"never",GIT_EDITOR:"false",GIT_SEQUENCE_EDITOR:"false",GIT_PAGER:"cat"}};
-  // M-A-3 T9R-F04 (review round 1, LOW-2): on Windows every Mission process runs in a Bunny-owned job; there is no unowned branch.
-  if(process.platform === "win32") return runWindowsOwnedProcess(resolved.file,[...resolved.prefix,...args],options);
+  // M-A-3 T9R-F04 (review round 1, LOW-2): on Windows and macOS every Mission process runs in a Bunny-owned process group; there is no unowned branch.
+  if (process.platform === "win32" || process.platform === "darwin") return runWindowsOwnedProcess(resolved.file, [...resolved.prefix, ...args], options);
   const max = options.maxOutput ?? 200_000; const started = Date.now();
   return new Promise((resolveRun, reject) => {
     if (options.signal.aborted) { reject(new Error("Aborted before start.")); return; }

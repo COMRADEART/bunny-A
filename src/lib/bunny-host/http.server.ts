@@ -28,6 +28,7 @@ import { releaseIdentity } from "./release-identity.server.ts";
 import { AGENT_ACTIONS, AgentRuntime, agentCommand } from "./agent-runtime.server.ts";
 import { PersistentTaskRuntime, type RuntimeDeps } from "./ma4/task-runtime.server.ts";
 import { TaskStore } from "./ma4/task-store.server.ts";
+import { probeMacLocalEcosystem, runBunnyCliPlan } from "./macos-local-bridge.server.ts";
 import { productionTaskDeps } from "./ma4/task-executors.server.ts";
 import { PTASK_ACTIONS, PTASK_SAFE_ACTIONS, ptaskCommand } from "./ma4/task-commands.server.ts";
 import { connectedActions, type ConnectedOptions } from "./ma4/connected-actions.server.ts";
@@ -1663,9 +1664,20 @@ async function openHost(
             manager.configureMA4(data.configuration);
             break;
           case "ma4.discover":
-            if (!local) throw new WorkstationRequiredError("Provider discovery requires the Windows owner.");
+            if (!local) throw new WorkstationRequiredError("Provider discovery requires the workstation owner.");
             await manager.discoverMA4();
             break;
+          case "macos.bridge.status":
+            if (!local) throw new WorkstationRequiredError("Local AI ecosystem probe requires the workstation owner.");
+            extra = { data: await probeMacLocalEcosystem() };
+            break;
+          case "bunny.cli.plan": {
+            if (!local) throw new WorkstationRequiredError("Bunny CLI execution requires the workstation owner.");
+            const prompt = text(data.prompt, 4000);
+            const cwd = typeof data.cwd === "string" && data.cwd.trim() ? resolve(data.cwd.trim()) : process.cwd();
+            extra = { data: await runBunnyCliPlan(prompt, cwd) };
+            break;
+          }
           case "ma4.evaluate": {
             if (!local) throw new WorkstationRequiredError("Model evaluation requires the Windows owner.");
             if (data.confirm !== true) throw new Error("Confirm bounded synthetic model evaluation explicitly.");

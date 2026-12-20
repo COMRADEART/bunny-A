@@ -25,9 +25,9 @@ export function resolveInterpreter(name:string,taskRoot:string,path=process.env.
 }
 /** Runs the reviewed one-line script with the PATH-resolved interpreter; on Windows inside its own Bunny-owned job. */
 async function runPython(args:string[],options:{cwd:string;timeout:number}):Promise<{stdout:string}> {
-  const interpreter=resolveInterpreter("python",options.cwd);
+  const interpreter = resolveInterpreter("python", options.cwd) ?? (process.platform === "darwin" ? resolveInterpreter("python3", options.cwd) : null);
   if(!interpreter) throw Object.assign(new Error("No Python interpreter on PATH outside the task folder."),{code:"ENOENT",stdout:"",stderr:""});
-  if(process.platform!=="win32") return execOwnedFile(interpreter,args,{cwd:options.cwd,windowsHide:true,timeout:options.timeout});
+  if(process.platform !== "win32" && process.platform !== "darwin") return execOwnedFile(interpreter,args,{cwd:options.cwd,windowsHide:true,timeout:options.timeout});
   const result=await runWindowsOwnedProcess(interpreter,args,{cwd:options.cwd,signal:new AbortController().signal,timeoutMs:options.timeout,owner:{action:"verification.python"}});
   if(result.exitCode!==0) throw Object.assign(new Error(result.timedOut?"Verification timed out.":`Exit ${result.exitCode}`),{code:result.timedOut?"ETIMEDOUT":result.exitCode,stdout:result.stdout,stderr:result.stderr});
   return {stdout:result.stdout};

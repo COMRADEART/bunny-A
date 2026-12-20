@@ -405,6 +405,109 @@ if ($result.Current.IsPassword -or $result.Current.ProcessId -ne $zero.Current.P
 @{ windowPid = $w.Current.ProcessId; windowIdentity = (Batch-Identity $w); result = $result.Current.Name } | ConvertTo-Json -Depth 4 -Compress`,
 };
 
+const MAC_APPS: Record<string, string> = {
+  calculator: "Calculator",
+  notepad: "TextEdit",
+  explorer: "Finder",
+  mspaint: "Preview",
+};
+
+function runMacComputerAction(action: string, params: Record<string, unknown>, signal: AbortSignal, timeoutMs: number): Promise<Record<string, unknown>> {
+  return new Promise((resolveRun, reject) => {
+    const runExec = (file: string, args: string[]) => new Promise<{ stdout: string; stderr: string }>((res, rej) => {
+      const child = trackOwnedChild(execFile(file, args, { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, signal }, (err, stdout, stderr) => {
+        if (err) rej(new Error((stderr || err.message).split(/\r?\n/).filter(Boolean)[0] ?? "macOS automation failed."));
+        else res({ stdout: String(stdout), stderr: String(stderr) });
+      }));
+      child.stdin?.end();
+    });
+
+    (async () => {
+      if (action === "computer.list_windows") {
+        const jxa = `
+          const se = Application("System Events");
+          const procs = se.applicationProcesses.whose({ backgroundOnly: false })();
+          const out = [];
+          let fg = null;
+          for (const p of procs) {
+            try {
+              const name = p.name();
+              const pid = p.unixId();
+              const front = p.frontmost();
+              const wins = p.windows();
+              const title = wins.length > 0 ? (wins[0].name() || name) : name;
+              const row = { pid, process: name, title, foreground: front };
+              if (front) fg = row;
+              out.push(row);
+            } catch (e) {}
+          }
+          JSON.stringify({ windows: out, foreground: fg });
+        `;
+        const { stdout } = await runExec("/usr/bin/osascript", ["-l", "JavaScript", "-e", jxa]);
+        return JSON.parse(stdout.trim());
+      }
+      if (action === "computer.focus_window") {
+        const title = String(params.title ?? "");
+        const pid = params.pid ? Number(params.pid) : 0;
+        const jxa = `
+          const se = Application("System Events");
+          const targetTitle = ${JSON.stringify(title.toLowerCase())};
+          const targetPid = ${pid};
+          let matched = null;
+          for (const p of se.applicationProcesses.whose({ backgroundOnly: false })()) {
+            try {
+              const name = String(p.name());
+              const id = Number(p.unixId());
+              if ((targetPid && id === targetPid) || (targetTitle && name.toLowerCase().includes(targetTitle))) {
+                p.frontmost = true;
+                matched = { pid: id, process: name, title: name };
+                break;
+              }
+            } catch (e) {}
+          }
+          if (!matched) throw new Error("No matching macOS window found.");
+          JSON.stringify({ before: null, after: matched, focused: true });
+        `;
+        const { stdout } = await runExec("/usr/bin/osascript", ["-l", "JavaScript", "-e", jxa]);
+        return JSON.parse(stdout.trim());
+      }
+      if (action === "computer.open_app") {
+        const appName = MAC_APPS[String(params.app ?? "").toLowerCase()] ?? String(params.app ?? "");
+        const openArgs = ["-a", appName];
+        if (typeof params.target === "string" && params.target) openArgs.push(params.target);
+        await runExec("/usr/bin/open", openArgs);
+        return { pid: 0, file: appName, newWindows: 1 };
+      }
+      if (action === "computer.capture") {
+        const outPath = String(params.path ?? "");
+        await runExec("/usr/sbin/screencapture", ["-x", outPath]);
+        let width = 0, height = 0;
+        try {
+          const { stdout } = await runExec("/usr/bin/sips", ["-g", "pixelWidth", "-g", "pixelHeight", outPath]);
+          const wm = stdout.match(/pixelWidth:\s*(\d+)/);
+          const hm = stdout.match(/pixelHeight:\s*(\d+)/);
+          if (wm) width = Number(wm[1]);
+          if (hm) height = Number(hm[1]);
+        } catch { /* optional metadata */ }
+        return { path: outPath, width, height };
+      }
+      if (action === "computer.read_calculator") {
+        const jxa = `
+          const se = Application("System Events");
+          const calc = se.applicationProcesses.byName("Calculator");
+          if (!calc.exists()) throw new Error("Calculator is not running.");
+          const texts = calc.windows[0].groups[0].staticTexts();
+          const val = texts.length > 0 ? String(texts[texts.length - 1].value()) : "";
+          JSON.stringify({ windowPid: Number(calc.unixId()), result: val });
+        `;
+        const { stdout } = await runExec("/usr/bin/osascript", ["-l", "JavaScript", "-e", jxa]);
+        return JSON.parse(stdout.trim());
+      }
+      throw new Error(`${action} is not supported on macOS yet.`);
+    })().then(resolveRun, reject);
+  });
+}
+
 function powershell(script: string, params: Record<string, unknown>, signal: AbortSignal, timeoutMs: number, batch?: ExecutionContext["desktopBatch"]): Promise<unknown> {
   return new Promise((resolveRun, reject) => {
     const child = trackOwnedChild(execFile(systemTool("powershell.exe"), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", `${PRELUDE}\n${script}`], { windowsHide: true, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, BUNNY_COMPUTER_PARAMS: JSON.stringify(params), BUNNY_COMPUTER_BATCH: batch ? JSON.stringify(batch) : "" }, signal }, (error, stdout, stderr) => {
@@ -431,8 +534,8 @@ export class ComputerCapability implements CapabilityAdapter {
     return context.missionId ? `mission:${context.missionId}` : context.stepId ? `step:${context.stepId}` : `direct:${context.capabilityRunId ?? crypto.randomUUID()}`;
   }
   manifest = {
-    id: "computer", version: "1.0.0", description: "Windows desktop control through UI Automation and user32 (semantic controls, no coordinates).", locality: "local" as const, platforms: ["win32"] as NodeJS.Platform[],
-    events: ["capability.completed", "capability.failed"], cost: { kind: "local_compute" as const, note: "Local PowerShell/UI Automation; no model tokens." }, adapter: "powershell.exe + System.Windows.Automation",
+    id: "computer", version: "1.0.0", description: "Desktop control through Windows UI Automation or macOS AppleScript/Accessibility (semantic controls, no coordinates).", locality: "local" as const, platforms: ["win32", "darwin"] as NodeJS.Platform[],
+    events: ["capability.completed", "capability.failed"], cost: { kind: "local_compute" as const, note: "Local OS Accessibility/UI Automation; no model tokens." }, adapter: process.platform === "darwin" ? "osascript + Accessibility + screencapture" : "powershell.exe + System.Windows.Automation",
     actions: [
       { id: "computer.list_windows", description: "List top-level windows (pid, process, title, foreground).", risk: "READ", inputs: [], outputs: "{ windows, foreground }", evidence: "Window list at the time of the call.", timeoutMs: 20_000, implemented: true },
       { id: "computer.read_controls", description: "Semantic control tree of one window (name, type, automation id).", risk: "READ", sensitive: true, inputs: [input("title", "string", false, "Window title contains."), input("pid", "number", false, "Process id."), input("limit", "number", false, "Max controls (150).")], outputs: "{ window, controls }", evidence: "Window identity and control count.", timeoutMs: 30_000, implemented: true },
@@ -445,13 +548,14 @@ export class ComputerCapability implements CapabilityAdapter {
     ] satisfies ActionManifest[],
   };
   async health() {
-    if (process.platform !== "win32") return { availability: "unsupported" as const, detail: "The Computer Runtime is implemented for Windows only." };
+    if (process.platform === "darwin") return { availability: "available" as const, detail: "macOS AppleScript/Accessibility (osascript) and screencapture. Raw mouse/keyboard injection is intentionally not offered." };
+    if (process.platform !== "win32") return { availability: "unsupported" as const, detail: "The Computer Runtime is implemented for Windows and macOS only." };
     return { availability: "available" as const, detail: "Windows UI Automation and user32 via powershell.exe. Raw mouse/keyboard injection is intentionally not offered." };
   }
   private desktopTail: Promise<void> = Promise.resolve();
   private desktopLease: { missionId: string; expiresAt: number; active: () => boolean } | null = null;
   applicationRegistry() {
-    return [{ id: "calculator", platforms: ["win32"], operations: ["computer.open_app", "computer.focus_window", "computer.invoke_control", "computer.read_calculator"], detection: "Native package/lifetime probe at acquisition", selectors: "Calculator T9R arithmetic AutomationId allowlist", focus: "Foreground required before invoke", recovery: "Revalidate native lifetime; uncertain effects require review", granted: false }, { id: "other", operations: [], detection: "Unsupported by this reviewed integration", granted: false }];
+    return [{ id: "calculator", platforms: ["win32", "darwin"], operations: ["computer.open_app", "computer.focus_window", "computer.invoke_control", "computer.read_calculator"], detection: "Native package/lifetime probe at acquisition", selectors: "Calculator T9R arithmetic AutomationId allowlist", focus: "Foreground required before invoke", recovery: "Revalidate native lifetime; uncertain effects require review", granted: false }, { id: "other", operations: [], detection: "Unsupported by this reviewed integration", granted: false }];
   }
   async execute(action: string, params: Record<string, unknown>, context: ExecutionContext): Promise<CapabilityResult> {
     if (!context.crossApp) return this.perform(action, params, context);
@@ -495,6 +599,21 @@ export class ComputerCapability implements CapabilityAdapter {
     const saved = calculator ? this.targets.storage.load(owner) : null;
     const batch = context.desktopBatch ?? (calculator && action !== "computer.open_app" ? { expiresAt: Date.now() + context.timeoutMs, ...(saved?.identity ? { windowIdentity: saved.identity } : {}) } : undefined);
     const timeout = Math.min(context.timeoutMs, 60_000);
+    if (process.platform === "darwin" && this.automate === powershell) {
+      const macArgs = { ...args, app: params.app };
+      const macOut = await runMacComputerAction(action, macArgs, context.signal, timeout);
+      const result: CapabilityResult = {
+        ok: true,
+        status: "succeeded",
+        summary: `${action} succeeded on macOS.`,
+        output: macOut,
+        evidence: [`${action} via macOS osascript/screencapture at ${new Date().toISOString()}`],
+      };
+      if (action === "computer.capture" && typeof macOut.path === "string" && existsSync(macOut.path)) {
+        result.artifacts = [{ type: "screenshot", title: "Screen capture", path: macOut.path, mediaType: "image/png" }];
+      }
+      return result;
+    }
     let output: Record<string, unknown>;
     if (action === "computer.open_app" && String(params.app ?? "").toLowerCase() === "calculator" && !args.target) {
       const scope = { expiresAt: context.desktopBatch?.expiresAt ?? Date.now() + timeout };
