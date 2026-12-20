@@ -18,9 +18,10 @@ test("Upgrade & Rollback Lifecycle Invariants", async (t) => {
     const versionCode = parseInt(versionCodeMatch[1], 10);
     const versionName = versionNameMatch[1];
 
-    assert.equal(versionCode, 5, "Current Beta versionCode must be 5");
-    assert.equal(versionName, "2.3", "Current Beta versionName must be 2.3");
-    assert.ok(versionCode > 4, "versionCode 5 is strictly greater than the shipped v4 (prevents downgrade collisions)");
+    const versions = JSON.parse(readFileSync(join(workspace, "versions.json"), "utf8"));
+    assert.equal(versionCode, versions.build, `Current versionCode must match versions.json (${versions.build})`);
+    assert.equal(versionName, versions.version, `Current versionName must match versions.json (${versions.version})`);
+    assert.ok(versionCode > 5, `versionCode ${versionCode} must strictly exceed previous v5 to prevent downgrade collisions`);
     console.log(`[Android Version Audit] Confirmed versionCode=${versionCode}, versionName=${versionName}`);
   });
 
@@ -60,7 +61,8 @@ test("Upgrade & Rollback Lifecycle Invariants", async (t) => {
     const manifestXml = readFileSync(join(workspace, "native/windows/BunnyA/AppxManifest.xml"), "utf8");
     const versionMatch = manifestXml.match(/Version="([^"]+)"/);
     assert.ok(versionMatch, "MSIX Version attribute must exist");
-    assert.equal(versionMatch[1], "28.0.0.0", "MSIX version must be 28.0.0.0 matching v28.0.0-beta.1 release pin");
+    const versions = JSON.parse(readFileSync(join(workspace, "versions.json"), "utf8"));
+    assert.equal(versionMatch[1], versions.msixVersion, `MSIX version must be ${versions.msixVersion} matching ${versions.release} release pin`);
     // A merge once left two Version attributes (invalid XML) and a duplicated script parameter; first-match missed both.
     const identity = manifestXml.match(/<Identity[^>]*>/)[0];
     assert.equal(identity.match(/\sVersion=/g).length, 1, "MSIX Identity must carry exactly one Version attribute");
@@ -70,8 +72,8 @@ test("Upgrade & Rollback Lifecycle Invariants", async (t) => {
     assert.ok(params.slice(0, -1).every((line) => line.trimEnd().endsWith(",")), "package-bunny-msix.ps1 parameters must be comma separated");
 
     const pinCandidate = JSON.parse(readFileSync(join(workspace, "install/release-pin.candidate.json"), "utf8"));
-    assert.equal(pinCandidate.release, "Bunny-A-Windows-v28-BETA-1");
-    assert.equal(pinCandidate.version, "28.0.0-beta.1");
-    console.log("[MSIX Version Mapping] Reconciled: 28.0.0.0 maps to candidate release pin 28.0.0-beta.1.");
+    assert.equal(pinCandidate.release, versions.release);
+    assert.equal(pinCandidate.version, versions.version);
+    console.log(`[MSIX Version Mapping] Reconciled: ${versions.msixVersion} maps to candidate release pin ${versions.version}.`);
   });
 });

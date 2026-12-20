@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { dirname, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   buildProvenanceRecord,
@@ -29,8 +30,9 @@ test("T4-ANDROID-1: inspectAndroidReleaseArtifact verifies AndroidManifest harde
   delete process.env.BUNNY_ANDROID_RELEASE_KEYSTORE;
   const android = inspectAndroidReleaseArtifact(repoRoot);
   assert.equal(android.packageId, "com.routeragent.jev");
-  assert.equal(android.versionCode, 5);
-  assert.equal(android.versionName, "2.3");
+  const versions = JSON.parse(readFileSync(join(repoRoot, "versions.json"), "utf8"));
+  assert.equal(android.versionCode, versions.build);
+  assert.equal(android.versionName, versions.version);
   assert.equal(android.minSdkVersion, 26);
   assert.equal(android.targetSdkVersion, 36); // Google Play: new apps must target API 36 since 2026-08-31
   assert.equal(android.securityHardening.allowBackup, false);

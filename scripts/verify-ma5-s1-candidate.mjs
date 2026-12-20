@@ -15,7 +15,8 @@ const RUN_ID = `ma5s1-candidate-${new Date().toISOString().replace(/[:.]/g, "-")
 const EVIDENCE_DIR = join(process.cwd(), "test-results", "ma5-s1-candidate", RUN_ID);
 mkdirSync(EVIDENCE_DIR, { recursive: true });
 const PORT = 43191;
-const pkg = process.env.BUNNY_CANDIDATE ?? join(process.cwd(), "releases", "BunnyA-Windows-dev-0.5.1.zip");
+const appVersion = JSON.parse(readFileSync(join(process.cwd(), "versions.json"), "utf8")).version;
+const pkg = process.env.BUNNY_CANDIDATE ?? join(process.cwd(), "releases", `BunnyA-Windows-dev-${appVersion}.zip`);
 const installer = join(process.cwd(), "native/windows/install-dev-candidate.ps1");
 const helper = join(process.cwd(), "scripts/ui-automation-helper.ps1");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
