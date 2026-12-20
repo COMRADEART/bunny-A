@@ -437,8 +437,8 @@ public final class NativeCompanionActivity extends Activity {
         main.removeCallbacks(poll);
         snapshot=null;
         secure(true);
-        LinearLayout body=page("Pair with Windows");
-        add(body,text("Secure companion pairing over HTTPS. Model work and consequential approvals stay on your Windows workstation.",14,MUTED),10);
+        LinearLayout body=page("Pair with Workstation");
+        add(body,text("Secure companion pairing over HTTPS. Model work and consequential approvals stay on your desktop workstation.",14,MUTED),10);
         if(error!=null) add(body,text(error,14,WARN),14);
 
         add(body,text("Workstation HTTPS Gateway Address",13,FG),20);
@@ -463,7 +463,7 @@ public final class NativeCompanionActivity extends Activity {
         code.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS|InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         code.setTextColor(FG);
         code.setHintTextColor(MUTED);
-        code.setHint("Code shown on Windows");
+        code.setHint("Code shown on Workstation");
         code.setPadding(dp(14),dp(12),dp(14),dp(12));
         code.setMinHeight(dp(48));
         code.setBackground(surface(PANEL));
