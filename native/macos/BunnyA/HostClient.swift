@@ -89,6 +89,21 @@ final class AppStore: ObservableObject {
     @Published var speechAuthStatus: String = "unknown"
     @Published var macEcosystem: [String: Any] = [:]
 
+    // Bunny SkyDrive state
+    @Published var skyDrivePath: String = ""
+    @Published var skyDriveEntries: [[String: Any]] = []
+    @Published var skyDriveTrash: [[String: Any]] = []
+    @Published var skyDriveShowTrash: Bool = false
+    @Published var skyDriveSearchQuery: String = ""
+    @Published var skyDriveSearchHits: [[String: Any]] = []
+    @Published var skyDriveSelectedPath: String = ""
+    @Published var skyDriveFileContent: String = ""
+    @Published var skyDriveFileSha256: String = ""
+    @Published var skyDriveFileEncoding: String = "utf8"
+    @Published var skyDriveFileVersions: [[String: Any]] = []
+    @Published var skyDriveShares: [[String: Any]] = []
+    @Published var skyDriveNewName: String = ""
+
     private var refreshTimer: Timer? = nil
     private var voiceTimer: Timer? = nil
     private var sseTask: Task<Void, Never>? = nil
@@ -420,6 +435,48 @@ final class AppStore: ObservableObject {
     var agents: [[String: Any]] { jsonArray(jsonDict(snapshot, "agents") ?? [:], "agents") }
     var projects: [[String: Any]] { jsonArray(snapshot, "projects") }
     var lotusMemories: [[String: Any]] { jsonArray(jsonDict(snapshot, "lotus") ?? [:], "memories") }
+    var skyDriveSummary: [String: Any] { jsonDict(snapshot, "skydrive") ?? [:] }
+
+    func loadSkyDrive(path: String? = nil) async {
+        let target = path ?? skyDrivePath
+        let res = await sendCommand("skydrive.list", data: ["path": target])
+        if res.ok {
+            let d = jsonDict(res.data, "data") ?? res.data
+            skyDrivePath = jsonStr(d, "path", default: target)
+            skyDriveEntries = jsonArray(d, "entries")
+            skyDriveSearchHits = []
+        } else {
+            showToast("SkyDrive: \(res.error ?? "load failed")")
+        }
+        let trashRes = await sendCommand("skydrive.trash.list", data: [:])
+        if trashRes.ok {
+            let td = jsonDict(trashRes.data, "data") ?? trashRes.data
+            skyDriveTrash = jsonArray(td, "items")
+        }
+        let shareRes = await sendCommand("skydrive.share.list", data: [:])
+        if shareRes.ok {
+            let sd = jsonDict(shareRes.data, "data") ?? shareRes.data
+            skyDriveShares = jsonArray(sd, "shares")
+        }
+    }
+
+    func openSkyDriveFile(_ virtualPath: String) async {
+        let res = await sendCommand("skydrive.read", data: ["path": virtualPath])
+        if res.ok {
+            let d = jsonDict(res.data, "data") ?? res.data
+            skyDriveSelectedPath = virtualPath
+            skyDriveFileEncoding = jsonStr(d, "encoding", default: "utf8")
+            skyDriveFileSha256 = jsonStr(d, "sha256")
+            skyDriveFileContent = skyDriveFileEncoding == "utf8" ? jsonStr(d, "content") : "[Binary file · \(jsonInt(d, "size")) bytes · use Export to save locally]"
+            let vRes = await sendCommand("skydrive.versions", data: ["path": virtualPath])
+            if vRes.ok {
+                let vd = jsonDict(vRes.data, "data") ?? vRes.data
+                skyDriveFileVersions = jsonArray(vd, "versions")
+            }
+        } else {
+            showToast("Read failed: \(res.error ?? "error")")
+        }
+    }
     var devices: [[String: Any]] { jsonArray(snapshot, "devices") }
     var voiceState: [String: Any] { jsonDict(snapshot, "voice") ?? [:] }
     var thermalState: [String: Any] { jsonDict(snapshot, "thermal") ?? [:] }

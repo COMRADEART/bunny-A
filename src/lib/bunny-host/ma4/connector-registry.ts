@@ -8,7 +8,7 @@
  * Without authorized live test accounts/credentials, live external providers remain disabled and report BLOCKED.
  */
 
-export type ConnectorId = "files" | "browser" | "email" | "calendar" | "docs";
+export type ConnectorId = "files" | "skydrive" | "browser" | "email" | "calendar" | "docs";
 
 export type OperationClassification = "read" | "draft" | "write_consequential";
 
@@ -293,6 +293,79 @@ export const CONNECTOR_REGISTRY: Readonly<Record<ConnectorId, ConnectorRegistryE
         requiresExplicitApproval: true,
         untrustedOutput: false,
         recoveryBehavior: "verify_by_version_cas",
+      },
+    ],
+  },
+  skydrive: {
+    connectorId: "skydrive",
+    displayName: "Bunny SkyDrive (Local-First Private Cloud Vault)",
+    providerType: "local_host",
+    authenticationMechanism: "windows_host_acl",
+    enabledInProductionByDefault: true,
+    liveQualificationStatus: "QUALIFIED_LOCAL",
+    liveBlockerReason: null,
+    revocationMethod: "Disable SkyDrive access or remove files from ~/BunnySkyDrive; paired device tokens can be revoked individually in Settings -> Pairing.",
+    auditTrail: "Every SkyDrive overwrite creates an automatic SHA-256 content-addressed version snapshot; deletes move files to .skydrive/trash with actor provenance.",
+    operations: [
+      {
+        kind: "skydrive.list",
+        operation: "list",
+        classification: "read",
+        requiredScopes: ["skydrive.read:vault"],
+        dataCategories: ["skydrive_metadata"],
+        sideEffectGuarantee: "Read-only listing inside ~/BunnySkyDrive; rejects symlinks, traversal, and .skydrive metadata access.",
+        idempotency: "none",
+        requiresExplicitApproval: false,
+        untrustedOutput: true,
+        recoveryBehavior: "safe_retry",
+      },
+      {
+        kind: "skydrive.read",
+        operation: "read",
+        classification: "read",
+        requiredScopes: ["skydrive.read:vault"],
+        dataCategories: ["skydrive_content"],
+        sideEffectGuarantee: "Read-only fetch capped at 25 MiB; output is marked untrusted to prevent prompt injection.",
+        idempotency: "none",
+        requiresExplicitApproval: false,
+        untrustedOutput: true,
+        recoveryBehavior: "safe_retry",
+      },
+      {
+        kind: "skydrive.search",
+        operation: "search",
+        classification: "read",
+        requiredScopes: ["skydrive.read:vault"],
+        dataCategories: ["skydrive_content"],
+        sideEffectGuarantee: "Read-only filename and bounded text search; all hits marked untrusted.",
+        idempotency: "none",
+        requiresExplicitApproval: false,
+        untrustedOutput: true,
+        recoveryBehavior: "safe_retry",
+      },
+      {
+        kind: "skydrive.write",
+        operation: "write",
+        classification: "write_consequential",
+        requiredScopes: ["skydrive.write:vault"],
+        dataCategories: ["skydrive_content"],
+        sideEffectGuarantee: "Atomic write with optional SHA-256 compare-and-swap and automatic pre-overwrite version snapshot.",
+        idempotency: "conditional",
+        requiresExplicitApproval: true,
+        untrustedOutput: false,
+        recoveryBehavior: "verify_by_version_cas",
+      },
+      {
+        kind: "skydrive.delete",
+        operation: "trash",
+        classification: "write_consequential",
+        requiredScopes: ["skydrive.trash:vault"],
+        dataCategories: ["skydrive_content"],
+        sideEffectGuarantee: "Soft-deletes into .skydrive/trash with full restore; permanent purge remains workstation-only.",
+        idempotency: "none",
+        requiresExplicitApproval: true,
+        untrustedOutput: false,
+        recoveryBehavior: "owner_reconcile_required",
       },
     ],
   },

@@ -16,14 +16,14 @@ struct CompanionTabsView: View {
                 .tabItem { Label("Tasks", systemImage: "shield.lefthalf.filled") }
                 .tag(CompanionTab.tasks)
 
+            CompanionSkyDriveTab(store: store)
+                .tabItem { Label("SkyDrive", systemImage: "externaldrive.fill.badge.icloud") }
+                .tag(CompanionTab.skydrive)
+
             CompanionApprovalsTab(store: store)
                 .tabItem { Label("Approvals", systemImage: "checkmark.seal.fill") }
                 .badge(store.pendingApprovalCount)
                 .tag(CompanionTab.approvals)
-
-            CompanionVoiceTab(store: store)
-                .tabItem { Label("Voice", systemImage: "mic.fill") }
-                .tag(CompanionTab.voice)
 
             CompanionSettingsTab(store: store)
                 .tabItem { Label("Settings", systemImage: "gearshape.fill") }
@@ -227,6 +227,151 @@ struct CompanionApprovalsTab: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(bgDark.ignoresSafeArea())
             .navigationTitle("Approvals")
+        }
+    }
+}
+
+struct CompanionSkyDriveTab: View {
+    @ObservedObject var store: CompanionStore
+    @State private var searchQuery = ""
+    @State private var newName = ""
+
+    var body: some View {
+        let s = store.skyDriveSummary
+        let files = (s["fileCount"] as? Int) ?? 0
+        let folders = (s["folderCount"] as? Int) ?? 0
+        let trash = (s["trashCount"] as? Int) ?? 0
+        let cursor = (s["syncCursor"] as? String) ?? ""
+
+        return NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Bunny SkyDrive · Private Sync")
+                            .font(.headline)
+                        Text("\(files) files · \(folders) folders · \(trash) trash · sync \(cursor.prefix(8))")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(cardDark)
+                    .cornerRadius(12)
+
+                    HStack(spacing: 8) {
+                        TextField("Search SkyDrive…", text: $searchQuery)
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit { Task { await store.searchSkyDrive(searchQuery) } }
+                        Button("Search") { Task { await store.searchSkyDrive(searchQuery) } }
+                            .buttonStyle(.bordered)
+                    }
+
+                    HStack(spacing: 8) {
+                        TextField("New folder or note.md…", text: $newName)
+                            .textFieldStyle(.roundedBorder)
+                        Button("+ Folder") {
+                            let n = newName.trimmingCharacters(in: .whitespaces)
+                            newName = ""
+                            Task { await store.createSkyDriveFolder(n) }
+                        }.buttonStyle(.bordered)
+                        Button("+ Note") {
+                            var n = newName.trimmingCharacters(in: .whitespaces)
+                            guard !n.isEmpty else { return }
+                            if !n.contains(".") { n += ".md" }
+                            let target = store.skyDrivePath.isEmpty ? n : "\(store.skyDrivePath)/\(n)"
+                            newName = ""
+                            Task { await store.saveSkyDriveFile(path: target, content: "# \(n)\n\n") }
+                        }.buttonStyle(.borderedProminent)
+                    }
+
+                    HStack {
+                        if !store.skyDrivePath.isEmpty && !store.skyDriveShowTrash {
+                            Button("↑ Up") {
+                                let parent = store.skyDrivePath.split(separator: "/").dropLast().joined(separator: "/")
+                                Task { await store.loadSkyDrive(path: parent) }
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        Text(store.skyDriveShowTrash ? "Trash (\(store.skyDriveTrash.count))" : "/\(store.skyDrivePath)")
+                            .font(.subheadline.monospaced().bold())
+                        Spacer()
+                        Button(store.skyDriveShowTrash ? "Browse" : "Trash (\(trash))") {
+                            store.skyDriveShowTrash.toggle()
+                            Task { await store.loadSkyDrive() }
+                        }
+                        .font(.caption)
+                    }
+
+                    if store.skyDriveShowTrash {
+                        ForEach(Array(store.skyDriveTrash.enumerated()), id: \.offset) { _, item in
+                            let tid = (item["id"] as? String) ?? ""
+                            HStack {
+                                Text((item["originalPath"] as? String) ?? tid)
+                                    .font(.subheadline)
+                                Spacer()
+                                Button("Restore") { Task { await store.restoreSkyDriveTrash(tid) } }
+                                    .buttonStyle(.borderedProminent)
+                            }
+                            .padding(10)
+                            .background(cardDark)
+                            .cornerRadius(10)
+                        }
+                    } else {
+                        ForEach(Array(store.skyDriveEntries.enumerated()), id: \.offset) { _, entry in
+                            let ep = (entry["path"] as? String) ?? ""
+                            let isDir = (entry["kind"] as? String) == "folder"
+                            Button {
+                                if isDir { Task { await store.loadSkyDrive(path: ep) } }
+                                else { Task { await store.openSkyDriveFile(ep) } }
+                            } label: {
+                                HStack {
+                                    Image(systemName: isDir ? "folder.fill" : "doc.text.fill")
+                                        .foregroundStyle(isDir ? .indigo : .white)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text((entry["name"] as? String) ?? ep).font(.subheadline.bold()).foregroundStyle(.white)
+                                        Text(isDir ? "Folder" : "\((entry["size"] as? Int) ?? 0) B")
+                                            .font(.caption2.monospaced()).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(10)
+                                .background(cardDark)
+                                .cornerRadius(10)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    if !store.skyDriveSelectedPath.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("/\(store.skyDriveSelectedPath)").font(.subheadline.monospaced().bold())
+                                Spacer()
+                                Button("Save") {
+                                    Task { await store.saveSkyDriveFile(path: store.skyDriveSelectedPath, content: store.skyDriveFileContent, expectedSha256: store.skyDriveFileSha256) }
+                                }.buttonStyle(.borderedProminent)
+                                Button("Trash") {
+                                    Task { await store.deleteSkyDriveFile(store.skyDriveSelectedPath) }
+                                }.tint(.red)
+                            }
+                            TextEditor(text: $store.skyDriveFileContent)
+                                .font(.caption.monospaced())
+                                .frame(minHeight: 160)
+                                .padding(6)
+                                .background(bgDark)
+                                .cornerRadius(8)
+                        }
+                        .padding(12)
+                        .background(cardDark)
+                        .cornerRadius(12)
+                    }
+                }
+                .padding()
+            }
+            .background(bgDark)
+            .navigationTitle("SkyDrive")
+            .refreshable { await store.loadSkyDrive() }
+            .task { await store.loadSkyDrive() }
         }
     }
 }

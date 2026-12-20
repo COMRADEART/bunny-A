@@ -10,8 +10,8 @@ import BunnyCompanionCore
 enum CompanionTab: Int, Hashable {
     case chat = 0
     case tasks = 1
-    case approvals = 2
-    case voice = 3
+    case skydrive = 2
+    case approvals = 3
     case settings = 4
 }
 
@@ -25,6 +25,16 @@ final class CompanionStore: ObservableObject {
     @Published var errorBanner: String? = nil
     @Published var turns: [ChatTurnRecord] = []
     @Published var isPairing: Bool = false
+
+    // Bunny SkyDrive mobile sync state
+    @Published var skyDrivePath: String = ""
+    @Published var skyDriveEntries: [[String: Any]] = []
+    @Published var skyDriveTrash: [[String: Any]] = []
+    @Published var skyDriveSelectedPath: String = ""
+    @Published var skyDriveFileContent: String = ""
+    @Published var skyDriveFileSha256: String = ""
+    @Published var skyDriveVersions: [[String: Any]] = []
+    @Published var skyDriveShowTrash: Bool = false
     @Published var glassIntensity: Double = 0.7
 
     private let store: SessionStoreProtocol
@@ -260,6 +270,105 @@ final class CompanionStore: ObservableObject {
         } catch {
             errorBanner = error.localizedDescription
         }
+    }
+
+    // MARK: - Bunny SkyDrive Commands (over paired HTTPS bridge)
+
+    func loadSkyDrive(path: String? = nil) async {
+        guard let current = session else { return }
+        let target = path ?? skyDrivePath
+        do {
+            let res = try await client.sendCommand(session: current, epoch: hostEpoch, action: "skydrive.list", data: ["path": target], operationId: UUID().uuidString.lowercased())
+            let d = (res["data"] as? [String: Any]) ?? res
+            skyDrivePath = (d["path"] as? String) ?? target
+            skyDriveEntries = (d["entries"] as? [[String: Any]]) ?? []
+            let tRes = try await client.sendCommand(session: current, epoch: hostEpoch, action: "skydrive.trash.list", data: [:], operationId: UUID().uuidString.lowercased())
+            let td = (tRes["data"] as? [String: Any]) ?? tRes
+            skyDriveTrash = (td["items"] as? [[String: Any]]) ?? []
+            errorBanner = nil
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func openSkyDriveFile(_ path: String) async {
+        guard let current = session else { return }
+        do {
+            let res = try await client.sendCommand(session: current, epoch: hostEpoch, action: "skydrive.read", data: ["path": path], operationId: UUID().uuidString.lowercased())
+            let d = (res["data"] as? [String: Any]) ?? res
+            skyDriveSelectedPath = path
+            skyDriveFileSha256 = (d["sha256"] as? String) ?? ""
+            let enc = (d["encoding"] as? String) ?? "utf8"
+            skyDriveFileContent = enc == "utf8" ? ((d["content"] as? String) ?? "") : "[Binary file · \((d["size"] as? Int) ?? 0) bytes]"
+            let vRes = try await client.sendCommand(session: current, epoch: hostEpoch, action: "skydrive.versions", data: ["path": path], operationId: UUID().uuidString.lowercased())
+            let vd = (vRes["data"] as? [String: Any]) ?? vRes
+            skyDriveVersions = (vd["versions"] as? [[String: Any]]) ?? []
+            errorBanner = nil
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func saveSkyDriveFile(path: String, content: String, expectedSha256: String? = nil) async {
+        guard let current = session else { return }
+        var payload: [String: Any] = ["path": path, "content": content, "encoding": "utf8"]
+        if let sha = expectedSha256, !sha.isEmpty { payload["expectedSha256"] = sha }
+        do {
+            _ = try await client.sendCommand(session: current, epoch: hostEpoch, action: "skydrive.write", data: payload, operationId: UUID().uuidString.lowercased())
+            await openSkyDriveFile(path)
+            await loadSkyDrive(path: skyDrivePath)
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func createSkyDriveFolder(_ name: String) async {
+        guard let current = session, !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        let target = skyDrivePath.isEmpty ? name : "\(skyDrivePath)/\(name)"
+        do {
+            _ = try await client.sendCommand(session: current, epoch: hostEpoch, action: "skydrive.mkdir", data: ["path": target], operationId: UUID().uuidString.lowercased())
+            await loadSkyDrive(path: skyDrivePath)
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func searchSkyDrive(_ query: String) async {
+        guard let current = session else { return }
+        let q = query.trimmingCharacters(in: .whitespaces)
+        if q.isEmpty { await loadSkyDrive(path: skyDrivePath); return }
+        do {
+            let res = try await client.sendCommand(session: current, epoch: hostEpoch, action: "skydrive.search", data: ["query": q], operationId: UUID().uuidString.lowercased())
+            let d = (res["data"] as? [String: Any]) ?? res
+            skyDriveEntries = (d["hits"] as? [[String: Any]]) ?? []
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func deleteSkyDriveFile(_ path: String) async {
+        guard let current = session else { return }
+        do {
+            _ = try await client.sendCommand(session: current, epoch: hostEpoch, action: "skydrive.delete", data: ["path": path], operationId: UUID().uuidString.lowercased())
+            if skyDriveSelectedPath == path { skyDriveSelectedPath = ""; skyDriveFileContent = ""; skyDriveVersions = [] }
+            await loadSkyDrive(path: skyDrivePath)
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func restoreSkyDriveTrash(_ trashId: String) async {
+        guard let current = session else { return }
+        do {
+            _ = try await client.sendCommand(session: current, epoch: hostEpoch, action: "skydrive.trash.restore", data: ["trashId": trashId], operationId: UUID().uuidString.lowercased())
+            await loadSkyDrive(path: skyDrivePath)
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    var skyDriveSummary: [String: Any] {
+        (snapshot["skydrive"] as? [String: Any]) ?? [:]
     }
 
     // MARK: - Snapshot Projections

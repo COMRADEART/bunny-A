@@ -49,10 +49,11 @@
           <Button x:Name="QuitButton" Content="⏻ Quit Bunny A" Click="Quit_Click" Margin="0,8,0,0"/>
         </StackPanel>
 
-        <!-- Minimal 5-Tab Navigation Menu -->
+        <!-- Minimal 6-Tab Navigation Menu -->
         <StackPanel x:Name="NavButtonsPanel">
           <Button x:Name="NavChat" Content="💬  Chat" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="Chat" Style="{StaticResource PrimaryButtonStyle}" Margin="0,3"/>
           <Button x:Name="NavTasks" Content="📦  Tasks" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="Tasks" Margin="0,3"/>
+          <Button x:Name="NavSkyDrive" Content="☁️  SkyDrive" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="SkyDrive" Margin="0,3"/>
           <Button x:Name="NavApprovals" Content="⚖️  Approvals" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="Approvals" Margin="0,3"/>
           <Button x:Name="NavLotus" Content="🪷  Memory" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="Memory" Margin="0,3"/>
           <Button x:Name="NavSettings" Content="⚙️  Settings" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="Settings" Margin="0,3"/>
@@ -582,6 +583,89 @@
             </Grid>
           </DockPanel>
         </Border>
+      </Grid>
+
+      <!-- DEDICATED BUNNY SKYDRIVE SCREEN -->
+      <Grid x:Name="ScreenSkyDrive" Visibility="Collapsed">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <DockPanel Grid.Row="0" Margin="0,0,0,12">
+          <StackPanel>
+            <TextBlock Text="Bunny SkyDrive — Private Local Cloud" FontSize="22" FontWeight="SemiBold"/>
+            <TextBlock x:Name="SkyDriveSummaryText" Text="Loading vault summary…" FontSize="11" Foreground="{StaticResource MutedBrush}" FontFamily="Consolas"/>
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+            <Button Content="Upload…" Style="{StaticResource PrimaryButtonStyle}" Padding="14,6" Margin="0,0,8,0" Click="SkyDriveUpload_Click"/>
+            <Button x:Name="SkyDriveTrashButton" Content="Trash (0)" Padding="12,6" Margin="0,0,8,0" Click="SkyDriveToggleTrash_Click"/>
+            <Button Content="Refresh" Padding="12,6" Click="SkyDriveRefresh_Click"/>
+          </StackPanel>
+        </DockPanel>
+
+        <!-- Search + Quick Create Bar -->
+        <Border Grid.Row="1" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12" Margin="0,0,0,12">
+          <StackPanel Orientation="Horizontal">
+            <TextBox x:Name="SkyDriveSearchInput" Width="220" Margin="0,0,8,0" ToolTip="Search SkyDrive filenames or text content"/>
+            <Button Content="Search" Padding="12,5" Margin="0,0,16,0" Click="SkyDriveSearch_Click"/>
+            <TextBox x:Name="SkyDriveNewNameInput" Width="190" Margin="0,0,8,0" ToolTip="New folder or note name (e.g. notes/idea.md)"/>
+            <Button Content="+ Folder" Padding="10,5" Margin="0,0,6,0" Click="SkyDriveMkdir_Click"/>
+            <Button Content="+ Note" Padding="10,5" Click="SkyDriveNewNote_Click"/>
+          </StackPanel>
+        </Border>
+
+        <!-- Browser + Preview/Versions Split -->
+        <Grid Grid.Row="2">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="320"/>
+            <ColumnDefinition Width="14"/>
+            <ColumnDefinition Width="*"/>
+          </Grid.ColumnDefinitions>
+
+          <!-- Left Browser / Trash -->
+          <Border Grid.Column="0" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="12">
+            <DockPanel>
+              <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                <Button x:Name="SkyDriveUpButton" DockPanel.Dock="Left" Content="↑ Up" Padding="8,3" Margin="0,0,8,0" Click="SkyDriveUp_Click" IsEnabled="False"/>
+                <TextBlock x:Name="SkyDriveBreadcrumbText" Text="/" VerticalAlignment="Center" FontWeight="SemiBold" FontFamily="Consolas"/>
+              </DockPanel>
+              <StackPanel x:Name="SkyDriveTrashActions" DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,8,0,0" Visibility="Collapsed">
+                <Button Content="Restore Selected" Padding="10,5" Margin="0,0,8,0" Click="SkyDriveTrashRestore_Click"/>
+                <Button Content="Empty Trash" Style="{StaticResource DangerButtonStyle}" Padding="10,5" Click="SkyDriveTrashPurge_Click"/>
+              </StackPanel>
+              <ListBox x:Name="SkyDriveEntriesList" Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextBrush}" SelectionChanged="SkyDriveEntriesList_SelectionChanged" MouseDoubleClick="SkyDriveEntriesList_DoubleClick"/>
+            </DockPanel>
+          </Border>
+
+          <!-- Right File Preview + Versions -->
+          <Border Grid.Column="2" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="14">
+            <Grid>
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="130"/>
+              </Grid.RowDefinitions>
+              <DockPanel Grid.Row="0" Margin="0,0,0,8">
+                <TextBlock x:Name="SkyDriveSelectedPathText" Text="Select a file to inspect or edit" FontWeight="SemiBold" FontFamily="Consolas" VerticalAlignment="Center"/>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                  <Button x:Name="SkyDriveSaveButton" Content="Save Version" Style="{StaticResource PrimaryButtonStyle}" Padding="12,4" Margin="0,0,6,0" IsEnabled="False" Click="SkyDriveSave_Click"/>
+                  <Button x:Name="SkyDriveShareButton" Content="Share 60m" Padding="10,4" Margin="0,0,6,0" IsEnabled="False" Click="SkyDriveShare_Click"/>
+                  <Button x:Name="SkyDriveExportButton" Content="Export…" Padding="10,4" Margin="0,0,6,0" IsEnabled="False" Click="SkyDriveExport_Click"/>
+                  <Button x:Name="SkyDriveDeleteButton" Content="Trash" Style="{StaticResource DangerButtonStyle}" Padding="10,4" IsEnabled="False" Click="SkyDriveDelete_Click"/>
+                </StackPanel>
+              </DockPanel>
+              <TextBox Grid.Row="1" x:Name="SkyDriveContentBox" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Background="#0C101A" BorderBrush="{StaticResource BorderBrush}" Padding="10" FontFamily="Consolas" FontSize="12" Margin="0,0,0,10"/>
+              <DockPanel Grid.Row="2" Margin="0,0,0,6">
+                <TextBlock Text="SHA-256 Version History" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                <Button x:Name="SkyDriveRestoreVersionButton" DockPanel.Dock="Right" Content="Restore Version" Padding="10,3" IsEnabled="False" Click="SkyDriveRestoreVersion_Click"/>
+              </DockPanel>
+              <ListBox Grid.Row="3" x:Name="SkyDriveVersionsList" Background="#0C101A" BorderBrush="{StaticResource BorderBrush}" Foreground="{StaticResource TextBrush}"/>
+            </Grid>
+          </Border>
+        </Grid>
       </Grid>
 
       <!-- 7. LOTUS MEMORY SCREEN -->

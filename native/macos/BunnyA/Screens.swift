@@ -159,6 +159,7 @@ struct WorkstationRootView: View {
         switch store.selectedTab {
         case .chat: ChatScreen(store: store)
         case .tasks: TasksHubScreen(store: store)
+        case .skydrive: SkyDriveScreen(store: store)
         case .approvals: ApprovalsScreen(store: store)
         case .memory: LotusScreen(store: store)
         case .settings: SettingsHubScreen(store: store, onDockChanged: onDockChanged)
@@ -198,6 +199,398 @@ struct TasksHubScreen: View {
         .onChange(of: store.tasksSubTab) {
             if store.tasksSubTab == .connected { Task { await store.loadConnectorRoots() } }
         }
+    }
+}
+
+struct SkyDriveScreen: View {
+    @ObservedObject var store: AppStore
+
+    var body: some View {
+        let s = store.skyDriveSummary
+        let fileCount = jsonInt(s, "fileCount")
+        let folderCount = jsonInt(s, "folderCount")
+        let totalBytes = jsonInt(s, "totalBytes")
+        let trashCount = jsonInt(s, "trashCount")
+        let versionCount = jsonInt(s, "versionCount")
+        let syncCursor = jsonStr(s, "syncCursor", default: "init")
+        let rootPath = jsonStr(s, "root", default: "~/BunnySkyDrive")
+
+        return VStack(spacing: 12) {
+            // Header stats + search + actions
+            GlassCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "externaldrive.fill.badge.icloud")
+                            .font(.system(size: 16))
+                            .foregroundColor(BunnyPalette.glow)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Bunny SkyDrive · Private Local Cloud")
+                                .font(.system(size: 14, weight: .bold))
+                            Text("\(rootPath) · \(fileCount) files · \(folderCount) folders · \(formatBytes(totalBytes)) · \(versionCount) versions · sync \(syncCursor.prefix(8))")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundColor(BunnyPalette.muted)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Button("Upload…") { pickAndUploadFile() }
+                            .buttonStyle(.borderedProminent)
+                        Button(store.skyDriveShowTrash ? "Browse Vault" : "Trash (\(trashCount))") {
+                            store.skyDriveShowTrash.toggle()
+                            Task { await store.loadSkyDrive() }
+                        }
+                        Button("Refresh") { Task { await store.loadSkyDrive() } }
+                    }
+
+                    HStack(spacing: 8) {
+                        TextField("Search filenames or text content…", text: $store.skyDriveSearchQuery)
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit { runSearch() }
+                        Button("Search") { runSearch() }
+                            .disabled(store.skyDriveSearchQuery.trimmingCharacters(in: .whitespaces).isEmpty)
+                        if !store.skyDriveSearchHits.isEmpty {
+                            Button("Clear") { store.skyDriveSearchHits = []; store.skyDriveSearchQuery = "" }
+                        }
+                        Divider().frame(height: 18)
+                        TextField("New folder or note.md…", text: $store.skyDriveNewName)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 190)
+                        Button("+ Folder") { createFolder() }
+                            .disabled(store.skyDriveNewName.trimmingCharacters(in: .whitespaces).isEmpty)
+                        Button("+ Note") { createNote() }
+                            .disabled(store.skyDriveNewName.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+            }
+
+            // Main Split: Browser/Trash on left, Preview/Versions on right
+            HStack(spacing: 12) {
+                // Left Pane
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        if !store.skyDrivePath.isEmpty && !store.skyDriveShowTrash {
+                            Button("↑ Up") {
+                                let parts = store.skyDrivePath.split(separator: "/").dropLast()
+                                Task { await store.loadSkyDrive(path: parts.joined(separator: "/")) }
+                            }
+                            .font(.system(size: 11))
+                        }
+                        Text(store.skyDriveShowTrash
+                             ? "Trash (\(store.skyDriveTrash.count))"
+                             : (!store.skyDriveSearchHits.isEmpty
+                                ? "Search Results (\(store.skyDriveSearchHits.count))"
+                                : "/\(store.skyDrivePath)"))
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .foregroundColor(BunnyPalette.text)
+                        Spacer()
+                        if store.skyDriveShowTrash && !store.skyDriveTrash.isEmpty {
+                            Button("Empty Trash") {
+                                Task {
+                                    let res = await store.sendCommand("skydrive.trash.purge", data: [:])
+                                    store.showToast(res.ok ? "Trash emptied" : "Error: \(res.error ?? "failed")")
+                                    await store.loadSkyDrive()
+                                    await store.refreshState()
+                                }
+                            }
+                            .tint(BunnyPalette.negative)
+                            .font(.system(size: 11))
+                        }
+                    }
+
+                    ScrollView {
+                        VStack(spacing: 6) {
+                            if store.skyDriveShowTrash {
+                                if store.skyDriveTrash.isEmpty {
+                                    Text("Trash is empty.").foregroundColor(BunnyPalette.muted).padding(.top, 12)
+                                }
+                                ForEach(Array(store.skyDriveTrash.enumerated()), id: \.offset) { _, item in
+                                    let tid = jsonStr(item, "id")
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(jsonStr(item, "originalPath")).font(.system(size: 12, weight: .semibold))
+                                            Text("\(jsonStr(item, "kind")) · \(formatBytes(jsonInt(item, "size")))").font(.system(size: 10, design: .monospaced)).foregroundColor(BunnyPalette.muted)
+                                        }
+                                        Spacer()
+                                        Button("Restore") {
+                                            Task {
+                                                let res = await store.sendCommand("skydrive.trash.restore", data: ["trashId": tid])
+                                                store.showToast(res.ok ? "Restored from Trash" : "Error: \(res.error ?? "failed")")
+                                                await store.loadSkyDrive()
+                                                await store.refreshState()
+                                            }
+                                        }
+                                        Button("Purge") {
+                                            Task {
+                                                _ = await store.sendCommand("skydrive.trash.purge", data: ["trashId": tid])
+                                                await store.loadSkyDrive()
+                                                await store.refreshState()
+                                            }
+                                        }.tint(BunnyPalette.negative)
+                                    }
+                                    .padding(9).background(BunnyPalette.elevated.opacity(0.55)).cornerRadius(8)
+                                }
+                            } else if !store.skyDriveSearchHits.isEmpty {
+                                ForEach(Array(store.skyDriveSearchHits.enumerated()), id: \.offset) { _, hit in
+                                    let hp = jsonStr(hit, "path")
+                                    let isDir = jsonStr(hit, "kind") == "folder"
+                                    Button {
+                                        if isDir { Task { await store.loadSkyDrive(path: hp) } }
+                                        else { Task { await store.openSkyDriveFile(hp) } }
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("\(isDir ? "📁" : "📄") \(hp)").font(.system(size: 12, weight: .semibold)).foregroundColor(BunnyPalette.text)
+                                            if let snip = hit["snippet"] as? String, !snip.isEmpty {
+                                                Text(snip).font(.system(size: 10.5)).foregroundColor(BunnyPalette.muted).lineLimit(2)
+                                            }
+                                        }
+                                        .padding(9).frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(BunnyPalette.elevated.opacity(0.6)).cornerRadius(8)
+                                    }.buttonStyle(.plain)
+                                }
+                            } else {
+                                if store.skyDriveEntries.isEmpty {
+                                    GlassCard {
+                                        Text("This folder is empty. Click Upload… or + Note above to add files to your private SkyDrive.")
+                                            .font(.system(size: 12))
+                                            .foregroundColor(BunnyPalette.muted)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                }
+                                ForEach(Array(store.skyDriveEntries.enumerated()), id: \.offset) { _, entry in
+                                    let ep = jsonStr(entry, "path")
+                                    let isDir = jsonStr(entry, "kind") == "folder"
+                                    let selected = store.skyDriveSelectedPath == ep
+                                    Button {
+                                        if isDir { Task { await store.loadSkyDrive(path: ep) } }
+                                        else { Task { await store.openSkyDriveFile(ep) } }
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: isDir ? "folder.fill" : "doc.text.fill")
+                                                .foregroundColor(isDir ? BunnyPalette.glow : BunnyPalette.text)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(jsonStr(entry, "name")).font(.system(size: 12.5, weight: .semibold)).foregroundColor(BunnyPalette.text)
+                                                Text(isDir ? "Folder" : "\(formatBytes(jsonInt(entry, "size"))) · v\(jsonInt(entry, "versionCount") + 1)")
+                                                    .font(.system(size: 10, design: .monospaced))
+                                                    .foregroundColor(BunnyPalette.muted)
+                                            }
+                                            Spacer()
+                                        }
+                                        .padding(9)
+                                        .background(selected ? BunnyPalette.action.opacity(0.32) : BunnyPalette.elevated.opacity(0.55))
+                                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(selected ? BunnyPalette.glow : BunnyPalette.border, lineWidth: 1))
+                                        .cornerRadius(8)
+                                    }.buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(width: 310)
+
+                // Right Pane: File Preview, Save, Export, Trash & SHA-256 Versions
+                VStack(alignment: .leading, spacing: 10) {
+                    if !store.skyDriveSelectedPath.isEmpty {
+                        GlassCard {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("/\(store.skyDriveSelectedPath)").font(.system(size: 13.5, weight: .bold, design: .monospaced))
+                                        if !store.skyDriveFileSha256.isEmpty {
+                                            Text("SHA-256: \(store.skyDriveFileSha256.prefix(16))…")
+                                                .font(.system(size: 10, design: .monospaced))
+                                                .foregroundColor(BunnyPalette.muted)
+                                        }
+                                    }
+                                    Spacer()
+                                    if store.skyDriveFileEncoding == "utf8" {
+                                        Button("Save Version") {
+                                            Task {
+                                                var payload: [String: Any] = ["path": store.skyDriveSelectedPath, "content": store.skyDriveFileContent, "encoding": "utf8"]
+                                                if !store.skyDriveFileSha256.isEmpty { payload["expectedSha256"] = store.skyDriveFileSha256 }
+                                                let res = await store.sendCommand("skydrive.write", data: payload)
+                                                store.showToast(res.ok ? "Saved (prior version snapshotted)" : "Error: \(res.error ?? "failed")")
+                                                await store.openSkyDriveFile(store.skyDriveSelectedPath)
+                                                await store.loadSkyDrive()
+                                                await store.refreshState()
+                                            }
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                    }
+                                    Button("Share 60m") {
+                                        let target = store.skyDriveSelectedPath
+                                        Task {
+                                            let res = await store.sendCommand("skydrive.share.create", data: ["path": target, "ttlMinutes": 60])
+                                            if res.ok {
+                                                let share = jsonDict(jsonDict(res.data, "data") ?? res.data, "share") ?? [:]
+                                                let tok = jsonStr(share, "token")
+                                                NSPasteboard.general.clearContents()
+                                                NSPasteboard.general.setString(tok, forType: .string)
+                                                store.showToast("Share token copied (valid 60m)")
+                                                await store.loadSkyDrive()
+                                            } else {
+                                                store.showToast("Share failed: \(res.error ?? "error")")
+                                            }
+                                        }
+                                    }
+                                    Button("Export…") { exportSelectedFile() }
+                                    Button("Trash") {
+                                        let target = store.skyDriveSelectedPath
+                                        Task {
+                                            let res = await store.sendCommand("skydrive.delete", data: ["path": target])
+                                            if res.ok {
+                                                store.skyDriveSelectedPath = ""
+                                                store.skyDriveFileContent = ""
+                                                store.skyDriveFileVersions = []
+                                                store.showToast("Moved /\(target) to Trash")
+                                                await store.loadSkyDrive()
+                                                await store.refreshState()
+                                            }
+                                        }
+                                    }
+                                    .tint(BunnyPalette.negative)
+                                }
+
+                                TextEditor(text: $store.skyDriveFileContent)
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .frame(minHeight: 220)
+                                    .padding(6)
+                                    .background(BunnyPalette.field)
+                                    .cornerRadius(8)
+                                    .disabled(store.skyDriveFileEncoding != "utf8")
+                            }
+                        }
+
+                        // SHA-256 Version History
+                        GlassCard {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Version History (\(store.skyDriveFileVersions.count) snapshots)")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                if store.skyDriveFileVersions.isEmpty {
+                                    Text("Editing and saving creates automatic SHA-256 version snapshots here.")
+                                        .font(.system(size: 11)).foregroundColor(BunnyPalette.muted)
+                                } else {
+                                    ScrollView {
+                                        VStack(spacing: 5) {
+                                            ForEach(Array(store.skyDriveFileVersions.enumerated()), id: \.offset) { _, v in
+                                                let vid = jsonStr(v, "id")
+                                                HStack {
+                                                    Text("\(jsonStr(v, "sha256").prefix(12)) · \(formatBytes(jsonInt(v, "size"))) · \(jsonStr(v, "actor"))")
+                                                        .font(.system(size: 10.5, design: .monospaced))
+                                                        .foregroundColor(BunnyPalette.muted)
+                                                    Spacer()
+                                                    Button("Restore") {
+                                                        Task {
+                                                            let res = await store.sendCommand("skydrive.restoreVersion", data: ["path": store.skyDriveSelectedPath, "versionId": vid])
+                                                            store.showToast(res.ok ? "Version restored" : "Error: \(res.error ?? "failed")")
+                                                            await store.openSkyDriveFile(store.skyDriveSelectedPath)
+                                                            await store.loadSkyDrive()
+                                                        }
+                                                    }
+                                                    .font(.system(size: 11))
+                                                }
+                                                .padding(6).background(BunnyPalette.field).cornerRadius(6)
+                                            }
+                                        }
+                                    }
+                                    .frame(maxHeight: 120)
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    } else {
+                        GlassCard {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Select a file from Bunny SkyDrive").font(.headline)
+                                Text("Files stored here stay on your workstation, sync over your paired HTTPS/Tailscale bridge to iOS & Android, and auto-snapshot SHA-256 versions on every save.")
+                                    .font(.system(size: 12)).foregroundColor(BunnyPalette.muted)
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        Spacer()
+                    }
+                }
+            }
+        }
+        .padding(18)
+        .onAppear { Task { await store.loadSkyDrive() } }
+    }
+
+    private func runSearch() {
+        let q = store.skyDriveSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        store.skyDriveShowTrash = false
+        Task {
+            let res = await store.sendCommand("skydrive.search", data: ["query": q])
+            if res.ok {
+                let d = jsonDict(res.data, "data") ?? res.data
+                store.skyDriveSearchHits = jsonArray(d, "hits")
+            }
+        }
+    }
+
+    private func createFolder() {
+        let name = store.skyDriveNewName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        let target = store.skyDrivePath.isEmpty ? name : "\(store.skyDrivePath)/\(name)"
+        store.skyDriveNewName = ""
+        Task {
+            let res = await store.sendCommand("skydrive.mkdir", data: ["path": target])
+            store.showToast(res.ok ? "Created folder /\(target)" : "Error: \(res.error ?? "failed")")
+            await store.loadSkyDrive()
+            await store.refreshState()
+        }
+    }
+
+    private func createNote() {
+        var name = store.skyDriveNewName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        if !name.contains(".") { name += ".md" }
+        let target = store.skyDrivePath.isEmpty ? name : "\(store.skyDrivePath)/\(name)"
+        store.skyDriveNewName = ""
+        Task {
+            let res = await store.sendCommand("skydrive.write", data: ["path": target, "content": "# \(name)\n\n", "encoding": "utf8"])
+            store.showToast(res.ok ? "Created /\(target)" : "Error: \(res.error ?? "failed")")
+            await store.loadSkyDrive()
+            await store.openSkyDriveFile(target)
+            await store.refreshState()
+        }
+    }
+
+    private func pickAndUploadFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        if panel.runModal() == .OK, let url = panel.url, let data = try? Data(contentsOf: url) {
+            let target = store.skyDrivePath.isEmpty ? url.lastPathComponent : "\(store.skyDrivePath)/\(url.lastPathComponent)"
+            let b64 = data.base64EncodedString()
+            Task {
+                let res = await store.sendCommand("skydrive.write", data: ["path": target, "content": b64, "encoding": "base64"])
+                store.showToast(res.ok ? "Uploaded /\(target)" : "Upload failed: \(res.error ?? "error")")
+                await store.loadSkyDrive()
+                await store.refreshState()
+            }
+        }
+    }
+
+    private func exportSelectedFile() {
+        let target = store.skyDriveSelectedPath
+        guard !target.isEmpty else { return }
+        Task {
+            let res = await store.sendCommand("skydrive.read", data: ["path": target, "encoding": "base64"])
+            guard res.ok else { return }
+            let d = jsonDict(res.data, "data") ?? res.data
+            let b64 = jsonStr(d, "content")
+            guard let bytes = Data(base64Encoded: b64) else { return }
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = URL(fileURLWithPath: target).lastPathComponent
+            if panel.runModal() == .OK, let url = panel.url {
+                try? bytes.write(to: url)
+                store.showToast("Exported \(url.lastPathComponent)")
+            }
+        }
+    }
+
+    private func formatBytes(_ n: Int) -> String {
+        if n < 1024 { return "\(n) B" }
+        if n < 1024 * 1024 { return String(format: "%.1f KB", Double(n) / 1024.0) }
+        return String(format: "%.1f MB", Double(n) / (1024.0 * 1024.0))
     }
 }
 

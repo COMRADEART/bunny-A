@@ -192,7 +192,7 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         navMenu.addItem(NSMenuItem.separator())
 
         let mapped: [(WorkstationTab, String)] = [
-            (.chat, "1"), (.tasks, "2"), (.approvals, "3"), (.memory, "4"), (.settings, "5")
+            (.chat, "1"), (.tasks, "2"), (.skydrive, "3"), (.approvals, "4"), (.memory, "5"), (.settings, "6")
         ]
         for (idx, pair) in mapped.enumerated() {
             let item = NSMenuItem(title: pair.0.label, action: #selector(menuSelectTab(_:)), keyEquivalent: pair.1)
@@ -211,7 +211,7 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     @objc private func menuRefresh() { Task { await store.refreshState() } }
 
     @objc private func menuSelectTab(_ sender: NSMenuItem) {
-        let mapped: [WorkstationTab] = [.chat, .tasks, .approvals, .memory, .settings]
+        let mapped: [WorkstationTab] = [.chat, .tasks, .skydrive, .approvals, .memory, .settings]
         if sender.tag >= 0 && sender.tag < mapped.count {
             store.selectedTab = mapped[sender.tag]
             showMainWindow()

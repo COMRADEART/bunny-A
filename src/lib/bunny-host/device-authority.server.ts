@@ -103,6 +103,23 @@ export const DEVICE_RIGHTS: Readonly<Record<string, DeviceRight>> = {
   submit: "chat",
   "task.feedback": "chat",
   "device.revoke": "self",
+  // Bunny SkyDrive: paired devices can browse, search, upload, version-restore, and soft-delete; permanent purge stays on the workstation.
+  "skydrive.list": "read",
+  "skydrive.read": "read",
+  "skydrive.search": "read",
+  "skydrive.versions": "read",
+  "skydrive.trash.list": "read",
+  "skydrive.stats": "read",
+  "skydrive.manifest": "read",
+  "skydrive.share.list": "read",
+  "skydrive.mkdir": "chat",
+  "skydrive.write": "chat",
+  "skydrive.move": "chat",
+  "skydrive.delete": "chat",
+  "skydrive.trash.restore": "chat",
+  "skydrive.restoreVersion": "chat",
+  "skydrive.share.create": "chat",
+  "skydrive.share.revoke": "chat",
 };
 export function deviceRight(action: string): DeviceRight | null {
   return Object.hasOwn(DEVICE_RIGHTS, action) ? DEVICE_RIGHTS[action] : null;
@@ -459,6 +476,7 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
     routingLedger: undefined,
     connections: undefined,
     deviceConnections: snapshot.connections?.accounts.map(connectionDeviceView),
+    skydrive: snapshot.skydrive ? { ...snapshot.skydrive, root: "[Bunny SkyDrive Vault]" } : undefined,
   };
 }
 

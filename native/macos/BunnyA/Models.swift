@@ -250,6 +250,7 @@ struct ChipAppearance {
 enum WorkstationTab: String, CaseIterable, Identifiable {
     case chat = "Chat"
     case tasks = "Tasks"
+    case skydrive = "SkyDrive"
     case approvals = "Approvals"
     case memory = "Memory"
     case settings = "Settings"
@@ -260,6 +261,7 @@ enum WorkstationTab: String, CaseIterable, Identifiable {
         switch self {
         case .chat: return "Chat"
         case .tasks: return "Tasks"
+        case .skydrive: return "SkyDrive"
         case .approvals: return "Approvals"
         case .memory: return "Memory"
         case .settings: return "Settings"
@@ -270,6 +272,7 @@ enum WorkstationTab: String, CaseIterable, Identifiable {
         switch self {
         case .chat: return "bubble.left.and.bubble.right.fill"
         case .tasks: return "square.stack.3d.up.fill"
+        case .skydrive: return "externaldrive.fill.badge.icloud"
         case .approvals: return "checkmark.seal.fill"
         case .memory: return "sparkles"
         case .settings: return "gearshape.fill"
@@ -280,9 +283,10 @@ enum WorkstationTab: String, CaseIterable, Identifiable {
         switch self {
         case .chat: return "1"
         case .tasks: return "2"
-        case .approvals: return "3"
-        case .memory: return "4"
-        case .settings: return "5"
+        case .skydrive: return "3"
+        case .approvals: return "4"
+        case .memory: return "5"
+        case .settings: return "6"
         }
     }
 }

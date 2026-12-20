@@ -18,9 +18,15 @@ namespace BunnyA;
 
 public partial class MainWindow : Window
 {
-    private static readonly string[] Tabs = { "Chat", "Tasks", "Approvals", "Memory", "Settings" };
+    private static readonly string[] Tabs = { "Chat", "Tasks", "SkyDrive", "Approvals", "Memory", "Settings" };
     private string currentTasksSub = "Agents";
     private string currentSettingsSub = "General";
+    private string skyDriveCurrentPath = "";
+    private string skyDriveSelectedFile = "";
+    private string skyDriveSelectedSha = "";
+    private bool skyDriveShowTrash;
+    private readonly List<JsonElement> skyDriveListRows = new();
+    private readonly List<JsonElement> skyDriveVersionRows = new();
     private static readonly HashSet<string> WorkingPresentation = new() { "PLANNING", "RESEARCHING", "CODING", "TESTING", "FILE_WORK", "ACTIVE", "VERIFYING" };
     private static readonly HashSet<string> WaitingPresentation = new() { "WAITING", "WAITING_FOR_USER", "PAUSED", "RECOVERING" };
 
@@ -132,6 +138,8 @@ public partial class MainWindow : Window
         {
             case "Chat":
                 topTab = "Chat"; screen = "Chat"; break;
+            case "SkyDrive":
+                topTab = "SkyDrive"; screen = "SkyDrive"; break;
             case "Tasks":
                 topTab = "Tasks"; screen = currentTasksSub; break;
             case "Agents":
@@ -159,6 +167,8 @@ public partial class MainWindow : Window
         SettingsSubNavBar.Visibility = topTab == "Settings" ? Visibility.Visible : Visibility.Collapsed;
 
         ScreenChat.Visibility = screen == "Chat" ? Visibility.Visible : Visibility.Collapsed;
+        ScreenSkyDrive.Visibility = screen == "SkyDrive" ? Visibility.Visible : Visibility.Collapsed;
+        if (screen == "SkyDrive") _ = LoadSkyDriveAsync(skyDriveCurrentPath);
         ScreenAgents.Visibility = screen == "Agents" ? Visibility.Visible : Visibility.Collapsed;
         ScreenProjects.Visibility = screen == "Projects" ? Visibility.Visible : Visibility.Collapsed;
         ScreenConnected.Visibility = screen == "Connected" ? Visibility.Visible : Visibility.Collapsed;
@@ -203,8 +213,8 @@ public partial class MainWindow : Window
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        // Ctrl+1..5 select minimal tabs; F5 refreshes from the Host.
-        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key is >= Key.D1 and <= Key.D5)
+        // Ctrl+1..6 select minimal tabs; F5 refreshes from the Host.
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key is >= Key.D1 and <= Key.D6)
         {
             var index = e.Key - Key.D1;
             SelectTab(Tabs[index]);
@@ -330,6 +340,7 @@ public partial class MainWindow : Window
         Section("agents", () => ApplyAgents(root));
         Section("projects", () => ApplyProjects(root));
         Section("memory", () => ApplyLotus(root));
+        Section("skydrive", () => ApplySkyDriveSummary(root));
         Section("models", () => ApplyModels(root));
         Section("devices", () => ApplyDevices(root));
         Section("voice", () => ApplyVoice(root));
@@ -2018,5 +2029,227 @@ public partial class MainWindow : Window
     {
         if (!syncingEdge && notchWindow != null && SettingsNotchEdgeCombo.SelectedItem is ComboBoxItem item)
             notchWindow.ApplyEdgePlacement(item.Content.ToString() ?? "Top");
+    }
+
+    // ==========================================
+    // BUNNY SKYDRIVE (LOCAL-FIRST PRIVATE CLOUD)
+    // ==========================================
+
+    private void ApplySkyDriveSummary(JsonElement root)
+    {
+        var sd = root.JsonObj("skydrive");
+        if (sd.ValueKind != JsonValueKind.Object) return;
+        var rootDir = sd.Json("root") ?? "~/BunnySkyDrive";
+        var files = sd.JsonLong("fileCount");
+        var folders = sd.JsonLong("folderCount");
+        var bytes = sd.JsonLong("totalBytes");
+        var versions = sd.JsonLong("versionCount");
+        var trash = sd.JsonLong("trashCount");
+        var cursor = sd.Json("syncCursor") ?? "";
+        SkyDriveSummaryText.Text = $"{rootDir} · {files} files · {folders} folders · {bytes / 1024.0:0.#} KB · {versions} versions · sync {cursor}";
+        SkyDriveTrashButton.Content = skyDriveShowTrash ? "Browse Vault" : $"Trash ({trash})";
+    }
+
+    private async Task LoadSkyDriveAsync(string path)
+    {
+        skyDriveCurrentPath = path;
+        SkyDriveUpButton.IsEnabled = !skyDriveShowTrash && !string.IsNullOrEmpty(path);
+        SkyDriveTrashActions.Visibility = skyDriveShowTrash ? Visibility.Visible : Visibility.Collapsed;
+        skyDriveListRows.Clear();
+
+        if (skyDriveShowTrash)
+        {
+            SkyDriveBreadcrumbText.Text = "Trash";
+            if (await RunCommandAsync("skydrive.trash.list", new { }, "SkyDrive Trash Error") is not JsonElement res) return;
+            var items = res.JsonObj("data").JsonArr("items").ToList();
+            skyDriveListRows.AddRange(items);
+            SkyDriveEntriesList.ItemsSource = items.Select(i => $"🗑 {i.Json("originalPath")} ({i.Json("kind")})").ToList();
+            return;
+        }
+
+        SkyDriveBreadcrumbText.Text = string.IsNullOrEmpty(path) ? "/" : $"/{path}";
+        if (await RunCommandAsync("skydrive.list", new { path }, "SkyDrive List Error") is not JsonElement listRes) return;
+        var entries = listRes.JsonObj("data").JsonArr("entries").ToList();
+        skyDriveListRows.AddRange(entries);
+        SkyDriveEntriesList.ItemsSource = entries.Select(e =>
+            e.Json("kind") == "folder" ? $"📁 {e.Json("name")}" : $"📄 {e.Json("name")}  ({e.JsonLong("size")} B · v{e.JsonLong("versionCount") + 1})").ToList();
+    }
+
+    private async Task OpenSkyDriveFileAsync(string path)
+    {
+        if (await RunCommandAsync("skydrive.read", new { path }, "SkyDrive Read Error") is not JsonElement res) return;
+        var d = res.JsonObj("data");
+        skyDriveSelectedFile = path;
+        skyDriveSelectedSha = d.Json("sha256") ?? "";
+        var enc = d.Json("encoding") ?? "utf8";
+        SkyDriveSelectedPathText.Text = $"/{path}  (sha256: {skyDriveSelectedSha[..Math.Min(12, skyDriveSelectedSha.Length)]})";
+        SkyDriveContentBox.Text = enc == "utf8" ? (d.Json("content") ?? "") : $"[Binary file · {d.JsonLong("size")} bytes · click Export… to save locally]";
+        SkyDriveContentBox.IsReadOnly = enc != "utf8";
+        SkyDriveSaveButton.IsEnabled = enc == "utf8";
+        SkyDriveShareButton.IsEnabled = SkyDriveExportButton.IsEnabled = SkyDriveDeleteButton.IsEnabled = true;
+
+        skyDriveVersionRows.Clear();
+        if (await RunCommandAsync("skydrive.versions", new { path }, "SkyDrive Versions Error") is JsonElement vRes)
+        {
+            var vers = vRes.JsonObj("data").JsonArr("versions").ToList();
+            skyDriveVersionRows.AddRange(vers);
+            SkyDriveVersionsList.ItemsSource = vers.Select(v => $"{v.Json("sha256")?[..Math.Min(12, v.Json("sha256")?.Length ?? 0)]} · {v.JsonLong("size")} B · {v.Json("actor")}").ToList();
+            SkyDriveRestoreVersionButton.IsEnabled = vers.Count > 0;
+        }
+    }
+
+    private async void SkyDriveRefresh_Click(object sender, RoutedEventArgs e) => await LoadSkyDriveAsync(skyDriveCurrentPath);
+
+    private async void SkyDriveUp_Click(object sender, RoutedEventArgs e)
+    {
+        var idx = skyDriveCurrentPath.LastIndexOf('/');
+        await LoadSkyDriveAsync(idx > 0 ? skyDriveCurrentPath[..idx] : "");
+    }
+
+    private async void SkyDriveToggleTrash_Click(object sender, RoutedEventArgs e)
+    {
+        skyDriveShowTrash = !skyDriveShowTrash;
+        await LoadSkyDriveAsync(skyDriveCurrentPath);
+    }
+
+    private async void SkyDriveEntriesList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (skyDriveShowTrash) return;
+        var idx = SkyDriveEntriesList.SelectedIndex;
+        if (idx < 0 || idx >= skyDriveListRows.Count) return;
+        var row = skyDriveListRows[idx];
+        if (row.Json("kind") == "file" && row.Json("path") is { Length: > 0 } p)
+            await OpenSkyDriveFileAsync(p);
+    }
+
+    private async void SkyDriveEntriesList_DoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (skyDriveShowTrash) return;
+        var idx = SkyDriveEntriesList.SelectedIndex;
+        if (idx < 0 || idx >= skyDriveListRows.Count) return;
+        var row = skyDriveListRows[idx];
+        if (row.Json("kind") == "folder" && row.Json("path") is { Length: > 0 } p)
+            await LoadSkyDriveAsync(p);
+    }
+
+    private async void SkyDriveSearch_Click(object sender, RoutedEventArgs e)
+    {
+        var query = SkyDriveSearchInput.Text.Trim();
+        if (string.IsNullOrEmpty(query)) { await LoadSkyDriveAsync(skyDriveCurrentPath); return; }
+        skyDriveShowTrash = false;
+        SkyDriveTrashActions.Visibility = Visibility.Collapsed;
+        if (await RunCommandAsync("skydrive.search", new { query }, "SkyDrive Search Error") is not JsonElement res) return;
+        var hits = res.JsonObj("data").JsonArr("hits").ToList();
+        skyDriveListRows.Clear();
+        skyDriveListRows.AddRange(hits);
+        SkyDriveBreadcrumbText.Text = $"Search: {query} ({hits.Count})";
+        SkyDriveEntriesList.ItemsSource = hits.Select(h => $"{(h.Json("kind") == "folder" ? "📁" : "📄")} {h.Json("path")}").ToList();
+    }
+
+    private async void SkyDriveMkdir_Click(object sender, RoutedEventArgs e)
+    {
+        var name = SkyDriveNewNameInput.Text.Trim();
+        if (string.IsNullOrEmpty(name)) return;
+        var path = string.IsNullOrEmpty(skyDriveCurrentPath) ? name : $"{skyDriveCurrentPath}/{name}";
+        if (await RunCommandAsync("skydrive.mkdir", new { path }, "Create Folder Failed") is not null)
+        {
+            SkyDriveNewNameInput.Clear();
+            await LoadSkyDriveAsync(skyDriveCurrentPath);
+        }
+    }
+
+    private async void SkyDriveNewNote_Click(object sender, RoutedEventArgs e)
+    {
+        var name = SkyDriveNewNameInput.Text.Trim();
+        if (string.IsNullOrEmpty(name)) return;
+        if (!name.Contains('.')) name += ".md";
+        var path = string.IsNullOrEmpty(skyDriveCurrentPath) ? name : $"{skyDriveCurrentPath}/{name}";
+        if (await RunCommandAsync("skydrive.write", new { path, content = $"# {name}\n\n", encoding = "utf8" }, "Create Note Failed") is not null)
+        {
+            SkyDriveNewNameInput.Clear();
+            await LoadSkyDriveAsync(skyDriveCurrentPath);
+            await OpenSkyDriveFileAsync(path);
+        }
+    }
+
+    private async void SkyDriveUpload_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog { Title = "Upload file to Bunny SkyDrive" };
+        if (dlg.ShowDialog(this) != true) return;
+        var bytes = File.ReadAllBytes(dlg.FileName);
+        var path = string.IsNullOrEmpty(skyDriveCurrentPath) ? Path.GetFileName(dlg.FileName) : $"{skyDriveCurrentPath}/{Path.GetFileName(dlg.FileName)}";
+        if (await RunCommandAsync("skydrive.write", new { path, content = Convert.ToBase64String(bytes), encoding = "base64" }, "Upload Failed") is not null)
+            await LoadSkyDriveAsync(skyDriveCurrentPath);
+    }
+
+    private async void SkyDriveSave_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(skyDriveSelectedFile)) return;
+        if (await RunCommandAsync("skydrive.write", new { path = skyDriveSelectedFile, content = SkyDriveContentBox.Text, encoding = "utf8", expectedSha256 = skyDriveSelectedSha }, "Save Failed") is not null)
+        {
+            await OpenSkyDriveFileAsync(skyDriveSelectedFile);
+            await LoadSkyDriveAsync(skyDriveCurrentPath);
+        }
+    }
+
+    private async void SkyDriveShare_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(skyDriveSelectedFile)) return;
+        if (await RunCommandAsync("skydrive.share.create", new { path = skyDriveSelectedFile, ttlMinutes = 60 }, "Share Failed") is not JsonElement res) return;
+        var tok = res.JsonObj("data").JsonObj("share").Json("token") ?? "";
+        if (tok.Length > 0)
+        {
+            Clipboard.SetText(tok);
+            MessageBox.Show(this, $"Temporary 60-minute share token copied to clipboard:\n\n{tok}", "Bunny SkyDrive Share", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    private async void SkyDriveExport_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(skyDriveSelectedFile)) return;
+        if (await RunCommandAsync("skydrive.read", new { path = skyDriveSelectedFile, encoding = "base64" }, "Export Failed") is not JsonElement res) return;
+        var b64 = res.JsonObj("data").Json("content") ?? "";
+        var dlg = new Microsoft.Win32.SaveFileDialog { FileName = Path.GetFileName(skyDriveSelectedFile), OverwritePrompt = true };
+        if (dlg.ShowDialog(this) == true) File.WriteAllBytes(dlg.FileName, Convert.FromBase64String(b64));
+    }
+
+    private async void SkyDriveDelete_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(skyDriveSelectedFile)) return;
+        if (await RunCommandAsync("skydrive.delete", new { path = skyDriveSelectedFile }, "Trash Failed") is not null)
+        {
+            skyDriveSelectedFile = "";
+            skyDriveSelectedSha = "";
+            SkyDriveSelectedPathText.Text = "Select a file to inspect or edit";
+            SkyDriveContentBox.Clear();
+            SkyDriveVersionsList.ItemsSource = null;
+            SkyDriveSaveButton.IsEnabled = SkyDriveShareButton.IsEnabled = SkyDriveExportButton.IsEnabled = SkyDriveDeleteButton.IsEnabled = SkyDriveRestoreVersionButton.IsEnabled = false;
+            await LoadSkyDriveAsync(skyDriveCurrentPath);
+        }
+    }
+
+    private async void SkyDriveRestoreVersion_Click(object sender, RoutedEventArgs e)
+    {
+        var idx = SkyDriveVersionsList.SelectedIndex;
+        if (string.IsNullOrEmpty(skyDriveSelectedFile) || idx < 0 || idx >= skyDriveVersionRows.Count) return;
+        var vid = skyDriveVersionRows[idx].Json("id") ?? "";
+        if (await RunCommandAsync("skydrive.restoreVersion", new { path = skyDriveSelectedFile, versionId = vid }, "Restore Version Failed") is not null)
+            await OpenSkyDriveFileAsync(skyDriveSelectedFile);
+    }
+
+    private async void SkyDriveTrashRestore_Click(object sender, RoutedEventArgs e)
+    {
+        var idx = SkyDriveEntriesList.SelectedIndex;
+        if (!skyDriveShowTrash || idx < 0 || idx >= skyDriveListRows.Count) return;
+        var tid = skyDriveListRows[idx].Json("id") ?? "";
+        if (await RunCommandAsync("skydrive.trash.restore", new { trashId = tid }, "Restore Failed") is not null)
+            await LoadSkyDriveAsync(skyDriveCurrentPath);
+    }
+
+    private async void SkyDriveTrashPurge_Click(object sender, RoutedEventArgs e)
+    {
+        if (!Confirm("Empty SkyDrive Trash", "Permanently delete all items in SkyDrive Trash? This cannot be undone.")) return;
+        if (await RunCommandAsync("skydrive.trash.purge", new { }, "Purge Failed") is not null)
+            await LoadSkyDriveAsync(skyDriveCurrentPath);
     }
 }
