@@ -104,6 +104,13 @@ final class AppStore: ObservableObject {
     @Published var skyDriveShares: [[String: Any]] = []
     @Published var skyDriveNewName: String = ""
 
+    // Bunny SkyDive (Multi-Altitude Deep-Dive Swarm) state
+    @Published var skyDiveTopic: String = ""
+    @Published var skyDivePreset: String = "research"
+    @Published var skyDiveCustomTracks: String = ""
+    @Published var selectedSkyDiveId: String = ""
+    @Published var selectedSkyDiveDetail: [String: Any] = [:]
+
     private var refreshTimer: Timer? = nil
     private var voiceTimer: Timer? = nil
     private var sseTask: Task<Void, Never>? = nil
@@ -436,6 +443,17 @@ final class AppStore: ObservableObject {
     var projects: [[String: Any]] { jsonArray(snapshot, "projects") }
     var lotusMemories: [[String: Any]] { jsonArray(jsonDict(snapshot, "lotus") ?? [:], "memories") }
     var skyDriveSummary: [String: Any] { jsonDict(snapshot, "skydrive") ?? [:] }
+    var skyDiveDives: [[String: Any]] { jsonArray(jsonDict(snapshot, "skydive") ?? [:], "dives") }
+
+    func loadSkyDiveDetail(_ id: String) async {
+        guard !id.isEmpty else { return }
+        selectedSkyDiveId = id
+        let res = await sendCommand("skydive.get", data: ["id": id])
+        if res.ok {
+            let d = jsonDict(res.data, "data") ?? res.data
+            selectedSkyDiveDetail = jsonDict(d, "dive") ?? [:]
+        }
+    }
 
     func loadSkyDrive(path: String? = nil) async {
         let target = path ?? skyDrivePath

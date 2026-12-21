@@ -67,6 +67,7 @@ import { PERSONAL_AGENT_CONTEXT_SCHEMA, answerFromOwnFacts, cleanTurn, parseIden
 import { LotusStore } from "./lotus.server.ts";
 import { parseLayer, parseScope, rank, render, type LotusMemory, type LotusScope } from "./lotus.ts";
 import { SkyDriveError, SkyDriveVault, defaultSkyDriveRoot } from "./skydrive.server.ts";
+import { SkyDiveEngine } from "./skydive.server.ts";
 import { SPOKEN_CHAT_INSTRUCTION, VoiceSessionManager, type ListenSource, type InterruptSource } from "./voice/voice-session.server.ts";
 import { VoicePersonalizationStore } from "./voice/voice-personalization.server.ts";
 import { CharacterAppearanceStore } from "./character-style.server.ts";
@@ -588,6 +589,78 @@ async function openHost(
       throw err;
     }
   };
+  // Bunny SkyDive: multi-altitude deep-dive research & swarm mode running through the Host's own tool-free model pipeline.
+  const skyDive = new SkyDiveEngine({
+    stateFile: join(dataDirectory, "skydive.json"),
+    runModel: ({ prompt, localOnly, model, signal }) =>
+      new Promise((resolveModel) => {
+        if (signal.aborted) {
+          resolveModel({ ok: false, output: "", model: null, provider: null, error: "Cancelled" });
+          return;
+        }
+        let taskId = "";
+        try {
+          const submitted = manager.submit({
+            prompt,
+            mode: "fast",
+            override: localOnly ? "ollama" : "auto",
+            modelOverride: model,
+            constraints: { localOnly },
+            executionScope: { access: "read" },
+          });
+          taskId = submitted.id;
+        } catch (err) {
+          resolveModel({
+            ok: false,
+            output: "",
+            model: null,
+            provider: null,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          return;
+        }
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          off();
+          signal.removeEventListener("abort", onAbort);
+          const rec = (() => {
+            try { return manager.db.get(taskId); } catch { return null; }
+          })();
+          if (!rec) {
+            resolveModel({ ok: false, output: "", model: null, provider: null, error: "Task record unavailable" });
+            return;
+          }
+          resolveModel({
+            ok: rec.state === "completed",
+            output: rec.output || "",
+            model: rec.model ?? null,
+            provider: rec.provider ?? null,
+            error: rec.error ?? (rec.state !== "completed" ? `Task ended in state ${rec.state}` : null),
+          });
+        };
+        const onAbort = () => {
+          try { void manager.stop(taskId); } catch { /* ignore */ }
+          finish();
+        };
+        const off = manager.onTaskOutput(taskId, (ev) => {
+          if ("done" in ev) setImmediate(finish);
+        });
+        signal.addEventListener("abort", onAbort, { once: true });
+        // Guard in case the task already settled before listener attached
+        try {
+          const cur = manager.db.get(taskId);
+          if (cur && ["completed", "failed", "stopped"].includes(cur.state)) setImmediate(finish);
+        } catch { /* ignore */ }
+      }),
+    archiveToSkyDrive: (relPath, markdown, actor) => {
+      skyDrive.write(relPath, { content: markdown, encoding: "utf8", actor });
+    },
+    onUpdate: (eventType, detail) => {
+      try { manager.emit(db.event(eventType, null, detail)); } catch { /* ignore if closing */ }
+    },
+  });
   /** Verified Mission facts and user decisions, read in place as inner-petal sources. They are never copied into Lotus. */
   const missionFacts = (slot: SlotId, list: readonly { id: string; projectId: string | null }[]): LotusMemory[] =>
     list.flatMap((mission) =>
@@ -931,6 +1004,7 @@ async function openHost(
       uiStudio: uiStudioStore.view(),
       boxes: boxes.view(),
       skydrive: skyDrive.summary(),
+      skydive: skyDive.snapshot(),
       personalAgentContext: (() => {
         const byId = new Map((canonical.agents?.agents ?? []).map((agent) => [agent.id, agent]));
         return {
@@ -2183,6 +2257,42 @@ async function openHost(
             const res = runSkyDrive(() => skyDrive.revokeShare(String(data.shareId ?? data.token ?? "")));
             manager.emit(db.event("skydrive.share_revoked", null, `Revoked a SkyDrive share link.`));
             extra = { data: res };
+            break;
+          }
+          case "skydive.list": {
+            extra = { data: skyDive.snapshot() };
+            break;
+          }
+          case "skydive.get": {
+            const dive = skyDive.get(String(data.id ?? ""));
+            if (!dive) throw new CodedRefusal("NOT_FOUND", "SkyDive not found.", 404);
+            extra = { data: { dive } };
+            break;
+          }
+          case "skydive.start": {
+            const topic = typeof data.topic === "string" ? data.topic.trim() : "";
+            if (!topic) throw new CodedRefusal("INVALID_INPUT", "Enter a topic or objective to launch a SkyDive.", 400);
+            const dive = skyDive.start({
+              topic,
+              preset: data.preset,
+              customTracks: data.customTracks,
+              localOnly: local ? data.localOnly !== false : true,
+              model: typeof data.model === "string" ? data.model : null,
+              saveToSkyDrive: data.saveToSkyDrive !== false,
+              actor,
+            });
+            extra = { data: { dive } };
+            break;
+          }
+          case "skydive.cancel": {
+            const dive = skyDive.cancel(String(data.id ?? ""));
+            if (!dive) throw new CodedRefusal("NOT_FOUND", "SkyDive not found.", 404);
+            extra = { data: { dive } };
+            break;
+          }
+          case "skydive.export": {
+            const path = runSkyDrive(() => skyDive.exportToSkyDrive(String(data.id ?? ""), actor));
+            extra = { data: { path } };
             break;
           }
           case "worker.propose": {

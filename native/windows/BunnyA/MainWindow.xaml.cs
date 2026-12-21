@@ -27,6 +27,8 @@ public partial class MainWindow : Window
     private bool skyDriveShowTrash;
     private readonly List<JsonElement> skyDriveListRows = new();
     private readonly List<JsonElement> skyDriveVersionRows = new();
+    private readonly List<JsonElement> skyDiveRows = new();
+    private string selectedSkyDiveId = "";
     private static readonly HashSet<string> WorkingPresentation = new() { "PLANNING", "RESEARCHING", "CODING", "TESTING", "FILE_WORK", "ACTIVE", "VERIFYING" };
     private static readonly HashSet<string> WaitingPresentation = new() { "WAITING", "WAITING_FOR_USER", "PAUSED", "RECOVERING" };
 
@@ -143,6 +145,7 @@ public partial class MainWindow : Window
             case "Tasks":
                 topTab = "Tasks"; screen = currentTasksSub; break;
             case "Agents":
+            case "SkyDive":
             case "Projects":
             case "Connected":
             case "History":
@@ -170,6 +173,7 @@ public partial class MainWindow : Window
         ScreenSkyDrive.Visibility = screen == "SkyDrive" ? Visibility.Visible : Visibility.Collapsed;
         if (screen == "SkyDrive") _ = LoadSkyDriveAsync(skyDriveCurrentPath);
         ScreenAgents.Visibility = screen == "Agents" ? Visibility.Visible : Visibility.Collapsed;
+        ScreenSkyDive.Visibility = screen == "SkyDive" ? Visibility.Visible : Visibility.Collapsed;
         ScreenProjects.Visibility = screen == "Projects" ? Visibility.Visible : Visibility.Collapsed;
         ScreenConnected.Visibility = screen == "Connected" ? Visibility.Visible : Visibility.Collapsed;
         if (screen == "Connected") _ = LoadConnectedRootsAsync();
@@ -341,6 +345,7 @@ public partial class MainWindow : Window
         Section("projects", () => ApplyProjects(root));
         Section("memory", () => ApplyLotus(root));
         Section("skydrive", () => ApplySkyDriveSummary(root));
+        Section("skydive", () => ApplySkyDive(root));
         Section("models", () => ApplyModels(root));
         Section("devices", () => ApplyDevices(root));
         Section("voice", () => ApplyVoice(root));
@@ -2251,5 +2256,94 @@ public partial class MainWindow : Window
         if (!Confirm("Empty SkyDrive Trash", "Permanently delete all items in SkyDrive Trash? This cannot be undone.")) return;
         if (await RunCommandAsync("skydrive.trash.purge", new { }, "Purge Failed") is not null)
             await LoadSkyDriveAsync(skyDriveCurrentPath);
+    }
+
+    // ==========================================
+    // BUNNY SKYDIVE (MULTI-ALTITUDE SWARM MODE)
+    // ==========================================
+
+    private void ApplySkyDive(JsonElement root)
+    {
+        var sd = root.JsonObj("skydive");
+        if (sd.ValueKind != JsonValueKind.Object) return;
+        var dives = sd.JsonArr("dives").ToList();
+        skyDiveRows.Clear();
+        skyDiveRows.AddRange(dives);
+        var prev = selectedSkyDiveId;
+        SkyDiveList.ItemsSource = dives.Select(d =>
+            $"🪂 {d.Json("topic")}  [{d.JsonLong("altitude")} ft · {d.Json("status")?.ToUpperInvariant()}]").ToList();
+        var idx = dives.FindIndex(d => d.Json("id") == prev);
+        if (idx >= 0) SkyDiveList.SelectedIndex = idx;
+    }
+
+    private async void SkyDiveLaunch_Click(object sender, RoutedEventArgs e)
+    {
+        var topic = SkyDiveTopicInput.Text.Trim();
+        if (string.IsNullOrEmpty(topic)) return;
+        var preset = (SkyDivePresetCombo.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "research";
+        var custom = SkyDiveCustomTracksInput.Text
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToArray();
+        object payload = custom.Length > 0
+            ? new { topic, preset, customTracks = custom, localOnly = LocalOnlyCheck.IsChecked == true, saveToSkyDrive = true }
+            : new { topic, preset, localOnly = LocalOnlyCheck.IsChecked == true, saveToSkyDrive = true };
+        if (await RunCommandAsync("skydive.start", payload, "SkyDive Failed") is JsonElement res)
+        {
+            SkyDiveTopicInput.Clear();
+            SkyDiveCustomTracksInput.Clear();
+            var id = res.JsonObj("data").JsonObj("dive").Json("id") ?? "";
+            if (!string.IsNullOrEmpty(id)) await LoadSkyDiveDetailAsync(id);
+        }
+    }
+
+    private async void SkyDiveList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        var idx = SkyDiveList.SelectedIndex;
+        if (idx < 0 || idx >= skyDiveRows.Count) return;
+        var id = skyDiveRows[idx].Json("id") ?? "";
+        if (!string.IsNullOrEmpty(id)) await LoadSkyDiveDetailAsync(id);
+    }
+
+    private async Task LoadSkyDiveDetailAsync(string id)
+    {
+        selectedSkyDiveId = id;
+        if (await RunCommandAsync("skydive.get", new { id }, "SkyDive Fetch Failed") is not JsonElement res) return;
+        var d = res.JsonObj("data").JsonObj("dive");
+        if (d.ValueKind != JsonValueKind.Object) return;
+        var status = d.Json("status") ?? "";
+        SkyDiveAbortButton.IsEnabled = status == "running";
+        SkyDiveDetailHeader.Text = $"{d.Json("topic")}  —  {d.JsonLong("altitude")} ft · {status.ToUpperInvariant()}";
+
+        var lines = new List<string>
+        {
+            "=== 30,000 ft — HORIZON SCAN ===",
+            d.JsonObj("horizon").Json("output") ?? "(pending)",
+            "",
+            "=== 15,000 ft — FREEFALL SPECIALIST TRACKS ===",
+        };
+        foreach (var tr in d.JsonArr("tracks"))
+        {
+            lines.Add($"[{tr.Json("name")} · {tr.Json("state")}]");
+            lines.Add(tr.Json("output") ?? tr.Json("error") ?? "(pending)");
+            lines.Add("");
+        }
+        lines.Add("=== 5,000 ft — CANOPY CROSS-CHECK ===");
+        lines.Add(d.JsonObj("canopy").Json("output") ?? "(pending)");
+        lines.Add("");
+        lines.Add("=== 0 ft — TOUCHDOWN BRIEFING ===");
+        lines.Add(d.JsonObj("touchdown").Json("output") ?? "(pending)");
+        if (d.Json("savedSkyDrivePath") is { Length: > 0 } saved)
+        {
+            lines.Add("");
+            lines.Add($"Archived in SkyDrive: /{saved}");
+        }
+        SkyDiveDetailBox.Text = string.Join("\n", lines);
+    }
+
+    private async void SkyDiveAbort_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(selectedSkyDiveId)) return;
+        await RunCommandAsync("skydive.cancel", new { id = selectedSkyDiveId }, "Abort Failed");
+        await LoadSkyDiveDetailAsync(selectedSkyDiveId);
     }
 }

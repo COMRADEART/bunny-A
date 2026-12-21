@@ -68,10 +68,11 @@
         <RowDefinition Height="*"/>
       </Grid.RowDefinitions>
 
-      <!-- Tasks Sub-Navigation Bar (Agents | Projects | Connected | History) -->
+      <!-- Tasks Sub-Navigation Bar (Agents | SkyDive | Projects | Connected | History) -->
       <Border x:Name="TasksSubNavBar" Grid.Row="0" Visibility="Collapsed" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="8,6" Margin="0,0,0,14">
         <StackPanel x:Name="TasksSubButtonsPanel" Orientation="Horizontal">
           <Button x:Name="SubNavAgents" Content="Agents" Tag="Agents" Click="NavButton_Click" Style="{StaticResource PrimaryButtonStyle}" Padding="14,5" Margin="0,0,6,0"/>
+          <Button x:Name="SubNavSkyDive" Content="🪂 SkyDive" Tag="SkyDive" Click="NavButton_Click" Padding="14,5" Margin="0,0,6,0"/>
           <Button x:Name="SubNavProjects" Content="Projects" Tag="Projects" Click="NavButton_Click" Padding="14,5" Margin="0,0,6,0"/>
           <Button x:Name="SubNavConnected" Content="Connected" Tag="Connected" Click="NavButton_Click" Padding="14,5" Margin="0,0,6,0"/>
           <Button x:Name="SubNavHistory" Content="History" Tag="History" Click="NavButton_Click" Padding="14,5"/>
@@ -583,6 +584,63 @@
             </Grid>
           </DockPanel>
         </Border>
+      </Grid>
+
+      <!-- BUNNY SKYDIVE (MULTI-ALTITUDE DEEP-DIVE SWARM) SCREEN -->
+      <Grid x:Name="ScreenSkyDive" Visibility="Collapsed">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <DockPanel Grid.Row="0" Margin="0,0,0,12">
+          <StackPanel>
+            <TextBlock Text="🪂 Bunny SkyDive — Multi-Altitude Deep-Dive Swarm" FontSize="22" FontWeight="SemiBold"/>
+            <TextBlock Text="30,000 ft Horizon Scan → 15,000 ft Specialist Tracks → 5,000 ft Canopy Cross-Check → 0 ft Touchdown Briefing" FontSize="11" Foreground="{StaticResource MutedBrush}" FontFamily="Consolas"/>
+          </StackPanel>
+        </DockPanel>
+
+        <Border Grid.Row="1" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12" Margin="0,0,0,12">
+          <StackPanel>
+            <DockPanel Margin="0,0,0,8">
+              <Button x:Name="SkyDiveLaunchButton" DockPanel.Dock="Right" Content="🪂 Launch SkyDive" Style="{StaticResource PrimaryButtonStyle}" Padding="14,5" Margin="8,0,0,0" Click="SkyDiveLaunch_Click"/>
+              <ComboBox x:Name="SkyDivePresetCombo" DockPanel.Dock="Right" Width="135" SelectedIndex="0" Margin="8,0,0,0">
+                <ComboBoxItem Content="research"/>
+                <ComboBoxItem Content="codebase"/>
+                <ComboBoxItem Content="strategy"/>
+                <ComboBoxItem Content="audit"/>
+              </ComboBox>
+              <TextBox x:Name="SkyDiveTopicInput" ToolTip="Enter a topic or question to SkyDive into…"/>
+            </DockPanel>
+            <TextBox x:Name="SkyDiveCustomTracksInput" ToolTip="Optional comma-separated custom tracks (e.g. Architecture, Security, Performance)"/>
+          </StackPanel>
+        </Border>
+
+        <Grid Grid.Row="2">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="300"/>
+            <ColumnDefinition Width="14"/>
+            <ColumnDefinition Width="*"/>
+          </Grid.ColumnDefinitions>
+
+          <Border Grid.Column="0" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="12">
+            <DockPanel>
+              <TextBlock DockPanel.Dock="Top" Text="SkyDives" FontWeight="SemiBold" Margin="0,0,0,8"/>
+              <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,8,0,0">
+                <Button x:Name="SkyDiveAbortButton" Content="Abort Dive" Style="{StaticResource DangerButtonStyle}" Padding="10,4" IsEnabled="False" Click="SkyDiveAbort_Click"/>
+              </StackPanel>
+              <ListBox x:Name="SkyDiveList" Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextBrush}" SelectionChanged="SkyDiveList_SelectionChanged"/>
+            </DockPanel>
+          </Border>
+
+          <Border Grid.Column="2" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="14">
+            <DockPanel>
+              <TextBlock x:Name="SkyDiveDetailHeader" DockPanel.Dock="Top" Text="Select a SkyDive to inspect all 4 altitude layers." FontWeight="SemiBold" Margin="0,0,0,8"/>
+              <TextBox x:Name="SkyDiveDetailBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Background="#0C101A" BorderBrush="{StaticResource BorderBrush}" Padding="12" FontFamily="Consolas" FontSize="12"/>
+            </DockPanel>
+          </Border>
+        </Grid>
       </Grid>
 
       <!-- DEDICATED BUNNY SKYDRIVE SCREEN -->

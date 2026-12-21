@@ -120,6 +120,12 @@ export const DEVICE_RIGHTS: Readonly<Record<string, DeviceRight>> = {
   "skydrive.restoreVersion": "chat",
   "skydrive.share.create": "chat",
   "skydrive.share.revoke": "chat",
+  // Bunny SkyDive: paired devices can start local-only deep dives, watch altitude progress, cancel, and read briefings.
+  "skydive.list": "read",
+  "skydive.get": "read",
+  "skydive.start": "chat",
+  "skydive.cancel": "supervise",
+  "skydive.export": "chat",
 };
 export function deviceRight(action: string): DeviceRight | null {
   return Object.hasOwn(DEVICE_RIGHTS, action) ? DEVICE_RIGHTS[action] : null;

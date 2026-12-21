@@ -182,7 +182,7 @@ struct TasksHubScreen: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 340)
+                .frame(width: 410)
             }
             .padding(.horizontal, 18)
             .padding(.top, 14)
@@ -191,6 +191,7 @@ struct TasksHubScreen: View {
 
             switch store.tasksSubTab {
             case .agents: AgentsScreen(store: store)
+            case .skydive: SkyDiveScreen(store: store)
             case .projects: ProjectsScreen(store: store)
             case .connected: ConnectedTaskScreen(store: store)
             case .history: HistoryScreen(store: store)
@@ -198,6 +199,237 @@ struct TasksHubScreen: View {
         }
         .onChange(of: store.tasksSubTab) {
             if store.tasksSubTab == .connected { Task { await store.loadConnectorRoots() } }
+        }
+    }
+}
+
+struct SkyDiveScreen: View {
+    @ObservedObject var store: AppStore
+
+    var body: some View {
+        let dives = store.skyDiveDives
+        let activeDetail = store.selectedSkyDiveDetail
+
+        return VStack(spacing: 12) {
+            // Launch Card
+            GlassCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("🪂 Bunny SkyDive · Multi-Altitude Deep-Dive Swarm")
+                            .font(.system(size: 14, weight: .bold))
+                        Spacer()
+                        Text("30,000 ft → 15,000 ft → 5,000 ft → 0 ft Touchdown")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundColor(BunnyPalette.glow)
+                    }
+
+                    HStack(spacing: 8) {
+                        TextField("Topic or question to SkyDive into…", text: $store.skyDiveTopic)
+                            .textFieldStyle(.roundedBorder)
+                        Picker("Preset", selection: $store.skyDivePreset) {
+                            Text("Research").tag("research")
+                            Text("Codebase").tag("codebase")
+                            Text("Strategy").tag("strategy")
+                            Text("Technical Audit").tag("audit")
+                        }
+                        .frame(width: 145)
+                        Button("🪂 Launch SkyDive") { launchDive() }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(store.skyDiveTopic.trimmingCharacters(in: .whitespaces).isEmpty || !store.connected)
+                    }
+
+                    TextField("Optional custom tracks (comma-separated, e.g. Architecture, Security, Performance)", text: $store.skyDiveCustomTracks)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5))
+                }
+            }
+
+            // Split: Dives List (left) + 4-Altitude Dossier (right)
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Dives (\(dives.count))").font(.headline)
+                        Spacer()
+                        Button("Refresh") {
+                            Task {
+                                await store.refreshState()
+                                if !store.selectedSkyDiveId.isEmpty { await store.loadSkyDiveDetail(store.selectedSkyDiveId) }
+                            }
+                        }.font(.system(size: 11))
+                    }
+                    ScrollView {
+                        VStack(spacing: 6) {
+                            if dives.isEmpty {
+                                GlassCard {
+                                    Text("No SkyDives yet. Enter any topic above to drop from 30,000 ft to a Ground-Truth Briefing.")
+                                        .font(.system(size: 12)).foregroundColor(BunnyPalette.muted)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                            ForEach(Array(dives.enumerated()), id: \.offset) { _, d in
+                                let did = jsonStr(d, "id")
+                                let status = jsonStr(d, "status")
+                                let alt = jsonInt(d, "altitude", default: 30000)
+                                let sel = store.selectedSkyDiveId == did
+                                Button {
+                                    Task { await store.loadSkyDiveDetail(did) }
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(jsonStr(d, "topic", default: did))
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                            .foregroundColor(BunnyPalette.text)
+                                            .lineLimit(2)
+                                        HStack {
+                                            Text("\(alt) ft · \(status.uppercased())")
+                                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                                .foregroundColor(status == "completed" ? BunnyPalette.positive : (status == "running" ? BunnyPalette.glow : BunnyPalette.warning))
+                                            Spacer()
+                                            Text("\(jsonInt(d, "completedTracks"))/\(jsonInt(d, "trackCount")) tracks")
+                                                .font(.system(size: 10, design: .monospaced))
+                                                .foregroundColor(BunnyPalette.muted)
+                                        }
+                                    }
+                                    .padding(9).frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(sel ? BunnyPalette.action.opacity(0.32) : BunnyPalette.elevated.opacity(0.55))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(sel ? BunnyPalette.glow : BunnyPalette.border, lineWidth: 1))
+                                    .cornerRadius(8)
+                                }.buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+                .frame(width: 300)
+
+                // Right: Live Altitude Dossier
+                ScrollView {
+                    if !activeDetail.isEmpty {
+                        let did = jsonStr(activeDetail, "id")
+                        let status = jsonStr(activeDetail, "status")
+                        let alt = jsonInt(activeDetail, "altitude", default: 30000)
+                        let savedPath = jsonStr(activeDetail, "savedSkyDrivePath")
+                        let horizon = jsonDict(activeDetail, "horizon") ?? [:]
+                        let tracks = jsonArray(activeDetail, "tracks")
+                        let canopy = jsonDict(activeDetail, "canopy") ?? [:]
+                        let touchdown = jsonDict(activeDetail, "touchdown") ?? [:]
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            GlassCard {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(jsonStr(activeDetail, "topic")).font(.headline)
+                                        Text("Altitude: \(alt) ft · Status: \(status.uppercased()) · Preset: \(jsonStr(activeDetail, "preset"))")
+                                            .font(.system(size: 11, design: .monospaced))
+                                            .foregroundColor(BunnyPalette.muted)
+                                    }
+                                    Spacer()
+                                    if status == "running" {
+                                        Button("Abort Dive") {
+                                            Task {
+                                                _ = await store.sendCommand("skydive.cancel", data: ["id": did])
+                                                await store.refreshState()
+                                                await store.loadSkyDiveDetail(did)
+                                            }
+                                        }.tint(BunnyPalette.negative)
+                                    }
+                                    if !savedPath.isEmpty {
+                                        Button("Open in SkyDrive") {
+                                            store.selectedTab = .skydrive
+                                            Task { await store.openSkyDriveFile(savedPath) }
+                                        }
+                                    }
+                                    let finalOut = jsonStr(touchdown, "output")
+                                    if !finalOut.isEmpty {
+                                        Button("Copy Briefing") {
+                                            NSPasteboard.general.clearContents()
+                                            NSPasteboard.general.setString(finalOut, forType: .string)
+                                            store.showToast("Briefing copied")
+                                        }
+                                    }
+                                }
+                            }
+
+                            stageCard(title: "30,000 ft — Horizon Scan", stage: horizon)
+
+                            ForEach(Array(tracks.enumerated()), id: \.offset) { _, tr in
+                                stageCard(title: "15,000 ft — Track: \(jsonStr(tr, "name"))", stage: tr)
+                            }
+
+                            stageCard(title: "5,000 ft — Canopy Cross-Check", stage: canopy)
+                            stageCard(title: "0 ft — Touchdown Briefing", stage: touchdown)
+                        }
+                    } else {
+                        GlassCard {
+                            Text("Select a SkyDive on the left to inspect all 4 altitude layers (30,000 ft → 15,000 ft → 5,000 ft → 0 ft Touchdown).")
+                                .foregroundColor(BunnyPalette.muted)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(18)
+        .onAppear {
+            if store.selectedSkyDiveId.isEmpty, let first = store.skyDiveDives.first {
+                Task { await store.loadSkyDiveDetail(jsonStr(first, "id")) }
+            }
+        }
+    }
+
+    private func stageCard(title: String, stage: [String: Any]) -> some View {
+        let st = jsonStr(stage, "state", default: "pending")
+        let model = jsonStr(stage, "model")
+        let out = jsonStr(stage, "output")
+        let err = jsonStr(stage, "error")
+        return GlassCard {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(title).font(.system(size: 13, weight: .semibold))
+                    Spacer()
+                    Text("\(st.uppercased())\(model.isEmpty ? "" : " · \(model)")")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundColor(st == "completed" ? BunnyPalette.positive : (st == "running" ? BunnyPalette.glow : BunnyPalette.muted))
+                }
+                if !out.isEmpty {
+                    Text(out).font(.system(size: 12)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                } else if !err.isEmpty {
+                    Text(err).font(.system(size: 11.5)).foregroundColor(BunnyPalette.negative)
+                } else {
+                    Text(st == "running" ? "Analyzing locally…" : "Waiting for descent…")
+                        .font(.system(size: 11.5)).foregroundColor(BunnyPalette.subtle)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func launchDive() {
+        let topic = store.skyDiveTopic.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !topic.isEmpty else { return }
+        let custom = store.skyDiveCustomTracks
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var payload: [String: Any] = [
+            "topic": topic,
+            "preset": store.skyDivePreset,
+            "localOnly": store.localOnly,
+            "saveToSkyDrive": true,
+        ]
+        if !custom.isEmpty { payload["customTracks"] = custom }
+        if store.selectedModelId != "auto" { payload["model"] = store.selectedModelId }
+        store.skyDiveTopic = ""
+        store.skyDiveCustomTracks = ""
+        Task {
+            let res = await store.sendCommand("skydive.start", data: payload)
+            if res.ok {
+                let d = jsonDict(res.data, "data") ?? res.data
+                let dive = jsonDict(d, "dive") ?? [:]
+                let did = jsonStr(dive, "id")
+                store.showToast("🪂 SkyDive launched at 30,000 ft!")
+                await store.refreshState()
+                if !did.isEmpty { await store.loadSkyDiveDetail(did) }
+            } else {
+                store.showToast("SkyDive failed: \(res.error ?? "error")")
+            }
         }
     }
 }

@@ -599,6 +599,40 @@ public final class NativeCompanionActivity extends Activity {
             addCard(body, prompt.length()>80 ? prompt.substring(0,80) + "…" : prompt, detail, stoppable ? "stop" : null, t.optString("id"));
             shown++;
         }
+        // Bunny SkyDive quick launcher + active dives
+        JSONObject sdObj = snapshot == null ? null : snapshot.optJSONObject("skydive");
+        JSONArray dives = sdObj == null ? null : sdObj.optJSONArray("dives");
+        LinearLayout diveBox = new LinearLayout(this);
+        diveBox.setOrientation(LinearLayout.VERTICAL);
+        diveBox.setBackground(surface(PANEL, 10));
+        diveBox.setPadding(dp(12), dp(10), dp(12), dp(10));
+        diveBox.addView(text("🪂 Bunny SkyDive (30k ft → 0 ft)", 14, ACCENT));
+        EditText diveInput = new EditText(this);
+        diveInput.setSingleLine(true);
+        diveInput.setTextColor(FG);
+        diveInput.setHintTextColor(MUTED);
+        diveInput.setHint("Topic to SkyDive into…");
+        diveInput.setPadding(dp(10), dp(8), dp(10), dp(8));
+        diveBox.addView(diveInput);
+        diveBox.addView(smallButton("Launch SkyDive", ACCENT, v -> {
+            String t = diveInput.getText().toString().trim();
+            if (t.isEmpty()) return;
+            try {
+                runCommand("skydive.start", new JSONObject().put("topic", t).put("preset", "research").put("localOnly", true).put("saveToSkyDrive", true), r -> schedulePoll(0));
+                diveInput.setText("");
+            } catch (Exception ignored) {}
+        }));
+        add(body, diveBox, 10);
+        for (int i = 0; dives != null && i < Math.min(dives.length(), 4); i++) {
+            JSONObject d = dives.optJSONObject(i);
+            if (d == null) continue;
+            String st = d.optString("status", "unknown");
+            String det = "SkyDive · " + d.optInt("altitude", 30000) + " ft · " + st.toUpperCase()
+                    + " · " + d.optInt("completedTracks", 0) + "/" + d.optInt("trackCount", 0) + " tracks";
+            addCard(body, "🪂 " + d.optString("topic", "SkyDive"), det, "running".equals(st) ? "skydive.cancel" : null, d.optString("id"));
+            shown++;
+        }
+
         if(approvals>0) banner(body, "⚖️ " + approvals + " waiting for approval", "Open Bunny A on Windows to review and decide.", ACCENT, washAccent);
         if(shown==0) add(body, text("No missions or tasks on the workstation.", 14, FG), 20);
         add(body, button("Refresh Now", true, v -> schedulePoll(0)), 20);
