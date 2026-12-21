@@ -29,6 +29,10 @@ public partial class MainWindow : Window
     private readonly List<JsonElement> skyDriveVersionRows = new();
     private readonly List<JsonElement> skyDiveRows = new();
     private string selectedSkyDiveId = "";
+    private readonly List<JsonElement> nocaRows = new();
+    private string selectedNocaRunId = "";
+    private string pendingNocaCallId = "";
+    private string pendingNocaCallDigest = "";
     private static readonly HashSet<string> WorkingPresentation = new() { "PLANNING", "RESEARCHING", "CODING", "TESTING", "FILE_WORK", "ACTIVE", "VERIFYING" };
     private static readonly HashSet<string> WaitingPresentation = new() { "WAITING", "WAITING_FOR_USER", "PAUSED", "RECOVERING" };
 
@@ -148,6 +152,7 @@ public partial class MainWindow : Window
                 topTab = "Tasks"; screen = currentTasksSub; break;
             case "Agents":
             case "SkyDive":
+            case "NOCA":
             case "Projects":
             case "Connected":
             case "History":
@@ -176,6 +181,7 @@ public partial class MainWindow : Window
         if (screen == "SkyDrive") _ = LoadSkyDriveAsync(skyDriveCurrentPath);
         ScreenAgents.Visibility = screen == "Agents" ? Visibility.Visible : Visibility.Collapsed;
         ScreenSkyDive.Visibility = screen == "SkyDive" ? Visibility.Visible : Visibility.Collapsed;
+        ScreenNoca.Visibility = screen == "NOCA" ? Visibility.Visible : Visibility.Collapsed;
         ScreenProjects.Visibility = screen == "Projects" ? Visibility.Visible : Visibility.Collapsed;
         ScreenConnected.Visibility = screen == "Connected" ? Visibility.Visible : Visibility.Collapsed;
         if (screen == "Connected") _ = LoadConnectedRootsAsync();
@@ -348,6 +354,7 @@ public partial class MainWindow : Window
         Section("memory", () => ApplyLotus(root));
         Section("skydrive", () => ApplySkyDriveSummary(root));
         Section("skydive", () => ApplySkyDive(root));
+        Section("noca", () => ApplyNoca(root));
         Section("models", () => ApplyModels(root));
         Section("devices", () => ApplyDevices(root));
         Section("voice", () => ApplyVoice(root));
@@ -603,6 +610,9 @@ public partial class MainWindow : Window
         var chatProjChoices = new List<string> { "None" };
         chatProjChoices.AddRange(projects.Select(p => p.Name));
         RebindConnectedCombo(ChatProjectCombo, chatProjChoices);
+        var nocaProjChoices = new List<string> { "SkyDrive Root" };
+        nocaProjChoices.AddRange(projects.Select(p => p.Name));
+        RebindConnectedCombo(NocaProjectCombo, nocaProjChoices);
     }
 
     private void ApplyLotus(JsonElement root)
@@ -2712,6 +2722,225 @@ public partial class MainWindow : Window
         catch
         {
             return ("", 0, 0);
+        }
+    }
+
+    // ==========================================
+    // NVIDIA-LABS NOCA (OPEN COMPUTER AGENT)
+    // ==========================================
+
+    private void ApplyNoca(JsonElement root)
+    {
+        nocaRows.Clear();
+        var items = new List<string>();
+        foreach (var r in root.JsonObj("noca").JsonArr("runs"))
+        {
+            nocaRows.Add(r);
+            var st = (r.Json("status") ?? "planned").ToUpperInvariant();
+            var done = r.JsonLong("completedSteps");
+            var total = r.JsonLong("stepCount");
+            var ev = r.JsonLong("evidenceCount");
+            items.Add($"[{st}] {r.Json("goal")} ({done}/{total} steps · {ev} ev)");
+        }
+        var keep = nocaRows.FindIndex(r => r.Json("id") == selectedNocaRunId);
+        NocaRunsList.ItemsSource = items;
+        if (keep >= 0) NocaRunsList.SelectedIndex = keep;
+    }
+
+    private string? SelectedNocaProjectId()
+    {
+        var name = NocaProjectCombo.SelectedItem as string;
+        if (string.IsNullOrWhiteSpace(name) || name == "SkyDrive Root") return null;
+        return registeredProjects.FirstOrDefault(p => p.Name == name)?.Id;
+    }
+
+    private async void NocaPlan_Click(object sender, RoutedEventArgs e)
+    {
+        var goal = NocaGoalInput.Text.Trim();
+        if (string.IsNullOrEmpty(goal)) return;
+        var profiles = new List<string>();
+        if (NocaProfileTerminal.IsChecked == true) profiles.Add("terminal_use");
+        if (NocaProfileComputer.IsChecked == true) profiles.Add("computer_use");
+        if (NocaProfileBrowser.IsChecked == true) profiles.Add("browser_use");
+        if (profiles.Count == 0) profiles.Add("terminal_use");
+        var reqs = NocaRequirementsInput.Text
+            .Split(new[] { '\n', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToArray();
+
+        NocaPlanButton.IsEnabled = false;
+        try
+        {
+            var payload = new Dictionary<string, object?>
+            {
+                ["goal"] = goal,
+                ["profiles"] = profiles,
+                ["requirements"] = reqs,
+            };
+            if (SelectedNocaProjectId() is { } pid) payload["projectId"] = pid;
+            if (await RunCommandAsync("noca.plan", payload, "NOCA Plan Failed") is JsonElement res)
+            {
+                NocaGoalInput.Clear();
+                NocaRequirementsInput.Clear();
+                var run = res.JsonObj("data").JsonObj("run");
+                RenderNocaRunDetail(run);
+                await RefreshAllStateAsync(force: true);
+            }
+        }
+        finally { NocaPlanButton.IsEnabled = true; }
+    }
+
+    private async void NocaRunsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        var idx = NocaRunsList.SelectedIndex;
+        if (idx < 0 || idx >= nocaRows.Count) return;
+        var id = nocaRows[idx].Json("id") ?? "";
+        if (!string.IsNullOrEmpty(id)) await LoadNocaDetailAsync(id);
+    }
+
+    private async Task LoadNocaDetailAsync(string id)
+    {
+        selectedNocaRunId = id;
+        if (await RunCommandAsync("noca.get", new { id }, "NOCA Fetch Failed") is not JsonElement res) return;
+        RenderNocaRunDetail(res.JsonObj("data").JsonObj("run"));
+    }
+
+    private void RenderNocaRunDetail(JsonElement run)
+    {
+        if (run.ValueKind != JsonValueKind.Object) return;
+        selectedNocaRunId = run.Json("id") ?? "";
+        var status = run.Json("status") ?? "planned";
+        var pending = run.JsonObj("pendingCall");
+        var hasPending = pending.ValueKind == JsonValueKind.Object && !string.IsNullOrEmpty(pending.Json("callId"));
+
+        pendingNocaCallId = hasPending ? (pending.Json("callId") ?? "") : "";
+        pendingNocaCallDigest = hasPending ? (pending.Json("callDigest") ?? "") : "";
+
+        NocaDetailHeader.Text = $"{run.Json("goal")}  —  {status.ToUpperInvariant()} ({selectedNocaRunId})";
+        NocaStepButton.IsEnabled = !hasPending && status != "uncertain" && status != "stopped";
+        NocaAssessButton.IsEnabled = !string.IsNullOrEmpty(selectedNocaRunId);
+        NocaReconcileButton.IsEnabled = !string.IsNullOrEmpty(selectedNocaRunId);
+        NocaStopButton.IsEnabled = status is not ("stopped" or "completed");
+
+        if (hasPending)
+        {
+            var digest = pendingNocaCallDigest;
+            var digestPreview = digest.Length > 20 ? digest[..20] + "…" : digest;
+            NocaApprovalText.Text = $"EXACT-CALL APPROVAL ({pending.Json("risk")?.ToUpperInvariant()}): {pending.Json("profile")} · {pending.Json("action")}\nstate_id: {pending.Json("stateId")} · callDigest: {digestPreview}\nargs: {pending.JsonObj("args").GetRawText()}";
+            NocaApprovalBar.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            NocaApprovalBar.Visibility = Visibility.Collapsed;
+        }
+
+        var lines = new List<string>();
+        if (run.Json("lastError") is { Length: > 0 } err)
+        {
+            lines.Add($"NOTE: {err}");
+            lines.Add("");
+        }
+
+        lines.Add("=== OBSERVATIONS (state_id) ===");
+        var obsMap = run.JsonObj("latestObservationByProfile");
+        if (obsMap.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var prop in obsMap.EnumerateObject())
+            {
+                lines.Add($"• {prop.Name}: {prop.Value.Json("stateId")} — {prop.Value.Json("summary")} ({prop.Value.JsonArr("nodes").Count()} nodes)");
+            }
+        }
+        lines.Add("");
+        lines.Add("=== PLAN STEPS ===");
+        foreach (var s in run.JsonArr("steps"))
+        {
+            var ro = s.JsonBool("readOnly") ? "READ" : "MUTATING";
+            lines.Add($"{s.JsonLong("index") + 1}. [{ro}] [{s.Json("profile")}] [{s.Json("state")?.ToUpperInvariant()}] {s.Json("title")} ({s.Json("action")})");
+            if (s.Json("output") is { Length: > 0 } output) lines.Add($"   -> {(output.Length > 220 ? output[..220] + "…" : output)}");
+            if (s.Json("error") is { Length: > 0 } serr) lines.Add($"   ! {serr}");
+        }
+        var assessment = run.JsonObj("assessment");
+        if (assessment.ValueKind == JsonValueKind.Object)
+        {
+            lines.Add("");
+            lines.Add($"=== ASSESSOR VERDICT: {(assessment.Json("verdict") ?? "").ToUpperInvariant()} ===");
+            lines.Add(assessment.Json("summary") ?? "");
+            foreach (var req in assessment.JsonArr("requirements"))
+            {
+                var cites = string.Join(", ", req.JsonArr("evidenceIds").Select(x => x.GetString()));
+                lines.Add($"• [{req.Json("status")}] {req.Json("text")}  (evidence: {(string.IsNullOrEmpty(cites) ? "none" : cites)})");
+            }
+        }
+        lines.Add("");
+        lines.Add($"=== EVIDENCE LOG ({run.JsonArr("evidence").Count()}) ===");
+        foreach (var ev in run.JsonArr("evidence").TakeLast(12).Reverse())
+        {
+            var sha = ev.Json("sha256") ?? "";
+            lines.Add($"• {ev.Json("id")} [{ev.Json("kind")}] {ev.Json("summary")} ({(sha.Length > 10 ? sha[..10] : sha)})");
+        }
+        NocaDetailBox.Text = string.Join("\n", lines);
+    }
+
+    private async void NocaStep_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(selectedNocaRunId)) return;
+        if (await RunCommandAsync("noca.step", new { id = selectedNocaRunId }, "NOCA Step Failed") is JsonElement res)
+        {
+            RenderNocaRunDetail(res.JsonObj("data").JsonObj("run"));
+            await RefreshAllStateAsync(force: true);
+        }
+    }
+
+    private async void NocaApprove_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(selectedNocaRunId) || string.IsNullOrEmpty(pendingNocaCallId)) return;
+        if (await RunCommandAsync("noca.approve", new { id = selectedNocaRunId, callId = pendingNocaCallId, callDigest = pendingNocaCallDigest }, "NOCA Approval Refused") is JsonElement res)
+        {
+            RenderNocaRunDetail(res.JsonObj("data").JsonObj("run"));
+            await RefreshAllStateAsync(force: true);
+        }
+        else
+        {
+            await LoadNocaDetailAsync(selectedNocaRunId);
+        }
+    }
+
+    private async void NocaDeny_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(selectedNocaRunId) || string.IsNullOrEmpty(pendingNocaCallId)) return;
+        if (await RunCommandAsync("noca.deny", new { id = selectedNocaRunId, callId = pendingNocaCallId, reason = "Denied in Windows NOCA screen" }, "NOCA Deny Failed") is JsonElement res)
+        {
+            RenderNocaRunDetail(res.JsonObj("data").JsonObj("run"));
+            await RefreshAllStateAsync(force: true);
+        }
+    }
+
+    private async void NocaReconcile_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(selectedNocaRunId)) return;
+        if (await RunCommandAsync("noca.reconcile", new { id = selectedNocaRunId }, "NOCA Reconcile Failed") is JsonElement res)
+        {
+            RenderNocaRunDetail(res.JsonObj("data").JsonObj("run"));
+            await RefreshAllStateAsync(force: true);
+        }
+    }
+
+    private async void NocaAssess_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(selectedNocaRunId)) return;
+        if (await RunCommandAsync("noca.assess", new { id = selectedNocaRunId }, "NOCA Assess Failed") is JsonElement res)
+        {
+            RenderNocaRunDetail(res.JsonObj("data").JsonObj("run"));
+            await RefreshAllStateAsync(force: true);
+        }
+    }
+
+    private async void NocaStop_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(selectedNocaRunId)) return;
+        if (await RunCommandAsync("noca.stop", new { id = selectedNocaRunId, reason = "Stopped by operator" }, "NOCA Stop Failed") is JsonElement res)
+        {
+            RenderNocaRunDetail(res.JsonObj("data").JsonObj("run"));
+            await RefreshAllStateAsync(force: true);
         }
     }
 }

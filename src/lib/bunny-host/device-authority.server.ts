@@ -129,6 +129,10 @@ export const DEVICE_RIGHTS: Readonly<Record<string, DeviceRight>> = {
   // Live Skydive: screen vision stays strictly workstation-only; paired devices may only read status or emergency-stop.
   "live_skydive.status": "read",
   "live_skydive.stop": "supervise",
+  // NOCA (Open Computer Agent): observing, planning, approving, and executing stay strictly workstation-only; paired devices may inspect and stop.
+  "noca.list": "read",
+  "noca.get": "read",
+  "noca.stop": "supervise",
   // Claude-Code / Codex-style structured composer & fast local chat
   "composer.catalog": "read",
   "composer.prepare": "read",

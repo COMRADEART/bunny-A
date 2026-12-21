@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSyn
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { SkyDriveVault } from "./skydrive.server.ts";
 
-export type ComposerMode = "ask" | "plan" | "build" | "skydive";
+export type ComposerMode = "ask" | "plan" | "build" | "skydive" | "noca";
 
 export interface ComposerCommandSpec {
   name: string;
@@ -17,6 +17,7 @@ export const COMPOSER_COMMANDS: readonly ComposerCommandSpec[] = [
   { name: "/plan", usage: "/plan <goal>", mode: "plan", description: "Generate a step-by-step plan before touching files" },
   { name: "/build", usage: "/build <objective>", mode: "build", description: "Create a structured Mission with optional verify checks" },
   { name: "/skydive", usage: "/skydive <topic>", mode: "skydive", description: "Launch a 4-altitude SkyDive (30k ft → 0 ft Touchdown)" },
+  { name: "/noca", usage: "/noca <goal>", mode: "noca", description: "Plan an observation-bound, evidence-gated NOCA computer-agent run" },
   { name: "/review", usage: "/review <@file or code>", mode: "ask", description: "Audit for bugs, security risks, and concrete fixes" },
   { name: "/fix", usage: "/fix <bug or error>", mode: "ask", description: "Diagnose root cause and return minimal patch + test steps" },
   { name: "/explain", usage: "/explain <@file or concept>", mode: "ask", description: "Concise architectural walkthrough with key takeaways" },
@@ -61,7 +62,7 @@ export interface PreparedComposerResult {
   enrichedPrompt: string;
   attachments: ComposerAttachment[];
   taskBrief: ComposerTaskBrief | null;
-  suggestedAction: "chat" | "plan" | "mission.create" | "skydive.start" | "clear";
+  suggestedAction: "chat" | "plan" | "mission.create" | "skydive.start" | "noca.plan" | "clear";
 }
 
 export interface PrepareComposerOptions {
@@ -150,6 +151,10 @@ export function parseSlashAndMentions(raw: string, fallbackMode: ComposerMode = 
     } else if (cmd === "/skydive" || cmd === "/dive") {
       slashCommand = "/skydive";
       mode = "skydive";
+      body = rest;
+    } else if (cmd === "/noca") {
+      slashCommand = "/noca";
+      mode = "noca";
       body = rest;
     } else if (cmd === "/review" || cmd === "/fix" || cmd === "/explain") {
       slashCommand = cmd;
@@ -497,6 +502,12 @@ export function systemPromptForComposer(mode: ComposerMode, slashCommand: string
       "Use clean Markdown headings, concise bullet points, and short fenced code examples where helpful.",
     ].join("\n");
   }
+  if (mode === "noca") {
+    return [
+      "You are Bunny-A preparing a NOCA (Open Computer Agent) run.",
+      "Ground every step in a fresh observation stateId, separate read-only vs mutating calls, and verify completion with recorded evidence.",
+    ].join("\n");
+  }
   if (mode === "build") {
     return [
       "You are Bunny-A preparing a structured autonomous engineering task.",
@@ -624,9 +635,11 @@ export function prepareComposerPrompt(options: PrepareComposerOptions): Prepared
       ? "mission.create"
       : parsed.mode === "skydive"
         ? "skydive.start"
-        : parsed.mode === "plan"
-          ? "plan"
-          : "chat";
+        : parsed.mode === "noca"
+          ? "noca.plan"
+          : parsed.mode === "plan"
+            ? "plan"
+            : "chat";
 
   return {
     mode: parsed.mode,

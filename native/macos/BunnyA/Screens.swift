@@ -200,7 +200,7 @@ struct TasksHubScreen: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 410)
+                .frame(width: 470)
             }
             .padding(.horizontal, 18)
             .padding(.top, 14)
@@ -210,6 +210,7 @@ struct TasksHubScreen: View {
             switch store.tasksSubTab {
             case .agents: AgentsScreen(store: store)
             case .skydive: SkyDiveScreen(store: store)
+            case .noca: NocaScreen(store: store)
             case .projects: ProjectsScreen(store: store)
             case .connected: ConnectedTaskScreen(store: store)
             case .history: HistoryScreen(store: store)

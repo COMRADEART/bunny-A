@@ -88,6 +88,8 @@ export type HostSnapshot = {
   skydrive?: import("./skydrive.server.ts").SkyDriveSummary;
   /** Bunny SkyDive — Multi-altitude deep-dive research & swarm mode snapshot. */
   skydive?: import("./skydive.server.ts").SkyDiveSnapshot;
+  /** NVIDIA-Labs NOCA (Open Computer Agent) — Observation-bound, exact-approval, evidence-gated runs. */
+  noca?: import("./noca/types.ts").NocaSnapshot;
 };
 /** `routingPrompt` and `modelOverride` are set in-process by the caller that knows the selection context; HTTP validates both. */
 export type SubmitTask = { prompt: string; routingPrompt?: string; mode: Mode; projectId?: string | null; override?: ProviderId | "auto"; /** M-A-3 T3 §27: MANUAL exact-model selection; only honored where a real model surface exists. */ modelOverride?: string | null; constraints?: TaskConstraints; verify?: VerifySpec | null; executionScope?: ProviderExecutionScope; /** M-A-3 T13.1: Host-owned decision assistance (advisory only); never accepted from HTTP bodies. */ decisionAssistance?: import("./intelligence.ts").DecisionAdvice | null; /** The paired device that queued this task, set by the Host from the authenticated request; never accepted from HTTP bodies. */ submittedBy?: { deviceId: string; name: string } };

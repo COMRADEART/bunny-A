@@ -68,11 +68,12 @@
         <RowDefinition Height="*"/>
       </Grid.RowDefinitions>
 
-      <!-- Tasks Sub-Navigation Bar (Agents | SkyDive | Projects | Connected | History) -->
+      <!-- Tasks Sub-Navigation Bar (Agents | SkyDive | NOCA | Projects | Connected | History) -->
       <Border x:Name="TasksSubNavBar" Grid.Row="0" Visibility="Collapsed" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="8,6" Margin="0,0,0,14">
         <StackPanel x:Name="TasksSubButtonsPanel" Orientation="Horizontal">
           <Button x:Name="SubNavAgents" Content="Agents" Tag="Agents" Click="NavButton_Click" Style="{StaticResource PrimaryButtonStyle}" Padding="14,5" Margin="0,0,6,0"/>
           <Button x:Name="SubNavSkyDive" Content="🪂 SkyDive" Tag="SkyDive" Click="NavButton_Click" Padding="14,5" Margin="0,0,6,0"/>
+          <Button x:Name="SubNavNoca" Content="NOCA" Tag="NOCA" Click="NavButton_Click" Padding="14,5" Margin="0,0,6,0"/>
           <Button x:Name="SubNavProjects" Content="Projects" Tag="Projects" Click="NavButton_Click" Padding="14,5" Margin="0,0,6,0"/>
           <Button x:Name="SubNavConnected" Content="Connected" Tag="Connected" Click="NavButton_Click" Padding="14,5" Margin="0,0,6,0"/>
           <Button x:Name="SubNavHistory" Content="History" Tag="History" Click="NavButton_Click" Padding="14,5"/>
@@ -704,6 +705,79 @@
             <DockPanel>
               <TextBlock x:Name="SkyDiveDetailHeader" DockPanel.Dock="Top" Text="Select a SkyDive to inspect all 4 altitude layers." FontWeight="SemiBold" Margin="0,0,0,8"/>
               <TextBox x:Name="SkyDiveDetailBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Background="#0C101A" BorderBrush="{StaticResource BorderBrush}" Padding="12" FontFamily="Consolas" FontSize="12"/>
+            </DockPanel>
+          </Border>
+        </Grid>
+      </Grid>
+
+      <!-- NVIDIA-LABS NOCA (OPEN COMPUTER AGENT) SCREEN -->
+      <Grid x:Name="ScreenNoca" Visibility="Collapsed">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <DockPanel Grid.Row="0" Margin="0,0,0,12">
+          <StackPanel>
+            <TextBlock Text="NOCA — Open Computer Agent" FontSize="22" FontWeight="SemiBold"/>
+            <TextBlock Text="Observation-bound state_id · Exact SHA-256 call approval · Reconciliation over replay · Evidence-gated Assessor" FontSize="11" Foreground="{StaticResource MutedBrush}" FontFamily="Consolas"/>
+          </StackPanel>
+        </DockPanel>
+
+        <Border Grid.Row="1" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12" Margin="0,0,0,12">
+          <StackPanel>
+            <DockPanel Margin="0,0,0,8">
+              <Button x:Name="NocaPlanButton" DockPanel.Dock="Right" Content="Plan NOCA Run" Style="{StaticResource PrimaryButtonStyle}" Padding="14,5" Margin="8,0,0,0" Click="NocaPlan_Click"/>
+              <ComboBox x:Name="NocaProjectCombo" DockPanel.Dock="Right" Width="160" Margin="8,0,0,0" AutomationProperties.Name="NOCA target project"/>
+              <TextBox x:Name="NocaGoalInput" ToolTip="Enter a goal for NOCA (observation-bound multi-profile execution)…"/>
+            </DockPanel>
+            <DockPanel>
+              <StackPanel Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center" Margin="0,0,12,0">
+                <CheckBox x:Name="NocaProfileComputer" Content="computer_use" IsChecked="True" Foreground="{StaticResource TextBrush}" Margin="0,0,10,0"/>
+                <CheckBox x:Name="NocaProfileBrowser" Content="browser_use" IsChecked="True" Foreground="{StaticResource TextBrush}" Margin="0,0,10,0"/>
+                <CheckBox x:Name="NocaProfileTerminal" Content="terminal_use" IsChecked="True" Foreground="{StaticResource TextBrush}"/>
+              </StackPanel>
+              <TextBox x:Name="NocaRequirementsInput" ToolTip="Optional requirements (one per line or semicolon-separated)"/>
+            </DockPanel>
+          </StackPanel>
+        </Border>
+
+        <Grid Grid.Row="2">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="290"/>
+            <ColumnDefinition Width="14"/>
+            <ColumnDefinition Width="*"/>
+          </Grid.ColumnDefinitions>
+
+          <Border Grid.Column="0" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="12">
+            <DockPanel>
+              <TextBlock DockPanel.Dock="Top" Text="NOCA Runs" FontWeight="SemiBold" Margin="0,0,0,8"/>
+              <ListBox x:Name="NocaRunsList" Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextBrush}" SelectionChanged="NocaRunsList_SelectionChanged"/>
+            </DockPanel>
+          </Border>
+
+          <Border Grid.Column="2" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="14">
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                <TextBlock x:Name="NocaDetailHeader" Text="Select a NOCA run to inspect state_id observations, steps, evidence, and Assessor verdict." FontWeight="SemiBold" Margin="0,0,0,8"/>
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                  <Button x:Name="NocaStepButton" Content="Run Next Step" Style="{StaticResource PrimaryButtonStyle}" Padding="12,4" Margin="0,0,6,0" IsEnabled="False" Click="NocaStep_Click"/>
+                  <Button x:Name="NocaAssessButton" Content="Assess Evidence" Padding="12,4" Margin="0,0,6,0" IsEnabled="False" Click="NocaAssess_Click"/>
+                  <Button x:Name="NocaReconcileButton" Content="Reconcile" Padding="12,4" Margin="0,0,6,0" IsEnabled="False" Click="NocaReconcile_Click"/>
+                  <Button x:Name="NocaStopButton" Content="Stop" Style="{StaticResource DangerButtonStyle}" Padding="12,4" IsEnabled="False" Click="NocaStop_Click"/>
+                </StackPanel>
+                <Border x:Name="NocaApprovalBar" Visibility="Collapsed" Background="#2B2410" BorderBrush="{StaticResource WarningBrush}" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,0,0,4">
+                  <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                      <Button x:Name="NocaApproveButton" Content="Approve Exact Call" Style="{StaticResource SuccessButtonStyle}" Padding="10,4" Margin="0,0,6,0" Click="NocaApprove_Click"/>
+                      <Button x:Name="NocaDenyButton" Content="Deny" Style="{StaticResource DangerButtonStyle}" Padding="10,4" Click="NocaDeny_Click"/>
+                    </StackPanel>
+                    <TextBlock x:Name="NocaApprovalText" TextWrapping="Wrap" FontSize="11.5" FontFamily="Consolas" Foreground="{StaticResource WarningBrush}"/>
+                  </DockPanel>
+                </Border>
+              </StackPanel>
+              <TextBox x:Name="NocaDetailBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Background="#0C101A" BorderBrush="{StaticResource BorderBrush}" Padding="12" FontFamily="Consolas" FontSize="12"/>
             </DockPanel>
           </Border>
         </Grid>

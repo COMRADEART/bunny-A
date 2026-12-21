@@ -69,6 +69,10 @@ import { parseLayer, parseScope, rank, render, type LotusMemory, type LotusScope
 import { SkyDriveError, SkyDriveVault, defaultSkyDriveRoot } from "./skydrive.server.ts";
 import { SkyDiveEngine } from "./skydive.server.ts";
 import { LiveSkydiveEngine, type LiveSkydiveMode, type LiveSkydiveTempo } from "./live-skydive.server.ts";
+import { createLocalNocaControllers } from "./noca/controllers.server.ts";
+import { NocaStaleStateError } from "./noca/observations.server.ts";
+import { NocaError, NocaRuntime } from "./noca/runtime.server.ts";
+import type { NocaProfile } from "./noca/types.ts";
 import { COMPOSER_COMMANDS, prepareComposerPrompt, type ComposerMode } from "./composer.server.ts";
 import { SPOKEN_CHAT_INSTRUCTION, VoiceSessionManager, type ListenSource, type InterruptSource } from "./voice/voice-session.server.ts";
 import { VoicePersonalizationStore } from "./voice/voice-personalization.server.ts";
@@ -592,6 +596,28 @@ async function openHost(
     }
   };
   const liveSkydive = new LiveSkydiveEngine();
+  // NVIDIA-Labs NOCA (Open Computer Agent): observation-bound, exact-call approval, evidence-gated runtime.
+  const noca = new NocaRuntime({
+    stateFile: join(dataDirectory, "noca.json"),
+    controllers: createLocalNocaControllers({ skyDriveRoot: skyDrive.root }),
+    resolveProject: (projectId) => {
+      if (!projectId) return null;
+      const found = db.projects().find((p) => p.id === projectId || p.name === projectId);
+      return found ? { id: found.id, name: found.name, path: found.path } : null;
+    },
+    onUpdate: (type, detail) => {
+      manager.emit(db.event(type, null, detail));
+    },
+  });
+  const runNoca = async <T>(fn: () => Promise<T> | T): Promise<T> => {
+    try {
+      return await fn();
+    } catch (err) {
+      if (err instanceof NocaStaleStateError) throw new CodedRefusal(err.code, err.message, err.status);
+      if (err instanceof NocaError) throw new CodedRefusal(err.code, err.message, err.status);
+      throw err;
+    }
+  };
   // Bunny SkyDive: multi-altitude deep-dive research & swarm mode.
   // Fast local-first Ollama path (think:false avoids 60s hidden-reasoning stalls on Qwen3/3.5), falling back to manager.submit.
   const skyDive = new SkyDiveEngine({
@@ -1048,6 +1074,7 @@ async function openHost(
       boxes: boxes.view(),
       skydrive: skyDrive.summary(),
       skydive: skyDive.snapshot(),
+      noca: noca.snapshot(),
       personalAgentContext: (() => {
         const byId = new Map((canonical.agents?.agents ?? []).map((agent) => [agent.id, agent]));
         return {
@@ -1809,6 +1836,9 @@ async function openHost(
         "skydive.cancel",
         "live_skydive.stop",
         "live_skydive.status",
+        "noca.stop",
+        "noca.list",
+        "noca.get",
         "operation.status",
         // M-A-3 T10: stopping audio, releasing devices and cancelling a proposal never wait for a degraded Host.
         ...VOICE_SAFE_ACTIONS,
@@ -2562,6 +2592,105 @@ async function openHost(
               history,
             });
             extra = { data: { result: stepResult, liveSkydive: liveSkydive.snapshot() } };
+            break;
+          }
+          case "noca.list": {
+            extra = { data: { noca: noca.snapshot() } };
+            break;
+          }
+          case "noca.get": {
+            const run = noca.get(String(data.id ?? ""));
+            if (!run) throw new CodedRefusal("NOT_FOUND", "NOCA run not found.", 404);
+            extra = { data: { run } };
+            break;
+          }
+          case "noca.observe": {
+            if (!local) throw new WorkstationRequiredError("NOCA observation requires the workstation.");
+            const rawProfile = typeof data.profile === "string" ? data.profile : "terminal_use";
+            const profile: NocaProfile =
+              rawProfile === "computer_use" || rawProfile === "browser_use" ? rawProfile : "terminal_use";
+            const observation = await runNoca(() =>
+              noca.observe(profile, {
+                projectId: typeof data.projectId === "string" ? data.projectId : null,
+                url: typeof data.url === "string" ? data.url : undefined,
+              }),
+            );
+            extra = { data: { observation } };
+            break;
+          }
+          case "noca.plan": {
+            if (!local) throw new WorkstationRequiredError("NOCA planning requires the workstation.");
+            const goal = typeof data.goal === "string" ? data.goal.trim() : "";
+            if (!goal) throw new CodedRefusal("INVALID_INPUT", "Enter a goal to plan a NOCA run.", 400);
+            const profiles = Array.isArray(data.profiles)
+              ? data.profiles.filter(
+                  (p): p is NocaProfile =>
+                    p === "computer_use" || p === "browser_use" || p === "terminal_use",
+                )
+              : undefined;
+            const requirements = Array.isArray(data.requirements)
+              ? data.requirements.filter((r): r is string => typeof r === "string")
+              : undefined;
+            const run = await runNoca(() =>
+              noca.plan({
+                goal,
+                profiles,
+                projectId: typeof data.projectId === "string" && data.projectId ? data.projectId : null,
+                requirements,
+                actor,
+                model: typeof data.model === "string" ? data.model : null,
+              }),
+            );
+            extra = { data: { run, noca: noca.snapshot() } };
+            break;
+          }
+          case "noca.step": {
+            if (!local) throw new WorkstationRequiredError("NOCA execution requires the workstation.");
+            const run = await runNoca(() => noca.step(String(data.id ?? "")));
+            extra = { data: { run, noca: noca.snapshot() } };
+            break;
+          }
+          case "noca.approve": {
+            if (!local) throw new WorkstationRequiredError("NOCA exact-call approval requires the workstation.");
+            const run = await runNoca(() =>
+              noca.approve({
+                runId: String(data.id ?? data.runId ?? ""),
+                callId: String(data.callId ?? ""),
+                callDigest: String(data.callDigest ?? ""),
+                actor,
+              }),
+            );
+            extra = { data: { run, noca: noca.snapshot() } };
+            break;
+          }
+          case "noca.deny": {
+            if (!local) throw new WorkstationRequiredError("NOCA denial requires the workstation.");
+            const run = await runNoca(() =>
+              noca.deny({
+                runId: String(data.id ?? data.runId ?? ""),
+                callId: String(data.callId ?? ""),
+                reason: typeof data.reason === "string" ? data.reason : undefined,
+              }),
+            );
+            extra = { data: { run, noca: noca.snapshot() } };
+            break;
+          }
+          case "noca.reconcile": {
+            if (!local) throw new WorkstationRequiredError("NOCA reconciliation requires the workstation.");
+            const run = await runNoca(() => noca.reconcile(String(data.id ?? "")));
+            extra = { data: { run, noca: noca.snapshot() } };
+            break;
+          }
+          case "noca.assess": {
+            if (!local) throw new WorkstationRequiredError("NOCA evidence assessment requires the workstation.");
+            const run = await runNoca(() => noca.assess(String(data.id ?? "")));
+            extra = { data: { run, noca: noca.snapshot() } };
+            break;
+          }
+          case "noca.stop": {
+            const reason = typeof data.reason === "string" && data.reason.trim() ? data.reason.trim().slice(0, 120) : "Stopped by operator.";
+            const run = await runNoca(() => noca.stop(String(data.id ?? ""), reason));
+            extra = { data: { run, noca: noca.snapshot() } };
             break;
           }
           case "composer.catalog": {

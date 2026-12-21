@@ -546,6 +546,7 @@ private let SLASH_PALETTE: [SlashCommandItem] = [
     SlashCommandItem(id: "/plan", usage: "/plan <goal>", desc: "Step-by-step architecture & verification plan", fill: "/plan ", mode: .plan),
     SlashCommandItem(id: "/build", usage: "/build <objective>", desc: "Create structured autonomous Mission", fill: "/build ", mode: .build),
     SlashCommandItem(id: "/skydive", usage: "/skydive <topic>", desc: "Launch 30k ft → 0 ft multi-altitude SkyDive", fill: "/skydive ", mode: .skydive),
+    SlashCommandItem(id: "/noca", usage: "/noca <goal>", desc: "Plan observation-bound NOCA computer-agent run", fill: "/noca ", mode: nil),
     SlashCommandItem(id: "/review", usage: "/review <@file or code>", desc: "Staff-engineer bug, security & patch audit", fill: "/review ", mode: .ask),
     SlashCommandItem(id: "/fix", usage: "/fix <bug or error>", desc: "Root cause + minimal diff + verify command", fill: "/fix ", mode: .ask),
     SlashCommandItem(id: "/explain", usage: "/explain <@file or topic>", desc: "Concise architectural walkthrough", fill: "/explain ", mode: .ask),
