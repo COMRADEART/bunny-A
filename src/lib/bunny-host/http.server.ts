@@ -1618,7 +1618,7 @@ async function openHost(
         res.once("close", () => controller.abort());
         const startedAt = Date.now();
         try {
-          let chosenModel = requestedModel;
+          let chosenModel = requestedModel && !/embed/i.test(requestedModel) ? requestedModel : null;
           if (!chosenModel) {
             const tagsRes = await fetch(`${ollamaBase}/api/tags`, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(4000)]) });
             if (tagsRes.ok) {
@@ -1632,6 +1632,10 @@ async function openHost(
             res.end();
             return;
           }
+          const speakerPersona = typeof input.speakerPersona === "string" ? input.speakerPersona.trim().slice(0, 1200) : "";
+          const finalSystemPrompt = speakerPersona
+            ? `${prepared.systemPrompt}\n\n${speakerPersona}`
+            : prepared.systemPrompt;
           emitLine({
             type: "meta",
             mode: prepared.mode,
@@ -1659,7 +1663,7 @@ async function openHost(
               think: thinkEnabled,
               options: { temperature: prepared.mode === "plan" ? 0.25 : 0.35 },
               messages: [
-                { role: "system", content: prepared.systemPrompt },
+                { role: "system", content: finalSystemPrompt },
                 ...boundedHistory,
                 { role: "user", content: prepared.enrichedPrompt },
               ],

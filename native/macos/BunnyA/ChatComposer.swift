@@ -427,6 +427,110 @@ struct InlineSkyDiveCard: View {
     }
 }
 
+// MARK: - Native AppKit Composer TextView (Enter sends, Shift+Enter newline, Up/Down history)
+
+final class BunnyComposerNSTextView: NSTextView {
+    var onSubmit: (() -> Void)?
+    var onHistoryOlder: (() -> Void)?
+    var onHistoryNewer: (() -> Void)?
+
+    override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // Return / Enter (keyCode 36 or numpad Enter 76)
+        if event.keyCode == 36 || event.keyCode == 76 {
+            if flags.contains(.shift) || flags.contains(.option) {
+                insertNewline(nil)
+                return
+            }
+            onSubmit?()
+            return
+        }
+        // Up arrow (126) on empty input -> previous prompt
+        if event.keyCode == 126 && string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            onHistoryOlder?()
+            return
+        }
+        // Down arrow (125) on single-line input -> next prompt
+        if event.keyCode == 125 && !string.contains("\n") {
+            onHistoryNewer?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+}
+
+struct ComposerTextView: NSViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    let onSubmit: () -> Void
+    let onHistoryOlder: () -> Void
+    let onHistoryNewer: () -> Void
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: ComposerTextView
+        var isUpdating = false
+
+        init(_ parent: ComposerTextView) { self.parent = parent }
+
+        func textDidChange(_ notification: Notification) {
+            guard !isUpdating, let tv = notification.object as? NSTextView else { return }
+            parent.text = tv.string
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+
+        let tv = BunnyComposerNSTextView(frame: .zero)
+        tv.delegate = context.coordinator
+        tv.isRichText = false
+        tv.isEditable = true
+        tv.isSelectable = true
+        tv.allowsUndo = true
+        tv.isAutomaticQuoteSubstitutionEnabled = false
+        tv.isAutomaticDashSubstitutionEnabled = false
+        tv.isAutomaticTextReplacementEnabled = false
+        tv.drawsBackground = false
+        tv.font = NSFont.systemFont(ofSize: 13)
+        tv.textColor = NSColor(calibratedRed: 0.93, green: 0.95, blue: 0.98, alpha: 1.0)
+        tv.insertionPointColor = NSColor(calibratedRed: 0.36, green: 0.43, blue: 1.0, alpha: 1.0)
+        tv.textContainerInset = NSSize(width: 6, height: 8)
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.autoresizingMask = [.width]
+        tv.textContainer?.widthTracksTextView = true
+        tv.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.onSubmit = onSubmit
+        tv.onHistoryOlder = onHistoryOlder
+        tv.onHistoryNewer = onHistoryNewer
+        tv.string = text
+
+        scroll.documentView = tv
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.parent = self
+        guard let tv = scroll.documentView as? BunnyComposerNSTextView else { return }
+        tv.onSubmit = onSubmit
+        tv.onHistoryOlder = onHistoryOlder
+        tv.onHistoryNewer = onHistoryNewer
+        if tv.string != text {
+            context.coordinator.isUpdating = true
+            tv.string = text
+            tv.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+            context.coordinator.isUpdating = false
+        }
+    }
+}
+
 // MARK: - Upgraded ChatScreen (Claude Code / Codex Grade)
 
 private struct SlashCommandItem: Identifiable {
@@ -504,6 +608,11 @@ struct ChatScreen: View {
                     .padding(.vertical, 4)
                 }
                 .onChange(of: store.chatMessages.count) {
+                    if let last = store.chatMessages.last {
+                        proxy.scrollTo(last.id, anchor: .bottom)
+                    }
+                }
+                .onChange(of: store.chatStreamTick) {
                     if let last = store.chatMessages.last {
                         proxy.scrollTo(last.id, anchor: .bottom)
                     }
@@ -1074,28 +1183,31 @@ struct ChatScreen: View {
                 }
             }
 
-            // Row 4: Multi-Line TextEditor with Placeholder
+            // Row 4: Native AppKit Multi-Line Composer (Enter sends, Shift+Enter newline)
             ZStack(alignment: .topLeading) {
-                TextEditor(text: $store.chatDraft)
-                    .font(.system(size: 13))
-                    .scrollContentBackground(.hidden)
-                    .padding(6)
-                    .frame(minHeight: 54, maxHeight: 130)
-                    .background(BunnyPalette.field)
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(store.composerMode.accentColor.opacity(0.45), lineWidth: 1))
-                    .cornerRadius(8)
+                ComposerTextView(
+                    text: $store.chatDraft,
+                    placeholder: store.composerMode.placeholder,
+                    onSubmit: { triggerSend() },
+                    onHistoryOlder: { store.recallComposerHistory(older: true) },
+                    onHistoryNewer: { store.recallComposerHistory(older: false) }
+                )
+                .frame(minHeight: 56, maxHeight: 110)
+                .background(BunnyPalette.field)
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(store.composerMode.accentColor.opacity(0.55), lineWidth: 1))
+                .cornerRadius(8)
 
                 if store.chatDraft.isEmpty {
                     Text(store.composerMode.placeholder)
                         .font(.system(size: 12.5))
                         .foregroundColor(BunnyPalette.subtle)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 10)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
                         .allowsHitTesting(false)
                 }
             }
 
-            // Row 5: Footer Bar (History ↑/↓, / commands shortcut, Char count, Stop, Send ⌘↩)
+            // Row 5: Footer Bar (History ↑/↓, / commands shortcut, Char count, Stop, Send)
             HStack(spacing: 8) {
                 Button {
                     store.recallComposerHistory(older: true)
@@ -1126,7 +1238,7 @@ struct ChatScreen: View {
                 .controlSize(.mini)
                 .help("Show slash commands")
 
-                Text("\(store.chatDraft.count) chars · ⌘↩ to send")
+                Text("\(store.chatDraft.count) chars · Enter to send · Shift+Enter newline")
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundColor(BunnyPalette.subtle)
 
@@ -1162,6 +1274,12 @@ struct ChatScreen: View {
     }
 
     private func triggerSend() {
+        let trimmed = store.chatDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !store.chatSending else { return }
+        guard store.connected else {
+            store.showToast("Bunny Host is not connected yet")
+            return
+        }
         let text = store.chatDraft
         store.chatDraft = ""
         Task { await store.sendChat(prompt: text) }

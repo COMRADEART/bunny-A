@@ -123,6 +123,7 @@ final class AppStore: ObservableObject {
     @Published var composerHistory: [String] = []
     @Published var composerHistoryIndex: Int = -1
     @Published var expandedThinkingIds: Set<UUID> = []
+    @Published var chatStreamTick: Int = 0
     private var chatStreamTask: Task<Void, Never>? = nil
 
     private var refreshTimer: Timer? = nil
@@ -520,6 +521,8 @@ final class AppStore: ObservableObject {
             let isLocalProv = (pid == "ollama" || jsonStr(p, "local_or_cloud") == "local")
             let models = (p["models"] as? [String]) ?? []
             for m in models {
+                let lowerM = m.lowercased()
+                if lowerM.contains("embed") || lowerM.hasPrefix("bge-") || lowerM.hasPrefix("all-minilm") { continue }
                 let cloudTagged = m.contains(":cloud") || m.contains("-cloud")
                 let local = isLocalProv && !cloudTagged
                 if localOnly && !local { continue }
@@ -841,18 +844,16 @@ final class AppStore: ObservableObject {
         // Consume one-shot task spec inputs on send
         composerAttachments.removeAll()
 
-        // 1. Personal Agent slot conversation
+        // 1. Personal Agent slot persona (grounded in real Host facts, then streamed through local AI)
+        var speakerPersonaPrompt = ""
         if selectedSpeakerSlot > 0 {
-            let res = await sendCommand("personal_agent.converse", data: ["slot": selectedSpeakerSlot, "text": trimmed])
-            if res.ok {
-                let reply = jsonDict(jsonDict(res.data, "data") ?? res.data, "reply")
-                let text = reply.map { jsonStr($0, "text") } ?? jsonStr(res.data, "text", default: "(No reply)")
-                chatMessages.append(ChatMessage(speaker: speakerName, isUser: false, text: text, mode: effectiveMode))
-            } else {
-                chatMessages.append(ChatMessage(speaker: speakerName, isUser: false, text: "Error: \(res.error ?? "Failed")", mode: effectiveMode))
-            }
-            await refreshState()
-            return
+            let factRes = await sendCommand("personal_agent.converse", data: ["slot": selectedSpeakerSlot, "text": trimmed])
+            let hostFactText: String = {
+                guard factRes.ok else { return "" }
+                let reply = jsonDict(jsonDict(factRes.data, "data") ?? factRes.data, "reply")
+                return reply.map { jsonStr($0, "text") } ?? jsonStr(factRes.data, "text")
+            }()
+            speakerPersonaPrompt = "You are speaking as \(speakerName) (Personal Agent Slot \(selectedSpeakerSlot)) inside Bunny-A. Respond naturally and helpfully to the user's request. If they ask about your mission/task status, rely ONLY on this canonical Host fact: \"\(hostFactText)\" — never invent mission progress."
         }
 
         // 2. SkyDive Mode -> launch multi-altitude deep dive and embed live inline card
@@ -939,13 +940,14 @@ final class AppStore: ObservableObject {
         if canStreamLocal, let creds = readCredentials(), let streamURL = URL(string: "http://127.0.0.1:\(creds.port)/chat/stream") {
             let placeholderIdx = chatMessages.count
             chatMessages.append(ChatMessage(
-                speaker: "Bunny",
+                speaker: speakerName,
                 isUser: false,
                 text: "",
                 meta: effectiveMode == .plan ? "Planning…" : (composerThink ? "Deep thinking…" : "Streaming…"),
                 mode: effectiveMode,
                 isStreaming: true
             ))
+            chatStreamTick += 1
 
             // Build bounded multi-turn conversation history (exclude current turn & placeholder)
             let historySlice = chatMessages.dropLast(2).suffix(10).compactMap { msg -> [String: String]? in
@@ -962,6 +964,7 @@ final class AppStore: ObservableObject {
                 "localOnly": localOnly,
                 "history": historySlice,
             ]
+            if !speakerPersonaPrompt.isEmpty { reqBody["speakerPersona"] = speakerPersonaPrompt }
             if !composerProjectId.isEmpty { reqBody["projectId"] = composerProjectId }
             if let m = opt?.model { reqBody["model"] = m }
 
@@ -975,13 +978,45 @@ final class AppStore: ObservableObject {
             let startedAt = Date()
             var streamModel = opt?.model ?? "local"
             var resolvedAttachmentLabels: [String] = []
+            var pendingText = ""
+            var pendingThinking = ""
+            var lastFlush = Date.distantPast
+
+            func flushBuffers(force: Bool = false) {
+                let now = Date()
+                if !force && now.timeIntervalSince(lastFlush) < 0.045 { return }
+                guard placeholderIdx < self.chatMessages.count else { return }
+                var changed = false
+                if !pendingThinking.isEmpty {
+                    self.chatMessages[placeholderIdx].thinking += pendingThinking
+                    pendingThinking = ""
+                    changed = true
+                }
+                if !pendingText.isEmpty {
+                    self.chatMessages[placeholderIdx].text += pendingText
+                    pendingText = ""
+                    changed = true
+                }
+                if changed || force {
+                    let secs = String(format: "%.1fs", now.timeIntervalSince(startedAt))
+                    if self.chatMessages[placeholderIdx].isStreaming {
+                        self.chatMessages[placeholderIdx].meta = "ollama · \(streamModel) · \(secs)"
+                    }
+                    self.chatStreamTick += 1
+                    lastFlush = now
+                }
+            }
 
             let task = Task { [weak self] in
                 guard let self else { return }
                 do {
                     let (bytes, response) = try await self.longCommandSession.bytes(for: req)
                     guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                        needsFallback = true
+                        if placeholderIdx < self.chatMessages.count {
+                            self.chatMessages[placeholderIdx].isStreaming = false
+                            self.chatMessages[placeholderIdx].text = "Host returned HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0). Check that Bunny Host and Ollama are running."
+                            self.chatMessages[placeholderIdx].meta = "error"
+                        }
                         return
                     }
                     for try await line in bytes.lines {
@@ -1006,19 +1041,18 @@ final class AppStore: ObservableObject {
                             }
                         case "thinking":
                             let delta = jsonStr(obj, "delta")
-                            if !delta.isEmpty, placeholderIdx < self.chatMessages.count {
-                                self.chatMessages[placeholderIdx].thinking += delta
-                                let secs = String(format: "%.1fs", Date().timeIntervalSince(startedAt))
-                                self.chatMessages[placeholderIdx].meta = "ollama · \(streamModel) · thinking (\(secs))"
+                            if !delta.isEmpty {
+                                pendingThinking += delta
+                                flushBuffers()
                             }
                         case "delta":
                             let delta = jsonStr(obj, "delta")
-                            if !delta.isEmpty, placeholderIdx < self.chatMessages.count {
-                                self.chatMessages[placeholderIdx].text += delta
-                                let secs = String(format: "%.1fs", Date().timeIntervalSince(startedAt))
-                                self.chatMessages[placeholderIdx].meta = "ollama · \(streamModel) · \(secs)"
+                            if !delta.isEmpty {
+                                pendingText += delta
+                                flushBuffers()
                             }
                         case "done":
+                            flushBuffers(force: true)
                             let m = jsonStr(obj, "model", default: streamModel)
                             let durMs = jsonInt(obj, "durationMs", default: Int(Date().timeIntervalSince(startedAt) * 1000))
                             let iTok = jsonInt(obj, "inputTokens")
@@ -1032,10 +1066,21 @@ final class AppStore: ObservableObject {
                                 if effectiveMode == .plan && !self.chatMessages[placeholderIdx].text.isEmpty {
                                     self.chatMessages[placeholderIdx].canPromoteToMission = true
                                 }
+                                self.chatStreamTick += 1
                             }
                         case "fallback":
-                            needsFallback = true
+                            let reason = jsonStr(obj, "reason")
+                            if self.localOnly {
+                                if placeholderIdx < self.chatMessages.count {
+                                    self.chatMessages[placeholderIdx].isStreaming = false
+                                    self.chatMessages[placeholderIdx].text = "Local model unavailable: \(reason.isEmpty ? "Check Ollama" : reason)"
+                                    self.chatMessages[placeholderIdx].meta = "unavailable"
+                                }
+                            } else {
+                                needsFallback = true
+                            }
                         case "error":
+                            flushBuffers(force: true)
                             let err = jsonStr(obj, "error", default: "Stream error")
                             if placeholderIdx < self.chatMessages.count {
                                 self.chatMessages[placeholderIdx].isStreaming = false
@@ -1048,6 +1093,7 @@ final class AppStore: ObservableObject {
                             break
                         }
                     }
+                    flushBuffers(force: true)
                     if placeholderIdx < self.chatMessages.count && self.chatMessages[placeholderIdx].isStreaming {
                         self.chatMessages[placeholderIdx].isStreaming = false
                         if Task.isCancelled {
@@ -1055,13 +1101,16 @@ final class AppStore: ObservableObject {
                         }
                     }
                 } catch {
+                    flushBuffers(force: true)
                     if Task.isCancelled {
                         if placeholderIdx < self.chatMessages.count {
                             self.chatMessages[placeholderIdx].isStreaming = false
                             self.chatMessages[placeholderIdx].meta = "Stopped"
                         }
-                    } else {
-                        needsFallback = true
+                    } else if placeholderIdx < self.chatMessages.count {
+                        self.chatMessages[placeholderIdx].isStreaming = false
+                        self.chatMessages[placeholderIdx].text = "Stream error: \(error.localizedDescription)"
+                        self.chatMessages[placeholderIdx].meta = "error"
                     }
                 }
             }
@@ -1070,7 +1119,6 @@ final class AppStore: ObservableObject {
             chatStreamTask = nil
 
             if !needsFallback { return }
-            // Remove empty streaming placeholder before canonical submit fallback
             if placeholderIdx < chatMessages.count && chatMessages[placeholderIdx].text.isEmpty {
                 chatMessages.remove(at: placeholderIdx)
             }

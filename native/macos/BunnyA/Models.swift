@@ -349,7 +349,7 @@ enum ComposerMode: String, CaseIterable, Identifiable {
 
     var placeholder: String {
         switch self {
-        case .ask: return "Ask Bunny anything… Type / for commands or @ to attach SkyDrive/project context (⌘↩ to send)"
+        case .ask: return "Ask Bunny anything… Type / for commands or @ to attach context (Enter to send, Shift+Enter newline)"
         case .plan: return "Describe what you want to plan… Bunny will outline files, steps, and verification before editing"
         case .build: return "Describe the engineering task to build… Add acceptance criteria & verify command below"
         case .skydive: return "Enter a topic or question for a 30,000 ft → 0 ft multi-altitude SkyDive briefing…"

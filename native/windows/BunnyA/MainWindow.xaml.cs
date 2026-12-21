@@ -643,7 +643,13 @@ public partial class MainWindow : Window
     private void RebuildChatModels()
     {
         var localOnly = LocalOnlyCheck.IsChecked == true;
-        var options = new[] { "Auto" }.Concat(chatModels.Where(m => !localOnly || m.IsLocal).Select(m => m.Id)).ToList();
+        var options = new[] { "Auto" }
+            .Concat(chatModels
+                .Where(m => (!localOnly || m.IsLocal)
+                    && !m.Id.Contains("embed", StringComparison.OrdinalIgnoreCase)
+                    && !m.Id.StartsWith("bge-", StringComparison.OrdinalIgnoreCase))
+                .Select(m => m.Id))
+            .ToList();
         var signature = string.Join("|", options);
         if (signature == chatModelSignature) return;
         chatModelSignature = signature;
