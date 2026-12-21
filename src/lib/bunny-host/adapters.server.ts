@@ -114,8 +114,8 @@ type ProbeResult = { code: number | null; stdout: string; stderr: string; timedO
 /** Runs a provider CLI directly (no shell) with a hard timeout and closed stdin. */
 export function probe(launch: Launchable, args: string[], timeout = 15000): Promise<ProbeResult> {
   const env = scrubChildEnvironment(process.env).env;
-  // M-A-3 T9R-F04: on Windows a probe runs in its own Bunny-owned job (NUL stdin); refused if containment is unavailable.
-  if (process.platform === "win32") return runWindowsOwnedProcess(launch.command, [...launch.args, ...args], { cwd: process.cwd(), signal: new AbortController().signal, timeoutMs: timeout, maxOutput: 64 * 1024, env, owner: { action: "provider.probe" } })
+  // M-A-3 T9R-F04: on Windows and macOS a probe runs in its own Bunny-owned process group (NUL stdin); refused if containment is unavailable.
+  if (process.platform === "win32" || process.platform === "darwin") return runWindowsOwnedProcess(launch.command, [...launch.args, ...args], { cwd: process.cwd(), signal: new AbortController().signal, timeoutMs: timeout, maxOutput: 64 * 1024, env, owner: { action: "provider.probe" } })
     .then((result): ProbeResult => ({ code: result.timedOut ? null : result.exitCode, stdout: result.stdout, stderr: result.stderr, timedOut: result.timedOut }))
     .catch((error: unknown): ProbeResult => ({ code: null, stdout: "", stderr: "", timedOut: false, error: `Containment unavailable — probe refused: ${safeError(error).message}` }));
   return new Promise((resolve) => {
@@ -248,13 +248,13 @@ export function spawnSession(id: "codex" | "claude" | "cline", launch: Launchabl
     const done=(async():Promise<AdapterResult>=>{await hooks.beforeDispatch!();if(stopped)return {ok:false,stopped:true,output:"",error:"Stopped before provider dispatch.",dispatched:false};owned=spawnUnwrappedSession(id,launch,args,task,{...hooks,beforeDispatch:undefined},sessionId,normalizer,spawnChild);return owned.done;})().catch(():AdapterResult=>owned?{ok:false,output:"",error:"Provider session failed after dispatch."}:{ok:false,output:"",error:"Provider dispatch refused: connection authority changed or could not be freshly verified.",dispatched:false});
     return {done,stop:async()=>{stopped=true;await owned?.stop();},pid:()=>owned?.pid?.()??null,
       get sendInput(){return owned?.sendInput;},
-      ...(process.platform==="win32"&&spawnChild===spawn?{containment:()=>owned?.containment?.()??{mechanism:"windows-job-object" as const,state:stopped?"empty" as const:"launching" as const,admitted:false,operationId:null,rootPid:null,rootCreatedAt:null,activeProcesses:0,totalProcesses:0,terminatedAtEnd:0,detail:stopped?"Stopped before any provider process was admitted.":"Waiting for a fresh account authorization check; no provider process admitted."}}:{}),
+      ...((process.platform === "win32" || process.platform === "darwin") && spawnChild === spawn ? { containment: () => owned?.containment?.() ?? { mechanism: "windows-job-object" as const, state: stopped ? "empty" as const : "launching" as const, admitted: false, operationId: null, rootPid: null, rootCreatedAt: null, activeProcesses: 0, totalProcesses: 0, terminatedAtEnd: 0, detail: stopped ? "Stopped before any provider process was admitted." : "Waiting for a fresh account authorization check; no provider process admitted." } } : {}),
     };
   }
   return spawnUnwrappedSession(id,launch,args,task,hooks,sessionId,normalizer,spawnChild);
 }
 function spawnUnwrappedSession(id: "codex" | "claude" | "cline", launch: Launchable, args: string[], task: OrchTask, hooks: AdapterHooks, sessionId: string, normalizer: CodexNormalizer | ClaudeNormalizer | ClineNormalizer, spawnChild: typeof spawn): RunningSession {
-  if (process.platform === "win32" && spawnChild === spawn) return containedSession(id, launch, args, task, hooks, sessionId, normalizer);
+  if ((process.platform === "win32" || process.platform === "darwin") && spawnChild === spawn) return containedSession(id, launch, args, task, hooks, sessionId, normalizer);
   let child: ChildProcess | null = null; let stopped = false; let spawned = false; let output = ""; let stderr = ""; let buffer = ""; let providerError: string | null = null;
   const terminate = async (userStop=false) => {
     if(userStop) stopped=true;

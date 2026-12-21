@@ -59,7 +59,7 @@ export async function probeCodexCatalog(command:string,prefix:string[]=[],readAc
   }};
   const exited=()=>fail(new Error("Codex app-server exited during discovery."));
   const args=[...prefix,"app-server","--stdio","-c",'model_provider="openai"'];
-  if(process.platform==="win32") transport=await containedTransport(command,args,onData,exited);
+  if (process.platform === "win32" || process.platform === "darwin") transport = await containedTransport(command, args, onData, exited);
   else {
     const child=trackOwnedChild(spawn(command,args,{env:scrubChildEnvironment(process.env).env,windowsHide:true,shell:false,stdio:["pipe","pipe","pipe"]}));
     child.once("error",fail);child.once("exit",exited);

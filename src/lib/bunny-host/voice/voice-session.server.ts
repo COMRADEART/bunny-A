@@ -421,8 +421,9 @@ export class VoiceSessionManager {
   }
 
   private async doOpen(mode: VoiceMode): Promise<VoiceSnapshot> {
-    if ((this.deps.platform ?? process.platform) !== "win32") {
-      this.setError("NOT_WINDOWS", "Voice requires the Windows Host; nothing was opened.");
+    const plat = this.deps.platform ?? process.platform;
+    if (plat !== "win32" && plat !== "darwin") {
+      this.setError("NOT_WINDOWS", "Voice requires a Windows or macOS Host; nothing was opened.");
       return this.snapshot();
     }
     const worker = await this.startWorker();
