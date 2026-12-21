@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { NOCA_READ_ONLY_ACTIONS, type NocaControllerAdapter } from "./controllers.server.ts";
+import { NOCA_READ_ONLY_ACTIONS, PROFILE_ACTIONS, type NocaControllerAdapter } from "./controllers.server.ts";
 import {
   DEFAULT_OBSERVATION_TTL_MS,
   NocaStaleStateError,
@@ -286,8 +286,29 @@ export class NocaRuntime {
   private readonly now: () => number;
   private readonly ledger: ObservationLedger;
   private readonly activeControllers = new Map<string, AbortController>();
+  private readonly inFlightRuns = new Set<string>();
   private runs: NocaRun[] = [];
   private activeRunId: string | null = null;
+
+  private isStopped(run: NocaRun, ac: AbortController): boolean {
+    return ac.signal.aborted || run.status === "stopped";
+  }
+
+  private async withRunLock<T>(runId: string, fn: () => Promise<T>): Promise<T> {
+    if (this.inFlightRuns.has(runId)) {
+      throw new NocaError(
+        "RUN_BUSY",
+        `NOCA run "${runId}" already has an active operation in flight. Wait for it to finish before retrying.`,
+        409,
+      );
+    }
+    this.inFlightRuns.add(runId);
+    try {
+      return await fn();
+    } finally {
+      this.inFlightRuns.delete(runId);
+    }
+  }
 
   constructor(options: NocaRuntimeOptions) {
     this.stateFile = options.stateFile;
@@ -474,17 +495,30 @@ export class NocaRuntime {
       }));
 
       const steps: NocaPlanStep[] = planned.steps.map((s, idx) => {
-        const readOnly = Boolean(s.readOnly) && NOCA_READ_ONLY_ACTIONS.has(s.action);
+        const profileAllowed = profiles.includes(s.profile);
+        const safeProfile: NocaProfile = profileAllowed ? s.profile : profiles[0];
+        const allowedForProfile = PROFILE_ACTIONS[safeProfile];
+        const fallbackObserve =
+          safeProfile === "computer_use"
+            ? "computer.observe"
+            : safeProfile === "browser_use"
+              ? "browser.observe"
+              : "terminal.observe";
+        // Never carry a spoofed action or args across profiles or from a disabled profile!
+        const actionAllowed = profileAllowed && allowedForProfile.has(s.action);
+        const safeAction = actionAllowed ? s.action : fallbackObserve;
+        const readOnly = actionAllowed ? Boolean(s.readOnly) && NOCA_READ_ONLY_ACTIONS.has(safeAction) : true;
+        const safeArgs = actionAllowed ? s.args : {};
         const reqIds = (s.requirementIndices ?? [])
           .filter((i) => i >= 0 && i < requirements.length)
           .map((i) => requirements[i].id);
         return {
           id: `step_${idx + 1}`,
           index: idx,
-          profile: s.profile,
-          title: s.title,
-          action: s.action,
-          args: s.args,
+          profile: safeProfile,
+          title: actionAllowed ? s.title : `Observe ${safeProfile} (clamped invalid action "${s.action}")`,
+          action: safeAction,
+          args: safeArgs,
           readOnly,
           requirementIds: reqIds.length ? reqIds : requirements.length ? [requirements[0].id] : [],
           expectedEvidence: s.expectedEvidence,
@@ -536,6 +570,7 @@ export class NocaRuntime {
   }
 
   async step(runId: string): Promise<NocaRun> {
+    return this.withRunLock(runId, async () => {
     const run = this.requireRun(runId);
     if (run.pendingCall) {
       throw new NocaError(
@@ -557,7 +592,7 @@ export class NocaRuntime {
 
     const next = run.steps.find((s) => s.state === "pending");
     if (!next) {
-      return this.assess(runId);
+      return this.assessUnlocked(runId);
     }
 
     const ac = new AbortController();
@@ -571,15 +606,20 @@ export class NocaRuntime {
       run.updatedAt = this.now();
       this.save();
 
-      // Always mint a fresh observation if none exists or expired for this profile
+      // Always mint a fresh observation if none exists, expired, or evicted from the in-memory ledger
       let obs = run.latestObservationByProfile[next.profile] ?? null;
       const controller = this.controllers[next.profile];
-      if (!obs || this.now() > obs.expiresAt) {
+      if (!obs || this.now() > obs.expiresAt || !this.ledger.get(obs.stateId)) {
         const rawObs = await controller.observe({
           projectPath,
           url: typeof next.args.url === "string" ? next.args.url : undefined,
           signal: ac.signal,
         });
+        if (this.isStopped(run, ac)) {
+          run.status = "stopped";
+          this.save();
+          return structuredClone(run);
+        }
         obs = this.ledger.record(rawObs);
         run.latestObservationByProfile[next.profile] = obs;
         this.addEvidence(run, {
@@ -591,22 +631,11 @@ export class NocaRuntime {
           payload: JSON.stringify(obs),
         });
       }
-      // Make sure observation is in our in-memory ledger even after Host reload
-      if (!this.ledger.get(obs.stateId)) {
-        const rawObs = await controller.observe({
-          projectPath,
-          url: typeof next.args.url === "string" ? next.args.url : undefined,
-          signal: ac.signal,
-        });
-        obs = this.ledger.record(rawObs);
-        run.latestObservationByProfile[next.profile] = obs;
-      }
 
       next.stateId = obs.stateId;
       const isReadAction = next.readOnly && NOCA_READ_ONLY_ACTIONS.has(next.action);
 
       if (!isReadAction) {
-        // Mutating/executable action: create exact-call approval bound to stateId + SHA-256 callDigest
         const callId = `call_${randomUUID().replace(/-/g, "").slice(0, 10)}`;
         const callDigest = computeCallDigest({
           runId: run.id,
@@ -641,6 +670,11 @@ export class NocaRuntime {
 
       // Read-only action: verify live fingerprint freshness immediately before execution
       const currentFp = await controller.fingerprint({ projectPath, signal: ac.signal });
+      if (this.isStopped(run, ac)) {
+        run.status = "stopped";
+        this.save();
+        return structuredClone(run);
+      }
       const freshObs = this.ledger.assertFresh(obs.stateId, next.profile, currentFp);
 
       next.state = "running";
@@ -651,6 +685,21 @@ export class NocaRuntime {
         signal: ac.signal,
       });
       next.finishedAt = this.now();
+
+      if (this.isStopped(run, ac)) {
+        run.status = "stopped";
+        this.addEvidence(run, {
+          stepId: next.id,
+          profile: next.profile,
+          kind: "error",
+          stateId: freshObs.stateId,
+          summary: "Step finished after run was stopped.",
+          payload: res.payload || res.summary,
+        });
+        run.updatedAt = this.now();
+        this.save();
+        return structuredClone(run);
+      }
 
       if (res.uncertain) {
         next.state = "uncertain";
@@ -696,7 +745,15 @@ export class NocaRuntime {
       this.save();
       return structuredClone(run);
     } catch (err) {
+      if (this.isStopped(run, ac)) {
+        run.status = "stopped";
+        run.updatedAt = this.now();
+        this.save();
+        return structuredClone(run);
+      }
       if (err instanceof NocaStaleStateError) {
+        // Invalidate cached stale observation so the next step() re-observes cleanly!
+        delete run.latestObservationByProfile[next.profile];
         next.state = "pending";
         run.status = "planned";
         run.lastError = err.message;
@@ -716,6 +773,7 @@ export class NocaRuntime {
       this.activeControllers.delete(runId);
       if (this.activeRunId === runId) this.activeRunId = null;
     }
+    });
   }
 
   async approve(input: {
@@ -724,7 +782,11 @@ export class NocaRuntime {
     callDigest: string;
     actor?: string;
   }): Promise<NocaRun> {
+    return this.withRunLock(input.runId, async () => {
     const run = this.requireRun(input.runId);
+    if (run.status === "stopped") {
+      throw new NocaError("RUN_STOPPED", `Run "${input.runId}" has been stopped.`, 409);
+    }
     const pending = run.pendingCall;
     if (!pending) {
       throw new NocaError("NO_PENDING_CALL", `Run "${input.runId}" has no pending call to approve.`, 409);
@@ -739,6 +801,7 @@ export class NocaRuntime {
     if (this.now() > pending.expiresAt) {
       const step = run.steps.find((s) => s.id === pending.stepId);
       if (step) step.state = "pending";
+      delete run.latestObservationByProfile[pending.profile];
       run.pendingCall = null;
       run.status = "planned";
       run.lastError = "Pending approval expired before execution.";
@@ -763,6 +826,13 @@ export class NocaRuntime {
     try {
       // NOCA Observation-Bound Enforcement: check live target fingerprint BEFORE executing!
       const liveFp = await controller.fingerprint({ projectPath, signal: ac.signal });
+      if (this.isStopped(run, ac)) {
+        run.pendingCall = null;
+        run.status = "stopped";
+        run.updatedAt = this.now();
+        this.save();
+        return structuredClone(run);
+      }
       const freshObs = this.ledger.assertFresh(pending.stateId, pending.profile, liveFp);
 
       run.pendingCall = null;
@@ -772,12 +842,37 @@ export class NocaRuntime {
       run.updatedAt = this.now();
       this.save();
 
-      const res = await controller.execute(pending.action, pending.args, {
-        projectPath,
-        observation: freshObs,
-        signal: ac.signal,
-      });
+      let res;
+      try {
+        res = await controller.execute(pending.action, pending.args, {
+          projectPath,
+          observation: freshObs,
+          signal: ac.signal,
+        });
+      } catch (execErr) {
+        // Any unexpected exception after dispatch leaves outcome unknown -> uncertain (never stuck "running"!).
+        const msg = execErr instanceof Error ? execErr.message : String(execErr);
+        res = { ok: false, uncertain: true, summary: `Execution threw error: ${msg}`, payload: msg };
+      }
       step.finishedAt = this.now();
+      // Always invalidate cached observation after any mutating call executes!
+      delete run.latestObservationByProfile[pending.profile];
+
+      if (this.isStopped(run, ac)) {
+        step.state = "uncertain";
+        run.status = "stopped";
+        this.addEvidence(run, {
+          stepId: step.id,
+          profile: pending.profile,
+          kind: "error",
+          stateId: freshObs.stateId,
+          summary: "Mutating call finished after run was stopped.",
+          payload: res.payload || res.summary,
+        });
+        run.updatedAt = this.now();
+        this.save();
+        return structuredClone(run);
+      }
 
       if (res.uncertain) {
         step.state = "uncertain";
@@ -825,7 +920,8 @@ export class NocaRuntime {
       return structuredClone(run);
     } catch (err) {
       if (err instanceof NocaStaleStateError) {
-        // Clear stale approval and reset step to pending so operator must re-observe & re-approve
+        // Clear stale approval AND stale observation cache so operator cleanly re-observes & re-approves
+        delete run.latestObservationByProfile[pending.profile];
         run.pendingCall = null;
         step.state = "pending";
         run.status = "planned";
@@ -838,9 +934,13 @@ export class NocaRuntime {
     } finally {
       this.activeControllers.delete(run.id);
     }
+    });
   }
 
   deny(input: { runId: string; callId: string; reason?: string }): NocaRun {
+    if (this.inFlightRuns.has(input.runId)) {
+      throw new NocaError("RUN_BUSY", `NOCA run "${input.runId}" is busy.`, 409);
+    }
     const run = this.requireRun(input.runId);
     const pending = run.pendingCall;
     if (!pending || pending.callId !== input.callId) {
@@ -868,7 +968,11 @@ export class NocaRuntime {
   }
 
   async reconcile(runId: string): Promise<NocaRun> {
+    return this.withRunLock(runId, async () => {
     const run = this.requireRun(runId);
+    if (run.status === "stopped") {
+      throw new NocaError("RUN_STOPPED", `Run "${runId}" has been stopped and cannot be reconciled.`, 409);
+    }
     const uncertainStep = run.steps.find((s) => s.state === "uncertain");
     const profile: NocaProfile = uncertainStep?.profile ?? run.profiles[0] ?? "terminal_use";
     const ac = new AbortController();
@@ -895,10 +999,18 @@ export class NocaRuntime {
     this.save();
     this.emit("noca.reconciled", `Reconciled NOCA run ${run.id} on ${profile} (${obs.stateId}).`);
     return structuredClone(run);
+    });
   }
 
   async assess(runId: string): Promise<NocaRun> {
+    return this.withRunLock(runId, async () => this.assessUnlocked(runId));
+  }
+
+  private async assessUnlocked(runId: string): Promise<NocaRun> {
     const run = this.requireRun(runId);
+    if (run.status === "stopped") {
+      throw new NocaError("RUN_STOPPED", `Run "${runId}" has been stopped and cannot be assessed as completed.`, 409);
+    }
     const validEvidence = run.evidence.filter((e) => e.kind !== "error");
     const validIds = new Set(validEvidence.map((e) => e.id));
 
@@ -917,7 +1029,6 @@ export class NocaRuntime {
         summaryText = modelOut.summary;
         assessedReqs = run.requirements.map((req) => {
           const match = modelOut.requirements.find((r) => r.id === req.id);
-          // Evidence-Gated Enforcement: strip any fabricated or error evidenceIds!
           const realCitations = (match?.evidenceIds ?? []).filter((id) => validIds.has(id));
           const satisfied = match?.status === "satisfied" && realCitations.length > 0;
           return {
@@ -976,21 +1087,23 @@ export class NocaRuntime {
     validEvidence: NocaEvidenceRecord[],
   ): NocaRequirement[] {
     return run.requirements.map((req) => {
-      const linkedSteps = run.steps.filter(
-        (s) => s.requirementIds.includes(req.id) && s.state === "completed",
-      );
-      const stepIds = new Set(linkedSteps.map((s) => s.id));
+      const linkedSteps = run.steps.filter((s) => s.requirementIds.includes(req.id) && s.state !== "skipped");
+      const allLinkedComplete = linkedSteps.length > 0 && linkedSteps.every((s) => s.state === "completed");
+      const stepIds = new Set(linkedSteps.filter((s) => s.state === "completed").map((s) => s.id));
       const cited = validEvidence
         .filter((e) => e.stepId !== null && stepIds.has(e.stepId) && e.kind !== "observation")
         .map((e) => e.id);
-      const satisfied = cited.length > 0;
+      const satisfied = allLinkedComplete && cited.length > 0;
+      const incompleteCount = linkedSteps.filter((s) => s.state !== "completed").length;
       return {
         ...req,
         status: satisfied ? "satisfied" : "unsatisfied",
         evidenceIds: cited,
         rationale: satisfied
-          ? `Verified by ${cited.length} recorded execution evidence item(s).`
-          : "No completed non-observation execution evidence satisfies this requirement yet.",
+          ? `Verified by ${cited.length} recorded execution evidence item(s) across all ${linkedSteps.length} linked step(s).`
+          : incompleteCount > 0
+            ? `${incompleteCount} linked step(s) are not completed yet.`
+            : "No completed non-observation execution evidence satisfies this requirement yet.",
       };
     });
   }

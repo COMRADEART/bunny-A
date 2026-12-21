@@ -2620,7 +2620,7 @@ async function openHost(
           }
           case "noca.plan": {
             if (!local) throw new WorkstationRequiredError("NOCA planning requires the workstation.");
-            const goal = typeof data.goal === "string" ? data.goal.trim() : "";
+            const goal = typeof data.goal === "string" ? data.goal.trim().slice(0, 2000) : "";
             if (!goal) throw new CodedRefusal("INVALID_INPUT", "Enter a goal to plan a NOCA run.", 400);
             const profiles = Array.isArray(data.profiles)
               ? data.profiles.filter(
@@ -2629,7 +2629,11 @@ async function openHost(
                 )
               : undefined;
             const requirements = Array.isArray(data.requirements)
-              ? data.requirements.filter((r): r is string => typeof r === "string")
+              ? data.requirements
+                  .filter((r): r is string => typeof r === "string")
+                  .map((r) => r.trim().slice(0, 300))
+                  .filter(Boolean)
+                  .slice(0, 8)
               : undefined;
             const run = await runNoca(() =>
               noca.plan({
@@ -2652,11 +2656,15 @@ async function openHost(
           }
           case "noca.approve": {
             if (!local) throw new WorkstationRequiredError("NOCA exact-call approval requires the workstation.");
+            const callDigest = typeof data.callDigest === "string" ? data.callDigest.trim() : "";
+            if (!/^[a-f0-9]{64}$/i.test(callDigest)) {
+              throw new CodedRefusal("APPROVAL_MISMATCH", "Approval callDigest must be a valid 64-character SHA-256 hex digest.", 409);
+            }
             const run = await runNoca(() =>
               noca.approve({
                 runId: String(data.id ?? data.runId ?? ""),
                 callId: String(data.callId ?? ""),
-                callDigest: String(data.callDigest ?? ""),
+                callDigest: callDigest.toLowerCase(),
                 actor,
               }),
             );

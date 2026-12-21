@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DEFAULT_SHIELDED_APPS, isShieldedTarget } from "../live-skydive.server.ts";
-import { blockedHost, safeUrl } from "../../bunny-missions/capabilities/browser-network.server.ts";
+import { blockedHost, resolvePublic, safeUrl } from "../../bunny-missions/capabilities/browser-network.server.ts";
 import { sha256Hex } from "./observations.server.ts";
 import type { NocaObservation, NocaObservedNode, NocaProfile } from "./types.ts";
 
@@ -26,6 +26,28 @@ export interface NocaControllerAdapter {
     ctx: { projectPath: string | null; observation: NocaObservation; signal: AbortSignal },
   ): Promise<NocaControllerExecuteResult>;
 }
+
+/** Strict per-profile action allowlist (NOCA profile separation). */
+export const PROFILE_ACTIONS: Readonly<Record<NocaProfile, ReadonlySet<string>>> = {
+  computer_use: new Set([
+    "computer.observe",
+    "computer.list_windows",
+    "computer.focus_window",
+    "computer.open_app",
+  ]),
+  browser_use: new Set([
+    "browser.observe",
+    "browser.navigate",
+    "browser.extract",
+  ]),
+  terminal_use: new Set([
+    "terminal.observe",
+    "terminal.list_dir",
+    "terminal.read_file",
+    "terminal.write_file",
+    "terminal.run",
+  ]),
+};
 
 /** Actions that strictly read state and never mutate the host, desktop, or project files. */
 export const NOCA_READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
@@ -94,10 +116,19 @@ const BLOCKED_EXTENSIONS = new Set([
   ".db",
 ]);
 
-const BLOCKED_BINARIES = new Set(["sudo", "su", "mkfs", "dd", "shutdown", "reboot", "halt", "diskutil", "fdisk", "launchctl"]);
+const BLOCKED_BINARIES = new Set([
+  "sh", "bash", "zsh", "dash", "fish", "ksh", "csh", "tcsh",
+  "cmd", "cmd.exe", "powershell", "pwsh",
+  "env", "xargs", "nohup", "eval", "exec",
+  "sudo", "su", "doas", "chmod", "chown",
+  "mkfs", "dd", "shutdown", "reboot", "halt",
+  "diskutil", "fdisk", "launchctl", "killall", "osascript",
+]);
 const IGNORED_DIRS = new Set([".git", "node_modules", "dist", "build", ".next", "target", "__pycache__", ".venv", ".idea"]);
 
 const MAX_READ_BYTES = 16 * 1024;
+const MAX_WRITE_BYTES = 512 * 1024;
+const MAX_REDIRECT_HOPS = 5;
 const MAX_CMD_OUTPUT_BYTES = 32 * 1024;
 const CMD_TIMEOUT_MS = 25_000;
 
@@ -159,11 +190,15 @@ function assertConfinedPath(
   relPath: string,
   opts: { allowCreate?: boolean; allowRoot?: boolean } = {},
 ): string {
+  if (typeof relPath !== "string" || relPath.includes("\0")) {
+    throw new Error("Null byte or invalid path refused.");
+  }
   const rootReal = realpathSync(resolve(rootDir));
-  const raw = String(relPath ?? "").replace(/\\/g, "/").trim();
+  const raw = relPath.replace(/\\/g, "/").trim();
   if (!raw || raw.split("/").includes("..")) {
     throw new Error(`Path traversal or invalid path refused: "${relPath}"`);
   }
+
   let candidate: string;
   if (isAbsolute(raw)) {
     const abs = resolve(raw);
@@ -179,33 +214,60 @@ function assertConfinedPath(
       candidate = resolve(realpathSync(anc), ...tail);
     }
   } else {
-    candidate = resolve(rootReal, raw);
+    // Also resolve nearest existing ancestor for relative paths to catch parent-directory symlinks!
+    const joined = resolve(rootReal, raw);
+    if (existsSync(joined)) {
+      candidate = realpathSync(joined);
+    } else {
+      let anc = dirname(joined);
+      const tail: string[] = [basename(joined)];
+      while (!existsSync(anc) && anc !== dirname(anc)) {
+        tail.unshift(basename(anc));
+        anc = dirname(anc);
+      }
+      candidate = resolve(realpathSync(anc), ...tail);
+    }
   }
+
   const relCheck = relative(rootReal, candidate);
   if (relCheck === "") {
     if (opts.allowRoot) return rootReal;
     throw new Error(`Path must point to a file or subfolder inside root: "${relPath}"`);
   }
   if (relCheck.startsWith("..") || isAbsolute(relCheck)) {
-    throw new Error(`Path traversal or absolute path outside root refused: "${relPath}"`);
+    throw new Error(`Path traversal or symlink escape outside root refused: "${relPath}"`);
   }
-  const base = basename(relCheck).toLowerCase();
-  const ext = extname(relCheck).toLowerCase();
-  if (BLOCKED_BASENAMES.has(base) || base.startsWith(".env.") || BLOCKED_EXTENSIONS.has(ext)) {
-    throw new Error(`Refused access to sensitive file "${base}".`);
+
+  const relPosix = relCheck.replace(/\\/g, "/");
+  if (relPosix === ".git" || relPosix.startsWith(".git/")) {
+    throw new Error("Refused access to .git metadata/hooks directory.");
   }
+
+  // Check BOTH requested path leaf and real resolved target leaf against secret file rules.
+  for (const checkPath of [raw, relPosix, candidate]) {
+    const b = basename(checkPath).toLowerCase();
+    const ext = extname(checkPath).toLowerCase();
+    if (BLOCKED_BASENAMES.has(b) || b.startsWith(".env.") || BLOCKED_EXTENSIONS.has(ext)) {
+      throw new Error(`Refused access to sensitive file "${b}".`);
+    }
+  }
+
   if (existsSync(candidate)) {
+    const realTarget = realpathSync(candidate);
+    if (realTarget !== rootReal && !realTarget.startsWith(rootReal + sep)) {
+      throw new Error(`Symlink escapes confined root: "${relPath}"`);
+    }
     const lst = lstatSync(candidate);
     if (lst.isSymbolicLink()) {
-      const targetReal = realpathSync(candidate);
-      if (targetReal !== rootReal && !targetReal.startsWith(rootReal + sep)) {
-        throw new Error(`Symlink escapes confined root: "${relPath}"`);
+      const targetBase = basename(realTarget).toLowerCase();
+      const targetExt = extname(realTarget).toLowerCase();
+      if (BLOCKED_BASENAMES.has(targetBase) || targetBase.startsWith(".env.") || BLOCKED_EXTENSIONS.has(targetExt)) {
+        throw new Error(`Symlink targets sensitive file "${targetBase}".`);
       }
     }
   } else if (!opts.allowCreate) {
-    throw new Error(`File not found: "${relCheck}"`);
+    throw new Error(`File not found: "${relPosix}"`);
   } else {
-    // Ensure nearest existing ancestor stays inside root
     let anc = dirname(candidate);
     while (!existsSync(anc) && anc !== rootReal && anc !== dirname(anc)) {
       anc = dirname(anc);
@@ -267,18 +329,31 @@ function isDangerousCommandArgv(argv: string[]): string | null {
   if (argv.length === 0) return "Empty command argv.";
   const bin = basename(argv[0]).toLowerCase();
   if (BLOCKED_BINARIES.has(bin)) {
-    return `Refused privileged/destructive command "${bin}".`;
+    return `Refused privileged/shell/destructive command "${bin}".`;
   }
   if (bin === "rm") {
-    const joined = argv.slice(1).join(" ");
-    if (/(?:^|\s)-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r/i.test(joined) || joined.includes(" /") || joined.includes(" ~")) {
-      return "Refused recursive forced rm command.";
+    for (const rawArg of argv.slice(1)) {
+      const arg = String(rawArg ?? "");
+      if (arg === "--recursive" || /^-[a-z]*[rR]/.test(arg)) {
+        return "Refused recursive rm flag.";
+      }
+      if (arg === "/" || arg === "~" || arg.startsWith("~/") || arg.split("/").includes("..") || isAbsolute(arg)) {
+        return `Refused unsafe rm target "${arg}".`;
+      }
     }
   }
   return null;
 }
 
-export function createLocalNocaControllers(options: { skyDriveRoot: string }): Record<NocaProfile, NocaControllerAdapter> {
+export type LocalNocaControllersOptions = {
+  skyDriveRoot: string;
+  /** Test seam: override public DNS resolution (production uses `resolvePublic`). */
+  resolveUrl?: (url: URL) => Promise<string>;
+  /** Test seam: override fetch (production uses global `fetch`). */
+  fetchImpl?: typeof fetch;
+};
+
+export function createLocalNocaControllers(options: LocalNocaControllersOptions): Record<NocaProfile, NocaControllerAdapter> {
   const defaultRoot = resolve(options.skyDriveRoot);
   let lastBrowserUrl = "";
   let lastBrowserSnapshot: { url: string; title: string; nodes: NocaObservedNode[]; textPreview: string } = {
@@ -398,6 +473,9 @@ export function createLocalNocaControllers(options: { skyDriveRoot: string }): R
       return sha256Hex(`${d.frontmostApp}|${d.windowTitle}|${d.nodes.length}|${d.shieldedApp ?? ""}`);
     },
     async execute(action, args, { signal }) {
+      if (!PROFILE_ACTIONS.computer_use.has(action)) {
+        return { ok: false, summary: `Refused action "${action}" outside computer_use profile allowlist.`, payload: "" };
+      }
       if (action === "computer.observe" || action === "computer.list_windows") {
         const d = await probeDesktop(signal);
         return {
@@ -410,7 +488,13 @@ export function createLocalNocaControllers(options: { skyDriveRoot: string }): R
       }
       if (action === "computer.focus_window") {
         const target = String(args.title ?? args.app ?? "").trim();
-        if (!target) return { ok: false, summary: "Missing window title/app.", payload: "" };
+        if (target.length < 2) {
+          return { ok: false, summary: "Refused focus target shorter than 2 characters.", payload: "" };
+        }
+        const shielded = isShieldedTarget(target, target, DEFAULT_SHIELDED_APPS);
+        if (shielded) {
+          return { ok: false, summary: `Privacy Shield refused focusing protected app "${shielded}".`, payload: "" };
+        }
         if (process.platform === "darwin") {
           const jxa = `
             const se = Application("System Events");
@@ -459,25 +543,43 @@ export function createLocalNocaControllers(options: { skyDriveRoot: string }): R
     },
   };
 
+  const resolveUrl = options.resolveUrl ?? ((u: URL) => resolvePublic(u, { allowLoopback: false }));
+  const fetchImpl = options.fetchImpl ?? fetch;
+
   async function fetchPublicPage(rawUrl: string, signal: AbortSignal) {
-    const parsed = safeUrl(rawUrl, false);
-    if (blockedHost(parsed.hostname, false)) {
-      throw new Error(`Blocked host: ${parsed.hostname}`);
+    let current = rawUrl.trim();
+    for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+      const parsed = safeUrl(current, false);
+      if (blockedHost(parsed.hostname, false)) {
+        throw new Error(`Blocked host: ${parsed.hostname}`);
+      }
+      // DNS-rebinding protection: verify ALL resolved answers are globally routable public IPs BEFORE dialing.
+      await resolveUrl(parsed);
+
+      const res = await fetchImpl(parsed.toString(), {
+        method: "GET",
+        redirect: "manual",
+        headers: { "user-agent": "BunnyA-NOCA/2.4" },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+      });
+
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get("location");
+        if (!loc) throw new Error(`Redirect HTTP ${res.status} missing Location header.`);
+        if (hop === MAX_REDIRECT_HOPS) throw new Error(`Exceeded maximum redirect hops (${MAX_REDIRECT_HOPS}).`);
+        const nextUrl = new URL(loc, parsed).toString();
+        safeUrl(nextUrl, false);
+        current = nextUrl;
+        continue;
+      }
+
+      const html = (await res.text()).slice(0, 120_000);
+      const summary = parseHtmlSummary(html);
+      lastBrowserUrl = parsed.toString();
+      lastBrowserSnapshot = { url: lastBrowserUrl, ...summary };
+      return { status: res.status, ...lastBrowserSnapshot };
     }
-    const res = await fetch(parsed.toString(), {
-      method: "GET",
-      redirect: "follow",
-      headers: { "user-agent": "BunnyA-NOCA/2.4" },
-      signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
-    });
-    const finalUrl = res.url || parsed.toString();
-    // Re-check final redirect target
-    safeUrl(finalUrl, false);
-    const html = (await res.text()).slice(0, 120_000);
-    const summary = parseHtmlSummary(html);
-    lastBrowserUrl = finalUrl;
-    lastBrowserSnapshot = { url: finalUrl, ...summary };
-    return { status: res.status, ...lastBrowserSnapshot };
+    throw new Error("Redirect loop rejected.");
   }
 
   const browserController: NocaControllerAdapter = {
@@ -520,6 +622,9 @@ export function createLocalNocaControllers(options: { skyDriveRoot: string }): R
       return sha256Hex(`${lastBrowserSnapshot.url}|${lastBrowserSnapshot.title}|${linksHash}`);
     },
     async execute(action, args, { signal }) {
+      if (!PROFILE_ACTIONS.browser_use.has(action)) {
+        return { ok: false, summary: `Refused action "${action}" outside browser_use profile allowlist.`, payload: "" };
+      }
       if (action === "browser.observe") {
         return {
           ok: true,
@@ -604,6 +709,9 @@ export function createLocalNocaControllers(options: { skyDriveRoot: string }): R
       return info.fingerprint;
     },
     async execute(action, args, { projectPath, signal }) {
+      if (!PROFILE_ACTIONS.terminal_use.has(action)) {
+        return { ok: false, summary: `Refused action "${action}" outside terminal_use profile allowlist.`, payload: "" };
+      }
       const cwd = projectPath && existsSync(projectPath) ? realpathSync(projectPath) : defaultRoot;
       if (action === "terminal.observe" || action === "terminal.list_dir") {
         const sub = typeof args.path === "string" && args.path.trim() ? args.path.trim() : "";
@@ -634,14 +742,20 @@ export function createLocalNocaControllers(options: { skyDriveRoot: string }): R
       }
       if (action === "terminal.write_file") {
         const rel = String(args.path ?? "").trim();
-        const content = typeof args.content === "string" ? args.content : "";
+        if (typeof args.content !== "string") {
+          return { ok: false, summary: "Refused terminal.write_file: content must be a string.", payload: "" };
+        }
+        const byteLen = Buffer.byteLength(args.content, "utf8");
+        if (byteLen > MAX_WRITE_BYTES) {
+          return { ok: false, summary: `Refused terminal.write_file: ${byteLen} bytes exceeds ${MAX_WRITE_BYTES} byte limit.`, payload: "" };
+        }
         const full = assertConfinedPath(cwd, rel, { allowCreate: true });
         mkdirSync(dirname(full), { recursive: true });
-        writeFileSync(full, content, "utf8");
+        writeFileSync(full, args.content, "utf8");
         return {
           ok: true,
-          summary: `Wrote ${Buffer.byteLength(content, "utf8")} bytes to ${rel}`,
-          payload: `sha256:${sha256Hex(content)}`,
+          summary: `Wrote ${byteLen} bytes to ${rel}`,
+          payload: `sha256:${sha256Hex(args.content)}`,
         };
       }
       if (action === "terminal.run") {
