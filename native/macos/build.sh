@@ -25,6 +25,7 @@ swiftc -O \
   "$SRC_DIR/HostClient.swift" \
   "$SRC_DIR/NotchPanel.swift" \
   "$SRC_DIR/LiveSkydive.swift" \
+  "$SRC_DIR/NocaScreen.swift" \
   "$SRC_DIR/ChatComposer.swift" \
   "$SRC_DIR/Screens.swift" \
   "$SRC_DIR/BunnyAApp.swift" \

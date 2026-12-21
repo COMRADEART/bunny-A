@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 /**
  * Bunny Live SkyDive — Real-Time Vision Guide & Guarded Screen Co-Pilot Engine.
@@ -83,6 +83,8 @@ export type LiveSkydiveStepResult = {
   provider: string | null;
   durationMs: number;
   error: string | null;
+  stateId?: string | null;
+  targetFingerprint?: string | null;
 };
 
 export type LiveSkydiveSessionState = {
@@ -905,6 +907,11 @@ export class LiveSkydiveEngine {
     }
 
     const parsed = parseLiveSkydiveModelResponse(modelResult.output, mode);
+    const frameSha256 = createHash("sha256").update(imageBase64, "utf8").digest("hex");
+    const targetFingerprint = createHash("sha256")
+      .update(`${frontmostApp}|${windowTitle}|${frameSha256}`, "utf8")
+      .digest("hex");
+    const stateId = `st_${targetFingerprint.slice(0, 12)}`;
 
     this.state.active = true;
     this.state.lastStatus = "ok";
@@ -925,6 +932,8 @@ export class LiveSkydiveEngine {
       provider: modelResult.provider,
       durationMs: Date.now() - startedAt,
       error: null,
+      stateId,
+      targetFingerprint,
     };
   }
 }

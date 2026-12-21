@@ -111,6 +111,17 @@ final class AppStore: ObservableObject {
     @Published var selectedSkyDiveId: String = ""
     @Published var selectedSkyDiveDetail: [String: Any] = [:]
 
+    // NVIDIA-Labs NOCA (Open Computer Agent) state
+    @Published var nocaGoal: String = ""
+    @Published var nocaRequirementsText: String = ""
+    @Published var nocaProjectId: String = ""
+    @Published var nocaUseComputer: Bool = true
+    @Published var nocaUseBrowser: Bool = true
+    @Published var nocaUseTerminal: Bool = true
+    @Published var selectedNocaRunId: String = ""
+    @Published var selectedNocaRunDetail: [String: Any] = [:]
+    @Published var nocaBusy: Bool = false
+
     // Claude-Code / Codex Composer state
     @Published var composerMode: ComposerMode = .ask
     @Published var composerProjectId: String = ""
@@ -459,6 +470,162 @@ final class AppStore: ObservableObject {
     var lotusMemories: [[String: Any]] { jsonArray(jsonDict(snapshot, "lotus") ?? [:], "memories") }
     var skyDriveSummary: [String: Any] { jsonDict(snapshot, "skydrive") ?? [:] }
     var skyDiveDives: [[String: Any]] { jsonArray(jsonDict(snapshot, "skydive") ?? [:], "dives") }
+    var nocaRuns: [[String: Any]] { jsonArray(jsonDict(snapshot, "noca") ?? [:], "runs") }
+
+    func loadNocaRun(_ id: String) async {
+        guard !id.isEmpty else { return }
+        selectedNocaRunId = id
+        let res = await sendCommand("noca.get", data: ["id": id])
+        if res.ok {
+            let d = jsonDict(res.data, "data") ?? res.data
+            selectedNocaRunDetail = jsonDict(d, "run") ?? [:]
+        }
+    }
+
+    func planNocaRun(goalOverride: String? = nil) async {
+        let goal = (goalOverride ?? nocaGoal).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !goal.isEmpty, !nocaBusy else { return }
+        nocaBusy = true
+        defer { nocaBusy = false }
+
+        var profiles: [String] = []
+        if nocaUseTerminal { profiles.append("terminal_use") }
+        if nocaUseComputer { profiles.append("computer_use") }
+        if nocaUseBrowser { profiles.append("browser_use") }
+        if profiles.isEmpty { profiles = ["terminal_use"] }
+
+        let reqs = nocaRequirementsText
+            .split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        var payload: [String: Any] = [
+            "goal": goal,
+            "profiles": profiles,
+            "requirements": reqs,
+        ]
+        if !nocaProjectId.isEmpty { payload["projectId"] = nocaProjectId }
+
+        let res = await sendCommand("noca.plan", data: payload, longTimeout: true)
+        if res.ok {
+            if goalOverride == nil {
+                nocaGoal = ""
+                nocaRequirementsText = ""
+            }
+            let d = jsonDict(res.data, "data") ?? res.data
+            let run = jsonDict(d, "run") ?? [:]
+            let rid = jsonStr(run, "id")
+            selectedNocaRunId = rid
+            selectedNocaRunDetail = run
+            showToast("NOCA run planned (\(jsonArray(run, "steps").count) steps)")
+            await refreshState()
+        } else {
+            showToast("NOCA plan failed: \(res.error ?? "error")")
+        }
+    }
+
+    func stepNocaRun() async {
+        let rid = selectedNocaRunId
+        guard !rid.isEmpty, !nocaBusy else { return }
+        nocaBusy = true
+        defer { nocaBusy = false }
+        let res = await sendCommand("noca.step", data: ["id": rid], longTimeout: true)
+        if res.ok {
+            let d = jsonDict(res.data, "data") ?? res.data
+            selectedNocaRunDetail = jsonDict(d, "run") ?? [:]
+            let st = jsonStr(selectedNocaRunDetail, "status")
+            showToast(st == "awaiting_approval" ? "Approval required for exact call" : "NOCA step: \(st)")
+            await refreshState()
+        } else {
+            showToast("NOCA step failed: \(res.error ?? "error")")
+            await loadNocaRun(rid)
+        }
+    }
+
+    func approveNocaPendingCall() async {
+        let rid = selectedNocaRunId
+        guard !rid.isEmpty, let pending = jsonDict(selectedNocaRunDetail, "pendingCall"), !nocaBusy else { return }
+        let cid = jsonStr(pending, "callId")
+        let digest = jsonStr(pending, "callDigest")
+        guard !cid.isEmpty, !digest.isEmpty else { return }
+        nocaBusy = true
+        defer { nocaBusy = false }
+        let res = await sendCommand("noca.approve", data: ["id": rid, "callId": cid, "callDigest": digest], longTimeout: true)
+        if res.ok {
+            let d = jsonDict(res.data, "data") ?? res.data
+            selectedNocaRunDetail = jsonDict(d, "run") ?? [:]
+            showToast("Approved exact call executed")
+            await refreshState()
+        } else {
+            showToast("Approval refused: \(res.error ?? "error")")
+            await loadNocaRun(rid)
+        }
+    }
+
+    func denyNocaPendingCall() async {
+        let rid = selectedNocaRunId
+        guard !rid.isEmpty, let pending = jsonDict(selectedNocaRunDetail, "pendingCall"), !nocaBusy else { return }
+        let cid = jsonStr(pending, "callId")
+        guard !cid.isEmpty else { return }
+        nocaBusy = true
+        defer { nocaBusy = false }
+        let res = await sendCommand("noca.deny", data: ["id": rid, "callId": cid, "reason": "Denied in macOS NOCA screen"])
+        if res.ok {
+            let d = jsonDict(res.data, "data") ?? res.data
+            selectedNocaRunDetail = jsonDict(d, "run") ?? [:]
+            showToast("Pending call denied")
+            await refreshState()
+        } else {
+            showToast("Deny failed: \(res.error ?? "error")")
+        }
+    }
+
+    func reconcileNocaRun() async {
+        let rid = selectedNocaRunId
+        guard !rid.isEmpty, !nocaBusy else { return }
+        nocaBusy = true
+        defer { nocaBusy = false }
+        let res = await sendCommand("noca.reconcile", data: ["id": rid])
+        if res.ok {
+            let d = jsonDict(res.data, "data") ?? res.data
+            selectedNocaRunDetail = jsonDict(d, "run") ?? [:]
+            showToast("Target state reconciled with fresh state_id")
+            await refreshState()
+        } else {
+            showToast("Reconcile failed: \(res.error ?? "error")")
+        }
+    }
+
+    func assessNocaRun() async {
+        let rid = selectedNocaRunId
+        guard !rid.isEmpty, !nocaBusy else { return }
+        nocaBusy = true
+        defer { nocaBusy = false }
+        let res = await sendCommand("noca.assess", data: ["id": rid])
+        if res.ok {
+            let d = jsonDict(res.data, "data") ?? res.data
+            selectedNocaRunDetail = jsonDict(d, "run") ?? [:]
+            let verdict = jsonStr(jsonDict(selectedNocaRunDetail, "assessment") ?? [:], "verdict", default: "assessed")
+            showToast("Evidence verdict: \(verdict.uppercased())")
+            await refreshState()
+        } else {
+            showToast("Assess failed: \(res.error ?? "error")")
+        }
+    }
+
+    func stopNocaRun() async {
+        let rid = selectedNocaRunId
+        guard !rid.isEmpty else { return }
+        let res = await sendCommand("noca.stop", data: ["id": rid, "reason": "Stopped by operator"])
+        if res.ok {
+            let d = jsonDict(res.data, "data") ?? res.data
+            selectedNocaRunDetail = jsonDict(d, "run") ?? [:]
+            showToast("NOCA run stopped")
+            await refreshState()
+        } else {
+            showToast("Stop failed: \(res.error ?? "error")")
+        }
+    }
 
     func loadSkyDiveDetail(_ id: String) async {
         guard !id.isEmpty else { return }
@@ -796,6 +963,31 @@ final class AppStore: ObservableObject {
             chatMessages.removeAll()
             composerAttachments.removeAll()
             showToast("Conversation cleared")
+            return
+        }
+
+        // Instant /noca <goal> command -> plans an observation-bound NOCA run & opens Tasks -> NOCA
+        if trimmed.lowercased().hasPrefix("/noca ") || trimmed.lowercased() == "/noca" {
+            let nocaGoalText = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if nocaGoalText.isEmpty {
+                tasksSubTab = .noca
+                selectedTab = .tasks
+                return
+            }
+            chatMessages.append(ChatMessage(speaker: "You", isUser: true, text: trimmed, meta: "NOCA", mode: .build))
+            await planNocaRun(goalOverride: nocaGoalText)
+            let rid = selectedNocaRunId
+            chatMessages.append(ChatMessage(
+                speaker: "Bunny NOCA",
+                isUser: false,
+                text: rid.isEmpty
+                    ? "Could not plan NOCA run. Open **Tasks → NOCA** to inspect."
+                    : "Planned observation-bound NOCA run **`\(rid)`** for **\(nocaGoalText)**. Open **Tasks → NOCA** to step through, review exact SHA-256 call approvals, and run evidence assessment.",
+                meta: "NOCA · observation-bound",
+                mode: .build
+            ))
+            tasksSubTab = .noca
+            selectedTab = .tasks
             return
         }
 
