@@ -8,6 +8,7 @@ import SwiftUI
 struct WorkstationRootView: View {
     @ObservedObject var store: AppStore
     let onToggleNotch: () -> Void
+    let onToggleLiveSkydive: () -> Void
     let onDockChanged: () -> Void
     let onQuit: () -> Void
 
@@ -129,6 +130,13 @@ struct WorkstationRootView: View {
 
             // Compact Footer Actions
             VStack(spacing: 6) {
+                Button(action: onToggleLiveSkydive) {
+                    Label("Live Skydive (⌃Space)", systemImage: "eye.circle.fill")
+                        .foregroundColor(Color(red: 0.35, green: 0.78, blue: 1.0))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(SidebarFooterButtonStyle())
+
                 Button(action: onToggleNotch) {
                     Label(store.notchVisible ? "Hide Glass Notch" : "Show Glass Notch", systemImage: "sparkles.rectangle.stack")
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -158,7 +166,7 @@ struct WorkstationRootView: View {
     private var contentView: some View {
         switch store.selectedTab {
         case .chat: ChatScreen(store: store)
-        case .tasks: TasksHubScreen(store: store)
+        case .tasks: TasksHubScreen(store: store, onToggleLiveSkydive: onToggleLiveSkydive)
         case .skydrive: SkyDriveScreen(store: store)
         case .approvals: ApprovalsScreen(store: store)
         case .memory: LotusScreen(store: store)
@@ -169,6 +177,7 @@ struct WorkstationRootView: View {
 
 struct TasksHubScreen: View {
     @ObservedObject var store: AppStore
+    let onToggleLiveSkydive: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -176,13 +185,22 @@ struct TasksHubScreen: View {
                 Text("Tasks & Agents")
                     .font(.system(size: 18, weight: .bold))
                 Spacer()
+                Button {
+                    onToggleLiveSkydive()
+                } label: {
+                    Label("Live Skydive HUD", systemImage: "eye.circle.fill")
+                        .font(.system(size: 11.5, weight: .semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Color(red: 0.25, green: 0.65, blue: 0.95))
+                .controlSize(.small)
                 Picker("Tasks View", selection: $store.tasksSubTab) {
                     ForEach(TasksSubTab.allCases) { sub in
                         Text(sub.rawValue).tag(sub)
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 340)
+                .frame(width: 410)
             }
             .padding(.horizontal, 18)
             .padding(.top, 14)
@@ -191,6 +209,7 @@ struct TasksHubScreen: View {
 
             switch store.tasksSubTab {
             case .agents: AgentsScreen(store: store)
+            case .skydive: SkyDiveScreen(store: store)
             case .projects: ProjectsScreen(store: store)
             case .connected: ConnectedTaskScreen(store: store)
             case .history: HistoryScreen(store: store)
@@ -198,6 +217,237 @@ struct TasksHubScreen: View {
         }
         .onChange(of: store.tasksSubTab) {
             if store.tasksSubTab == .connected { Task { await store.loadConnectorRoots() } }
+        }
+    }
+}
+
+struct SkyDiveScreen: View {
+    @ObservedObject var store: AppStore
+
+    var body: some View {
+        let dives = store.skyDiveDives
+        let activeDetail = store.selectedSkyDiveDetail
+
+        return VStack(spacing: 12) {
+            // Launch Card
+            GlassCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("🪂 Bunny SkyDive · Multi-Altitude Deep-Dive Swarm")
+                            .font(.system(size: 14, weight: .bold))
+                        Spacer()
+                        Text("30,000 ft → 15,000 ft → 5,000 ft → 0 ft Touchdown")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundColor(BunnyPalette.glow)
+                    }
+
+                    HStack(spacing: 8) {
+                        TextField("Topic or question to SkyDive into…", text: $store.skyDiveTopic)
+                            .textFieldStyle(.roundedBorder)
+                        Picker("Preset", selection: $store.skyDivePreset) {
+                            Text("Research").tag("research")
+                            Text("Codebase").tag("codebase")
+                            Text("Strategy").tag("strategy")
+                            Text("Technical Audit").tag("audit")
+                        }
+                        .frame(width: 145)
+                        Button("🪂 Launch SkyDive") { launchDive() }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(store.skyDiveTopic.trimmingCharacters(in: .whitespaces).isEmpty || !store.connected)
+                    }
+
+                    TextField("Optional custom tracks (comma-separated, e.g. Architecture, Security, Performance)", text: $store.skyDiveCustomTracks)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5))
+                }
+            }
+
+            // Split: Dives List (left) + 4-Altitude Dossier (right)
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Dives (\(dives.count))").font(.headline)
+                        Spacer()
+                        Button("Refresh") {
+                            Task {
+                                await store.refreshState()
+                                if !store.selectedSkyDiveId.isEmpty { await store.loadSkyDiveDetail(store.selectedSkyDiveId) }
+                            }
+                        }.font(.system(size: 11))
+                    }
+                    ScrollView {
+                        VStack(spacing: 6) {
+                            if dives.isEmpty {
+                                GlassCard {
+                                    Text("No SkyDives yet. Enter any topic above to drop from 30,000 ft to a Ground-Truth Briefing.")
+                                        .font(.system(size: 12)).foregroundColor(BunnyPalette.muted)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                            ForEach(Array(dives.enumerated()), id: \.offset) { _, d in
+                                let did = jsonStr(d, "id")
+                                let status = jsonStr(d, "status")
+                                let alt = jsonInt(d, "altitude", default: 30000)
+                                let sel = store.selectedSkyDiveId == did
+                                Button {
+                                    Task { await store.loadSkyDiveDetail(did) }
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(jsonStr(d, "topic", default: did))
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                            .foregroundColor(BunnyPalette.text)
+                                            .lineLimit(2)
+                                        HStack {
+                                            Text("\(alt) ft · \(status.uppercased())")
+                                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                                .foregroundColor(status == "completed" ? BunnyPalette.positive : (status == "running" ? BunnyPalette.glow : BunnyPalette.warning))
+                                            Spacer()
+                                            Text("\(jsonInt(d, "completedTracks"))/\(jsonInt(d, "trackCount")) tracks")
+                                                .font(.system(size: 10, design: .monospaced))
+                                                .foregroundColor(BunnyPalette.muted)
+                                        }
+                                    }
+                                    .padding(9).frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(sel ? BunnyPalette.action.opacity(0.32) : BunnyPalette.elevated.opacity(0.55))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(sel ? BunnyPalette.glow : BunnyPalette.border, lineWidth: 1))
+                                    .cornerRadius(8)
+                                }.buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+                .frame(width: 300)
+
+                // Right: Live Altitude Dossier
+                ScrollView {
+                    if !activeDetail.isEmpty {
+                        let did = jsonStr(activeDetail, "id")
+                        let status = jsonStr(activeDetail, "status")
+                        let alt = jsonInt(activeDetail, "altitude", default: 30000)
+                        let savedPath = jsonStr(activeDetail, "savedSkyDrivePath")
+                        let horizon = jsonDict(activeDetail, "horizon") ?? [:]
+                        let tracks = jsonArray(activeDetail, "tracks")
+                        let canopy = jsonDict(activeDetail, "canopy") ?? [:]
+                        let touchdown = jsonDict(activeDetail, "touchdown") ?? [:]
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            GlassCard {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(jsonStr(activeDetail, "topic")).font(.headline)
+                                        Text("Altitude: \(alt) ft · Status: \(status.uppercased()) · Preset: \(jsonStr(activeDetail, "preset"))")
+                                            .font(.system(size: 11, design: .monospaced))
+                                            .foregroundColor(BunnyPalette.muted)
+                                    }
+                                    Spacer()
+                                    if status == "running" {
+                                        Button("Abort Dive") {
+                                            Task {
+                                                _ = await store.sendCommand("skydive.cancel", data: ["id": did])
+                                                await store.refreshState()
+                                                await store.loadSkyDiveDetail(did)
+                                            }
+                                        }.tint(BunnyPalette.negative)
+                                    }
+                                    if !savedPath.isEmpty {
+                                        Button("Open in SkyDrive") {
+                                            store.selectedTab = .skydrive
+                                            Task { await store.openSkyDriveFile(savedPath) }
+                                        }
+                                    }
+                                    let finalOut = jsonStr(touchdown, "output")
+                                    if !finalOut.isEmpty {
+                                        Button("Copy Briefing") {
+                                            NSPasteboard.general.clearContents()
+                                            NSPasteboard.general.setString(finalOut, forType: .string)
+                                            store.showToast("Briefing copied")
+                                        }
+                                    }
+                                }
+                            }
+
+                            stageCard(title: "30,000 ft — Horizon Scan", stage: horizon)
+
+                            ForEach(Array(tracks.enumerated()), id: \.offset) { _, tr in
+                                stageCard(title: "15,000 ft — Track: \(jsonStr(tr, "name"))", stage: tr)
+                            }
+
+                            stageCard(title: "5,000 ft — Canopy Cross-Check", stage: canopy)
+                            stageCard(title: "0 ft — Touchdown Briefing", stage: touchdown)
+                        }
+                    } else {
+                        GlassCard {
+                            Text("Select a SkyDive on the left to inspect all 4 altitude layers (30,000 ft → 15,000 ft → 5,000 ft → 0 ft Touchdown).")
+                                .foregroundColor(BunnyPalette.muted)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(18)
+        .onAppear {
+            if store.selectedSkyDiveId.isEmpty, let first = store.skyDiveDives.first {
+                Task { await store.loadSkyDiveDetail(jsonStr(first, "id")) }
+            }
+        }
+    }
+
+    private func stageCard(title: String, stage: [String: Any]) -> some View {
+        let st = jsonStr(stage, "state", default: "pending")
+        let model = jsonStr(stage, "model")
+        let out = jsonStr(stage, "output")
+        let err = jsonStr(stage, "error")
+        return GlassCard {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(title).font(.system(size: 13, weight: .semibold))
+                    Spacer()
+                    Text("\(st.uppercased())\(model.isEmpty ? "" : " · \(model)")")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundColor(st == "completed" ? BunnyPalette.positive : (st == "running" ? BunnyPalette.glow : BunnyPalette.muted))
+                }
+                if !out.isEmpty {
+                    Text(out).font(.system(size: 12)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                } else if !err.isEmpty {
+                    Text(err).font(.system(size: 11.5)).foregroundColor(BunnyPalette.negative)
+                } else {
+                    Text(st == "running" ? "Analyzing locally…" : "Waiting for descent…")
+                        .font(.system(size: 11.5)).foregroundColor(BunnyPalette.subtle)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func launchDive() {
+        let topic = store.skyDiveTopic.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !topic.isEmpty else { return }
+        let custom = store.skyDiveCustomTracks
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var payload: [String: Any] = [
+            "topic": topic,
+            "preset": store.skyDivePreset,
+            "localOnly": store.localOnly,
+            "saveToSkyDrive": true,
+        ]
+        if !custom.isEmpty { payload["customTracks"] = custom }
+        if store.selectedModelId != "auto" { payload["model"] = store.selectedModelId }
+        store.skyDiveTopic = ""
+        store.skyDiveCustomTracks = ""
+        Task {
+            let res = await store.sendCommand("skydive.start", data: payload)
+            if res.ok {
+                let d = jsonDict(res.data, "data") ?? res.data
+                let dive = jsonDict(d, "dive") ?? [:]
+                let did = jsonStr(dive, "id")
+                store.showToast("🪂 SkyDive launched at 30,000 ft!")
+                await store.refreshState()
+                if !did.isEmpty { await store.loadSkyDiveDetail(did) }
+            } else {
+                store.showToast("SkyDive failed: \(res.error ?? "error")")
+            }
         }
     }
 }
@@ -654,207 +904,7 @@ struct GlassCard<Content: View>: View {
 
 // MARK: - 1. Chat Screen
 
-struct ChatScreen: View {
-    @ObservedObject var store: AppStore
-
-    var body: some View {
-        VStack(spacing: 12) {
-            // Top bar
-            HStack(spacing: 10) {
-                Text("Chat & Conversation")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundColor(BunnyPalette.text)
-                Spacer()
-                Picker("Speaker", selection: $store.selectedSpeakerSlot) {
-                    Text("Bunny (Main)").tag(0)
-                    Text("Gada (Slot 1)").tag(1)
-                    Text("Spear (Slot 2)").tag(2)
-                    Text("Chakra (Slot 3)").tag(3)
-                    Text("Sword (Slot 4)").tag(4)
-                }
-                .frame(width: 150)
-
-                Picker("Model", selection: $store.selectedModelId) {
-                    ForEach(store.modelOptions) { opt in
-                        Text(opt.label).tag(opt.id)
-                    }
-                }
-                .frame(width: 220)
-
-                Toggle("Local only", isOn: $store.localOnly)
-                    .toggleStyle(.checkbox)
-
-                Button("New Chat") { store.chatMessages.removeAll() }
-            }
-
-            // Messages
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        if store.chatMessages.isEmpty {
-                            GlassCard {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text("Local-first AI on Apple M6")
-                                        .font(.headline)
-                                    Text("Ask Bunny anything. Local Ollama queries launch automatically; external/tool actions route safely through the Approval Center.")
-                                        .font(.subheadline)
-                                        .foregroundColor(BunnyPalette.muted)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                        ForEach(store.chatMessages) { msg in
-                            VStack(alignment: msg.isUser ? .trailing : .leading, spacing: 4) {
-                                HStack {
-                                    Text(msg.speaker)
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundColor(msg.isUser ? BunnyPalette.glow : BunnyPalette.positive)
-                                    if !msg.meta.isEmpty {
-                                        Text(msg.meta)
-                                            .font(.system(size: 10, design: .monospaced))
-                                            .foregroundColor(BunnyPalette.subtle)
-                                    }
-                                    Spacer()
-                                    Button("Copy") {
-                                        NSPasteboard.general.clearContents()
-                                        NSPasteboard.general.setString(msg.text, forType: .string)
-                                        store.showToast("Copied to clipboard")
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .font(.system(size: 10.5))
-                                }
-                                Text(msg.text)
-                                    .textSelection(.enabled)
-                                    .font(.system(size: 13))
-                                    .foregroundColor(BunnyPalette.text)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .padding(12)
-                            .background(msg.isUser ? BunnyPalette.action.opacity(0.22) : BunnyPalette.elevated.opacity(0.65))
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(msg.isUser ? BunnyPalette.action.opacity(0.5) : BunnyPalette.border, lineWidth: 1))
-                            .cornerRadius(10)
-                            .id(msg.id)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-                .onChange(of: store.chatMessages.count) {
-                    if let last = store.chatMessages.last { proxy.scrollTo(last.id, anchor: .bottom) }
-                }
-            }
-
-            // Inline Voice Quick Bar (Voice Studio folded into Chat + Settings -> Voice)
-            let v = store.voiceState
-            let voiceOpen = jsonBool(v, "open")
-            let voiceStateLabel = jsonStr(v, "state", default: "OFF")
-            let voiceMuted = jsonBool(v, "muted")
-            let voiceCapturing = jsonBool(v, "capturing")
-            HStack(spacing: 8) {
-                Button {
-                    Task {
-                        if !voiceOpen {
-                            let res = await store.sendCommand("voice.session.open", data: ["mode": "push_to_talk"])
-                            if res.ok {
-                                _ = await store.sendCommand("voice.listen.start", data: ["source": "chat_inline"])
-                            } else {
-                                store.showToast("Voice: \(res.error ?? "unavailable")")
-                            }
-                        } else if voiceCapturing {
-                            let tid = jsonStr(v, "activeTurnId")
-                            _ = await store.sendCommand("voice.listen.end", data: ["turnId": tid])
-                        } else {
-                            _ = await store.sendCommand("voice.listen.start", data: ["source": "chat_inline"])
-                        }
-                        await store.refreshState()
-                    }
-                } label: {
-                    Label(voiceCapturing ? "Stop Mic" : (voiceOpen ? "Listen" : "Voice"), systemImage: voiceCapturing ? "waveform.circle.fill" : "mic.fill")
-                        .font(.system(size: 11.5, weight: .medium))
-                }
-                .buttonStyle(.bordered)
-                .tint(voiceCapturing ? BunnyPalette.positive : BunnyPalette.action)
-                .disabled(!store.connected)
-
-                if voiceOpen {
-                    Button(voiceMuted ? "Unmute" : "Mute") {
-                        Task { _ = await store.sendCommand("voice.mute", data: ["muted": !voiceMuted]); await store.refreshState() }
-                    }
-                    .font(.system(size: 11))
-
-                    Button("Barge-In") {
-                        Task { _ = await store.sendCommand("voice.interrupt", data: ["source": "chat_inline"]); await store.refreshState() }
-                    }
-                    .font(.system(size: 11))
-
-                    Button("End") {
-                        Task { _ = await store.sendCommand("voice.session.close", data: ["source": "chat_inline"]); await store.refreshState() }
-                    }
-                    .font(.system(size: 11))
-                    .tint(BunnyPalette.negative)
-
-                    Text(voiceStateLabel)
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .foregroundColor(BunnyPalette.glow)
-                } else {
-                    Text("Voice ready · tap Mic or open Settings → Voice")
-                        .font(.system(size: 11))
-                        .foregroundColor(BunnyPalette.subtle)
-                }
-
-                Spacer()
-                Button("Voice Settings") {
-                    store.settingsSubTab = .voice
-                    store.selectedTab = .settings
-                }
-                .buttonStyle(.borderless)
-                .font(.system(size: 11))
-                .foregroundColor(BunnyPalette.muted)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(BunnyPalette.field)
-            .overlay(RoundedRectangle(cornerRadius: 9).stroke(BunnyPalette.border, lineWidth: 1))
-            .cornerRadius(9)
-
-            // Composer
-            HStack(spacing: 8) {
-                TextField("Message Bunny… (Enter to send)", text: $store.chatDraft)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { triggerSend() }
-
-                Button("Send") { triggerSend() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(store.chatSending || store.chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.connected)
-
-                if store.chatSending || store.activeStoppableItem != nil {
-                    Button("Stop") { Task { await store.stopActive() } }
-                        .tint(BunnyPalette.negative)
-                }
-
-                Button("Delegate") {
-                    let obj = store.chatDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !obj.isEmpty else { return }
-                    store.chatDraft = ""
-                    Task {
-                        let res = await store.sendCommand("mission.create", data: ["objective": obj, "mode": "fast", "localOnly": store.localOnly])
-                        store.showToast(res.ok ? "Mission drafted — open Tasks" : "Failed: \(res.error ?? "error")")
-                        store.tasksSubTab = .agents
-                        store.selectedTab = .tasks
-                        await store.refreshState()
-                    }
-                }
-                .disabled(store.chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.connected)
-            }
-        }
-        .padding(18)
-    }
-
-    private func triggerSend() {
-        let text = store.chatDraft
-        store.chatDraft = ""
-        Task { await store.sendChat(prompt: text) }
-    }
-}
+// ChatScreen now lives in ChatComposer.swift (Claude Code / Codex-grade Markdown & Composer)
 
 // MARK: - 2. Agent Dashboard Screen
 
@@ -1416,7 +1466,7 @@ struct VoiceScreen: View {
                         }.disabled(!isOpen)
 
                         Button("Stop Listening") {
-                            let tid = jsonStr(v, "activeTurnId")
+                            let tid = jsonStr(v, "inputTurnId", default: jsonStr(v, "turnId"))
                             Task { _ = await store.sendCommand("voice.listen.end", data: ["turnId": tid]); await store.refreshState() }
                         }.disabled(!isOpen)
 

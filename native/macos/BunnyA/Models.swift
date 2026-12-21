@@ -293,6 +293,7 @@ enum WorkstationTab: String, CaseIterable, Identifiable {
 
 enum TasksSubTab: String, CaseIterable, Identifiable {
     case agents = "Agents"
+    case skydive = "SkyDive"
     case projects = "Projects"
     case connected = "Connected"
     case history = "History"
@@ -311,12 +312,73 @@ enum SettingsSubTab: String, CaseIterable, Identifiable {
 
 // MARK: - Domain View Models
 
+enum ComposerMode: String, CaseIterable, Identifiable {
+    case ask = "ask"
+    case plan = "plan"
+    case build = "build"
+    case skydive = "skydive"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .ask: return "Ask"
+        case .plan: return "Plan"
+        case .build: return "Build"
+        case .skydive: return "SkyDive"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .ask: return "sparkles"
+        case .plan: return "list.bullet.clipboard"
+        case .build: return "hammer.fill"
+        case .skydive: return "paperplane.fill"
+        }
+    }
+
+    var actionTitle: String {
+        switch self {
+        case .ask: return "Send"
+        case .plan: return "Generate Plan"
+        case .build: return "Draft Mission"
+        case .skydive: return "Launch SkyDive"
+        }
+    }
+
+    var placeholder: String {
+        switch self {
+        case .ask: return "Ask Bunny anything… Type / for commands or @ to attach context (Enter to send, Shift+Enter newline)"
+        case .plan: return "Describe what you want to plan… Bunny will outline files, steps, and verification before editing"
+        case .build: return "Describe the engineering task to build… Add acceptance criteria & verify command below"
+        case .skydive: return "Enter a topic or question for a 30,000 ft → 0 ft multi-altitude SkyDive briefing…"
+        }
+    }
+
+    var accentColor: Color {
+        switch self {
+        case .ask: return BunnyPalette.glow
+        case .plan: return BunnyPalette.warning
+        case .build: return BunnyPalette.positive
+        case .skydive: return Color(red: 0.35, green: 0.78, blue: 1.0)
+        }
+    }
+}
+
 struct ChatMessage: Identifiable {
     let id = UUID()
     let speaker: String
     let isUser: Bool
     var text: String
     var meta: String = ""
+    var mode: ComposerMode = .ask
+    var thinking: String = ""
+    var attachments: [String] = []
+    var linkedMissionId: String? = nil
+    var linkedSkyDiveId: String? = nil
+    var isStreaming: Bool = false
+    var canPromoteToMission: Bool = false
     let timestamp = Date()
 }
 

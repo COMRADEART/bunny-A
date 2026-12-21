@@ -68,10 +68,11 @@
         <RowDefinition Height="*"/>
       </Grid.RowDefinitions>
 
-      <!-- Tasks Sub-Navigation Bar (Agents | Projects | Connected | History) -->
+      <!-- Tasks Sub-Navigation Bar (Agents | SkyDive | Projects | Connected | History) -->
       <Border x:Name="TasksSubNavBar" Grid.Row="0" Visibility="Collapsed" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="8,6" Margin="0,0,0,14">
         <StackPanel x:Name="TasksSubButtonsPanel" Orientation="Horizontal">
           <Button x:Name="SubNavAgents" Content="Agents" Tag="Agents" Click="NavButton_Click" Style="{StaticResource PrimaryButtonStyle}" Padding="14,5" Margin="0,0,6,0"/>
+          <Button x:Name="SubNavSkyDive" Content="🪂 SkyDive" Tag="SkyDive" Click="NavButton_Click" Padding="14,5" Margin="0,0,6,0"/>
           <Button x:Name="SubNavProjects" Content="Projects" Tag="Projects" Click="NavButton_Click" Padding="14,5" Margin="0,0,6,0"/>
           <Button x:Name="SubNavConnected" Content="Connected" Tag="Connected" Click="NavButton_Click" Padding="14,5" Margin="0,0,6,0"/>
           <Button x:Name="SubNavHistory" Content="History" Tag="History" Click="NavButton_Click" Padding="14,5"/>
@@ -122,21 +123,36 @@
         </Border>
 
         <!-- Message History List -->
-        <Border Grid.Row="2" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,14">
+        <Border Grid.Row="2" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,10">
           <ListBox x:Name="ChatHistoryList" AutomationProperties.Name="Conversation" Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextBrush}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
             <ListBox.ItemTemplate>
               <DataTemplate>
-                <Border Background="{Binding BubbleBackground}" BorderBrush="{Binding BubbleBorder}" BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,4" MaxWidth="750" HorizontalAlignment="{Binding Alignment}">
+                <Border Background="{Binding BubbleBackground}" BorderBrush="{Binding BubbleBorder}" BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,4" MaxWidth="780" HorizontalAlignment="{Binding Alignment}">
                   <StackPanel>
                     <DockPanel Margin="0,0,0,4">
-                      <TextBlock Text="{Binding Sender}" FontWeight="Bold" FontSize="12" Foreground="{Binding SenderColor}"/>
+                      <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="{Binding Sender}" FontWeight="Bold" FontSize="12" Foreground="{Binding SenderColor}" Margin="0,0,8,0"/>
+                        <Border Background="#203052" CornerRadius="4" Padding="6,1">
+                          <TextBlock Text="{Binding Mode}" FontSize="10" FontWeight="SemiBold" FontFamily="Consolas" Foreground="{StaticResource GlowBrush}"/>
+                        </Border>
+                      </StackPanel>
                       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                         <TextBlock Text="{Binding Status}" FontSize="10" Foreground="{StaticResource GlowBrush}" Margin="0,0,8,0"/>
                         <TextBlock Text="{Binding Model}" FontSize="11" Foreground="{StaticResource SubtleBrush}"/>
                       </StackPanel>
                     </DockPanel>
-                    <TextBox Text="{Binding Text}" TextWrapping="Wrap" IsReadOnly="True" BorderThickness="0" Background="Transparent" Foreground="{StaticResource TextBrush}" FontSize="14" FontFamily="Segoe UI"/>
-                    <Button Content="Copy" HorizontalAlignment="Right" Padding="8,2" MinHeight="24" FontSize="11" Margin="0,4,0,0" Click="CopyMessage_Click" Tag="{Binding Text}"/>
+                    <Border Visibility="{Binding AttachmentsVisibility}" Background="#121826" BorderBrush="#2A3550" BorderThickness="1" CornerRadius="6" Padding="8,4" Margin="0,2,0,6">
+                      <TextBlock Text="{Binding AttachmentsSummary}" FontSize="11" FontFamily="Consolas" Foreground="{StaticResource GlowBrush}" TextWrapping="Wrap"/>
+                    </Border>
+                    <Expander Visibility="{Binding ThinkingVisibility}" Header="Reasoning Trace" Foreground="{StaticResource WarningBrush}" FontSize="11" Margin="0,0,0,6">
+                      <TextBox Text="{Binding Thinking}" TextWrapping="Wrap" IsReadOnly="True" BorderThickness="0" Background="#101522" Foreground="{StaticResource MutedBrush}" FontSize="11.5" FontFamily="Consolas" Padding="6"/>
+                    </Expander>
+                    <TextBox Text="{Binding Text}" TextWrapping="Wrap" IsReadOnly="True" BorderThickness="0" Background="Transparent" Foreground="{StaticResource TextBrush}" FontSize="13.5" FontFamily="Segoe UI"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,0">
+                      <Button Visibility="{Binding PromoteVisibility}" Content="⚡ Turn Plan into Mission" Style="{StaticResource SuccessButtonStyle}" Padding="10,2" MinHeight="24" FontSize="11" Margin="0,0,6,0" Click="PromotePlan_Click" Tag="{Binding Text}"/>
+                      <Button Visibility="{Binding CodeCopyVisibility}" Content="Copy Code" Padding="8,2" MinHeight="24" FontSize="11" Margin="0,0,6,0" Click="CopyCodeBlock_Click" Tag="{Binding FirstCodeBlock}"/>
+                      <Button Content="Copy" Padding="8,2" MinHeight="24" FontSize="11" Click="CopyMessage_Click" Tag="{Binding Text}"/>
+                    </StackPanel>
                   </StackPanel>
                 </Border>
               </DataTemplate>
@@ -144,30 +160,62 @@
           </ListBox>
         </Border>
 
-        <!-- Inline Voice Bar + Prompt Input and Action Row -->
+        <!-- Inline Voice Bar + Claude-Code / Codex Structured Composer -->
         <StackPanel Grid.Row="3">
-          <Border Background="{StaticResource ElevatedBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="10,6" Margin="0,0,0,8">
+          <Border Background="{StaticResource ElevatedBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="10,5" Margin="0,0,0,8">
             <DockPanel>
-              <Button x:Name="ChatVoiceSettingsButton" DockPanel.Dock="Right" Content="Voice Settings" Padding="10,3" MinHeight="26" FontSize="11" Click="ChatVoiceSettings_Click"/>
+              <Button x:Name="ChatVoiceSettingsButton" DockPanel.Dock="Right" Content="Voice Settings" Padding="10,3" MinHeight="24" FontSize="11" Click="ChatVoiceSettings_Click"/>
               <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <Button x:Name="ChatVoiceMicButton" Content="🎙️ Voice" Padding="12,3" MinHeight="26" FontSize="12" Margin="0,0,10,0" Click="ChatVoiceMic_Click"/>
+                <Button x:Name="ChatVoiceMicButton" Content="🎙️ Voice" Padding="12,3" MinHeight="24" FontSize="12" Margin="0,0,10,0" Click="ChatVoiceMic_Click"/>
                 <TextBlock x:Name="ChatVoiceStatusText" Text="Voice ready · click Voice or open Settings → Voice" VerticalAlignment="Center" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
               </StackPanel>
             </DockPanel>
           </Border>
           <Border Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="12">
-            <Grid>
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <TextBox x:Name="PromptInput" AutomationProperties.Name="Prompt" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="56" MaxHeight="120" VerticalScrollBarVisibility="Auto" KeyDown="PromptInput_KeyDown" ToolTip="Type your prompt or question here (Press Enter to Send, Shift+Enter for newline)"/>
-              <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom" Margin="10,0,0,0">
-                <Button x:Name="SendButton" Content="Send" Style="{StaticResource PrimaryButtonStyle}" MinHeight="42" Padding="20,8" Margin="0,0,8,0" Click="SendPrompt_Click"/>
-                <Button x:Name="StopButton" Content="Stop" Style="{StaticResource DangerButtonStyle}" MinHeight="42" Padding="14,8" Margin="0,0,8,0" IsEnabled="False" Click="StopInference_Click"/>
-                <Button x:Name="DelegateButton" Content="Delegate" Style="{StaticResource {x:Type Button}}" MinHeight="42" Padding="12,8" ToolTip="Submit this prompt as an autonomous task to the Agent Coordinator" Click="DelegatePrompt_Click"/>
-              </StackPanel>
-            </Grid>
+            <StackPanel>
+              <!-- Mode Pills + Workspace Picker + Deep Think + Quick Slash Chips -->
+              <DockPanel Margin="0,0,0,8">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                  <Button x:Name="ModeAskButton" Content="Ask" Tag="ask" Style="{StaticResource PrimaryButtonStyle}" Padding="10,3" MinHeight="26" FontSize="11.5" Margin="0,0,4,0" Click="ComposerMode_Click"/>
+                  <Button x:Name="ModePlanButton" Content="Plan" Tag="plan" Padding="10,3" MinHeight="26" FontSize="11.5" Margin="0,0,4,0" Click="ComposerMode_Click"/>
+                  <Button x:Name="ModeBuildButton" Content="Build" Tag="build" Padding="10,3" MinHeight="26" FontSize="11.5" Margin="0,0,4,0" Click="ComposerMode_Click"/>
+                  <Button x:Name="ModeSkyDiveButton" Content="🪂 SkyDive" Tag="skydive" Padding="10,3" MinHeight="26" FontSize="11.5" Margin="0,0,10,0" Click="ComposerMode_Click"/>
+                  <TextBlock Text="Project:" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,0,4,0"/>
+                  <ComboBox x:Name="ChatProjectCombo" Width="150" Background="{StaticResource ElevatedBrush}" Foreground="{StaticResource TextBrush}" Margin="0,0,10,0" AutomationProperties.Name="Target workspace project"/>
+                  <CheckBox x:Name="ChatDeepThinkCheck" Content="Deep Think" VerticalAlignment="Center" Foreground="{StaticResource TextBrush}" FontSize="11.5" Margin="0,0,10,0" ToolTip="Enable reasoning trace on local reasoning models"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                  <Button Content="/review" Tag="/review " Padding="7,2" MinHeight="24" FontSize="11" Margin="0,0,4,0" Click="QuickSlash_Click"/>
+                  <Button Content="/fix" Tag="/fix " Padding="7,2" MinHeight="24" FontSize="11" Margin="0,0,4,0" Click="QuickSlash_Click"/>
+                  <Button Content="/explain" Tag="/explain " Padding="7,2" MinHeight="24" FontSize="11" Margin="0,0,4,0" Click="QuickSlash_Click"/>
+                  <Button Content="+ @Project" Padding="7,2" MinHeight="24" FontSize="11" Click="AttachProjectRef_Click" ToolTip="Insert @project reference for the selected workspace"/>
+                </StackPanel>
+              </DockPanel>
+
+              <!-- Structured Build Task Spec (Visible in Build mode) -->
+              <Grid x:Name="ChatBuildSpecPanel" Visibility="Collapsed" Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="220"/>
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="ChatAcceptanceCriteriaInput" Margin="0,0,8,0" ToolTip="Acceptance criteria (semicolon or newline separated)" AutomationProperties.Name="Acceptance criteria"/>
+                <TextBox Grid.Column="1" x:Name="ChatVerifyCommandInput" FontFamily="Consolas" ToolTip="Verification command (e.g. npm test)" AutomationProperties.Name="Verification command"/>
+              </Grid>
+
+              <!-- Prompt Box + Actions -->
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="PromptInput" AutomationProperties.Name="Prompt" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="56" MaxHeight="130" VerticalScrollBarVisibility="Auto" KeyDown="PromptInput_KeyDown" ToolTip="Type a prompt, /plan, /build, /skydive, /review, /fix, or @skydrive:file (Enter to send, Shift+Enter for newline)"/>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom" Margin="10,0,0,0">
+                  <Button x:Name="SendButton" Content="Send" Style="{StaticResource PrimaryButtonStyle}" MinHeight="42" Padding="20,8" Margin="0,0,8,0" Click="SendPrompt_Click"/>
+                  <Button x:Name="StopButton" Content="Stop" Style="{StaticResource DangerButtonStyle}" MinHeight="42" Padding="14,8" Margin="0,0,8,0" IsEnabled="False" Click="StopInference_Click"/>
+                  <Button x:Name="DelegateButton" Content="Delegate" Style="{StaticResource {x:Type Button}}" MinHeight="42" Padding="12,8" ToolTip="Submit this prompt as an autonomous task to the Agent Coordinator" Click="DelegatePrompt_Click"/>
+                </StackPanel>
+              </Grid>
+            </StackPanel>
           </Border>
         </StackPanel>
       </Grid>
@@ -583,6 +631,82 @@
             </Grid>
           </DockPanel>
         </Border>
+      </Grid>
+
+      <!-- BUNNY SKYDIVE (MULTI-ALTITUDE DEEP-DIVE SWARM) SCREEN -->
+      <Grid x:Name="ScreenSkyDive" Visibility="Collapsed">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <DockPanel Grid.Row="0" Margin="0,0,0,12">
+          <StackPanel>
+            <TextBlock Text="🪂 Bunny SkyDive — Multi-Altitude Deep-Dive Swarm" FontSize="22" FontWeight="SemiBold"/>
+            <TextBlock Text="30,000 ft Horizon Scan → 15,000 ft Specialist Tracks → 5,000 ft Canopy Cross-Check → 0 ft Touchdown Briefing" FontSize="11" Foreground="{StaticResource MutedBrush}" FontFamily="Consolas"/>
+          </StackPanel>
+        </DockPanel>
+
+        <Border Grid.Row="1" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12" Margin="0,0,0,12">
+          <StackPanel>
+            <DockPanel Margin="0,0,0,8">
+              <Button x:Name="SkyDiveLaunchButton" DockPanel.Dock="Right" Content="🪂 Launch SkyDive" Style="{StaticResource PrimaryButtonStyle}" Padding="14,5" Margin="8,0,0,0" Click="SkyDiveLaunch_Click"/>
+              <ComboBox x:Name="SkyDivePresetCombo" DockPanel.Dock="Right" Width="135" SelectedIndex="0" Margin="8,0,0,0">
+                <ComboBoxItem Content="research"/>
+                <ComboBoxItem Content="codebase"/>
+                <ComboBoxItem Content="strategy"/>
+                <ComboBoxItem Content="audit"/>
+              </ComboBox>
+              <TextBox x:Name="SkyDiveTopicInput" ToolTip="Enter a topic or question to SkyDive into…"/>
+            </DockPanel>
+            <TextBox x:Name="SkyDiveCustomTracksInput" Margin="0,0,0,10" ToolTip="Optional comma-separated custom tracks (e.g. Architecture, Security, Performance)"/>
+
+            <!-- Local Live Skydive Vision Bar (100% Local Ollama Vision + Privacy Shield) -->
+            <Border Background="#121826" BorderBrush="{StaticResource GlassEdgeBrush}" BorderThickness="1" CornerRadius="8" Padding="10">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,6">
+                  <TextBlock Text="👁️ Live Skydive — Local Screen Vision (Guide / Act · Privacy Shield)" FontWeight="SemiBold" FontSize="12.5" Foreground="{StaticResource GlowBrush}"/>
+                  <TextBlock x:Name="LiveSkydiveStatusText" HorizontalAlignment="Right" Text="Ready · 100% local vision" FontSize="11" FontFamily="Consolas" Foreground="{StaticResource MutedBrush}"/>
+                </DockPanel>
+                <DockPanel>
+                  <Button x:Name="LiveSkydiveStopButton" DockPanel.Dock="Right" Content="Stop" Style="{StaticResource DangerButtonStyle}" Padding="10,4" Margin="6,0,0,0" Click="LiveSkydiveStop_Click"/>
+                  <Button x:Name="LiveSkydiveStepButton" DockPanel.Dock="Right" Content="👁️ Analyze Screen" Style="{StaticResource PrimaryButtonStyle}" Padding="12,4" Margin="8,0,0,0" Click="LiveSkydiveStep_Click"/>
+                  <ComboBox x:Name="LiveSkydiveModeCombo" DockPanel.Dock="Right" Width="95" SelectedIndex="0" Margin="8,0,0,0">
+                    <ComboBoxItem Content="guide"/>
+                    <ComboBoxItem Content="act"/>
+                  </ComboBox>
+                  <TextBox x:Name="LiveSkydiveInstructionInput" ToolTip="Ask Live Skydive to guide you or propose the next step on your screen (100% local VLM)"/>
+                </DockPanel>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </Border>
+
+        <Grid Grid.Row="2">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="300"/>
+            <ColumnDefinition Width="14"/>
+            <ColumnDefinition Width="*"/>
+          </Grid.ColumnDefinitions>
+
+          <Border Grid.Column="0" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="12">
+            <DockPanel>
+              <TextBlock DockPanel.Dock="Top" Text="SkyDives" FontWeight="SemiBold" Margin="0,0,0,8"/>
+              <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,8,0,0">
+                <Button x:Name="SkyDiveAbortButton" Content="Abort Dive" Style="{StaticResource DangerButtonStyle}" Padding="10,4" IsEnabled="False" Click="SkyDiveAbort_Click"/>
+              </StackPanel>
+              <ListBox x:Name="SkyDiveList" Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextBrush}" SelectionChanged="SkyDiveList_SelectionChanged"/>
+            </DockPanel>
+          </Border>
+
+          <Border Grid.Column="2" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="14">
+            <DockPanel>
+              <TextBlock x:Name="SkyDiveDetailHeader" DockPanel.Dock="Top" Text="Select a SkyDive to inspect all 4 altitude layers." FontWeight="SemiBold" Margin="0,0,0,8"/>
+              <TextBox x:Name="SkyDiveDetailBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Background="#0C101A" BorderBrush="{StaticResource BorderBrush}" Padding="12" FontFamily="Consolas" FontSize="12"/>
+            </DockPanel>
+          </Border>
+        </Grid>
       </Grid>
 
       <!-- DEDICATED BUNNY SKYDRIVE SCREEN -->

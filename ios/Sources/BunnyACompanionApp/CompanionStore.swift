@@ -370,6 +370,35 @@ final class CompanionStore: ObservableObject {
     var skyDriveSummary: [String: Any] {
         (snapshot["skydrive"] as? [String: Any]) ?? [:]
     }
+    var skyDiveDives: [[String: Any]] {
+        ((snapshot["skydive"] as? [String: Any])?["dives"] as? [[String: Any]]) ?? []
+    }
+
+    func launchSkyDive(topic: String, preset: String = "research") async {
+        guard let current = session, !topic.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        do {
+            _ = try await client.sendCommand(
+                session: current,
+                epoch: hostEpoch,
+                action: "skydive.start",
+                data: ["topic": topic, "preset": preset, "localOnly": true, "saveToSkyDrive": true],
+                operationId: UUID().uuidString.lowercased()
+            )
+            _ = await pollOnce()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func cancelSkyDive(_ id: String) async {
+        guard let current = session else { return }
+        do {
+            _ = try await client.sendCommand(session: current, epoch: hostEpoch, action: "skydive.cancel", data: ["id": id], operationId: UUID().uuidString.lowercased())
+            _ = await pollOnce()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
 
     // MARK: - Snapshot Projections
 

@@ -27,6 +27,8 @@ public partial class MainWindow : Window
     private bool skyDriveShowTrash;
     private readonly List<JsonElement> skyDriveListRows = new();
     private readonly List<JsonElement> skyDriveVersionRows = new();
+    private readonly List<JsonElement> skyDiveRows = new();
+    private string selectedSkyDiveId = "";
     private static readonly HashSet<string> WorkingPresentation = new() { "PLANNING", "RESEARCHING", "CODING", "TESTING", "FILE_WORK", "ACTIVE", "VERIFYING" };
     private static readonly HashSet<string> WaitingPresentation = new() { "WAITING", "WAITING_FOR_USER", "PAUSED", "RECOVERING" };
 
@@ -50,6 +52,8 @@ public partial class MainWindow : Window
     private JsonElement lastRoot;
 
     private int selectedSpeakerSlot = 0; // 0 = Bunny, 1 = Gada, 2 = Spear, 3 = Chakra, 4 = Sword
+    private string activeComposerMode = "ask"; // ask | plan | build | skydive
+    private List<ProjectItem> registeredProjects = new();
     private string? activeInferenceTaskId;
     private readonly List<ChatMessage> chatMessages = new();
     private List<ModelItem> chatModels = new();
@@ -143,6 +147,7 @@ public partial class MainWindow : Window
             case "Tasks":
                 topTab = "Tasks"; screen = currentTasksSub; break;
             case "Agents":
+            case "SkyDive":
             case "Projects":
             case "Connected":
             case "History":
@@ -170,6 +175,7 @@ public partial class MainWindow : Window
         ScreenSkyDrive.Visibility = screen == "SkyDrive" ? Visibility.Visible : Visibility.Collapsed;
         if (screen == "SkyDrive") _ = LoadSkyDriveAsync(skyDriveCurrentPath);
         ScreenAgents.Visibility = screen == "Agents" ? Visibility.Visible : Visibility.Collapsed;
+        ScreenSkyDive.Visibility = screen == "SkyDive" ? Visibility.Visible : Visibility.Collapsed;
         ScreenProjects.Visibility = screen == "Projects" ? Visibility.Visible : Visibility.Collapsed;
         ScreenConnected.Visibility = screen == "Connected" ? Visibility.Visible : Visibility.Collapsed;
         if (screen == "Connected") _ = LoadConnectedRootsAsync();
@@ -341,6 +347,7 @@ public partial class MainWindow : Window
         Section("projects", () => ApplyProjects(root));
         Section("memory", () => ApplyLotus(root));
         Section("skydrive", () => ApplySkyDriveSummary(root));
+        Section("skydive", () => ApplySkyDive(root));
         Section("models", () => ApplyModels(root));
         Section("devices", () => ApplyDevices(root));
         Section("voice", () => ApplyVoice(root));
@@ -589,9 +596,13 @@ public partial class MainWindow : Window
             .Where(p => p.Json("id") is { Length: > 0 })
             .Select(p => new ProjectItem(p.Json("id")!, p.Json("name") ?? p.Json("id")!, p.Json("path") ?? "", p.JsonLong("createdAt"), 0))
             .ToList();
+        registeredProjects = projects;
         SetItems(ProjectsList, projects, p => p.Id);
         // The Host's default project when none is registered, as on the web workstation.
         RebindConnectedCombo(ConnectedProjectCombo, projects.Count > 0 ? projects.Select(p => p.Id).ToList() : ["personal"]);
+        var chatProjChoices = new List<string> { "None" };
+        chatProjChoices.AddRange(projects.Select(p => p.Name));
+        RebindConnectedCombo(ChatProjectCombo, chatProjChoices);
     }
 
     private void ApplyLotus(JsonElement root)
@@ -632,7 +643,13 @@ public partial class MainWindow : Window
     private void RebuildChatModels()
     {
         var localOnly = LocalOnlyCheck.IsChecked == true;
-        var options = new[] { "Auto" }.Concat(chatModels.Where(m => !localOnly || m.IsLocal).Select(m => m.Id)).ToList();
+        var options = new[] { "Auto" }
+            .Concat(chatModels
+                .Where(m => (!localOnly || m.IsLocal)
+                    && !m.Id.Contains("embed", StringComparison.OrdinalIgnoreCase)
+                    && !m.Id.StartsWith("bge-", StringComparison.OrdinalIgnoreCase))
+                .Select(m => m.Id))
+            .ToList();
         var signature = string.Join("|", options);
         if (signature == chatModelSignature) return;
         chatModelSignature = signature;
@@ -848,11 +865,125 @@ public partial class MainWindow : Window
         ChatHistoryList.ScrollIntoView(message);
     }
 
-    private void UpdateChatMessage(string id, string text, string status, string? model = null)
+    private void ComposerMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string mode) return;
+        SetComposerMode(mode);
+    }
+
+    private void SetComposerMode(string mode)
+    {
+        activeComposerMode = mode is "plan" or "build" or "skydive" ? mode : "ask";
+        var primary = (Style)FindResource("PrimaryButtonStyle");
+        var def = (Style)FindResource(typeof(Button));
+        ModeAskButton.Style = activeComposerMode == "ask" ? primary : def;
+        ModePlanButton.Style = activeComposerMode == "plan" ? primary : def;
+        ModeBuildButton.Style = activeComposerMode == "build" ? primary : def;
+        ModeSkyDiveButton.Style = activeComposerMode == "skydive" ? primary : def;
+        ChatBuildSpecPanel.Visibility = activeComposerMode == "build" ? Visibility.Visible : Visibility.Collapsed;
+        SendButton.Content = activeComposerMode switch
+        {
+            "plan" => "Generate Plan",
+            "build" => "Draft Mission",
+            "skydive" => "Launch SkyDive",
+            _ => "Send",
+        };
+    }
+
+    private void QuickSlash_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && btn.Tag is string prefix)
+        {
+            PromptInput.Text = prefix + PromptInput.Text.TrimStart();
+            PromptInput.CaretIndex = PromptInput.Text.Length;
+            PromptInput.Focus();
+        }
+    }
+
+    private void AttachProjectRef_Click(object sender, RoutedEventArgs e)
+    {
+        var name = ChatProjectCombo.SelectedItem as string;
+        if (string.IsNullOrWhiteSpace(name) || name == "None")
+        {
+            var first = registeredProjects.FirstOrDefault()?.Name;
+            if (string.IsNullOrWhiteSpace(first)) return;
+            name = first;
+        }
+        var token = $"@project:{name} ";
+        PromptInput.Text = PromptInput.Text.Length > 0 && !PromptInput.Text.EndsWith(' ')
+            ? $"{PromptInput.Text} {token}"
+            : $"{PromptInput.Text}{token}";
+        PromptInput.CaretIndex = PromptInput.Text.Length;
+        PromptInput.Focus();
+    }
+
+    private static string? ExtractFirstCodeBlock(string markdown)
+    {
+        var start = markdown.IndexOf("```", StringComparison.Ordinal);
+        if (start < 0) return null;
+        var lineEnd = markdown.IndexOf('\n', start + 3);
+        if (lineEnd < 0) return null;
+        var end = markdown.IndexOf("```", lineEnd + 1, StringComparison.Ordinal);
+        if (end < 0) return null;
+        var block = markdown[(lineEnd + 1)..end].Trim('\r', '\n');
+        return string.IsNullOrWhiteSpace(block) ? null : block;
+    }
+
+    private string? SelectedChatProjectId()
+    {
+        var name = ChatProjectCombo.SelectedItem as string;
+        if (string.IsNullOrWhiteSpace(name) || name == "None") return null;
+        return registeredProjects.FirstOrDefault(p => p.Name == name)?.Id;
+    }
+
+    private void CopyCodeBlock_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && btn.Tag is string code && !string.IsNullOrEmpty(code))
+        {
+            Clipboard.SetText(code);
+        }
+    }
+
+    private async void PromotePlan_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string planText || string.IsNullOrWhiteSpace(planText)) return;
+        btn.IsEnabled = false;
+        try
+        {
+            var payload = new Dictionary<string, object?>
+            {
+                ["objective"] = $"Execute this approved plan:\n\n{planText}",
+                ["mode"] = "fast",
+                ["localOnly"] = LocalOnlyCheck.IsChecked == true,
+            };
+            if (SelectedChatProjectId() is { } pid) payload["projectId"] = pid;
+            var res = await RunCommandAsync("mission.create", payload, "Mission Creation Failed");
+            if (res is JsonElement r)
+            {
+                var mission = r.JsonObj("mission");
+                AddChatMessage(new ChatMessage(Guid.NewGuid().ToString(), "Agent Coordinator",
+                    $"Mission {mission.Json("id")} drafted from your plan ({mission.Json("state")}). Review & approve it in Approvals or Tasks.",
+                    false, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Model: "Mission", Status: "Drafted", Mode: "BUILD"));
+                await RefreshAllStateAsync(force: true);
+            }
+        }
+        finally { btn.IsEnabled = true; }
+    }
+
+    private void UpdateChatMessage(string id, string text, string status, string? model = null, string? thinking = null, string? attachments = null, bool canPromotePlan = false)
     {
         var i = chatMessages.FindIndex(m => m.Id == id);
         if (i < 0) return;
-        chatMessages[i] = chatMessages[i] with { Text = text, Status = status, Model = model ?? chatMessages[i].Model };
+        chatMessages[i] = chatMessages[i] with
+        {
+            Text = text,
+            Status = status,
+            Model = model ?? chatMessages[i].Model,
+            Thinking = thinking ?? chatMessages[i].Thinking,
+            AttachmentsSummary = attachments ?? chatMessages[i].AttachmentsSummary,
+            CanPromotePlan = canPromotePlan || chatMessages[i].CanPromotePlan,
+            FirstCodeBlock = ExtractFirstCodeBlock(text) ?? chatMessages[i].FirstCodeBlock,
+        };
         ChatHistoryList.ItemsSource = chatMessages.ToList();
         ChatHistoryList.ScrollIntoView(chatMessages[i]);
     }
@@ -877,20 +1008,86 @@ public partial class MainWindow : Window
     {
         var prompt = PromptInput.Text.Trim();
         if (string.IsNullOrEmpty(prompt) || !SendButton.IsEnabled) return;
+        if (prompt.Equals("/clear", StringComparison.OrdinalIgnoreCase))
+        {
+            NewChat_Click(this, new RoutedEventArgs());
+            return;
+        }
         if (!hostClient.IsConnected)
         {
             AddChatMessage(new ChatMessage(Guid.NewGuid().ToString(), "Bunny", "Not connected to the Host. Your message was not sent.", false, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Status: "Offline"));
             return;
         }
 
+        // Resolve effective mode from leading slash command or active mode pill
+        var effectiveMode = activeComposerMode;
+        var lower = prompt.ToLowerInvariant();
+        if (lower.StartsWith("/plan ")) effectiveMode = "plan";
+        else if (lower.StartsWith("/build ") || lower.StartsWith("/task ") || lower.StartsWith("/mission ") || lower.StartsWith("/do ")) effectiveMode = "build";
+        else if (lower.StartsWith("/skydive ") || lower.StartsWith("/dive ")) effectiveMode = "skydive";
+        else if (lower.StartsWith("/ask ") || lower.StartsWith("/review ") || lower.StartsWith("/fix ") || lower.StartsWith("/explain ")) effectiveMode = "ask";
+
         PromptInput.Clear();
         SendButton.IsEnabled = false;
-        AddChatMessage(new ChatMessage(Guid.NewGuid().ToString(), "You", prompt, true, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+        AddChatMessage(new ChatMessage(Guid.NewGuid().ToString(), "You", prompt, true, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Mode: effectiveMode.ToUpperInvariant()));
         var aiMsgId = Guid.NewGuid().ToString();
         try
         {
-            if (selectedSpeakerSlot == 0) await RunBunnyChatAsync(prompt, aiMsgId);
-            else await RunAgentChatAsync(prompt, aiMsgId);
+            if (selectedSpeakerSlot > 0)
+            {
+                await RunAgentChatAsync(prompt, aiMsgId);
+            }
+            else if (effectiveMode == "skydive")
+            {
+                var topic = lower.StartsWith("/skydive ") ? prompt[9..].Trim() : (lower.StartsWith("/dive ") ? prompt[6..].Trim() : prompt);
+                var res = await RunCommandAsync("skydive.start", new { topic, preset = "research", localOnly = LocalOnlyCheck.IsChecked == true, saveToSkyDrive = true }, "SkyDive Failed");
+                if (res is JsonElement r)
+                {
+                    var dive = r.JsonObj("data").JsonObj("dive");
+                    AddChatMessage(new ChatMessage(aiMsgId, "Bunny SkyDive",
+                        $"Launched 4-altitude SkyDive ({dive.Json("id")}) for \"{topic}\" (30,000 ft → 0 ft Touchdown). Open Tasks → 🪂 SkyDive to follow live progress.",
+                        false, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Model: "SkyDive", Status: "Running", Mode: "SKYDIVE"));
+                    await RefreshAllStateAsync(force: true);
+                }
+            }
+            else if (effectiveMode == "build")
+            {
+                var criteria = ChatAcceptanceCriteriaInput.Text
+                    .Split(new[] { '\n', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                var verifyCmd = ChatVerifyCommandInput.Text.Trim();
+                var projectId = SelectedChatProjectId();
+                var prep = await RunCommandAsync("composer.prepare", new
+                {
+                    input = prompt,
+                    mode = "build",
+                    projectId,
+                    acceptanceCriteria = criteria,
+                    verifyCommand = string.IsNullOrEmpty(verifyCmd) ? null : verifyCmd,
+                }, "Task Prep Failed");
+                var objective = prep is JsonElement pr ? (pr.JsonObj("data").Json("enrichedPrompt") ?? prompt) : prompt;
+                var missionPayload = new Dictionary<string, object?>
+                {
+                    ["objective"] = objective,
+                    ["mode"] = "fast",
+                    ["localOnly"] = LocalOnlyCheck.IsChecked == true,
+                };
+                if (projectId != null) missionPayload["projectId"] = projectId;
+                var res = await RunCommandAsync("mission.create", missionPayload, "Mission Creation Failed");
+                if (res is JsonElement mr)
+                {
+                    var m = mr.JsonObj("mission");
+                    AddChatMessage(new ChatMessage(aiMsgId, "Agent Coordinator",
+                        $"Structured Mission {m.Json("id")} drafted ({m.Json("state")}). Review & approve its plan in Approvals or Tasks.",
+                        false, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Model: "Mission", Status: "Drafted", Mode: "BUILD"));
+                    ChatAcceptanceCriteriaInput.Clear();
+                    ChatVerifyCommandInput.Clear();
+                    await RefreshAllStateAsync(force: true);
+                }
+            }
+            else
+            {
+                await RunBunnyChatAsync(prompt, aiMsgId, effectiveMode);
+            }
         }
         finally
         {
@@ -900,15 +1097,67 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task RunBunnyChatAsync(string prompt, string aiMsgId)
+    private async Task RunBunnyChatAsync(string prompt, string aiMsgId, string effectiveMode = "ask")
     {
         var model = ChatModelCombo.SelectedItem as string;
         if (model == "Auto") model = null;
-        var selectedProvider = model == null ? null : chatModels.FirstOrDefault(m => m.Id == model)?.Provider;
+        var selectedModelObj = model == null ? null : chatModels.FirstOrDefault(m => m.Id == model);
+        var selectedProvider = selectedModelObj?.Provider;
         var localOnly = LocalOnlyCheck.IsChecked == true;
-        AddChatMessage(new ChatMessage(aiMsgId, "Bunny", "Submitting to the Host…", false, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-            Model: model ?? "Auto", Status: "Submitting"));
+        var think = ChatDeepThinkCheck.IsChecked == true;
+        var canUseFastMultiTurn = model == null || (selectedProvider == "ollama" && selectedModelObj?.IsLocal == true);
+
+        AddChatMessage(new ChatMessage(aiMsgId, "Bunny", effectiveMode == "plan" ? "Generating structured plan…" : (think ? "Deep thinking…" : "Generating…"), false, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            Model: model ?? "Auto", Status: effectiveMode == "plan" ? "Planning" : "Generating", Mode: effectiveMode.ToUpperInvariant()));
         hostRestartedDuringChat = false;
+
+        if (canUseFastMultiTurn)
+        {
+            try
+            {
+                var history = chatMessages
+                    .Take(Math.Max(0, chatMessages.Count - 2))
+                    .TakeLast(10)
+                    .Where(m => !string.IsNullOrWhiteSpace(m.Text))
+                    .Select(m => new { role = m.IsUser ? "user" : "assistant", content = m.Text.Length > 4000 ? m.Text[..4000] : m.Text })
+                    .ToList();
+                var res = await hostClient.SendCommandAsync("chat.respond", new
+                {
+                    input = prompt,
+                    mode = effectiveMode,
+                    projectId = SelectedChatProjectId(),
+                    model,
+                    think,
+                    localOnly,
+                    history,
+                }, lifetime.Token);
+                var data = res.JsonObj("data");
+                var content = data.Json("content") ?? "";
+                var thinking = data.Json("thinking");
+                var usedModel = data.Json("model") ?? model ?? "local";
+                var durMs = data.JsonLong("durationMs");
+                var inTok = data.JsonLong("inputTokens");
+                var outTok = data.JsonLong("outputTokens");
+                var secs = Math.Max(0.1, durMs / 1000.0);
+                var tps = outTok > 0 ? $" · {outTok / secs:0} tok/s" : "";
+                var tokInfo = (inTok > 0 || outTok > 0) ? $" · {inTok} in / {outTok} out" : "";
+                var attLabels = data.JsonArr("attachments").Select(a => $"{a.Json("ref")}{(a.JsonBool("ok") ? $" ({a.JsonLong("lines")}L)" : " (!)")}").ToList();
+                var attSummary = attLabels.Count > 0 ? "Attached: " + string.Join(" · ", attLabels) : null;
+                UpdateChatMessage(
+                    aiMsgId,
+                    string.IsNullOrWhiteSpace(content) ? "(Empty response)" : content,
+                    "Completed",
+                    $"ollama · {usedModel} · {secs:0.1}s{tokInfo}{tps}",
+                    thinking,
+                    attSummary,
+                    canPromotePlan: effectiveMode == "plan" && !string.IsNullOrWhiteSpace(content));
+                return;
+            }
+            catch (HostException)
+            {
+                // Fall back cleanly to canonical Host submit path below
+            }
+        }
 
         try
         {
@@ -2251,5 +2500,218 @@ public partial class MainWindow : Window
         if (!Confirm("Empty SkyDrive Trash", "Permanently delete all items in SkyDrive Trash? This cannot be undone.")) return;
         if (await RunCommandAsync("skydrive.trash.purge", new { }, "Purge Failed") is not null)
             await LoadSkyDriveAsync(skyDriveCurrentPath);
+    }
+
+    // ==========================================
+    // BUNNY SKYDIVE (MULTI-ALTITUDE SWARM MODE)
+    // ==========================================
+
+    private void ApplySkyDive(JsonElement root)
+    {
+        var sd = root.JsonObj("skydive");
+        if (sd.ValueKind != JsonValueKind.Object) return;
+        var dives = sd.JsonArr("dives").ToList();
+        skyDiveRows.Clear();
+        skyDiveRows.AddRange(dives);
+        var prev = selectedSkyDiveId;
+        SkyDiveList.ItemsSource = dives.Select(d =>
+            $"🪂 {d.Json("topic")}  [{d.JsonLong("altitude")} ft · {d.Json("status")?.ToUpperInvariant()}]").ToList();
+        var idx = dives.FindIndex(d => d.Json("id") == prev);
+        if (idx >= 0) SkyDiveList.SelectedIndex = idx;
+    }
+
+    private async void SkyDiveLaunch_Click(object sender, RoutedEventArgs e)
+    {
+        var topic = SkyDiveTopicInput.Text.Trim();
+        if (string.IsNullOrEmpty(topic)) return;
+        var preset = (SkyDivePresetCombo.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "research";
+        var custom = SkyDiveCustomTracksInput.Text
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToArray();
+        object payload = custom.Length > 0
+            ? new { topic, preset, customTracks = custom, localOnly = LocalOnlyCheck.IsChecked == true, saveToSkyDrive = true }
+            : new { topic, preset, localOnly = LocalOnlyCheck.IsChecked == true, saveToSkyDrive = true };
+        if (await RunCommandAsync("skydive.start", payload, "SkyDive Failed") is JsonElement res)
+        {
+            SkyDiveTopicInput.Clear();
+            SkyDiveCustomTracksInput.Clear();
+            var id = res.JsonObj("data").JsonObj("dive").Json("id") ?? "";
+            if (!string.IsNullOrEmpty(id)) await LoadSkyDiveDetailAsync(id);
+        }
+    }
+
+    private async void SkyDiveList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        var idx = SkyDiveList.SelectedIndex;
+        if (idx < 0 || idx >= skyDiveRows.Count) return;
+        var id = skyDiveRows[idx].Json("id") ?? "";
+        if (!string.IsNullOrEmpty(id)) await LoadSkyDiveDetailAsync(id);
+    }
+
+    private async Task LoadSkyDiveDetailAsync(string id)
+    {
+        selectedSkyDiveId = id;
+        if (await RunCommandAsync("skydive.get", new { id }, "SkyDive Fetch Failed") is not JsonElement res) return;
+        var d = res.JsonObj("data").JsonObj("dive");
+        if (d.ValueKind != JsonValueKind.Object) return;
+        var status = d.Json("status") ?? "";
+        SkyDiveAbortButton.IsEnabled = status == "running";
+        SkyDiveDetailHeader.Text = $"{d.Json("topic")}  —  {d.JsonLong("altitude")} ft · {status.ToUpperInvariant()}";
+
+        var lines = new List<string>
+        {
+            "=== 30,000 ft — HORIZON SCAN ===",
+            d.JsonObj("horizon").Json("output") ?? "(pending)",
+            "",
+            "=== 15,000 ft — FREEFALL SPECIALIST TRACKS ===",
+        };
+        foreach (var tr in d.JsonArr("tracks"))
+        {
+            lines.Add($"[{tr.Json("name")} · {tr.Json("state")}]");
+            lines.Add(tr.Json("output") ?? tr.Json("error") ?? "(pending)");
+            lines.Add("");
+        }
+        lines.Add("=== 5,000 ft — CANOPY CROSS-CHECK ===");
+        lines.Add(d.JsonObj("canopy").Json("output") ?? "(pending)");
+        lines.Add("");
+        lines.Add("=== 0 ft — TOUCHDOWN BRIEFING ===");
+        lines.Add(d.JsonObj("touchdown").Json("output") ?? "(pending)");
+        if (d.Json("savedSkyDrivePath") is { Length: > 0 } saved)
+        {
+            lines.Add("");
+            lines.Add($"Archived in SkyDrive: /{saved}");
+        }
+        SkyDiveDetailBox.Text = string.Join("\n", lines);
+    }
+
+    private async void SkyDiveAbort_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(selectedSkyDiveId)) return;
+        await RunCommandAsync("skydive.cancel", new { id = selectedSkyDiveId }, "Abort Failed");
+        await LoadSkyDiveDetailAsync(selectedSkyDiveId);
+    }
+
+    private static double ReadDouble(JsonElement obj, string name) =>
+        obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetDouble(out var d) ? d : 0.0;
+
+    private async void LiveSkydiveStep_Click(object sender, RoutedEventArgs e)
+    {
+        var instruction = LiveSkydiveInstructionInput.Text.Trim();
+        if (string.IsNullOrEmpty(instruction)) return;
+        var mode = (LiveSkydiveModeCombo.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "guide";
+        LiveSkydiveStepButton.IsEnabled = false;
+        LiveSkydiveStatusText.Text = "Capturing screen & analyzing locally…";
+        try
+        {
+            var captured = await Task.Run(() => CaptureWindowsScreenJpegBase64());
+            if (string.IsNullOrEmpty(captured.base64))
+            {
+                LiveSkydiveStatusText.Text = "Screen capture failed";
+                return;
+            }
+            var res = await RunCommandAsync("live_skydive.step", new
+            {
+                instruction,
+                mode,
+                tempo = "balanced",
+                frameBase64 = captured.base64,
+                screenWidth = captured.width,
+                screenHeight = captured.height,
+                frontmostApp = "Windows Desktop",
+                windowTitle = "",
+                localOnly = LocalOnlyCheck.IsChecked == true,
+            }, "Live Skydive Failed");
+            if (res is not JsonElement r) return;
+            var result = r.JsonObj("data").JsonObj("result");
+            var status = result.Json("status") ?? "ok";
+            var narration = result.Json("narration") ?? "";
+            var model = result.Json("model") ?? "local";
+            var durMs = result.JsonLong("durationMs");
+            LiveSkydiveStatusText.Text = $"{status.ToUpperInvariant()} · {model} · {durMs}ms";
+            SkyDiveDetailHeader.Text = $"👁️ Live Skydive ({mode.ToUpperInvariant()}) — {status.ToUpperInvariant()}";
+
+            var lines = new List<string>
+            {
+                $"Instruction: {instruction}",
+                $"Status: {status} ({model}, {durMs} ms)",
+                "",
+                "=== NARRATION ===",
+                narration,
+            };
+            var anns = result.JsonArr("annotations").ToList();
+            if (anns.Count > 0)
+            {
+                lines.Add("");
+                lines.Add("=== GUIDE ANNOTATIONS ===");
+                foreach (var a in anns)
+                {
+                    lines.Add($"• [{a.Json("kind")}] ({ReadDouble(a, "x"):0.00}, {ReadDouble(a, "y"):0.00}) {a.Json("label")}");
+                }
+            }
+            var action = result.JsonObj("proposedAction");
+            if (action.ValueKind == JsonValueKind.Object)
+            {
+                lines.Add("");
+                lines.Add("=== PROPOSED ACTION ===");
+                lines.Add($"Kind: {action.Json("kind")} · Risk: {action.Json("risk")} · Confirm Required: {action.JsonBool("requiresConfirmation")}");
+                lines.Add($"Target: ({ReadDouble(action, "x"):0.00}, {ReadDouble(action, "y"):0.00}) · Reason: {action.Json("reason")}");
+            }
+            SkyDiveDetailBox.Text = string.Join("\n", lines);
+        }
+        finally
+        {
+            LiveSkydiveStepButton.IsEnabled = true;
+        }
+    }
+
+    private async void LiveSkydiveStop_Click(object sender, RoutedEventArgs e)
+    {
+        await RunCommandAsync("live_skydive.stop", new { reason = "user_stop" }, "Live Skydive Stop Failed");
+        LiveSkydiveStatusText.Text = "Stopped";
+    }
+
+    private static (string base64, int width, int height) CaptureWindowsScreenJpegBase64()
+    {
+        try
+        {
+            const string script = """
+                Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+                $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+                $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+                $g = [System.Drawing.Graphics]::FromImage($bmp)
+                $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+                $g.Dispose()
+                $scale = if ($b.Width -gt 1280) { 1280.0 / $b.Width } else { 1.0 }
+                $nw = [int]($b.Width * $scale); $nh = [int]($b.Height * $scale)
+                $out = New-Object System.Drawing.Bitmap $nw, $nh
+                $g2 = [System.Drawing.Graphics]::FromImage($out)
+                $g2.DrawImage($bmp, 0, 0, $nw, $nh)
+                $g2.Dispose(); $bmp.Dispose()
+                $ms = New-Object System.IO.MemoryStream
+                $out.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+                $out.Dispose()
+                Write-Output ("$($b.Width)x$($b.Height):" + [Convert]::ToBase64String($ms.ToArray()))
+                """;
+            var psi = new System.Diagnostics.ProcessStartInfo("powershell.exe", $"-NoProfile -NonInteractive -Command \"{script.Replace("\"", "\\\"")}\"")
+            {
+                RedirectStandardOutput = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            using var proc = System.Diagnostics.Process.Start(psi);
+            if (proc == null) return ("", 0, 0);
+            var stdout = proc.StandardOutput.ReadToEnd().Trim();
+            proc.WaitForExit(8000);
+            var sep = stdout.IndexOf(':');
+            if (sep <= 0) return ("", 0, 0);
+            var dims = stdout[..sep].Split('x');
+            var w = dims.Length == 2 && int.TryParse(dims[0], out var pw) ? pw : 1920;
+            var h = dims.Length == 2 && int.TryParse(dims[1], out var ph) ? ph : 1080;
+            return (stdout[(sep + 1)..], w, h);
+        }
+        catch
+        {
+            return ("", 0, 0);
+        }
     }
 }

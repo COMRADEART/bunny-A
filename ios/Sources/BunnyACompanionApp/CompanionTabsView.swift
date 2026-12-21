@@ -145,10 +145,40 @@ struct CompanionChatTab: View {
 
 struct CompanionTasksTab: View {
     @ObservedObject var store: CompanionStore
+    @State private var diveTopic = ""
 
     var body: some View {
         NavigationStack {
             List {
+                Section("🪂 Bunny SkyDive (30k ft → 0 ft)") {
+                    HStack {
+                        TextField("Deep-dive topic…", text: $diveTopic)
+                            .textFieldStyle(.roundedBorder)
+                        Button("Dive") {
+                            let t = diveTopic.trimmingCharacters(in: .whitespaces)
+                            diveTopic = ""
+                            Task { await store.launchSkyDive(topic: t) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(diveTopic.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                    ForEach(Array(store.skyDiveDives.prefix(5).enumerated()), id: \.offset) { _, d in
+                        let id = (d["id"] as? String) ?? ""
+                        let status = (d["status"] as? String) ?? ""
+                        let alt = (d["altitude"] as? Int) ?? 30000
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text((d["topic"] as? String) ?? id).font(.subheadline.bold())
+                                Text("\(alt) ft · \(status.uppercased()) · \((d["completedTracks"] as? Int) ?? 0)/\((d["trackCount"] as? Int) ?? 0) tracks")
+                                    .font(.caption2.monospaced()).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if status == "running" {
+                                Button("Abort") { Task { await store.cancelSkyDive(id) } }.tint(.red)
+                            }
+                        }
+                    }
+                }
                 Section("Personal Agents") {
                     ForEach(Array(store.personalAgents.enumerated()), id: \.offset) { idx, slot in
                         let pres = (slot["presentation"] as? [String: Any]) ?? [:]

@@ -67,6 +67,9 @@ import { PERSONAL_AGENT_CONTEXT_SCHEMA, answerFromOwnFacts, cleanTurn, parseIden
 import { LotusStore } from "./lotus.server.ts";
 import { parseLayer, parseScope, rank, render, type LotusMemory, type LotusScope } from "./lotus.ts";
 import { SkyDriveError, SkyDriveVault, defaultSkyDriveRoot } from "./skydrive.server.ts";
+import { SkyDiveEngine } from "./skydive.server.ts";
+import { LiveSkydiveEngine, type LiveSkydiveMode, type LiveSkydiveTempo } from "./live-skydive.server.ts";
+import { COMPOSER_COMMANDS, prepareComposerPrompt, type ComposerMode } from "./composer.server.ts";
 import { SPOKEN_CHAT_INSTRUCTION, VoiceSessionManager, type ListenSource, type InterruptSource } from "./voice/voice-session.server.ts";
 import { VoicePersonalizationStore } from "./voice/voice-personalization.server.ts";
 import { CharacterAppearanceStore } from "./character-style.server.ts";
@@ -588,6 +591,119 @@ async function openHost(
       throw err;
     }
   };
+  const liveSkydive = new LiveSkydiveEngine();
+  // Bunny SkyDive: multi-altitude deep-dive research & swarm mode.
+  // Fast local-first Ollama path (think:false avoids 60s hidden-reasoning stalls on Qwen3/3.5), falling back to manager.submit.
+  const skyDive = new SkyDiveEngine({
+    stateFile: join(dataDirectory, "skydive.json"),
+    runModel: async ({ prompt, localOnly, model, signal }) => {
+      if (signal.aborted) return { ok: false, output: "", model: null, provider: null, error: "Cancelled" };
+      if (localOnly) {
+        try {
+          const ollamaBase = (process.env.OLLAMA_HOST || "http://127.0.0.1:11434").replace(/\/+$/, "");
+          let chosenModel = model && model !== "auto" ? model : null;
+          if (!chosenModel) {
+            const tagsRes = await fetch(`${ollamaBase}/api/tags`, { signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]) });
+            if (tagsRes.ok) {
+              const tagsJson = (await tagsRes.json()) as { models?: { name?: string }[] };
+              const names = (tagsJson.models ?? []).map((m) => m.name ?? "").filter((n) => n && !/embed/i.test(n));
+              chosenModel = names.find((n) => /qwen3\.5|qwen3|llama|mistral|gemma/i.test(n)) ?? names[0] ?? null;
+            }
+          }
+          if (chosenModel) {
+            const chatRes = await fetch(`${ollamaBase}/api/chat`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                model: chosenModel,
+                stream: false,
+                think: false,
+                options: { num_predict: 380, temperature: 0.35 },
+                messages: [{ role: "user", content: prompt }],
+              }),
+              signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
+            });
+            if (chatRes.ok) {
+              const data = (await chatRes.json()) as { message?: { content?: string }; model?: string };
+              const content = (data.message?.content ?? "").trim();
+              if (content) {
+                return { ok: true, output: content, model: data.model ?? chosenModel, provider: "ollama", error: null };
+              }
+            }
+          }
+        } catch (err) {
+          if (signal.aborted) return { ok: false, output: "", model: null, provider: "ollama", error: "Cancelled" };
+          // Fall through to canonical Host manager.submit below
+        }
+      }
+      return await new Promise((resolveModel) => {
+        if (signal.aborted) {
+          resolveModel({ ok: false, output: "", model: null, provider: null, error: "Cancelled" });
+          return;
+        }
+        let taskId = "";
+        try {
+          const submitted = manager.submit({
+            prompt,
+            mode: "fast",
+            override: localOnly ? "ollama" : "auto",
+            modelOverride: model,
+            constraints: { localOnly },
+            executionScope: { access: "read" },
+          });
+          taskId = submitted.id;
+        } catch (err) {
+          resolveModel({
+            ok: false,
+            output: "",
+            model: null,
+            provider: null,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          return;
+        }
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          off();
+          signal.removeEventListener("abort", onAbort);
+          const rec = (() => {
+            try { return manager.db.get(taskId); } catch { return null; }
+          })();
+          if (!rec) {
+            resolveModel({ ok: false, output: "", model: null, provider: null, error: "Task record unavailable" });
+            return;
+          }
+          resolveModel({
+            ok: rec.state === "completed",
+            output: rec.output || "",
+            model: rec.model ?? null,
+            provider: rec.provider ?? null,
+            error: rec.error ?? (rec.state !== "completed" ? `Task ended in state ${rec.state}` : null),
+          });
+        };
+        const onAbort = () => {
+          try { void manager.stop(taskId); } catch { /* ignore */ }
+          finish();
+        };
+        const off = manager.onTaskOutput(taskId, (ev) => {
+          if ("done" in ev) setImmediate(finish);
+        });
+        signal.addEventListener("abort", onAbort, { once: true });
+        try {
+          const cur = manager.db.get(taskId);
+          if (cur && ["completed", "failed", "stopped"].includes(cur.state)) setImmediate(finish);
+        } catch { /* ignore */ }
+      });
+    },
+    archiveToSkyDrive: (relPath, markdown, actor) => {
+      skyDrive.write(relPath, { content: markdown, encoding: "utf8", actor });
+    },
+    onUpdate: (eventType, detail) => {
+      try { manager.emit(db.event(eventType, null, detail)); } catch { /* ignore if closing */ }
+    },
+  });
   /** Verified Mission facts and user decisions, read in place as inner-petal sources. They are never copied into Lotus. */
   const missionFacts = (slot: SlotId, list: readonly { id: string; projectId: string | null }[]): LotusMemory[] =>
     list.flatMap((mission) =>
@@ -931,6 +1047,7 @@ async function openHost(
       uiStudio: uiStudioStore.view(),
       boxes: boxes.view(),
       skydrive: skyDrive.summary(),
+      skydive: skyDive.snapshot(),
       personalAgentContext: (() => {
         const byId = new Map((canonical.agents?.agents ?? []).map((agent) => [agent.id, agent]));
         return {
@@ -1457,6 +1574,174 @@ async function openHost(
         if (device) res.once("close", deviceStreams.add(device.id, closeStream));
         return;
       }
+      if (req.method === "POST" && path.pathname === "/chat/stream") {
+        if (!local) return json(res, { error: "Streaming chat requires workstation access." }, 403);
+        const input = await body(req);
+        const rawText = typeof input.input === "string" ? input.input : typeof input.prompt === "string" ? input.prompt : "";
+        if (!rawText.trim()) return json(res, { error: "Message cannot be empty." }, 400);
+        const rawMode = typeof input.mode === "string" ? input.mode.toLowerCase() : "ask";
+        const mode: ComposerMode = rawMode === "plan" || rawMode === "build" || rawMode === "skydive" ? rawMode : "ask";
+        const projects = db.projects().map((p) => ({ id: p.id, name: p.name, path: p.path }));
+        const prepared = prepareComposerPrompt({
+          input: rawText,
+          mode,
+          projectId: typeof input.projectId === "string" ? input.projectId : null,
+          extraRefs: Array.isArray(input.attachments) ? input.attachments.filter((x): x is string => typeof x === "string") : [],
+          acceptanceCriteria: Array.isArray(input.acceptanceCriteria) ? input.acceptanceCriteria.filter((x): x is string => typeof x === "string") : [],
+          verifyCommand: typeof input.verifyCommand === "string" ? input.verifyCommand : null,
+          projects,
+          skyDrive,
+        });
+
+        res.writeHead(200, {
+          "content-type": "application/x-ndjson; charset=utf-8",
+          "cache-control": "no-cache",
+          connection: "keep-alive",
+        });
+        res.flushHeaders();
+        const emitLine = (obj: Record<string, unknown>) => {
+          if (!res.destroyed && !res.writableEnded) res.write(`${JSON.stringify(obj)}\n`);
+        };
+
+        const ollamaBase = (process.env.OLLAMA_HOST || "http://127.0.0.1:11434").replace(/\/+$/, "");
+        const requestedModel = typeof input.model === "string" && input.model.trim() && input.model !== "auto" ? input.model.trim() : null;
+        const thinkEnabled = input.think === true;
+        const historyRaw = Array.isArray(input.history) ? input.history : [];
+        const boundedHistory = historyRaw
+          .filter((h): h is { role?: unknown; content?: unknown } => !!h && typeof h === "object")
+          .slice(-12)
+          .map((h) => ({
+            role: h.role === "assistant" ? "assistant" : "user",
+            content: typeof h.content === "string" ? h.content.slice(0, 6000) : "",
+          }))
+          .filter((h) => h.content.trim().length > 0);
+
+        const controller = new AbortController();
+        res.once("close", () => controller.abort());
+        const startedAt = Date.now();
+        try {
+          let chosenModel = requestedModel && !/embed/i.test(requestedModel) ? requestedModel : null;
+          if (!chosenModel) {
+            const tagsRes = await fetch(`${ollamaBase}/api/tags`, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(4000)]) });
+            if (tagsRes.ok) {
+              const tagsJson = (await tagsRes.json()) as { models?: { name?: string }[] };
+              const names = (tagsJson.models ?? []).map((m) => m.name ?? "").filter((n) => n && !/embed/i.test(n));
+              chosenModel = names.find((n) => /qwen3\.5|qwen3|llama|mistral|gemma/i.test(n)) ?? names[0] ?? null;
+            }
+          }
+          if (!chosenModel) {
+            emitLine({ type: "fallback", reason: "No local Ollama model available." });
+            res.end();
+            return;
+          }
+          const speakerPersona = typeof input.speakerPersona === "string" ? input.speakerPersona.trim().slice(0, 1200) : "";
+          const finalSystemPrompt = speakerPersona
+            ? `${prepared.systemPrompt}\n\n${speakerPersona}`
+            : prepared.systemPrompt;
+          emitLine({
+            type: "meta",
+            mode: prepared.mode,
+            slashCommand: prepared.slashCommand,
+            model: chosenModel,
+            provider: "ollama",
+            think: thinkEnabled,
+            attachments: prepared.attachments.map((a) => ({
+              ref: a.ref,
+              kind: a.kind,
+              label: a.label,
+              lines: a.lines,
+              bytes: a.bytes,
+              truncated: a.truncated,
+              ok: a.ok,
+              error: a.error,
+            })),
+          });
+          const chatRes = await fetch(`${ollamaBase}/api/chat`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              model: chosenModel,
+              stream: true,
+              think: thinkEnabled,
+              options: { temperature: prepared.mode === "plan" ? 0.25 : 0.35 },
+              messages: [
+                { role: "system", content: finalSystemPrompt },
+                ...boundedHistory,
+                { role: "user", content: prepared.enrichedPrompt },
+              ],
+            }),
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(180_000)]),
+          });
+          if (!chatRes.ok || !chatRes.body) {
+            emitLine({ type: "fallback", reason: `Ollama returned HTTP ${chatRes.status}` });
+            res.end();
+            return;
+          }
+          const reader = chatRes.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = "";
+          let inputTokens = 0;
+          let outputTokens = 0;
+          let finalModel = chosenModel;
+          const consume = (line: string) => {
+            if (!line.trim()) return;
+            try {
+              const part = JSON.parse(line) as {
+                model?: string;
+                message?: { content?: string; thinking?: string };
+                done?: boolean;
+                prompt_eval_count?: number;
+                eval_count?: number;
+                error?: string;
+              };
+              if (part.error) {
+                emitLine({ type: "error", error: part.error });
+                return;
+              }
+              if (part.model) finalModel = part.model;
+              if (part.message?.thinking) emitLine({ type: "thinking", delta: part.message.thinking });
+              if (part.message?.content) emitLine({ type: "delta", delta: part.message.content });
+              if (part.done) {
+                inputTokens = part.prompt_eval_count ?? 0;
+                outputTokens = part.eval_count ?? 0;
+              }
+            } catch {
+              // Ignore malformed partial frame
+            }
+          };
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              buf += decoder.decode(value, { stream: true });
+              let nl: number;
+              while ((nl = buf.indexOf("\n")) >= 0) {
+                consume(buf.slice(0, nl));
+                buf = buf.slice(nl + 1);
+              }
+            }
+            buf += decoder.decode();
+            consume(buf);
+          } finally {
+            await reader.cancel().catch(() => {});
+          }
+          emitLine({
+            type: "done",
+            model: finalModel,
+            provider: "ollama",
+            durationMs: Date.now() - startedAt,
+            inputTokens,
+            outputTokens,
+          });
+          res.end();
+        } catch (err) {
+          if (!controller.signal.aborted) {
+            emitLine({ type: "error", error: err instanceof Error ? err.message : "Streaming chat failed." });
+          }
+          if (!res.writableEnded) res.end();
+        }
+        return;
+      }
       if (req.method !== "POST" || path.pathname !== "/command")
         return json(res, { error: "Not found" }, 404);
       const input = await body(req);
@@ -1521,6 +1806,9 @@ async function openHost(
         "agent.pause",
         "agent.authorization.deny",
         "agent.authorization.revoke",
+        "skydive.cancel",
+        "live_skydive.stop",
+        "live_skydive.status",
         "operation.status",
         // M-A-3 T10: stopping audio, releasing devices and cancelling a proposal never wait for a degraded Host.
         ...VOICE_SAFE_ACTIONS,
@@ -2183,6 +2471,229 @@ async function openHost(
             const res = runSkyDrive(() => skyDrive.revokeShare(String(data.shareId ?? data.token ?? "")));
             manager.emit(db.event("skydrive.share_revoked", null, `Revoked a SkyDrive share link.`));
             extra = { data: res };
+            break;
+          }
+          case "skydive.list": {
+            extra = { data: skyDive.snapshot() };
+            break;
+          }
+          case "skydive.get": {
+            const dive = skyDive.get(String(data.id ?? ""));
+            if (!dive) throw new CodedRefusal("NOT_FOUND", "SkyDive not found.", 404);
+            extra = { data: { dive } };
+            break;
+          }
+          case "skydive.start": {
+            const topic = typeof data.topic === "string" ? data.topic.trim() : "";
+            if (!topic) throw new CodedRefusal("INVALID_INPUT", "Enter a topic or objective to launch a SkyDive.", 400);
+            const dive = skyDive.start({
+              topic,
+              preset: data.preset,
+              customTracks: data.customTracks,
+              localOnly: local ? data.localOnly !== false : true,
+              model: typeof data.model === "string" ? data.model : null,
+              saveToSkyDrive: data.saveToSkyDrive !== false,
+              actor,
+            });
+            extra = { data: { dive } };
+            break;
+          }
+          case "skydive.cancel": {
+            const dive = skyDive.cancel(String(data.id ?? ""));
+            if (!dive) throw new CodedRefusal("NOT_FOUND", "SkyDive not found.", 404);
+            extra = { data: { dive } };
+            break;
+          }
+          case "skydive.export": {
+            const path = runSkyDrive(() => skyDive.exportToSkyDrive(String(data.id ?? ""), actor));
+            extra = { data: { path } };
+            break;
+          }
+          case "live_skydive.status": {
+            extra = { data: { liveSkydive: liveSkydive.snapshot() } };
+            break;
+          }
+          case "live_skydive.stop": {
+            const reason = typeof data.reason === "string" && data.reason.trim() ? data.reason.trim().slice(0, 80) : "user_stop";
+            const state = liveSkydive.stop(reason);
+            manager.emit(db.event("live_skydive.stopped", null, `Live Skydive stopped (${reason}).`));
+            extra = { data: { liveSkydive: state } };
+            break;
+          }
+          case "live_skydive.shield": {
+            if (!local) throw new WorkstationRequiredError("Live Skydive privacy shield configuration requires the workstation.");
+            const apps = Array.isArray(data.shieldedApps) ? data.shieldedApps.filter((a): a is string => typeof a === "string") : [];
+            const state = liveSkydive.setShieldedApps(apps);
+            extra = { data: { liveSkydive: state } };
+            break;
+          }
+          case "live_skydive.step": {
+            if (!local) throw new WorkstationRequiredError("Live Skydive screen vision runs only on the local workstation.");
+            const instruction = typeof data.instruction === "string" ? data.instruction.trim() : "";
+            const frameBase64 = typeof data.frameBase64 === "string" ? data.frameBase64 : "";
+            if (!instruction) throw new CodedRefusal("INVALID_INPUT", "Enter an instruction for Live Skydive.", 400);
+            if (!frameBase64) throw new CodedRefusal("INVALID_INPUT", "A desktop frame is required for Live Skydive.", 400);
+            const rawMode = typeof data.mode === "string" ? data.mode.toLowerCase() : "guide";
+            const mode: LiveSkydiveMode = rawMode === "act" ? "act" : "guide";
+            const rawTempo = typeof data.tempo === "string" ? data.tempo.toLowerCase() : "balanced";
+            const tempo: LiveSkydiveTempo = rawTempo === "deliberate" || rawTempo === "fast" ? rawTempo : "balanced";
+            const history = Array.isArray(data.history)
+              ? data.history
+                  .filter((h): h is { instruction?: unknown; narration?: unknown; action?: unknown } => !!h && typeof h === "object")
+                  .slice(-8)
+                  .map((h) => ({
+                    instruction: typeof h.instruction === "string" ? h.instruction : "",
+                    narration: typeof h.narration === "string" ? h.narration : "",
+                    ...(typeof h.action === "string" ? { action: h.action } : {}),
+                  }))
+              : [];
+            const stepResult = await liveSkydive.step({
+              sessionId: typeof data.sessionId === "string" ? data.sessionId : undefined,
+              instruction,
+              mode,
+              tempo,
+              frameBase64,
+              screenWidth: typeof data.screenWidth === "number" && data.screenWidth > 0 ? data.screenWidth : 1920,
+              screenHeight: typeof data.screenHeight === "number" && data.screenHeight > 0 ? data.screenHeight : 1080,
+              frontmostApp: typeof data.frontmostApp === "string" ? data.frontmostApp : "",
+              windowTitle: typeof data.windowTitle === "string" ? data.windowTitle : "",
+              model: typeof data.model === "string" ? data.model : null,
+              localOnly: data.localOnly !== false,
+              history,
+            });
+            extra = { data: { result: stepResult, liveSkydive: liveSkydive.snapshot() } };
+            break;
+          }
+          case "composer.catalog": {
+            const projects = db.projects().map((p) => ({ id: p.id, name: p.name, path: local ? p.path : "" }));
+            let skyDriveFiles: string[] = [];
+            try {
+              const rootList = skyDrive.list("");
+              skyDriveFiles = rootList.entries
+                .filter((e) => e.kind === "file")
+                .map((e) => e.path);
+              for (const dir of rootList.entries.filter((e) => e.kind === "folder").slice(0, 6)) {
+                try {
+                  const sub = skyDrive.list(dir.path);
+                  for (const item of sub.entries.filter((e) => e.kind === "file").slice(0, 8)) {
+                    skyDriveFiles.push(item.path);
+                  }
+                } catch {
+                  // Ignore unreadable subfolder
+                }
+              }
+            } catch {
+              skyDriveFiles = [];
+            }
+            extra = {
+              data: {
+                commands: COMPOSER_COMMANDS,
+                projects,
+                skyDriveFiles: skyDriveFiles.slice(0, 40),
+              },
+            };
+            break;
+          }
+          case "composer.prepare": {
+            const rawText = typeof data.input === "string" ? data.input : "";
+            const rawMode = typeof data.mode === "string" ? data.mode.toLowerCase() : "ask";
+            const mode: ComposerMode = rawMode === "plan" || rawMode === "build" || rawMode === "skydive" ? rawMode : "ask";
+            const projects = local ? db.projects().map((p) => ({ id: p.id, name: p.name, path: p.path })) : [];
+            const prepared = prepareComposerPrompt({
+              input: rawText,
+              mode,
+              projectId: typeof data.projectId === "string" ? data.projectId : null,
+              extraRefs: Array.isArray(data.attachments) ? data.attachments.filter((x): x is string => typeof x === "string") : [],
+              acceptanceCriteria: Array.isArray(data.acceptanceCriteria) ? data.acceptanceCriteria.filter((x): x is string => typeof x === "string") : [],
+              verifyCommand: typeof data.verifyCommand === "string" ? data.verifyCommand : null,
+              projects,
+              skyDrive,
+            });
+            extra = {
+              data: {
+                ...prepared,
+                attachments: prepared.attachments.map(({ content: _omit, ...meta }) => meta),
+              },
+            };
+            break;
+          }
+          case "chat.respond": {
+            const rawText = typeof data.input === "string" ? data.input : typeof data.prompt === "string" ? data.prompt : "";
+            if (!rawText.trim()) throw new CodedRefusal("INVALID_INPUT", "Enter a message to send.", 400);
+            const rawMode = typeof data.mode === "string" ? data.mode.toLowerCase() : "ask";
+            const mode: ComposerMode = rawMode === "plan" || rawMode === "build" || rawMode === "skydive" ? rawMode : "ask";
+            const projects = local ? db.projects().map((p) => ({ id: p.id, name: p.name, path: p.path })) : [];
+            const prepared = prepareComposerPrompt({
+              input: rawText,
+              mode,
+              projectId: typeof data.projectId === "string" ? data.projectId : null,
+              extraRefs: Array.isArray(data.attachments) ? data.attachments.filter((x): x is string => typeof x === "string") : [],
+              acceptanceCriteria: Array.isArray(data.acceptanceCriteria) ? data.acceptanceCriteria.filter((x): x is string => typeof x === "string") : [],
+              verifyCommand: typeof data.verifyCommand === "string" ? data.verifyCommand : null,
+              projects,
+              skyDrive,
+            });
+            const ollamaBase = (process.env.OLLAMA_HOST || "http://127.0.0.1:11434").replace(/\/+$/, "");
+            const requestedModel = typeof data.model === "string" && data.model.trim() && data.model !== "auto" ? data.model.trim() : null;
+            const thinkEnabled = data.think === true;
+            const historyRaw = Array.isArray(data.history) ? data.history : [];
+            const boundedHistory = historyRaw
+              .filter((h): h is { role?: unknown; content?: unknown } => !!h && typeof h === "object")
+              .slice(-12)
+              .map((h) => ({
+                role: h.role === "assistant" ? "assistant" : "user",
+                content: typeof h.content === "string" ? h.content.slice(0, 6000) : "",
+              }))
+              .filter((h) => h.content.trim().length > 0);
+            const startedAt = Date.now();
+            let chosenModel = requestedModel;
+            if (!chosenModel) {
+              const tagsRes = await fetch(`${ollamaBase}/api/tags`, { signal: AbortSignal.timeout(4000) });
+              if (tagsRes.ok) {
+                const tagsJson = (await tagsRes.json()) as { models?: { name?: string }[] };
+                const names = (tagsJson.models ?? []).map((m) => m.name ?? "").filter((n) => n && !/embed/i.test(n));
+                chosenModel = names.find((n) => /qwen3\.5|qwen3|llama|mistral|gemma/i.test(n)) ?? names[0] ?? null;
+              }
+            }
+            if (!chosenModel) throw new CodedRefusal("MODEL_UNAVAILABLE", "No local Ollama model is available.", 503);
+            const chatRes = await fetch(`${ollamaBase}/api/chat`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                model: chosenModel,
+                stream: false,
+                think: thinkEnabled,
+                options: { temperature: prepared.mode === "plan" ? 0.25 : 0.35 },
+                messages: [
+                  { role: "system", content: prepared.systemPrompt },
+                  ...boundedHistory,
+                  { role: "user", content: prepared.enrichedPrompt },
+                ],
+              }),
+              signal: AbortSignal.timeout(180_000),
+            });
+            if (!chatRes.ok) throw new CodedRefusal("INFERENCE_FAILED", `Local model returned HTTP ${chatRes.status}.`, 502);
+            const payload = (await chatRes.json()) as {
+              model?: string;
+              message?: { content?: string; thinking?: string };
+              prompt_eval_count?: number;
+              eval_count?: number;
+            };
+            extra = {
+              data: {
+                content: (payload.message?.content ?? "").trim(),
+                thinking: (payload.message?.thinking ?? "").trim(),
+                model: payload.model ?? chosenModel,
+                provider: "ollama",
+                mode: prepared.mode,
+                slashCommand: prepared.slashCommand,
+                durationMs: Date.now() - startedAt,
+                inputTokens: payload.prompt_eval_count ?? 0,
+                outputTokens: payload.eval_count ?? 0,
+                attachments: prepared.attachments.map(({ content: _omit, ...meta }) => meta),
+                taskBrief: prepared.taskBrief,
+              },
+            };
             break;
           }
           case "worker.propose": {
