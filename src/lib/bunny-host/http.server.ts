@@ -589,11 +589,51 @@ async function openHost(
       throw err;
     }
   };
-  // Bunny SkyDive: multi-altitude deep-dive research & swarm mode running through the Host's own tool-free model pipeline.
+  // Bunny SkyDive: multi-altitude deep-dive research & swarm mode.
+  // Fast local-first Ollama path (think:false avoids 60s hidden-reasoning stalls on Qwen3/3.5), falling back to manager.submit.
   const skyDive = new SkyDiveEngine({
     stateFile: join(dataDirectory, "skydive.json"),
-    runModel: ({ prompt, localOnly, model, signal }) =>
-      new Promise((resolveModel) => {
+    runModel: async ({ prompt, localOnly, model, signal }) => {
+      if (signal.aborted) return { ok: false, output: "", model: null, provider: null, error: "Cancelled" };
+      if (localOnly) {
+        try {
+          const ollamaBase = (process.env.OLLAMA_HOST || "http://127.0.0.1:11434").replace(/\/+$/, "");
+          let chosenModel = model && model !== "auto" ? model : null;
+          if (!chosenModel) {
+            const tagsRes = await fetch(`${ollamaBase}/api/tags`, { signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]) });
+            if (tagsRes.ok) {
+              const tagsJson = (await tagsRes.json()) as { models?: { name?: string }[] };
+              const names = (tagsJson.models ?? []).map((m) => m.name ?? "").filter((n) => n && !/embed/i.test(n));
+              chosenModel = names.find((n) => /qwen3\.5|qwen3|llama|mistral|gemma/i.test(n)) ?? names[0] ?? null;
+            }
+          }
+          if (chosenModel) {
+            const chatRes = await fetch(`${ollamaBase}/api/chat`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                model: chosenModel,
+                stream: false,
+                think: false,
+                options: { num_predict: 380, temperature: 0.35 },
+                messages: [{ role: "user", content: prompt }],
+              }),
+              signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
+            });
+            if (chatRes.ok) {
+              const data = (await chatRes.json()) as { message?: { content?: string }; model?: string };
+              const content = (data.message?.content ?? "").trim();
+              if (content) {
+                return { ok: true, output: content, model: data.model ?? chosenModel, provider: "ollama", error: null };
+              }
+            }
+          }
+        } catch (err) {
+          if (signal.aborted) return { ok: false, output: "", model: null, provider: "ollama", error: "Cancelled" };
+          // Fall through to canonical Host manager.submit below
+        }
+      }
+      return await new Promise((resolveModel) => {
         if (signal.aborted) {
           resolveModel({ ok: false, output: "", model: null, provider: null, error: "Cancelled" });
           return;
@@ -648,12 +688,12 @@ async function openHost(
           if ("done" in ev) setImmediate(finish);
         });
         signal.addEventListener("abort", onAbort, { once: true });
-        // Guard in case the task already settled before listener attached
         try {
           const cur = manager.db.get(taskId);
           if (cur && ["completed", "failed", "stopped"].includes(cur.state)) setImmediate(finish);
         } catch { /* ignore */ }
-      }),
+      });
+    },
     archiveToSkyDrive: (relPath, markdown, actor) => {
       skyDrive.write(relPath, { content: markdown, encoding: "utf8", actor });
     },
