@@ -2590,4 +2590,128 @@ public partial class MainWindow : Window
         await RunCommandAsync("skydive.cancel", new { id = selectedSkyDiveId }, "Abort Failed");
         await LoadSkyDiveDetailAsync(selectedSkyDiveId);
     }
+
+    private static double ReadDouble(JsonElement obj, string name) =>
+        obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetDouble(out var d) ? d : 0.0;
+
+    private async void LiveSkydiveStep_Click(object sender, RoutedEventArgs e)
+    {
+        var instruction = LiveSkydiveInstructionInput.Text.Trim();
+        if (string.IsNullOrEmpty(instruction)) return;
+        var mode = (LiveSkydiveModeCombo.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "guide";
+        LiveSkydiveStepButton.IsEnabled = false;
+        LiveSkydiveStatusText.Text = "Capturing screen & analyzing locally…";
+        try
+        {
+            var captured = await Task.Run(() => CaptureWindowsScreenJpegBase64());
+            if (string.IsNullOrEmpty(captured.base64))
+            {
+                LiveSkydiveStatusText.Text = "Screen capture failed";
+                return;
+            }
+            var res = await RunCommandAsync("live_skydive.step", new
+            {
+                instruction,
+                mode,
+                tempo = "balanced",
+                frameBase64 = captured.base64,
+                screenWidth = captured.width,
+                screenHeight = captured.height,
+                frontmostApp = "Windows Desktop",
+                windowTitle = "",
+                localOnly = LocalOnlyCheck.IsChecked == true,
+            }, "Live Skydive Failed");
+            if (res is not JsonElement r) return;
+            var result = r.JsonObj("data").JsonObj("result");
+            var status = result.Json("status") ?? "ok";
+            var narration = result.Json("narration") ?? "";
+            var model = result.Json("model") ?? "local";
+            var durMs = result.JsonLong("durationMs");
+            LiveSkydiveStatusText.Text = $"{status.ToUpperInvariant()} · {model} · {durMs}ms";
+            SkyDiveDetailHeader.Text = $"👁️ Live Skydive ({mode.ToUpperInvariant()}) — {status.ToUpperInvariant()}";
+
+            var lines = new List<string>
+            {
+                $"Instruction: {instruction}",
+                $"Status: {status} ({model}, {durMs} ms)",
+                "",
+                "=== NARRATION ===",
+                narration,
+            };
+            var anns = result.JsonArr("annotations").ToList();
+            if (anns.Count > 0)
+            {
+                lines.Add("");
+                lines.Add("=== GUIDE ANNOTATIONS ===");
+                foreach (var a in anns)
+                {
+                    lines.Add($"• [{a.Json("kind")}] ({ReadDouble(a, "x"):0.00}, {ReadDouble(a, "y"):0.00}) {a.Json("label")}");
+                }
+            }
+            var action = result.JsonObj("proposedAction");
+            if (action.ValueKind == JsonValueKind.Object)
+            {
+                lines.Add("");
+                lines.Add("=== PROPOSED ACTION ===");
+                lines.Add($"Kind: {action.Json("kind")} · Risk: {action.Json("risk")} · Confirm Required: {action.JsonBool("requiresConfirmation")}");
+                lines.Add($"Target: ({ReadDouble(action, "x"):0.00}, {ReadDouble(action, "y"):0.00}) · Reason: {action.Json("reason")}");
+            }
+            SkyDiveDetailBox.Text = string.Join("\n", lines);
+        }
+        finally
+        {
+            LiveSkydiveStepButton.IsEnabled = true;
+        }
+    }
+
+    private async void LiveSkydiveStop_Click(object sender, RoutedEventArgs e)
+    {
+        await RunCommandAsync("live_skydive.stop", new { reason = "user_stop" }, "Live Skydive Stop Failed");
+        LiveSkydiveStatusText.Text = "Stopped";
+    }
+
+    private static (string base64, int width, int height) CaptureWindowsScreenJpegBase64()
+    {
+        try
+        {
+            const string script = """
+                Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+                $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+                $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+                $g = [System.Drawing.Graphics]::FromImage($bmp)
+                $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+                $g.Dispose()
+                $scale = if ($b.Width -gt 1280) { 1280.0 / $b.Width } else { 1.0 }
+                $nw = [int]($b.Width * $scale); $nh = [int]($b.Height * $scale)
+                $out = New-Object System.Drawing.Bitmap $nw, $nh
+                $g2 = [System.Drawing.Graphics]::FromImage($out)
+                $g2.DrawImage($bmp, 0, 0, $nw, $nh)
+                $g2.Dispose(); $bmp.Dispose()
+                $ms = New-Object System.IO.MemoryStream
+                $out.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+                $out.Dispose()
+                Write-Output ("$($b.Width)x$($b.Height):" + [Convert]::ToBase64String($ms.ToArray()))
+                """;
+            var psi = new System.Diagnostics.ProcessStartInfo("powershell.exe", $"-NoProfile -NonInteractive -Command \"{script.Replace("\"", "\\\"")}\"")
+            {
+                RedirectStandardOutput = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            using var proc = System.Diagnostics.Process.Start(psi);
+            if (proc == null) return ("", 0, 0);
+            var stdout = proc.StandardOutput.ReadToEnd().Trim();
+            proc.WaitForExit(8000);
+            var sep = stdout.IndexOf(':');
+            if (sep <= 0) return ("", 0, 0);
+            var dims = stdout[..sep].Split('x');
+            var w = dims.Length == 2 && int.TryParse(dims[0], out var pw) ? pw : 1920;
+            var h = dims.Length == 2 && int.TryParse(dims[1], out var ph) ? ph : 1080;
+            return (stdout[(sep + 1)..], w, h);
+        }
+        catch
+        {
+            return ("", 0, 0);
+        }
+    }
 }

@@ -68,6 +68,7 @@ import { LotusStore } from "./lotus.server.ts";
 import { parseLayer, parseScope, rank, render, type LotusMemory, type LotusScope } from "./lotus.ts";
 import { SkyDriveError, SkyDriveVault, defaultSkyDriveRoot } from "./skydrive.server.ts";
 import { SkyDiveEngine } from "./skydive.server.ts";
+import { LiveSkydiveEngine, type LiveSkydiveMode, type LiveSkydiveTempo } from "./live-skydive.server.ts";
 import { COMPOSER_COMMANDS, prepareComposerPrompt, type ComposerMode } from "./composer.server.ts";
 import { SPOKEN_CHAT_INSTRUCTION, VoiceSessionManager, type ListenSource, type InterruptSource } from "./voice/voice-session.server.ts";
 import { VoicePersonalizationStore } from "./voice/voice-personalization.server.ts";
@@ -590,6 +591,7 @@ async function openHost(
       throw err;
     }
   };
+  const liveSkydive = new LiveSkydiveEngine();
   // Bunny SkyDive: multi-altitude deep-dive research & swarm mode.
   // Fast local-first Ollama path (think:false avoids 60s hidden-reasoning stalls on Qwen3/3.5), falling back to manager.submit.
   const skyDive = new SkyDiveEngine({
@@ -1804,6 +1806,9 @@ async function openHost(
         "agent.pause",
         "agent.authorization.deny",
         "agent.authorization.revoke",
+        "skydive.cancel",
+        "live_skydive.stop",
+        "live_skydive.status",
         "operation.status",
         // M-A-3 T10: stopping audio, releasing devices and cancelling a proposal never wait for a degraded Host.
         ...VOICE_SAFE_ACTIONS,
@@ -2502,6 +2507,61 @@ async function openHost(
           case "skydive.export": {
             const path = runSkyDrive(() => skyDive.exportToSkyDrive(String(data.id ?? ""), actor));
             extra = { data: { path } };
+            break;
+          }
+          case "live_skydive.status": {
+            extra = { data: { liveSkydive: liveSkydive.snapshot() } };
+            break;
+          }
+          case "live_skydive.stop": {
+            const reason = typeof data.reason === "string" && data.reason.trim() ? data.reason.trim().slice(0, 80) : "user_stop";
+            const state = liveSkydive.stop(reason);
+            manager.emit(db.event("live_skydive.stopped", null, `Live Skydive stopped (${reason}).`));
+            extra = { data: { liveSkydive: state } };
+            break;
+          }
+          case "live_skydive.shield": {
+            if (!local) throw new WorkstationRequiredError("Live Skydive privacy shield configuration requires the workstation.");
+            const apps = Array.isArray(data.shieldedApps) ? data.shieldedApps.filter((a): a is string => typeof a === "string") : [];
+            const state = liveSkydive.setShieldedApps(apps);
+            extra = { data: { liveSkydive: state } };
+            break;
+          }
+          case "live_skydive.step": {
+            if (!local) throw new WorkstationRequiredError("Live Skydive screen vision runs only on the local workstation.");
+            const instruction = typeof data.instruction === "string" ? data.instruction.trim() : "";
+            const frameBase64 = typeof data.frameBase64 === "string" ? data.frameBase64 : "";
+            if (!instruction) throw new CodedRefusal("INVALID_INPUT", "Enter an instruction for Live Skydive.", 400);
+            if (!frameBase64) throw new CodedRefusal("INVALID_INPUT", "A desktop frame is required for Live Skydive.", 400);
+            const rawMode = typeof data.mode === "string" ? data.mode.toLowerCase() : "guide";
+            const mode: LiveSkydiveMode = rawMode === "act" ? "act" : "guide";
+            const rawTempo = typeof data.tempo === "string" ? data.tempo.toLowerCase() : "balanced";
+            const tempo: LiveSkydiveTempo = rawTempo === "deliberate" || rawTempo === "fast" ? rawTempo : "balanced";
+            const history = Array.isArray(data.history)
+              ? data.history
+                  .filter((h): h is { instruction?: unknown; narration?: unknown; action?: unknown } => !!h && typeof h === "object")
+                  .slice(-8)
+                  .map((h) => ({
+                    instruction: typeof h.instruction === "string" ? h.instruction : "",
+                    narration: typeof h.narration === "string" ? h.narration : "",
+                    ...(typeof h.action === "string" ? { action: h.action } : {}),
+                  }))
+              : [];
+            const stepResult = await liveSkydive.step({
+              sessionId: typeof data.sessionId === "string" ? data.sessionId : undefined,
+              instruction,
+              mode,
+              tempo,
+              frameBase64,
+              screenWidth: typeof data.screenWidth === "number" && data.screenWidth > 0 ? data.screenWidth : 1920,
+              screenHeight: typeof data.screenHeight === "number" && data.screenHeight > 0 ? data.screenHeight : 1080,
+              frontmostApp: typeof data.frontmostApp === "string" ? data.frontmostApp : "",
+              windowTitle: typeof data.windowTitle === "string" ? data.windowTitle : "",
+              model: typeof data.model === "string" ? data.model : null,
+              localOnly: data.localOnly !== false,
+              history,
+            });
+            extra = { data: { result: stepResult, liveSkydive: liveSkydive.snapshot() } };
             break;
           }
           case "composer.catalog": {

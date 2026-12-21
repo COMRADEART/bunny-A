@@ -8,6 +8,7 @@ import SwiftUI
 struct WorkstationRootView: View {
     @ObservedObject var store: AppStore
     let onToggleNotch: () -> Void
+    let onToggleLiveSkydive: () -> Void
     let onDockChanged: () -> Void
     let onQuit: () -> Void
 
@@ -129,6 +130,13 @@ struct WorkstationRootView: View {
 
             // Compact Footer Actions
             VStack(spacing: 6) {
+                Button(action: onToggleLiveSkydive) {
+                    Label("Live Skydive (⌃Space)", systemImage: "eye.circle.fill")
+                        .foregroundColor(Color(red: 0.35, green: 0.78, blue: 1.0))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(SidebarFooterButtonStyle())
+
                 Button(action: onToggleNotch) {
                     Label(store.notchVisible ? "Hide Glass Notch" : "Show Glass Notch", systemImage: "sparkles.rectangle.stack")
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -158,7 +166,7 @@ struct WorkstationRootView: View {
     private var contentView: some View {
         switch store.selectedTab {
         case .chat: ChatScreen(store: store)
-        case .tasks: TasksHubScreen(store: store)
+        case .tasks: TasksHubScreen(store: store, onToggleLiveSkydive: onToggleLiveSkydive)
         case .skydrive: SkyDriveScreen(store: store)
         case .approvals: ApprovalsScreen(store: store)
         case .memory: LotusScreen(store: store)
@@ -169,6 +177,7 @@ struct WorkstationRootView: View {
 
 struct TasksHubScreen: View {
     @ObservedObject var store: AppStore
+    let onToggleLiveSkydive: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -176,6 +185,15 @@ struct TasksHubScreen: View {
                 Text("Tasks & Agents")
                     .font(.system(size: 18, weight: .bold))
                 Spacer()
+                Button {
+                    onToggleLiveSkydive()
+                } label: {
+                    Label("Live Skydive HUD", systemImage: "eye.circle.fill")
+                        .font(.system(size: 11.5, weight: .semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Color(red: 0.25, green: 0.65, blue: 0.95))
+                .controlSize(.small)
                 Picker("Tasks View", selection: $store.tasksSubTab) {
                     ForEach(TasksSubTab.allCases) { sub in
                         Text(sub.rawValue).tag(sub)
@@ -1448,7 +1466,7 @@ struct VoiceScreen: View {
                         }.disabled(!isOpen)
 
                         Button("Stop Listening") {
-                            let tid = jsonStr(v, "activeTurnId")
+                            let tid = jsonStr(v, "inputTurnId", default: jsonStr(v, "turnId"))
                             Task { _ = await store.sendCommand("voice.listen.end", data: ["turnId": tid]); await store.refreshState() }
                         }.disabled(!isOpen)
 

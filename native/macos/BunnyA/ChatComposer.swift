@@ -900,7 +900,7 @@ struct ChatScreen: View {
                             store.showToast("Voice: \(res.error ?? "unavailable")")
                         }
                     } else if voiceCapturing {
-                        let tid = jsonStr(v, "activeTurnId")
+                        let tid = jsonStr(v, "inputTurnId", default: jsonStr(v, "turnId"))
                         _ = await store.sendCommand("voice.listen.end", data: ["turnId": tid])
                     } else {
                         _ = await store.sendCommand("voice.listen.start", data: ["source": "chat_inline"])

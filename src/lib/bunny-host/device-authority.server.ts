@@ -126,6 +126,9 @@ export const DEVICE_RIGHTS: Readonly<Record<string, DeviceRight>> = {
   "skydive.start": "chat",
   "skydive.cancel": "supervise",
   "skydive.export": "chat",
+  // Live Skydive: screen vision stays strictly workstation-only; paired devices may only read status or emergency-stop.
+  "live_skydive.status": "read",
+  "live_skydive.stop": "supervise",
   // Claude-Code / Codex-style structured composer & fast local chat
   "composer.catalog": "read",
   "composer.prepare": "read",

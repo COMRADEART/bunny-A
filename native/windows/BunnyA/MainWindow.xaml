@@ -660,7 +660,26 @@
               </ComboBox>
               <TextBox x:Name="SkyDiveTopicInput" ToolTip="Enter a topic or question to SkyDive into…"/>
             </DockPanel>
-            <TextBox x:Name="SkyDiveCustomTracksInput" ToolTip="Optional comma-separated custom tracks (e.g. Architecture, Security, Performance)"/>
+            <TextBox x:Name="SkyDiveCustomTracksInput" Margin="0,0,0,10" ToolTip="Optional comma-separated custom tracks (e.g. Architecture, Security, Performance)"/>
+
+            <!-- Local Live Skydive Vision Bar (100% Local Ollama Vision + Privacy Shield) -->
+            <Border Background="#121826" BorderBrush="{StaticResource GlassEdgeBrush}" BorderThickness="1" CornerRadius="8" Padding="10">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,6">
+                  <TextBlock Text="👁️ Live Skydive — Local Screen Vision (Guide / Act · Privacy Shield)" FontWeight="SemiBold" FontSize="12.5" Foreground="{StaticResource GlowBrush}"/>
+                  <TextBlock x:Name="LiveSkydiveStatusText" HorizontalAlignment="Right" Text="Ready · 100% local vision" FontSize="11" FontFamily="Consolas" Foreground="{StaticResource MutedBrush}"/>
+                </DockPanel>
+                <DockPanel>
+                  <Button x:Name="LiveSkydiveStopButton" DockPanel.Dock="Right" Content="Stop" Style="{StaticResource DangerButtonStyle}" Padding="10,4" Margin="6,0,0,0" Click="LiveSkydiveStop_Click"/>
+                  <Button x:Name="LiveSkydiveStepButton" DockPanel.Dock="Right" Content="👁️ Analyze Screen" Style="{StaticResource PrimaryButtonStyle}" Padding="12,4" Margin="8,0,0,0" Click="LiveSkydiveStep_Click"/>
+                  <ComboBox x:Name="LiveSkydiveModeCombo" DockPanel.Dock="Right" Width="95" SelectedIndex="0" Margin="8,0,0,0">
+                    <ComboBoxItem Content="guide"/>
+                    <ComboBoxItem Content="act"/>
+                  </ComboBox>
+                  <TextBox x:Name="LiveSkydiveInstructionInput" ToolTip="Ask Live Skydive to guide you or propose the next step on your screen (100% local VLM)"/>
+                </DockPanel>
+              </StackPanel>
+            </Border>
           </StackPanel>
         </Border>
 

@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor
 final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let store = AppStore()
+    lazy var liveSkydive = LiveSkydiveController(store: store)
     var mainWindow: NSWindow!
     var notchPanel: GlassNotchPanel!
     var statusItem: NSStatusItem?
@@ -30,6 +31,7 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         let rootView = WorkstationRootView(
             store: store,
             onToggleNotch: { [weak self] in self?.toggleNotch() },
+            onToggleLiveSkydive: { [weak self] in self?.liveSkydive.toggleHud() },
             onDockChanged: { [weak self] in self?.redockNotch() },
             onQuit: { NSApp.terminate(nil) }
         )
@@ -88,6 +90,7 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
             .store(in: &cancellables)
 
         store.start()
+        liveSkydive.installSafetyMonitors()
 
         notchPanel.userWantsVisible = true
         notchPanel.orderFrontRegardless()
@@ -98,6 +101,7 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        liveSkydive.removeSafetyMonitors()
         store.stop()
     }
 
@@ -125,6 +129,7 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         item.button?.title = "🐰"
         let menu = NSMenu()
         menu.addItem(withTitle: "Open Bunny A Workstation", action: #selector(menuShowMain), keyEquivalent: "")
+        menu.addItem(withTitle: "👁️ Toggle Live Skydive HUD (⌃Space)", action: #selector(menuToggleLiveSkydive), keyEquivalent: "")
         menu.addItem(withTitle: "Open Approval Center", action: #selector(menuOpenApprovals), keyEquivalent: "")
         menu.addItem(withTitle: "Toggle Glass Notch", action: #selector(menuToggleNotch), keyEquivalent: "")
         menu.addItem(NSMenuItem.separator())
@@ -171,6 +176,7 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "Bunny A")
         appMenu.addItem(withTitle: "Show Workstation", action: #selector(menuShowMain), keyEquivalent: "")
+        appMenu.addItem(withTitle: "Toggle Live Skydive HUD (⌃Space)", action: #selector(menuToggleLiveSkydive), keyEquivalent: "")
         appMenu.addItem(withTitle: "Toggle Glass Notch", action: #selector(menuToggleNotch), keyEquivalent: "g")
         appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(withTitle: "Quit Bunny A", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -206,6 +212,7 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     }
 
     @objc private func menuShowMain() { showMainWindow() }
+    @objc private func menuToggleLiveSkydive() { liveSkydive.toggleHud() }
     @objc private func menuOpenApprovals() { store.selectedTab = .approvals; showMainWindow() }
     @objc private func menuToggleNotch() { toggleNotch() }
     @objc private func menuRefresh() { Task { await store.refreshState() } }
