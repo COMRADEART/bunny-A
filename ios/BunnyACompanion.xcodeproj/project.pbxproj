@@ -1,0 +1,243 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000010000000000000001 /* ServerAddress.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000001 /* ServerAddress.swift */; };
+		A10000020000000000000001 /* CookieAndPollPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000020000000000000001 /* CookieAndPollPolicy.swift */; };
+		A10000030000000000000001 /* HostExchangeAndChatTurn.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000030000000000000001 /* HostExchangeAndChatTurn.swift */; };
+		A10000040000000000000001 /* KeychainAndClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000040000000000000001 /* KeychainAndClient.swift */; };
+		A10000050000000000000001 /* CompanionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000050000000000000001 /* CompanionStore.swift */; };
+		A10000060000000000000001 /* PairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000060000000000000001 /* PairingView.swift */; };
+		A10000070000000000000001 /* CompanionTabsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000070000000000000001 /* CompanionTabsView.swift */; };
+		A10000080000000000000001 /* BunnyACompanionApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000080000000000000001 /* BunnyACompanionApp.swift */; };
+		A10000090000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000090000000000000001 /* Assets.xcassets */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		B10000010000000000000001 /* ServerAddress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerAddress.swift; sourceTree = "<group>"; };
+		B10000020000000000000001 /* CookieAndPollPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CookieAndPollPolicy.swift; sourceTree = "<group>"; };
+		B10000030000000000000001 /* HostExchangeAndChatTurn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostExchangeAndChatTurn.swift; sourceTree = "<group>"; };
+		B10000040000000000000001 /* KeychainAndClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainAndClient.swift; sourceTree = "<group>"; };
+		B10000050000000000000001 /* CompanionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionStore.swift; sourceTree = "<group>"; };
+		B10000060000000000000001 /* PairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingView.swift; sourceTree = "<group>"; };
+		B10000070000000000000001 /* CompanionTabsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionTabsView.swift; sourceTree = "<group>"; };
+		B10000080000000000000001 /* BunnyACompanionApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BunnyACompanionApp.swift; sourceTree = "<group>"; };
+		B10000090000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		B100000A0000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B100000B0000000000000001 /* BunnyACompanion.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BunnyACompanion.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		C10000010000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				C10000020000000000000001 /* Sources */,
+				B10000090000000000000001 /* Assets.xcassets */,
+				B100000A0000000000000001 /* Info.plist */,
+				C10000050000000000000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		C10000020000000000000001 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				C10000030000000000000001 /* BunnyCompanionCore */,
+				C10000040000000000000001 /* BunnyACompanionApp */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		C10000030000000000000001 /* BunnyCompanionCore */ = {
+			isa = PBXGroup;
+			children = (
+				B10000010000000000000001 /* ServerAddress.swift */,
+				B10000020000000000000001 /* CookieAndPollPolicy.swift */,
+				B10000030000000000000001 /* HostExchangeAndChatTurn.swift */,
+				B10000040000000000000001 /* KeychainAndClient.swift */,
+			);
+			path = BunnyCompanionCore;
+			sourceTree = "<group>";
+		};
+		C10000040000000000000001 /* BunnyACompanionApp */ = {
+			isa = PBXGroup;
+			children = (
+				B10000050000000000000001 /* CompanionStore.swift */,
+				B10000060000000000000001 /* PairingView.swift */,
+				B10000070000000000000001 /* CompanionTabsView.swift */,
+				B10000080000000000000001 /* BunnyACompanionApp.swift */,
+			);
+			path = BunnyACompanionApp;
+			sourceTree = "<group>";
+		};
+		C10000050000000000000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				B100000B0000000000000001 /* BunnyACompanion.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		D10000010000000000000001 /* BunnyACompanion */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E10000020000000000000001 /* Build configuration list for PBXNativeTarget "BunnyACompanion" */;
+			buildPhases = (
+				F10000010000000000000001 /* Sources */,
+				F10000020000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = BunnyACompanion;
+			productName = BunnyACompanion;
+			productReference = B100000B0000000000000001 /* BunnyACompanion.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		D10000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = E10000010000000000000001 /* Build configuration list for PBXProject "BunnyACompanion" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = C10000010000000000000001;
+			productRefGroup = C10000050000000000000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				D10000010000000000000001 /* BunnyACompanion */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		F10000020000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000090000000000000001 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		F10000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000010000000000000001 /* ServerAddress.swift in Sources */,
+				A10000020000000000000001 /* CookieAndPollPolicy.swift in Sources */,
+				A10000030000000000000001 /* HostExchangeAndChatTurn.swift in Sources */,
+				A10000040000000000000001 /* KeychainAndClient.swift in Sources */,
+				A10000050000000000000001 /* CompanionStore.swift in Sources */,
+				A10000060000000000000001 /* PairingView.swift in Sources */,
+				A10000070000000000000001 /* CompanionTabsView.swift in Sources */,
+				A10000080000000000000001 /* BunnyACompanionApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		E20000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		E20000020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		E20000030000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 6;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MARKETING_VERSION = 2.4.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.routeragent.jev.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		E20000040000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 6;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MARKETING_VERSION = 2.4.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.routeragent.jev.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		E10000010000000000000001 /* Build configuration list for PBXProject "BunnyACompanion" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E20000010000000000000001 /* Debug */,
+				E20000020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		E10000020000000000000001 /* Build configuration list for PBXNativeTarget "BunnyACompanion" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E20000030000000000000001 /* Debug */,
+				E20000040000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = D10000000000000000000001 /* Project object */;
+}

@@ -52,6 +52,17 @@ export function parseNvidiaSamples(stdout: string): GpuSample[] {
 }
 let windowsGpuNames: string[] | null=null;
 async function detectedWindowsGpus(): Promise<string[]> {
+  if (process.platform === "darwin") {
+    if (windowsGpuNames) return windowsGpuNames;
+    try {
+      const { stdout } = await execFileAsync("/usr/sbin/sysctl", ["-n", "machdep.cpu.brand_string"], { timeout: 2000 });
+      const brand = stdout.trim();
+      windowsGpuNames = brand ? [`${brand} Integrated GPU (Metal)`] : ["Apple Silicon GPU (Metal)"];
+    } catch {
+      windowsGpuNames = ["Apple Silicon GPU (Metal)"];
+    }
+    return windowsGpuNames;
+  }
   if(process.platform!=="win32") return [];
   if(windowsGpuNames) return windowsGpuNames;
   try {
@@ -93,7 +104,7 @@ export async function sampleHost(): Promise<HostSample> {
   notes.push("Temperature unavailable");
 
   const [gpus,names]=await Promise.all([nvidia(),detectedWindowsGpus()]);
-  for(const name of names) if(!gpus.some(gpu=>gpu.name.toLowerCase()===name.toLowerCase())) gpus.push({name,utilization:null,memoryUsedBytes:null,memoryTotalBytes:null,temperatureC:null,powerW:null,note:"GPU detected by Windows; vendor telemetry unavailable."});
+  for(const name of names) if(!gpus.some(gpu=>gpu.name.toLowerCase()===name.toLowerCase())) gpus.push({name,utilization:null,memoryUsedBytes:null,memoryTotalBytes:process.platform==="darwin"?totalmem():null,temperatureC:null,powerW:null,note:process.platform==="darwin"?"Apple Silicon unified memory GPU (Metal).":"GPU detected by Windows; vendor telemetry unavailable."});
   if(!gpus.length) notes.push("GPU telemetry is unavailable on this host.");
 
   return {

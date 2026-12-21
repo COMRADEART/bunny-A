@@ -83,9 +83,52 @@ export function buildWhisperShim(root, prior, { repin = false } = {}) {
   }
 }
 
-export function buildVoiceWorker(root = resolve(dirname(fileURLToPath(import.meta.url)), ".."), output = resolve(root, "native/voice/bunny-voice-worker.exe"), { repinWhisperShim = false } = {}) {
+export function buildVoiceWorker(root = resolve(dirname(fileURLToPath(import.meta.url)), ".."), output = resolve(root, process.platform === "darwin" ? "native/voice/bunny-voice-worker-macos" : "native/voice/bunny-voice-worker.exe"), { repinWhisperShim = false } = {}) {
+  if (process.platform === "darwin") {
+    const compiler = "/usr/bin/swiftc";
+    if (!existsSync(compiler)) throw new Error("Apple swiftc (/usr/bin/swiftc) is required to build the macOS voice worker.");
+    const source = resolve(root, "native/voice/BunnyVoiceWorkerMac.swift");
+    if (!existsSync(source)) throw new Error(`macOS voice worker source missing: ${source}`);
+    const sourceSha256 = shaSource(source);
+    const recordPath = `${output}.json`;
+    let prior = null;
+    if (existsSync(recordPath)) {
+      try { prior = JSON.parse(readFileSync(recordPath, "utf8")); } catch { prior = null; }
+    }
+    if (prior && existsSync(output) && prior.sourceSha256 === sourceSha256 && prior.binarySha256 === sha(output)) {
+      console.log("build:voice (macOS) up to date");
+      return prior;
+    }
+    mkdirSync(dirname(output), { recursive: true });
+    const temporary = mkdtempSync(join(dirname(output), ".bunny-voice-build-"));
+    const flags = ["-O", "-module-cache-path", join(temporary, "modcache"), "-framework", "Foundation", "-framework", "AVFoundation", "-framework", "CoreAudio", "-framework", "Speech"];
+    let binarySha256;
+    let version;
+    try {
+      const compiled = join(temporary, basename(output));
+      version = execFileSync(compiler, ["--version"], { encoding: "utf8" }).split(/\r?\n/)[0].trim();
+      execFileSync(compiler, [...flags, source, "-o", compiled], { stdio: "pipe" });
+      binarySha256 = sha(compiled);
+      if (!existsSync(output) || sha(output) !== binarySha256) copyFileSync(compiled, output);
+    } finally {
+      rmSync(temporary, { recursive: true, force: true });
+    }
+    const record = {
+      schema: "bunny-voice-worker-build/1",
+      protocol: "bunny-voice/1",
+      source: "native/voice/BunnyVoiceWorkerMac.swift",
+      sourceSha256,
+      binary: "native/voice/bunny-voice-worker-macos",
+      binarySha256,
+      compiler: { path: compiler, sha256: sha(compiler), version },
+      architecture: `darwin-${process.arch}`,
+      builtAt: new Date().toISOString(),
+    };
+    writeFileSync(recordPath, JSON.stringify(record, null, 2) + "\n");
+    return record;
+  }
   if (process.platform !== "win32") {
-    console.log("build:voice skipped: the voice worker is Windows-only (non-win32 platform).");
+    console.log("build:voice skipped: unsupported platform.");
     return { applicable: false };
   }
   if (process.arch !== "x64") throw new Error("The voice worker build targets windows-x64 only; other architectures fail closed.");

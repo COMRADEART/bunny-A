@@ -14,7 +14,51 @@ export function compilerCommandEnv(compiler, env = process.env) {
   return { ...env, PATH: path, Path: path };
 }
 
-export function buildOwnedProcess(root = resolve(dirname(fileURLToPath(import.meta.url)), ".."), output = resolve(root, "native/bunny-owned-process.node")) {
+export function buildOwnedProcess(root = resolve(dirname(fileURLToPath(import.meta.url)), ".."), output = resolve(root, process.platform === "darwin" ? `native/bunny-owned-process-darwin-${process.arch}.node` : "native/bunny-owned-process.node")) {
+  if (process.platform === "darwin") {
+    const compiler = process.env.BUNNY_NATIVE_CC || "/usr/bin/clang";
+    if (!existsSync(compiler)) throw new Error("Apple Clang (/usr/bin/clang) is required to build the macOS ownership helper.");
+    const source = resolve(root, "native/bunny-owned-process-macos.c");
+    const flags = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-undefined", "dynamic_lookup"];
+    mkdirSync(dirname(output), { recursive: true });
+    const sha = p => createHash("sha256").update(readFileSync(p)).digest("hex");
+    const recordPath = output + ".json";
+    if (existsSync(output) && existsSync(recordPath)) {
+      try {
+        const prior = JSON.parse(readFileSync(recordPath, "utf8"));
+        if (prior.sourceSha256 === sha(source) && prior.binarySha256 === sha(output)) return prior;
+      } catch { /* rebuild */ }
+    }
+    const temporary = mkdtempSync(join(dirname(output), ".bunny-native-build-"));
+    let binarySha256;
+    try {
+      const compiled = join(temporary, basename(output));
+      try {
+        execFileSync(compiler, [...flags, source, "-o", compiled], { stdio: "pipe" });
+      } catch (error) {
+        const detail = [error.stderr, error.stdout].map(chunk => chunk?.toString?.().trim()).filter(Boolean).join("\n");
+        throw new Error(detail ? `owned-process macOS compile failed:\n${detail}` : error.message);
+      }
+      execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", compiled], { stdio: "pipe" });
+      binarySha256 = sha(compiled);
+      if (!existsSync(output) || sha(output) !== binarySha256) {
+        try { rmSync(output, { force: true }); } catch { /* ignore */ }
+        writeFileSync(output, readFileSync(compiled));
+      }
+    } finally { rmSync(temporary, { recursive: true, force: true }); }
+    const proof = {
+      schema: "bunny-native-build/1",
+      architecture: `darwin-${process.arch}`,
+      nodeApi: 8,
+      sourceSha256: sha(source),
+      binarySha256,
+      compilerSha256: sha(compiler),
+      compilerVersion: execFileSync(compiler, ["--version"], { encoding: "utf8" }).split(/\r?\n/)[0],
+      flags,
+    };
+    writeFileSync(output + ".json", JSON.stringify(proof, null, 2) + "\n");
+    return proof;
+  }
   if (process.platform !== "win32") return { applicable: false };
   if (process.arch !== "x64") throw new Error("The reviewed Windows ownership build targets x64; other architectures fail closed.");
   const compiler = process.env.BUNNY_NATIVE_CC || "C:\\msys64\\ucrt64\\bin\\gcc.exe";

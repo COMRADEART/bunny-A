@@ -60,11 +60,18 @@ public final class NativeCompanionActivity extends Activity {
     private String renderedSignature="";
     private TextView statusView;
 
-    private int activeTab=0; // 0 = Tasks, 1 = Chat, 2 = System
+    private int activeTab=0; // 0 = Tasks, 1 = Chat, 2 = SkyDrive, 3 = System
     // Process-wide so a rotated or recreated screen keeps every message's state; open messages are also stored (ChatTurn.encode).
     private static ChatTurn.Book chat;
     private SharedPreferences chatStore;
     private String chatDraft="";
+    private String skyDrivePath="";
+    private String skyDriveSelectedFile="";
+    private String skyDriveSelectedSha="";
+    private String skyDriveFileContent="";
+    private boolean skyDriveShowTrash=false;
+    private JSONArray skyDriveEntries=new JSONArray();
+    private JSONArray skyDriveTrash=new JSONArray();
 
     private final Runnable poll=new Runnable() { @Override public void run() { pollNow(); } };
 
@@ -401,7 +408,8 @@ public final class NativeCompanionActivity extends Activity {
         nav.setPadding(dp(8), dp(6), dp(8), dp(6));
         nav.addView(createNavItem("📋 Tasks", "Tasks", 0), new LinearLayout.LayoutParams(0, dp(52), 1f));
         nav.addView(createNavItem("💬 Chat", "Chat", 1), new LinearLayout.LayoutParams(0, dp(52), 1f));
-        nav.addView(createNavItem("⚙️ System", "System", 2), new LinearLayout.LayoutParams(0, dp(52), 1f));
+        nav.addView(createNavItem("☁️ Drive", "SkyDrive", 2), new LinearLayout.LayoutParams(0, dp(52), 1f));
+        nav.addView(createNavItem("⚙️ System", "System", 3), new LinearLayout.LayoutParams(0, dp(52), 1f));
         return nav;
     }
 
@@ -437,8 +445,8 @@ public final class NativeCompanionActivity extends Activity {
         main.removeCallbacks(poll);
         snapshot=null;
         secure(true);
-        LinearLayout body=page("Pair with Windows");
-        add(body,text("Secure companion pairing over HTTPS. Model work and consequential approvals stay on your Windows workstation.",14,MUTED),10);
+        LinearLayout body=page("Pair with Workstation");
+        add(body,text("Secure companion pairing over HTTPS. Model work and consequential approvals stay on your desktop workstation.",14,MUTED),10);
         if(error!=null) add(body,text(error,14,WARN),14);
 
         add(body,text("Workstation HTTPS Gateway Address",13,FG),20);
@@ -463,7 +471,7 @@ public final class NativeCompanionActivity extends Activity {
         code.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS|InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         code.setTextColor(FG);
         code.setHintTextColor(MUTED);
-        code.setHint("Code shown on Windows");
+        code.setHint("Code shown on Workstation");
         code.setPadding(dp(14),dp(12),dp(14),dp(12));
         code.setMinHeight(dp(48));
         code.setBackground(surface(PANEL));
@@ -513,6 +521,7 @@ public final class NativeCompanionActivity extends Activity {
         switch (activeTab) {
             case 0: showTasksTab(); break;
             case 1: showChatTab(); break;
+            case 2: showSkyDriveTab(); break;
             default: showSystemTab(); break;
         }
     }
@@ -806,6 +815,164 @@ public final class NativeCompanionActivity extends Activity {
         add(body, actions, 10);
         // Newest message and the input stay in view after each update.
         scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+    }
+
+    // ==========================================
+    // BUNNY SKYDRIVE (LOCAL-FIRST PRIVATE CLOUD)
+    // ==========================================
+
+    private void loadSkyDrive(String path) {
+        skyDrivePath = path == null ? "" : path;
+        try {
+            runCommand("skydrive.list", new JSONObject().put("path", skyDrivePath), res -> {
+                JSONObject d = res.optJSONObject("data");
+                if (d == null) d = res;
+                skyDriveEntries = d.optJSONArray("entries");
+                if (skyDriveEntries == null) skyDriveEntries = new JSONArray();
+                runCommand("skydrive.trash.list", new JSONObject(), tRes -> {
+                    JSONObject td = tRes.optJSONObject("data");
+                    if (td == null) td = tRes;
+                    skyDriveTrash = td.optJSONArray("items");
+                    if (skyDriveTrash == null) skyDriveTrash = new JSONArray();
+                    renderCurrentTab(true);
+                });
+            });
+        } catch (Exception ignored) {}
+    }
+
+    private void showSkyDriveTab() {
+        LinearLayout body = page("Bunny SkyDrive");
+        JSONObject sd = snapshot == null ? null : snapshot.optJSONObject("skydrive");
+        String stats = sd == null
+                ? "Private cloud vault hosted on your workstation"
+                : sd.optInt("fileCount", 0) + " files · " + sd.optInt("folderCount", 0) + " folders · "
+                  + sd.optInt("trashCount", 0) + " trash · sync " + sd.optString("syncCursor", "");
+        add(body, text(stats, 12, MUTED), 6);
+
+        LinearLayout topActions = new LinearLayout(this);
+        topActions.setOrientation(LinearLayout.HORIZONTAL);
+        topActions.addView(smallButton("Refresh", ACCENT, v -> loadSkyDrive(skyDrivePath)));
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-2, -2);
+        tp.leftMargin = dp(8);
+        topActions.addView(smallButton(skyDriveShowTrash ? "Browse" : "Trash (" + skyDriveTrash.length() + ")", MUTED, v -> {
+            skyDriveShowTrash = !skyDriveShowTrash;
+            loadSkyDrive(skyDrivePath);
+        }), tp);
+        if (!skyDriveShowTrash && !skyDrivePath.isEmpty()) {
+            topActions.addView(smallButton("↑ Up", MUTED, v -> {
+                int idx = skyDrivePath.lastIndexOf('/');
+                loadSkyDrive(idx > 0 ? skyDrivePath.substring(0, idx) : "");
+            }), tp);
+        }
+        add(body, topActions, 10);
+
+        EditText nameInput = new EditText(this);
+        nameInput.setSingleLine(true);
+        nameInput.setTextColor(FG);
+        nameInput.setHintTextColor(MUTED);
+        nameInput.setHint("New folder or note.md…");
+        nameInput.setBackground(surface(PANEL));
+        nameInput.setPadding(dp(12), dp(10), dp(12), dp(10));
+        add(body, nameInput, 10);
+
+        LinearLayout createRow = new LinearLayout(this);
+        createRow.setOrientation(LinearLayout.HORIZONTAL);
+        createRow.addView(smallButton("+ Folder", ACCENT, v -> {
+            String n = nameInput.getText().toString().trim();
+            if (n.isEmpty()) return;
+            String target = skyDrivePath.isEmpty() ? n : skyDrivePath + "/" + n;
+            try { runCommand("skydrive.mkdir", new JSONObject().put("path", target), r -> loadSkyDrive(skyDrivePath)); } catch (Exception ignored) {}
+        }));
+        createRow.addView(smallButton("+ Note", SUCCESS, v -> {
+            String n = nameInput.getText().toString().trim();
+            if (n.isEmpty()) return;
+            if (!n.contains(".")) n += ".md";
+            String target = skyDrivePath.isEmpty() ? n : skyDrivePath + "/" + n;
+            try {
+                runCommand("skydrive.write", new JSONObject().put("path", target).put("content", "# " + n + "\n\n").put("encoding", "utf8"), r -> loadSkyDrive(skyDrivePath));
+            } catch (Exception ignored) {}
+        }), tp);
+        add(body, createRow, 8);
+
+        add(body, text(skyDriveShowTrash ? "Trash" : "/" + skyDrivePath, 13, ACCENT), 12);
+
+        if (skyDriveShowTrash) {
+            if (skyDriveTrash.length() == 0) add(body, text("Trash is empty.", 13, MUTED), 8);
+            for (int i = 0; i < skyDriveTrash.length(); i++) {
+                JSONObject item = skyDriveTrash.optJSONObject(i);
+                if (item == null) continue;
+                String tid = item.optString("id", "");
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.VERTICAL);
+                row.setBackground(surface(PANEL, 8));
+                row.setPadding(dp(12), dp(10), dp(12), dp(10));
+                row.addView(text("🗑 " + item.optString("originalPath", tid), 13, FG));
+                row.addView(smallButton("Restore", SUCCESS, v -> {
+                    try { runCommand("skydrive.trash.restore", new JSONObject().put("trashId", tid), r -> loadSkyDrive(skyDrivePath)); } catch (Exception ignored) {}
+                }));
+                add(body, row, 8);
+            }
+        } else {
+            if (skyDriveEntries.length() == 0) add(body, text("Tap Refresh to load SkyDrive files or create a note above.", 13, MUTED), 8);
+            for (int i = 0; i < skyDriveEntries.length(); i++) {
+                JSONObject e = skyDriveEntries.optJSONObject(i);
+                if (e == null) continue;
+                String ep = e.optString("path", "");
+                boolean isDir = "folder".equals(e.optString("kind"));
+                Button itemBtn = button((isDir ? "📁 " : "📄 ") + e.optString("name", ep) + (isDir ? "" : " (" + e.optLong("size", 0) + " B)"), false, v -> {
+                    if (isDir) {
+                        loadSkyDrive(ep);
+                    } else {
+                        try {
+                            runCommand("skydrive.read", new JSONObject().put("path", ep), res -> {
+                                JSONObject d = res.optJSONObject("data");
+                                if (d == null) d = res;
+                                skyDriveSelectedFile = ep;
+                                skyDriveSelectedSha = d.optString("sha256", "");
+                                skyDriveFileContent = "utf8".equals(d.optString("encoding", "utf8")) ? d.optString("content", "") : "[Binary file]";
+                                renderCurrentTab(true);
+                            });
+                        } catch (Exception ignored) {}
+                    }
+                });
+                add(body, itemBtn, 6);
+            }
+        }
+
+        if (!skyDriveSelectedFile.isEmpty()) {
+            add(body, text("Editing /" + skyDriveSelectedFile, 13, ACCENT), 14);
+            EditText editor = new EditText(this);
+            editor.setTextColor(FG);
+            editor.setBackground(surface(PANEL));
+            editor.setPadding(dp(12), dp(10), dp(12), dp(10));
+            editor.setMinLines(4);
+            editor.setText(skyDriveFileContent);
+            add(body, editor, 6);
+
+            LinearLayout fileActs = new LinearLayout(this);
+            fileActs.setOrientation(LinearLayout.HORIZONTAL);
+            fileActs.addView(smallButton("Save Version", SUCCESS, v -> {
+                try {
+                    JSONObject payload = new JSONObject()
+                            .put("path", skyDriveSelectedFile)
+                            .put("content", editor.getText().toString())
+                            .put("encoding", "utf8");
+                    if (!skyDriveSelectedSha.isEmpty()) payload.put("expectedSha256", skyDriveSelectedSha);
+                    runCommand("skydrive.write", payload, r -> loadSkyDrive(skyDrivePath));
+                } catch (Exception ignored) {}
+            }));
+            fileActs.addView(smallButton("Trash", DANGER, v -> {
+                String del = skyDriveSelectedFile;
+                try {
+                    runCommand("skydrive.delete", new JSONObject().put("path", del), r -> {
+                        skyDriveSelectedFile = "";
+                        skyDriveFileContent = "";
+                        loadSkyDrive(skyDrivePath);
+                    });
+                } catch (Exception ignored) {}
+            }), tp);
+            add(body, fileActs, 8);
+        }
     }
 
     // ==========================================

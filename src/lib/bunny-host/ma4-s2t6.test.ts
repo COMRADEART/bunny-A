@@ -66,7 +66,7 @@ function makeStepContext(
 
 test("T6-A: every registered connector in CONNECTOR_REGISTRY passes capability & least-privilege validation", () => {
   const ids = Object.keys(CONNECTOR_REGISTRY);
-  assert.deepEqual(ids.sort(), ["browser", "calendar", "docs", "email", "files"]);
+  assert.deepEqual(ids.sort(), ["browser", "calendar", "docs", "email", "files", "skydrive"]);
   for (const entry of Object.values(CONNECTOR_REGISTRY)) {
     const res = validateConnectorRegistration(entry);
     assert.equal(res.ok, true, `${entry.connectorId} failed validation: ${res.errors.join("; ")}`);

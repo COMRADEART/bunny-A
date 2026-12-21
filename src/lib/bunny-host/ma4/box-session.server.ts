@@ -116,6 +116,23 @@ export function resetBoxAvailability(): void { wslAvailability.reset(); }
 
 function probeBox(spawner: BoxSpawner, launcher: Launcher | undefined, platform: string): Promise<BoxAvailability> {
   return new Promise<BoxAvailability>(resolve => {
+    if (platform === "darwin") {
+      const child = spawn("docker", ["info", "--format", "{{.ServerVersion}}"], { stdio: ["ignore", "pipe", "pipe"] });
+      let out = "";
+      const t = setTimeout(() => { try { child.kill(); } catch { /* gone */ } resolve({ available: false, reason: "macOS Docker/OrbStack container daemon check timed out. Start Docker Desktop to prepare macOS Agent Boxes." }); }, 3000);
+      child.stdout?.on("data", (d: Buffer) => { out += d.toString("utf8"); });
+      child.on("error", () => { clearTimeout(t); resolve({ available: false, reason: "macOS Agent Boxes require Docker Desktop / OrbStack (or Linux/WSL2 sandbox). Docker CLI was not found." }); });
+      child.on("close", (code) => {
+        clearTimeout(t);
+        const ver = out.trim();
+        if (code === 0 && ver) {
+          resolve({ available: false, reason: `Docker Engine ${ver} detected on macOS; Linux WSL2 systemd-nspawn qualification image is not active (fail-closed).` });
+        } else {
+          resolve({ available: false, reason: "Docker Desktop is installed on macOS but not currently running. Start Docker.app for container workflows; WSL2 qualification boxes remain Windows-only." });
+        }
+      });
+      return;
+    }
     if (platform !== "win32") return resolve({ available: false, reason: "Agent boxes need a Windows host with WSL2 and the BunnyA-Sandbox distro." });
     let child: BoxChild;
     const last: string[] = [];

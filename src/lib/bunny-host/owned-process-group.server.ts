@@ -1,7 +1,8 @@
 import { randomUUID, createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { createServer, type Socket } from "node:net";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMainThread } from "node:worker_threads";
@@ -38,6 +39,17 @@ let loaded: Native | undefined;
 /** Integrity is checked before loading native code. Packaged authority comes
  * from the release manifest; a source build must match its current C source. */
 export function windowsOwnershipModule(): Native {
+  if (process.platform === "darwin" && isMainThread) {
+    if (loaded) return loaded;
+    const relative = `native/bunny-owned-process-darwin-${process.arch}.node`, binary = join(root, relative);
+    const hash = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+    const proof = JSON.parse(readFileSync(binary + ".json", "utf8"));
+    if (proof.schema !== "bunny-native-build/1" || proof.architecture !== `darwin-${process.arch}` || proof.nodeApi !== 8 || hash(binary) !== proof.binarySha256 || hash(join(root, "native/bunny-owned-process-macos.c")) !== proof.sourceSha256) {
+      throw new Error("macOS ownership native build integrity failed; process was not launched.");
+    }
+    loaded = createRequire(import.meta.url)(binary) as Native;
+    return loaded;
+  }
   if (process.platform !== "win32" || process.arch !== "x64" || !isMainThread) throw new Error("Windows ownership requires the reviewed Windows x64 Host main thread.");
   if (loaded) return loaded;
   const relative = "native/bunny-owned-process.node", binary = join(root, relative);
@@ -137,7 +149,8 @@ export function reconcileProviderSession(dataDirectory: string, operationId: str
 }
 const spawnedPipes=new Set<string>();
 export async function outputPipe(append: (chunk: Buffer) => void) {
-  const name=`\\\\.\\pipe\\bunny-owned-${randomUUID()}`;
+  const isMac = process.platform === "darwin";
+  const name = isMac ? join(tmpdir(), `bunny-owned-${randomUUID()}.sock`) : `\\\\.\\pipe\\bunny-owned-${randomUUID()}`;
   const sockets=new Set<Socket>();
   let connected=false;
   let onDrained: (() => void) | null=null;
@@ -167,6 +180,7 @@ export async function outputPipe(append: (chunk: Buffer) => void) {
       const timer=setTimeout(()=>{for(const socket of sockets) socket.destroy();done();},1500);
       server.close(()=>{clearTimeout(timer);done();});
     });
+    if (isMac) { try { unlinkSync(name); } catch { /* already removed */ } }
   }};
 }
 /** T9R-F04: Host-run jobs without a session (Python verification, provider probes) count as live code while open (rounds 2-3). */
@@ -191,7 +205,9 @@ export class OwnedProcessGroup {
    * closed; `true` keeps a bounded Host-held writer for JSON-RPC probes (`writeInput`/`endInput`). */
   spawn(file: string,args: string[],cwd: string,env: NodeJS.ProcessEnv,out: string,err: string,input?: Buffer | true) {
     if(this.handle) throw new Error("An ownership group can spawn only one root.");
-    const line=[file,...args].map(windowsArgument).join(" ");
+    const line = process.platform === "darwin"
+      ? [file, ...args].join("\0") + "\0\0"
+      : [file, ...args].map(windowsArgument).join(" ");
     try {
       this.handle=input===undefined ? this.native.launch(file,line,cwd,windowsEnvironment(env),out,err) : this.native.launch(file,line,cwd,windowsEnvironment(env),out,err,input);
       spawnedPipes.add(out);spawnedPipes.add(err);
