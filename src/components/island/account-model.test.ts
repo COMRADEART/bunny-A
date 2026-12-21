@@ -20,7 +20,10 @@ test("T13.2 UI [STATIC VERIFIED] payment and failure labels do not claim free ac
   assert.ok(BILLING_LABEL.api_billed.includes("separately"));
   assert.equal(ACCOUNT_STATUS.reconnect_required, "Reconnect required");
   assert.equal(ACCOUNT_STATUS.unsupported, "Unsupported");
-  assert.ok(!JSON.stringify(BILLING_LABEL).includes("free"));
+  // FreeMesh: only the free_tier provenance may say "free", and only with its eligibility condition attached.
+  const { free_tier: freeTier, ...others } = BILLING_LABEL;
+  assert.ok(!JSON.stringify(others).toLowerCase().includes("free"));
+  assert.match(freeTier, /when eligible/);
 });
 
 test("T13.2 UI [SIMULATED] a signed-in native account with a blocked budget never claims Task eligibility", () => {

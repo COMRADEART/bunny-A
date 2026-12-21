@@ -10,6 +10,7 @@ const PRIORITY_LABEL: Record<RoutingPriority, [string, string]> = {
   prioritize_quality: ["Prioritize quality", "Prefer the strongest eligible model."],
   local_only: ["Local only", "Keep every Task on this PC; cloud models are not used."],
   fastest: ["Fastest eligible", "Prefer the quickest eligible model."],
+  auto_free: ["AUTO_FREE (zero cost)", "Only verified free tiers and local models; never a paid or plan-metered model. Unavailable instead of paid."],
 };
 
 const usd = (value: Known<number>) => (value === "UNKNOWN" ? "Unknown" : `$${value.toFixed(2)}`);

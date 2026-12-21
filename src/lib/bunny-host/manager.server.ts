@@ -61,6 +61,7 @@ import { locate, systemContext } from "./discovery.server.ts";
 import { consentedVendorsFor, vendorFor, type ApprovedRoute } from "./connections.ts";
 import { IntelligenceStore } from "./ma4/store.server.ts";
 import { OpenRouterAdapter } from "./ma4/adapter.server.ts";
+import { FreeMeshAdapter, FreeMeshStore } from "./freemesh.server.ts";
 import { EvaluationEngine } from "./ma4/evaluation.server.ts";
 import { analyzeModelTask } from "./ma4/analyzer.ts";
 import { ownerDirective, ModelApprovalRequired } from "./ma4/selection.ts";
@@ -87,6 +88,8 @@ function possiblyAlive(expected: ProcessInfo, rows: ProcessInfo[]): boolean {
 }
 export type ManagerOptions = {
   ma4Fetch?: typeof fetch;
+  /** Test seam for FreeMesh provider/loopback HTTP. */
+  freeMeshFetch?: typeof fetch;
   connections?: ConnectionSeams;
   workspaceRoot?: string;
   /** Folder for raw provider transcripts (one JSONL file per task); null disables them. */
@@ -159,6 +162,9 @@ export class TaskManager {
   adapters: ProviderAdapter[];
   ma4: IntelligenceStore;
   ma4Adapter: OpenRouterAdapter;
+  /** BunnyRouter FreeMesh (AUTO_FREE): free-tier quota ledger, attestations and the "freemesh" adapter. */
+  freeMesh: FreeMeshStore;
+  freeMeshAdapter: FreeMeshAdapter;
   evaluations: EvaluationEngine;
   registry: ProviderRegistry;
   /** M-A-3 T1: per-model capability facts. Additive; routing still reads only the provider registry. */
@@ -255,12 +261,21 @@ export class TaskManager {
       () => { const id = this.connections.snapshot().policy.selected.openrouter ?? "openrouter:api_key:default"; return this.connections.inferenceKey(id); },
       () => this.connections?.views().some(row => row.catalog === "openrouter" && row.session === "signed_in" && row.lifecycle === "active") ?? false,
       options.ma4Fetch);
-    this.adapters = adapters ?? [...defaultAdapters(() => this.providerPaths()), this.ma4Adapter];
+    this.freeMesh = new FreeMeshStore(db);
+    this.freeMeshAdapter = new FreeMeshAdapter(this.freeMesh, {
+      connections: () => this.connections?.views() ?? [],
+      key: (id) => this.connections.inferenceKey(id),
+      observeLocal: (ready, detail) => this.connections?.observeLocalRuntime(ready, detail),
+      ollamaLocalReady: () => (this.modelCapabilities?.snapshot().providers.find((p) => p.provider === "ollama")?.models ?? []).some((m) => m.local === true) && this.registry?.list().find((p) => p.id === "ollama")?.availability === "ready",
+      fetcher: options.freeMeshFetch,
+    });
+    this.adapters = adapters ?? [...defaultAdapters(() => this.providerPaths()), this.ma4Adapter, this.freeMeshAdapter];
     this.registry = new ProviderRegistry(this.adapters, db, options.timing ?? DEFAULT_TIMING);
     this.modelCapabilities =
       options.modelRegistry ??
       new ModelCapabilityRegistry(db, {
         inferenceModels: () => this.ma4Adapter.modelRecords(),
+        freeMeshModels: () => this.freeMeshAdapter.modelRecords(),
         providerPaths: () => this.providerPaths(),
         availableProviders: () => this.adapters.map((adapter) => adapter.id),
         ...options.modelProbes,
@@ -409,6 +424,32 @@ export class TaskManager {
     const timer = this.runtimeTimers.get(id);
     if (timer) clearTimeout(timer);
     this.runtimeTimers.delete(id);
+  }
+  /** AUTO_FREE gate for one exact candidate (local models are admitted by the router before this is asked). */
+  zeroCost(provider: ProviderId, model: string | null): string | null {
+    if (provider === "freemesh") return this.freeMeshAdapter.exclusion(model);
+    if (provider === "openrouter") {
+      const m = model ? this.ma4.models().find((row) => row.id === model) : null;
+      // The OpenRouter adapter sends max_price from these prices, so a zero-priced ":free" variant cannot be charged.
+      return m && m.enabled && m.tier === "rate-limited-free" && m.inputUsdPerToken === 0 && m.outputUsdPerToken === 0 && m.id.endsWith(":free") ? null : "OpenRouter: only enabled, zero-priced \":free\" variants are zero-cost.";
+    }
+    if (provider === "ollama") return "Ollama cloud models leave this PC and their billing is not verified as zero-cost.";
+    return `${provider}: plan-included or billed usage is not verified zero-cost.`;
+  }
+  /** FreeMesh owner actions. Workstation-only enforcement happens in the HTTP layer. */
+  async freeMeshCommand(action: string, data: Record<string, unknown>) {
+    if (action === "freemesh.configure") this.freeMesh.configure(data.configuration);
+    else if (action === "freemesh.attest") this.freeMeshAdapter.attest(data);
+    else if (action === "freemesh.revoke") { if (!["groq", "google", "cloudflare", "cohere"].includes(data.vendor as string)) throw new Error("Unknown FreeMesh provider."); this.freeMesh.revoke(data.vendor as "groq"); }
+    else if (action === "freemesh.reverify") {
+      if (!["groq", "google", "cloudflare", "cohere"].includes(data.vendor as string)) throw new Error("Unknown FreeMesh provider.");
+      if (data.confirm !== true) throw new Error("Confirm that you re-read the provider's official free-tier pricing pages today.");
+      this.freeMesh.reverify(data.vendor as "groq", Date.now());
+    } else if (action !== "freemesh.probe") throw new Error("Unknown FreeMesh action.");
+    await this.freeMeshAdapter.discover();
+    await this.modelCapabilities.refresh({ force: true });
+    await this.registry.refresh({ force: true });
+    this.emit(this.db.event("freemesh.changed", null, `FreeMesh: ${action.replace("freemesh.", "")} by the Windows owner.`));
   }
   configureMA4(raw: unknown) {
     if (this.sessions.size) throw new Error("Stop active tasks before changing model/upstream policy.");
@@ -759,6 +800,7 @@ export class TaskManager {
       modelCapabilities: this.modelCapabilities.snapshot(),
       providerUsage: this.providerUsage.snapshot(),
       modelIntelligence: { version: 1, configuration: this.ma4.configuration(), models: this.ma4.models(), cooldownUntil: this.ma4.cooldownUntil() },
+      freeMesh: this.freeMeshAdapter.view(),
       intelligence: this.intelligenceSnapshot(),
       connections: this.connections.snapshot(),
     };
@@ -993,9 +1035,12 @@ export class TaskManager {
             estimatedUsd: 0, spentUsd: approval ? this.ma4.spentUsd(model, approval.issued_at) : 0 });
           if (blocked) return blocked;
         }
+        if (provider === "freemesh") { const reason = this.freeMeshAdapter.exclusion(model); if (reason) return reason; }
         const gate=this.connections.evaluate({kind:"advice",provider,model,projectId:input.projectId??null,origin:"workstation",route:null});return gate.ok?null:gate.reason;
       },
       circuit: (provider) => this.circuit.view(provider, Date.now()),
+      zeroCost: (provider, model) => this.zeroCost(provider, model),
+      freeMesh: (model) => this.freeMeshAdapter.score(model),
     });
     const selection = selectRoutingCandidate({ candidates, requirements });
     return { requirements, candidates, selection, modelSnapshot, usage, learning };
@@ -1377,6 +1422,11 @@ export class TaskManager {
       // exist, registry absence is UNKNOWN, not an empty world (§8): the legacy BunnyRouter
       // provider decision stands byte-for-byte — also for a manual PROVIDER override (pre-T3
       // parity; MA0R2 reaches launch-time refusal tests through it) — no effort knob (§11).
+      if (this.routingPriority === "auto_free") {
+        // AUTO_FREE never falls back to the legacy provider pick: no verified zero-cost candidate means unavailable.
+        this.emit(this.db.event("routing.auto_free_unavailable", null, "AUTO_FREE: no verified zero-cost model is available; nothing was sent."));
+        throw new Error(`AUTO_FREE: no verified zero-cost model is available (free tiers ineligible, exhausted or cooling down, and no local model ready). Nothing was sent. Add a free key or a local model in AI & Models → FreeMesh, or change Routing priority in Usage & limits. ${this.pipelineFailure(pipeline)}`);
+      }
       if (this.modelSnapshotHasFacts(pipeline.modelSnapshot) || input.modelOverride || constraints.modelExact || constraints.modelAllowlist?.length || constraints.language || constraints.requiresAudio || constraints.responseFormat || constraints.maxCostUsd !== undefined) {
         const reason = `No eligible model candidate for this Task. ${this.pipelineFailure(pipeline)}`;
         if (manual) {
@@ -1592,7 +1642,7 @@ export class TaskManager {
       decision.reroutes = decision.reroutes ?? 0;
       decision.selection_reason = pipeline.selection.reason;
       decision.candidates = this.pipelineCandidates(pipeline);
-    } else if (!this.modelSnapshotHasFacts(pipeline.modelSnapshot) && !modelOverride && !task.constraints?.modelExact && !task.constraints?.modelAllowlist?.length && !task.constraints?.language && !task.constraints?.requiresAudio && !task.constraints?.responseFormat && task.constraints?.maxCostUsd === undefined) {
+    } else if (this.routingPriority !== "auto_free" && !this.modelSnapshotHasFacts(pipeline.modelSnapshot) && !modelOverride && !task.constraints?.modelExact && !task.constraints?.modelAllowlist?.length && !task.constraints?.language && !task.constraints?.requiresAudio && !task.constraints?.responseFormat && task.constraints?.maxCostUsd === undefined) {
       // Fact-less Host: the explicit provider stands with the legacy model surface (UNKNOWN, not emptiness).
       routed = { model: decision.recommended_model, effort: null };
     } else {

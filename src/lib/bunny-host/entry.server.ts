@@ -16,7 +16,7 @@ export async function runHostEntry(options: Parameters<typeof startHost>[0] = {}
   const removeHandlers = containment.installProcessHandlers();
   try {
     recoverOwnedGitOperations(data);
-    return await startHost({ ...options, containment, removeProcessHandlers: removeHandlers });
+    return await startHost({ zeroCostFirstRun: true, ...options, containment, removeProcessHandlers: removeHandlers });
   } catch (error) {
     await containment.fatal(error, { subsystem: "startup" });
     return undefined;

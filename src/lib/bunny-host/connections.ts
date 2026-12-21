@@ -34,7 +34,11 @@ export type CatalogId =
   | "opencode"
   | "gemini"
   | "copilot"
-  | "openrouter";
+  | "openrouter"
+  | "groq"
+  | "cloudflare"
+  | "cohere"
+  | "localruntime";
 
 /** The third party that receives Task data. "local" never leaves this PC. */
 export type Vendor =
@@ -48,6 +52,9 @@ export type Vendor =
   | "google"
   | "github"
   | "openrouter"
+  | "groq"
+  | "cloudflare"
+  | "cohere"
   | "local";
 
 /** Display status (one per mode card). The four underlying dimensions stay separate on the view. */
@@ -83,7 +90,9 @@ export type ToolState =
 
 /** Who pays for a Task sent through this mode. "free" is never claimed without a verified entitlement. */
 export type BillingProvenance =
-  "plan_included" | "api_billed" | "metered_credits" | "local_device" | "unknown" | "no_execution";
+  "plan_included" | "api_billed" | "metered_credits" | "local_device" | "unknown" | "no_execution"
+  /** FreeMesh: a provider's free plan. Dispatch also needs registry pricing evidence and an owner account attestation. */
+  | "free_tier";
 
 export type SupportLevel =
   /** Bunny implements this mode end to end (connect, status, and dispatch when `dispatch` is true). */
@@ -138,6 +147,7 @@ export type CatalogEntry = {
 
 const CHECKED = "2026-10-13";
 const src = (url: string) => `${url} (read ${CHECKED})`;
+const src2 = (url: string) => `${url} (read 2026-12-02)`;
 
 /**
  * Manifest-driven catalogue. Adding a provider is a data change; a mode only becomes dispatchable when an execution
@@ -522,13 +532,13 @@ export const CONNECTION_CATALOG: readonly CatalogEntry[] = [
       },
       {
         mode: "api_key",
-        support: "detect_only",
-        dispatch: false,
-        billing: "api_billed",
+        support: "implemented",
+        dispatch: true,
+        billing: "free_tier",
         vendor: "google",
-        label: "Gemini API key",
-        detail: "Bunny can store the key and check it by listing models (no inference).",
-        reason: "Bunny has no Gemini chat adapter in this release.",
+        label: "Gemini API key (Free tier, FreeMesh)",
+        detail: "FreeMesh sends tool-free text Tasks only to models documented as free, and only after you confirm the project has no linked billing account. Free-tier prompts may be used by Google to improve products.",
+        reason: "Off until you allow Tasks and confirm free eligibility in FreeMesh.",
         signIn: {
           kind: "api_key",
           validateUrl: "https://generativelanguage.googleapis.com/v1beta/models",
@@ -616,6 +626,97 @@ export const CONNECTION_CATALOG: readonly CatalogEntry[] = [
       },
     ],
   },
+  {
+    id: "groq",
+    name: "Groq",
+    providerId: "freemesh",
+    executables: [],
+    manageUrl: "https://console.groq.com/keys",
+    installUrl: null,
+    termsNote: "Free plan only. FreeMesh refuses dispatch unless the model is documented as free, the evidence is fresh and you confirmed the account cannot be billed.",
+    modes: [
+      {
+        mode: "api_key",
+        support: "implemented",
+        dispatch: true,
+        billing: "free_tier",
+        vendor: "groq",
+        label: "Groq API key (Free plan, FreeMesh)",
+        detail: "Key from a Free-plan Groq organization. FreeMesh checks it by listing models (no inference).",
+        reason: "Off until you allow Tasks and confirm free eligibility in FreeMesh.",
+        signIn: { kind: "api_key", validateUrl: "https://api.groq.com/openai/v1/models", header: "bearer" },
+        sources: [src2("https://console.groq.com/docs/rate-limits"), src2("https://console.groq.com/docs/billing-faqs")],
+      },
+    ],
+  },
+  {
+    id: "cloudflare",
+    name: "Cloudflare Workers AI",
+    providerId: "freemesh",
+    executables: [],
+    manageUrl: "https://dash.cloudflare.com/profile/api-tokens",
+    installUrl: null,
+    termsNote: "Free plan only. FreeMesh refuses dispatch unless the model is documented as free, the evidence is fresh and you confirmed the account cannot be billed.",
+    modes: [
+      {
+        mode: "api_key",
+        support: "implemented",
+        dispatch: true,
+        billing: "free_tier",
+        vendor: "cloudflare",
+        label: "Workers AI API token (Workers Free plan, FreeMesh)",
+        detail: "A Workers AI token on a Workers Free account; set the account id in FreeMesh. Bunny verifies the token without inference.",
+        reason: "Off until you allow Tasks and confirm free eligibility in FreeMesh.",
+        signIn: { kind: "api_key", validateUrl: "https://api.cloudflare.com/client/v4/user/tokens/verify", header: "bearer" },
+        sources: [src2("https://developers.cloudflare.com/workers-ai/platform/pricing/"), src2("https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/")],
+      },
+    ],
+  },
+  {
+    id: "cohere",
+    name: "Cohere",
+    providerId: "freemesh",
+    executables: [],
+    manageUrl: "https://dashboard.cohere.com/api-keys",
+    installUrl: null,
+    termsNote: "Free plan only. FreeMesh refuses dispatch unless the model is documented as free, the evidence is fresh and you confirmed the account cannot be billed.",
+    modes: [
+      {
+        mode: "api_key",
+        support: "implemented",
+        dispatch: true,
+        billing: "free_tier",
+        vendor: "cohere",
+        label: "Cohere Trial key (non-commercial, FreeMesh)",
+        detail: "Trial keys are free, rate-limited and not permitted for production or commercial use.",
+        reason: "Off until you allow Tasks and confirm free eligibility in FreeMesh.",
+        signIn: { kind: "api_key", validateUrl: "https://api.cohere.com/v1/models", header: "bearer" },
+        sources: [src2("https://cohere.com/pricing"), src2("https://docs.cohere.com/docs/rate-limits")],
+      },
+    ],
+  },
+  {
+    id: "localruntime",
+    name: "Local OpenAI-compatible runtime (llama.cpp / OpenVINO)",
+    providerId: "freemesh",
+    executables: [],
+    manageUrl: "https://github.com/ggml-org/llama.cpp/tree/master/tools/server",
+    installUrl: null,
+    termsNote: "Loopback only. Bunny never downloads or starts a runtime; you run llama-server or OpenVINO Model Server yourself.",
+    modes: [
+      {
+        mode: "local_runtime",
+        support: "implemented",
+        dispatch: true,
+        billing: "local_device",
+        vendor: "local",
+        label: "Loopback runtime",
+        detail: "FreeMesh lists models from a loopback OpenAI-compatible server you configure (for example http://127.0.0.1:8080/v1).",
+        signIn: { kind: "none" },
+        sources: [src2("https://github.com/ggml-org/llama.cpp/tree/master/tools/server"), src2("https://docs.openvino.ai/2025/model-server/ovms_docs_rest_api_chat.html")],
+      },
+    ],
+  },
 ];
 
 export function catalogEntry(id: CatalogId): CatalogEntry {
@@ -684,6 +785,11 @@ export function vendorFor(
       return "cline";
     case "cursor":
       return "cursor";
+    case "freemesh": {
+      const vendor = /^(groq|google|cloudflare|cohere|local)\//.exec(model ?? "")?.[1];
+      // An unparseable FreeMesh model is treated as leaving the PC, so local-only rules still refuse it.
+      return (vendor as Vendor | undefined) ?? "groq";
+    }
   }
 }
 
@@ -696,6 +802,12 @@ export function defaultModeFor(
   const entry = catalogForProvider(provider);
   if (!entry) return null;
   if (provider === "openrouter") return { catalog: "openrouter", mode: "api_key" };
+  if (provider === "freemesh") {
+    const vendor = /^(groq|google|cloudflare|cohere|local)\//.exec(model ?? "")?.[1];
+    if (!vendor) return null;
+    if (vendor === "local") return { catalog: "localruntime", mode: "local_runtime" };
+    return { catalog: vendor === "google" ? "gemini" : (vendor as CatalogId), mode: "api_key" };
+  }
   if (provider === "ollama")
     return {
       catalog: "ollama",
@@ -737,6 +849,9 @@ export function defaultConsent(mode: CatalogMode): ConnectionConsent {
   };
   if (!mode.dispatch)
     return { ...base, allowTasks: false, maxRequestsPerDay: 0, provenance: "default_off" };
+  // Free plans: off until the owner allows Tasks; FreeMesh's quota ledger is the request ceiling.
+  if (mode.billing === "free_tier")
+    return { ...base, allowTasks: false, maxRequestsPerDay: null, provenance: "default_off" };
   if (mode.billing === "local_device")
     return { ...base, allowTasks: true, maxRequestsPerDay: null, provenance: "default_local" };
   // Included-plan native clients keep the pre-T13.2 behaviour: every Task still needs the owner's approval card.
@@ -972,6 +1087,9 @@ export const VENDOR_LABEL: Record<Vendor, string> = {
   google: "Google (Gemini)",
   github: "GitHub",
   openrouter: "OpenRouter",
+  groq: "Groq",
+  cloudflare: "Cloudflare Workers AI",
+  cohere: "Cohere",
   local: "This PC",
 };
 
@@ -1011,8 +1129,8 @@ export function evaluateDispatch(
   if (!family)
     return refuse("NO_CONNECTION", `No connection catalogue entry exists for ${request.provider}.`);
   const selectedId =
-    request.provider === "ollama"
-      ? connectionId("ollama", family.mode)
+    request.provider === "ollama" || request.provider === "freemesh"
+      ? connectionId(family.catalog, family.mode)
       : (policy.selected[request.provider] ?? connectionId(family.catalog, family.mode));
   const connection = connections.find((row) => row.id === selectedId) ?? null;
   if (!connection)

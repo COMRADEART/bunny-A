@@ -19,7 +19,7 @@ import { systemTool } from "./system-tools.server.ts";
 
 const exec = promisify(execFile);
 export const normalizedTool = toolType;
-const NAMES: Record<ProviderId, string> = { codex: "Codex", claude: "Claude Code", ollama: "Ollama", opencode: "OpenCode", cline: "Cline", cursor: "Cursor Agent", openrouter: "OpenRouter" };
+const NAMES: Record<ProviderId, string> = { codex: "Codex", claude: "Claude Code", ollama: "Ollama", opencode: "OpenCode", cline: "Cline", cursor: "Cursor Agent", openrouter: "OpenRouter", freemesh: "FreeMesh" };
 
 /** Compatibility helper: the resolved launch target for a provider id, or null. */
 export function resolveExecutable(name: string): string | null {
@@ -30,6 +30,14 @@ function unsupported(note: string) { return { supported: false, note }; }
 function supported(note: string) { return { supported: true, note }; }
 const HEADLESS = "Headless session owned by Bunny-A Host: there is no console window or TTY to attach to.";
 export const FEATURES: Record<ProviderId, ProviderFeatures> = {
+  freemesh: {
+    launch: supported("Tool-free chat completions on documented free tiers and loopback runtimes; eligibility and quota re-checked per request."),
+    stop: supported("Aborts the owned HTTP request and queued admission."),
+    sendInput: unsupported("Single request."), approval: unsupported("Host approval before dispatch."),
+    resume: unsupported("No session resume."), modelSelection: supported("FreeMesh registry and live model lists."),
+    terminalAttachment: unsupported("No tools or terminal."), usageQuota: supported("Persistent FreeMesh quota ledger plus provider rate-limit headers where published."),
+    projectAwareness: unsupported("Only explicitly supplied prompt context."),
+  },
   openrouter: {
     launch: supported("Bounded tool-free chat completions through explicitly approved models and upstreams."),
     stop: supported("Aborts the owned HTTP request and queued admission."),

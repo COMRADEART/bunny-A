@@ -342,6 +342,7 @@ public partial class MainWindow : Window
         Section("memory", () => ApplyLotus(root));
         Section("skydrive", () => ApplySkyDriveSummary(root));
         Section("models", () => ApplyModels(root));
+        Section("FreeMesh", () => ApplyFreeMesh(root));
         Section("devices", () => ApplyDevices(root));
         Section("voice", () => ApplyVoice(root));
         Section("settings", () => ApplySettings(root));
@@ -602,6 +603,14 @@ public partial class MainWindow : Window
                 m.Json("trust") ?? "", m.Json("provenance") ?? "", m.JsonLong("updatedAt")))
             .ToList();
         SetItems(LotusMemoriesList, memories, m => m.Id);
+    }
+
+    private void ApplyFreeMesh(JsonElement root)
+    {
+        var summary = FreeMeshView.Summary(root, root.JsonObj("scheduler").Json("priority"));
+        FreeMeshSummaryText.Text = summary ?? "";
+        FreeMeshSummaryText.Visibility = FreeMeshHint.Visibility = summary is null ? Visibility.Collapsed : Visibility.Visible;
+        FreeMeshList.ItemsSource = FreeMeshView.Rows(root).Select(r => r.ToString()).ToList();
     }
 
     private void ApplyModels(JsonElement root)
