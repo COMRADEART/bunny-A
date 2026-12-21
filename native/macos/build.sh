@@ -24,6 +24,7 @@ swiftc -O \
   "$SRC_DIR/Models.swift" \
   "$SRC_DIR/HostClient.swift" \
   "$SRC_DIR/NotchPanel.swift" \
+  "$SRC_DIR/ChatComposer.swift" \
   "$SRC_DIR/Screens.swift" \
   "$SRC_DIR/BunnyAApp.swift" \
   -o "$APP_BUNDLE/Contents/MacOS/BunnyA"

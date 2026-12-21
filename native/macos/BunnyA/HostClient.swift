@@ -111,6 +111,20 @@ final class AppStore: ObservableObject {
     @Published var selectedSkyDiveId: String = ""
     @Published var selectedSkyDiveDetail: [String: Any] = [:]
 
+    // Claude-Code / Codex Composer state
+    @Published var composerMode: ComposerMode = .ask
+    @Published var composerProjectId: String = ""
+    @Published var composerAttachments: [String] = []
+    @Published var composerThink: Bool = false
+    @Published var composerAcceptanceCriteria: String = ""
+    @Published var composerVerifyCommand: String = ""
+    @Published var composerShowTaskSpec: Bool = false
+    @Published var composerCatalogSkyDriveFiles: [String] = []
+    @Published var composerHistory: [String] = []
+    @Published var composerHistoryIndex: Int = -1
+    @Published var expandedThinkingIds: Set<UUID> = []
+    private var chatStreamTask: Task<Void, Never>? = nil
+
     private var refreshTimer: Timer? = nil
     private var voiceTimer: Timer? = nil
     private var sseTask: Task<Void, Never>? = nil
@@ -661,31 +675,408 @@ final class AppStore: ObservableObject {
         return nil
     }
 
-    // MARK: - High-Level Actions
+    // MARK: - High-Level Actions (Claude Code / Codex Composer & Streaming Chat)
+
+    func loadComposerCatalog() async {
+        let res = await sendCommand("composer.catalog", data: [:])
+        if res.ok {
+            let payload = jsonDict(res.data, "data") ?? res.data
+            if let files = payload["skyDriveFiles"] as? [String] {
+                composerCatalogSkyDriveFiles = files
+            }
+        }
+    }
+
+    func addComposerAttachment(_ ref: String) {
+        let clean = ref.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, !composerAttachments.contains(clean), composerAttachments.count < 4 else { return }
+        composerAttachments.append(clean)
+    }
+
+    func removeComposerAttachment(_ ref: String) {
+        composerAttachments.removeAll { $0 == ref }
+    }
+
+    func recallComposerHistory(older: Bool) {
+        guard !composerHistory.isEmpty else { return }
+        if older {
+            if composerHistoryIndex < 0 {
+                composerHistoryIndex = composerHistory.count - 1
+            } else if composerHistoryIndex > 0 {
+                composerHistoryIndex -= 1
+            }
+            chatDraft = composerHistory[composerHistoryIndex]
+        } else {
+            if composerHistoryIndex < 0 { return }
+            if composerHistoryIndex < composerHistory.count - 1 {
+                composerHistoryIndex += 1
+                chatDraft = composerHistory[composerHistoryIndex]
+            } else {
+                composerHistoryIndex = -1
+                chatDraft = ""
+            }
+        }
+    }
+
+    func saveCodeBlockToSkyDrive(code: String, language: String) async {
+        let ext: String = {
+            switch language.lowercased() {
+            case "swift": return "swift"
+            case "ts", "typescript": return "ts"
+            case "js", "javascript": return "js"
+            case "py", "python": return "py"
+            case "sh", "bash", "zsh": return "sh"
+            case "json": return "json"
+            case "md", "markdown": return "md"
+            case "cs", "csharp": return "cs"
+            case "diff", "patch": return "diff"
+            default: return "txt"
+            }
+        }()
+        let stamp = Int(Date().timeIntervalSince1970)
+        let path = "Snippets/snippet-\(stamp).\(ext)"
+        let res = await sendCommand("skydrive.write", data: [
+            "path": path,
+            "content": code,
+            "encoding": "utf8",
+        ])
+        if res.ok {
+            showToast("Saved to SkyDrive: /\(path)")
+            await loadComposerCatalog()
+        } else {
+            showToast("Save failed: \(res.error ?? "error")")
+        }
+    }
+
+    func promotePlanToMission(planText: String) async {
+        let trimmed = planText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var payload: [String: Any] = [
+            "objective": "Execute this approved plan:\n\n\(trimmed)",
+            "mode": "fast",
+            "localOnly": localOnly,
+        ]
+        if !composerProjectId.isEmpty { payload["projectId"] = composerProjectId }
+        let res = await sendCommand("mission.create", data: payload)
+        if res.ok {
+            let mObj = jsonDict(res.data, "mission") ?? jsonDict(jsonDict(res.data, "data") ?? [:], "mission") ?? [:]
+            let mid = jsonStr(mObj, "id")
+            let mTitle = jsonStr(mObj, "title", default: "Planned Mission")
+            chatMessages.append(ChatMessage(
+                speaker: "Agent Coordinator",
+                isUser: false,
+                text: "Mission **\(mTitle)** drafted from your plan. Review and approve it below or in the Approval Center.",
+                meta: "Mission · \(jsonStr(mObj, "state", default: "waiting_for_approval"))",
+                mode: .build,
+                linkedMissionId: mid.isEmpty ? nil : mid
+            ))
+            showToast("Mission drafted from plan")
+            await refreshState()
+        } else {
+            showToast("Mission draft failed: \(res.error ?? "error")")
+        }
+    }
 
     func sendChat(prompt: String) async {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !chatSending else { return }
+
+        // Save to prompt history
+        if composerHistory.last != trimmed {
+            composerHistory.append(trimmed)
+            if composerHistory.count > 40 { composerHistory.removeFirst() }
+        }
+        composerHistoryIndex = -1
+
+        // Instant /clear command
+        if trimmed.lowercased() == "/clear" {
+            chatMessages.removeAll()
+            composerAttachments.removeAll()
+            showToast("Conversation cleared")
+            return
+        }
+
+        // Resolve effective mode from leading slash command or active pill
+        var effectiveMode = composerMode
+        var bodyText = trimmed
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("/plan ") || lower == "/plan" {
+            effectiveMode = .plan
+            bodyText = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if lower.hasPrefix("/build ") || lower.hasPrefix("/task ") || lower.hasPrefix("/mission ") || lower.hasPrefix("/do ") {
+            effectiveMode = .build
+            if let sp = trimmed.firstIndex(of: " ") {
+                bodyText = String(trimmed[sp...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        } else if lower.hasPrefix("/skydive ") || lower.hasPrefix("/dive ") {
+            effectiveMode = .skydive
+            if let sp = trimmed.firstIndex(of: " ") {
+                bodyText = String(trimmed[sp...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        } else if lower.hasPrefix("/ask ") {
+            effectiveMode = .ask
+        } else if lower.hasPrefix("/review ") || lower.hasPrefix("/fix ") || lower.hasPrefix("/explain ") {
+            effectiveMode = .ask
+        }
+
+        let currentAttachments = composerAttachments
+        let currentCriteria = composerAcceptanceCriteria
+            .split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let currentVerify = composerVerifyCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+
         chatSending = true
         defer { chatSending = false }
 
         let speakerName = selectedSpeakerSlot == 0 ? "Bunny" : ["", "Gada", "Spear", "Chakra", "Sword"][selectedSpeakerSlot]
-        chatMessages.append(ChatMessage(speaker: "You", isUser: true, text: trimmed))
+        chatMessages.append(ChatMessage(
+            speaker: "You",
+            isUser: true,
+            text: trimmed,
+            meta: effectiveMode.label.uppercased(),
+            mode: effectiveMode,
+            attachments: currentAttachments
+        ))
+        // Consume one-shot task spec inputs on send
+        composerAttachments.removeAll()
 
+        // 1. Personal Agent slot conversation
         if selectedSpeakerSlot > 0 {
             let res = await sendCommand("personal_agent.converse", data: ["slot": selectedSpeakerSlot, "text": trimmed])
             if res.ok {
                 let reply = jsonDict(jsonDict(res.data, "data") ?? res.data, "reply")
                 let text = reply.map { jsonStr($0, "text") } ?? jsonStr(res.data, "text", default: "(No reply)")
-                chatMessages.append(ChatMessage(speaker: speakerName, isUser: false, text: text))
+                chatMessages.append(ChatMessage(speaker: speakerName, isUser: false, text: text, mode: effectiveMode))
             } else {
-                chatMessages.append(ChatMessage(speaker: speakerName, isUser: false, text: "Error: \(res.error ?? "Failed")"))
+                chatMessages.append(ChatMessage(speaker: speakerName, isUser: false, text: "Error: \(res.error ?? "Failed")", mode: effectiveMode))
             }
             await refreshState()
             return
         }
 
+        // 2. SkyDive Mode -> launch multi-altitude deep dive and embed live inline card
+        if effectiveMode == .skydive {
+            let topic = bodyText.isEmpty ? trimmed : bodyText
+            let res = await sendCommand("skydive.start", data: [
+                "topic": topic,
+                "preset": skyDivePreset,
+                "localOnly": localOnly,
+                "saveToSkyDrive": true,
+            ])
+            if res.ok {
+                let diveObj = jsonDict(jsonDict(res.data, "data") ?? res.data, "dive") ?? [:]
+                let did = jsonStr(diveObj, "id")
+                chatMessages.append(ChatMessage(
+                    speaker: "Bunny SkyDive",
+                    isUser: false,
+                    text: "Launched 4-altitude SkyDive for **\(topic)** (`30,000 ft → 15,000 ft → 5,000 ft → 0 ft Touchdown`).",
+                    meta: "SkyDive · \(skyDivePreset)",
+                    mode: .skydive,
+                    linkedSkyDiveId: did.isEmpty ? nil : did
+                ))
+                await refreshState()
+                if !did.isEmpty { await loadSkyDiveDetail(did) }
+            } else {
+                chatMessages.append(ChatMessage(speaker: "Bunny SkyDive", isUser: false, text: "Refused: \(res.error ?? "Unknown error")", mode: .skydive))
+            }
+            return
+        }
+
+        // 3. Build Mode -> resolve @context + criteria via composer.prepare, then draft structured Mission
+        if effectiveMode == .build {
+            var prepData: [String: Any] = [
+                "input": trimmed,
+                "mode": "build",
+                "attachments": currentAttachments,
+                "acceptanceCriteria": currentCriteria,
+            ]
+            if !composerProjectId.isEmpty { prepData["projectId"] = composerProjectId }
+            if !currentVerify.isEmpty { prepData["verifyCommand"] = currentVerify }
+
+            let prep = await sendCommand("composer.prepare", data: prepData)
+            let prepPayload = jsonDict(prep.data, "data") ?? prep.data
+            let enrichedObjective = jsonStr(prepPayload, "enrichedPrompt", default: bodyText.isEmpty ? trimmed : bodyText)
+            let resolvedRefs = jsonArray(prepPayload, "attachments")
+                .filter { jsonBool($0, "ok") }
+                .map { jsonStr($0, "ref") }
+
+            var missionPayload: [String: Any] = [
+                "objective": enrichedObjective,
+                "mode": "fast",
+                "localOnly": localOnly,
+            ]
+            if !composerProjectId.isEmpty { missionPayload["projectId"] = composerProjectId }
+
+            let res = await sendCommand("mission.create", data: missionPayload)
+            if res.ok {
+                let mObj = jsonDict(res.data, "mission") ?? jsonDict(jsonDict(res.data, "data") ?? [:], "mission") ?? [:]
+                let mid = jsonStr(mObj, "id")
+                let mTitle = jsonStr(mObj, "title", default: "Mission")
+                let mState = jsonStr(mObj, "state", default: "waiting_for_approval")
+                chatMessages.append(ChatMessage(
+                    speaker: "Agent Coordinator",
+                    isUser: false,
+                    text: "Structured Mission **\(mTitle)** created with \(currentCriteria.count) acceptance criteria\(currentVerify.isEmpty ? "" : " and verify check `\(currentVerify)`"). Review & approve before execution.",
+                    meta: "Build · \(mState)",
+                    mode: .build,
+                    attachments: resolvedRefs,
+                    linkedMissionId: mid.isEmpty ? nil : mid
+                ))
+                composerAcceptanceCriteria = ""
+                composerVerifyCommand = ""
+                await refreshState()
+            } else {
+                chatMessages.append(ChatMessage(speaker: "Agent Coordinator", isUser: false, text: "Mission creation failed: \(res.error ?? "Unknown error")", mode: .build))
+            }
+            return
+        }
+
+        // 4. Ask / Plan / Review / Fix / Explain -> live NDJSON streaming via POST /chat/stream when local
         let opt = modelOptions.first(where: { $0.id == selectedModelId })
+        let canStreamLocal = (opt == nil || opt?.id == "auto" || (opt?.provider == "ollama" && opt?.isLocal == true))
+
+        if canStreamLocal, let creds = readCredentials(), let streamURL = URL(string: "http://127.0.0.1:\(creds.port)/chat/stream") {
+            let placeholderIdx = chatMessages.count
+            chatMessages.append(ChatMessage(
+                speaker: "Bunny",
+                isUser: false,
+                text: "",
+                meta: effectiveMode == .plan ? "Planning…" : (composerThink ? "Deep thinking…" : "Streaming…"),
+                mode: effectiveMode,
+                isStreaming: true
+            ))
+
+            // Build bounded multi-turn conversation history (exclude current turn & placeholder)
+            let historySlice = chatMessages.dropLast(2).suffix(10).compactMap { msg -> [String: String]? in
+                let t = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !t.isEmpty, msg.linkedMissionId == nil, msg.linkedSkyDiveId == nil else { return nil }
+                return ["role": msg.isUser ? "user" : "assistant", "content": String(t.prefix(4000))]
+            }
+
+            var reqBody: [String: Any] = [
+                "input": trimmed,
+                "mode": effectiveMode.rawValue,
+                "attachments": currentAttachments,
+                "think": composerThink,
+                "localOnly": localOnly,
+                "history": historySlice,
+            ]
+            if !composerProjectId.isEmpty { reqBody["projectId"] = composerProjectId }
+            if let m = opt?.model { reqBody["model"] = m }
+
+            var req = URLRequest(url: streamURL)
+            req.httpMethod = "POST"
+            req.setValue("Bearer \(creds.token)", forHTTPHeaderField: "Authorization")
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: reqBody)
+
+            var needsFallback = false
+            let startedAt = Date()
+            var streamModel = opt?.model ?? "local"
+            var resolvedAttachmentLabels: [String] = []
+
+            let task = Task { [weak self] in
+                guard let self else { return }
+                do {
+                    let (bytes, response) = try await self.longCommandSession.bytes(for: req)
+                    guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                        needsFallback = true
+                        return
+                    }
+                    for try await line in bytes.lines {
+                        if Task.isCancelled { break }
+                        guard let lineData = line.data(using: .utf8),
+                              let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else { continue }
+                        let evType = jsonStr(obj, "type")
+                        switch evType {
+                        case "meta":
+                            let m = jsonStr(obj, "model")
+                            if !m.isEmpty { streamModel = m }
+                            let atts = jsonArray(obj, "attachments")
+                            resolvedAttachmentLabels = atts.map { a in
+                                let ref = jsonStr(a, "ref")
+                                let ok = jsonBool(a, "ok")
+                                let lines = jsonInt(a, "lines")
+                                return ok ? "\(ref) (\(lines)L)" : "\(ref) (!)"
+                            }
+                            if placeholderIdx < self.chatMessages.count {
+                                self.chatMessages[placeholderIdx].attachments = resolvedAttachmentLabels
+                                self.chatMessages[placeholderIdx].meta = "ollama · \(streamModel) · streaming…"
+                            }
+                        case "thinking":
+                            let delta = jsonStr(obj, "delta")
+                            if !delta.isEmpty, placeholderIdx < self.chatMessages.count {
+                                self.chatMessages[placeholderIdx].thinking += delta
+                                let secs = String(format: "%.1fs", Date().timeIntervalSince(startedAt))
+                                self.chatMessages[placeholderIdx].meta = "ollama · \(streamModel) · thinking (\(secs))"
+                            }
+                        case "delta":
+                            let delta = jsonStr(obj, "delta")
+                            if !delta.isEmpty, placeholderIdx < self.chatMessages.count {
+                                self.chatMessages[placeholderIdx].text += delta
+                                let secs = String(format: "%.1fs", Date().timeIntervalSince(startedAt))
+                                self.chatMessages[placeholderIdx].meta = "ollama · \(streamModel) · \(secs)"
+                            }
+                        case "done":
+                            let m = jsonStr(obj, "model", default: streamModel)
+                            let durMs = jsonInt(obj, "durationMs", default: Int(Date().timeIntervalSince(startedAt) * 1000))
+                            let iTok = jsonInt(obj, "inputTokens")
+                            let oTok = jsonInt(obj, "outputTokens")
+                            let secs = max(0.1, Double(durMs) / 1000.0)
+                            let tps = oTok > 0 ? String(format: " · %.0f tok/s", Double(oTok) / secs) : ""
+                            let tokStr = (iTok > 0 || oTok > 0) ? " · \(iTok) in / \(oTok) out" : ""
+                            if placeholderIdx < self.chatMessages.count {
+                                self.chatMessages[placeholderIdx].isStreaming = false
+                                self.chatMessages[placeholderIdx].meta = "ollama · \(m) · \(String(format: "%.1fs", secs))\(tokStr)\(tps)"
+                                if effectiveMode == .plan && !self.chatMessages[placeholderIdx].text.isEmpty {
+                                    self.chatMessages[placeholderIdx].canPromoteToMission = true
+                                }
+                            }
+                        case "fallback":
+                            needsFallback = true
+                        case "error":
+                            let err = jsonStr(obj, "error", default: "Stream error")
+                            if placeholderIdx < self.chatMessages.count {
+                                self.chatMessages[placeholderIdx].isStreaming = false
+                                if self.chatMessages[placeholderIdx].text.isEmpty {
+                                    self.chatMessages[placeholderIdx].text = "Error: \(err)"
+                                }
+                                self.chatMessages[placeholderIdx].meta = "ollama · \(streamModel) · error"
+                            }
+                        default:
+                            break
+                        }
+                    }
+                    if placeholderIdx < self.chatMessages.count && self.chatMessages[placeholderIdx].isStreaming {
+                        self.chatMessages[placeholderIdx].isStreaming = false
+                        if Task.isCancelled {
+                            self.chatMessages[placeholderIdx].meta = "ollama · \(streamModel) · stopped"
+                        }
+                    }
+                } catch {
+                    if Task.isCancelled {
+                        if placeholderIdx < self.chatMessages.count {
+                            self.chatMessages[placeholderIdx].isStreaming = false
+                            self.chatMessages[placeholderIdx].meta = "Stopped"
+                        }
+                    } else {
+                        needsFallback = true
+                    }
+                }
+            }
+            chatStreamTask = task
+            await task.value
+            chatStreamTask = nil
+
+            if !needsFallback { return }
+            // Remove empty streaming placeholder before canonical submit fallback
+            if placeholderIdx < chatMessages.count && chatMessages[placeholderIdx].text.isEmpty {
+                chatMessages.remove(at: placeholderIdx)
+            }
+        }
+
+        // 5. Canonical Host submit fallback (cloud providers or fallback when Ollama unavailable)
         var payload: [String: Any] = [
             "prompt": trimmed,
             "mode": "fast",
@@ -696,7 +1087,7 @@ final class AppStore: ObservableObject {
 
         let sub = await sendCommand("submit", data: payload)
         guard sub.ok else {
-            chatMessages.append(ChatMessage(speaker: "Bunny", isUser: false, text: "Refused: \(sub.error ?? "Unknown error")"))
+            chatMessages.append(ChatMessage(speaker: "Bunny", isUser: false, text: "Refused: \(sub.error ?? "Unknown error")", mode: effectiveMode))
             return
         }
         let taskObj = jsonDict(sub.data, "task") ?? jsonDict(jsonDict(sub.data, "data") ?? [:], "task") ?? [:]
@@ -706,16 +1097,21 @@ final class AppStore: ObservableObject {
         let state = jsonStr(taskObj, "state")
         activeChatTaskId = taskId
 
-        // Auto-approve ONLY local non-cloud Ollama tool-free launches (Host rule)
         let isLocalLaunch = (provider == "ollama" && !model.contains(":cloud") && !model.contains("-cloud"))
         if state == "waiting_for_approval" && isLocalLaunch {
             _ = await sendCommand("approve", data: ["id": taskId])
         }
 
         let placeholderIdx = chatMessages.count
-        chatMessages.append(ChatMessage(speaker: "Bunny", isUser: false, text: state == "waiting_for_approval" && !isLocalLaunch ? "Waiting in Approval Center…" : "Thinking…", meta: "\(provider) · \(model)"))
+        chatMessages.append(ChatMessage(
+            speaker: "Bunny",
+            isUser: false,
+            text: state == "waiting_for_approval" && !isLocalLaunch ? "Waiting in Approval Center…" : "Thinking…",
+            meta: "\(provider) · \(model)",
+            mode: effectiveMode,
+            isStreaming: true
+        ))
 
-        // Poll until complete
         let deadline = Date().addingTimeInterval(180)
         while Date() < deadline && activeChatTaskId == taskId {
             try? await Task.sleep(nanoseconds: 500_000_000)
@@ -727,6 +1123,7 @@ final class AppStore: ObservableObject {
                     chatMessages[placeholderIdx].text = out
                 }
                 if ["completed", "failed", "stopped"].contains(st) {
+                    chatMessages[placeholderIdx].isStreaming = false
                     let err = jsonStr(live, "error")
                     if out.isEmpty && !err.isEmpty { chatMessages[placeholderIdx].text = "Error: \(err)" }
                     var metaParts = ["\(jsonStr(live, "provider", default: provider)) · \(jsonStr(live, "model", default: model))"]
@@ -739,15 +1136,26 @@ final class AppStore: ObservableObject {
                         metaParts.append("digest \(jsonStr(sm, "digest").prefix(12))")
                     }
                     chatMessages[placeholderIdx].meta = metaParts.joined(separator: " · ")
+                    if effectiveMode == .plan && st == "completed" && !out.isEmpty {
+                        chatMessages[placeholderIdx].canPromoteToMission = true
+                    }
                     break
                 }
             }
         }
+        if placeholderIdx < chatMessages.count { chatMessages[placeholderIdx].isStreaming = false }
         activeChatTaskId = nil
     }
 
     func stopActive() async {
-        guard let item = activeStoppableItem else { return }
+        if let st = chatStreamTask {
+            st.cancel()
+            chatStreamTask = nil
+        }
+        guard let item = activeStoppableItem else {
+            activeChatTaskId = nil
+            return
+        }
         switch item.kind {
         case "mission": _ = await sendCommand("mission.stop", data: ["id": item.id])
         case "ptask": _ = await sendCommand("ptask.cancel", data: ["id": item.id])

@@ -123,21 +123,36 @@
         </Border>
 
         <!-- Message History List -->
-        <Border Grid.Row="2" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,14">
+        <Border Grid.Row="2" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,10">
           <ListBox x:Name="ChatHistoryList" AutomationProperties.Name="Conversation" Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextBrush}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
             <ListBox.ItemTemplate>
               <DataTemplate>
-                <Border Background="{Binding BubbleBackground}" BorderBrush="{Binding BubbleBorder}" BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,4" MaxWidth="750" HorizontalAlignment="{Binding Alignment}">
+                <Border Background="{Binding BubbleBackground}" BorderBrush="{Binding BubbleBorder}" BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,4" MaxWidth="780" HorizontalAlignment="{Binding Alignment}">
                   <StackPanel>
                     <DockPanel Margin="0,0,0,4">
-                      <TextBlock Text="{Binding Sender}" FontWeight="Bold" FontSize="12" Foreground="{Binding SenderColor}"/>
+                      <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="{Binding Sender}" FontWeight="Bold" FontSize="12" Foreground="{Binding SenderColor}" Margin="0,0,8,0"/>
+                        <Border Background="#203052" CornerRadius="4" Padding="6,1">
+                          <TextBlock Text="{Binding Mode}" FontSize="10" FontWeight="SemiBold" FontFamily="Consolas" Foreground="{StaticResource GlowBrush}"/>
+                        </Border>
+                      </StackPanel>
                       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                         <TextBlock Text="{Binding Status}" FontSize="10" Foreground="{StaticResource GlowBrush}" Margin="0,0,8,0"/>
                         <TextBlock Text="{Binding Model}" FontSize="11" Foreground="{StaticResource SubtleBrush}"/>
                       </StackPanel>
                     </DockPanel>
-                    <TextBox Text="{Binding Text}" TextWrapping="Wrap" IsReadOnly="True" BorderThickness="0" Background="Transparent" Foreground="{StaticResource TextBrush}" FontSize="14" FontFamily="Segoe UI"/>
-                    <Button Content="Copy" HorizontalAlignment="Right" Padding="8,2" MinHeight="24" FontSize="11" Margin="0,4,0,0" Click="CopyMessage_Click" Tag="{Binding Text}"/>
+                    <Border Visibility="{Binding AttachmentsVisibility}" Background="#121826" BorderBrush="#2A3550" BorderThickness="1" CornerRadius="6" Padding="8,4" Margin="0,2,0,6">
+                      <TextBlock Text="{Binding AttachmentsSummary}" FontSize="11" FontFamily="Consolas" Foreground="{StaticResource GlowBrush}" TextWrapping="Wrap"/>
+                    </Border>
+                    <Expander Visibility="{Binding ThinkingVisibility}" Header="Reasoning Trace" Foreground="{StaticResource WarningBrush}" FontSize="11" Margin="0,0,0,6">
+                      <TextBox Text="{Binding Thinking}" TextWrapping="Wrap" IsReadOnly="True" BorderThickness="0" Background="#101522" Foreground="{StaticResource MutedBrush}" FontSize="11.5" FontFamily="Consolas" Padding="6"/>
+                    </Expander>
+                    <TextBox Text="{Binding Text}" TextWrapping="Wrap" IsReadOnly="True" BorderThickness="0" Background="Transparent" Foreground="{StaticResource TextBrush}" FontSize="13.5" FontFamily="Segoe UI"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,0">
+                      <Button Visibility="{Binding PromoteVisibility}" Content="⚡ Turn Plan into Mission" Style="{StaticResource SuccessButtonStyle}" Padding="10,2" MinHeight="24" FontSize="11" Margin="0,0,6,0" Click="PromotePlan_Click" Tag="{Binding Text}"/>
+                      <Button Visibility="{Binding CodeCopyVisibility}" Content="Copy Code" Padding="8,2" MinHeight="24" FontSize="11" Margin="0,0,6,0" Click="CopyCodeBlock_Click" Tag="{Binding FirstCodeBlock}"/>
+                      <Button Content="Copy" Padding="8,2" MinHeight="24" FontSize="11" Click="CopyMessage_Click" Tag="{Binding Text}"/>
+                    </StackPanel>
                   </StackPanel>
                 </Border>
               </DataTemplate>
@@ -145,30 +160,62 @@
           </ListBox>
         </Border>
 
-        <!-- Inline Voice Bar + Prompt Input and Action Row -->
+        <!-- Inline Voice Bar + Claude-Code / Codex Structured Composer -->
         <StackPanel Grid.Row="3">
-          <Border Background="{StaticResource ElevatedBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="10,6" Margin="0,0,0,8">
+          <Border Background="{StaticResource ElevatedBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="10,5" Margin="0,0,0,8">
             <DockPanel>
-              <Button x:Name="ChatVoiceSettingsButton" DockPanel.Dock="Right" Content="Voice Settings" Padding="10,3" MinHeight="26" FontSize="11" Click="ChatVoiceSettings_Click"/>
+              <Button x:Name="ChatVoiceSettingsButton" DockPanel.Dock="Right" Content="Voice Settings" Padding="10,3" MinHeight="24" FontSize="11" Click="ChatVoiceSettings_Click"/>
               <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <Button x:Name="ChatVoiceMicButton" Content="🎙️ Voice" Padding="12,3" MinHeight="26" FontSize="12" Margin="0,0,10,0" Click="ChatVoiceMic_Click"/>
+                <Button x:Name="ChatVoiceMicButton" Content="🎙️ Voice" Padding="12,3" MinHeight="24" FontSize="12" Margin="0,0,10,0" Click="ChatVoiceMic_Click"/>
                 <TextBlock x:Name="ChatVoiceStatusText" Text="Voice ready · click Voice or open Settings → Voice" VerticalAlignment="Center" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
               </StackPanel>
             </DockPanel>
           </Border>
           <Border Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="12">
-            <Grid>
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <TextBox x:Name="PromptInput" AutomationProperties.Name="Prompt" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="56" MaxHeight="120" VerticalScrollBarVisibility="Auto" KeyDown="PromptInput_KeyDown" ToolTip="Type your prompt or question here (Press Enter to Send, Shift+Enter for newline)"/>
-              <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom" Margin="10,0,0,0">
-                <Button x:Name="SendButton" Content="Send" Style="{StaticResource PrimaryButtonStyle}" MinHeight="42" Padding="20,8" Margin="0,0,8,0" Click="SendPrompt_Click"/>
-                <Button x:Name="StopButton" Content="Stop" Style="{StaticResource DangerButtonStyle}" MinHeight="42" Padding="14,8" Margin="0,0,8,0" IsEnabled="False" Click="StopInference_Click"/>
-                <Button x:Name="DelegateButton" Content="Delegate" Style="{StaticResource {x:Type Button}}" MinHeight="42" Padding="12,8" ToolTip="Submit this prompt as an autonomous task to the Agent Coordinator" Click="DelegatePrompt_Click"/>
-              </StackPanel>
-            </Grid>
+            <StackPanel>
+              <!-- Mode Pills + Workspace Picker + Deep Think + Quick Slash Chips -->
+              <DockPanel Margin="0,0,0,8">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                  <Button x:Name="ModeAskButton" Content="Ask" Tag="ask" Style="{StaticResource PrimaryButtonStyle}" Padding="10,3" MinHeight="26" FontSize="11.5" Margin="0,0,4,0" Click="ComposerMode_Click"/>
+                  <Button x:Name="ModePlanButton" Content="Plan" Tag="plan" Padding="10,3" MinHeight="26" FontSize="11.5" Margin="0,0,4,0" Click="ComposerMode_Click"/>
+                  <Button x:Name="ModeBuildButton" Content="Build" Tag="build" Padding="10,3" MinHeight="26" FontSize="11.5" Margin="0,0,4,0" Click="ComposerMode_Click"/>
+                  <Button x:Name="ModeSkyDiveButton" Content="🪂 SkyDive" Tag="skydive" Padding="10,3" MinHeight="26" FontSize="11.5" Margin="0,0,10,0" Click="ComposerMode_Click"/>
+                  <TextBlock Text="Project:" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,0,4,0"/>
+                  <ComboBox x:Name="ChatProjectCombo" Width="150" Background="{StaticResource ElevatedBrush}" Foreground="{StaticResource TextBrush}" Margin="0,0,10,0" AutomationProperties.Name="Target workspace project"/>
+                  <CheckBox x:Name="ChatDeepThinkCheck" Content="Deep Think" VerticalAlignment="Center" Foreground="{StaticResource TextBrush}" FontSize="11.5" Margin="0,0,10,0" ToolTip="Enable reasoning trace on local reasoning models"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                  <Button Content="/review" Tag="/review " Padding="7,2" MinHeight="24" FontSize="11" Margin="0,0,4,0" Click="QuickSlash_Click"/>
+                  <Button Content="/fix" Tag="/fix " Padding="7,2" MinHeight="24" FontSize="11" Margin="0,0,4,0" Click="QuickSlash_Click"/>
+                  <Button Content="/explain" Tag="/explain " Padding="7,2" MinHeight="24" FontSize="11" Margin="0,0,4,0" Click="QuickSlash_Click"/>
+                  <Button Content="+ @Project" Padding="7,2" MinHeight="24" FontSize="11" Click="AttachProjectRef_Click" ToolTip="Insert @project reference for the selected workspace"/>
+                </StackPanel>
+              </DockPanel>
+
+              <!-- Structured Build Task Spec (Visible in Build mode) -->
+              <Grid x:Name="ChatBuildSpecPanel" Visibility="Collapsed" Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="220"/>
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="ChatAcceptanceCriteriaInput" Margin="0,0,8,0" ToolTip="Acceptance criteria (semicolon or newline separated)" AutomationProperties.Name="Acceptance criteria"/>
+                <TextBox Grid.Column="1" x:Name="ChatVerifyCommandInput" FontFamily="Consolas" ToolTip="Verification command (e.g. npm test)" AutomationProperties.Name="Verification command"/>
+              </Grid>
+
+              <!-- Prompt Box + Actions -->
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="PromptInput" AutomationProperties.Name="Prompt" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="56" MaxHeight="130" VerticalScrollBarVisibility="Auto" KeyDown="PromptInput_KeyDown" ToolTip="Type a prompt, /plan, /build, /skydive, /review, /fix, or @skydrive:file (Enter to send, Shift+Enter for newline)"/>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom" Margin="10,0,0,0">
+                  <Button x:Name="SendButton" Content="Send" Style="{StaticResource PrimaryButtonStyle}" MinHeight="42" Padding="20,8" Margin="0,0,8,0" Click="SendPrompt_Click"/>
+                  <Button x:Name="StopButton" Content="Stop" Style="{StaticResource DangerButtonStyle}" MinHeight="42" Padding="14,8" Margin="0,0,8,0" IsEnabled="False" Click="StopInference_Click"/>
+                  <Button x:Name="DelegateButton" Content="Delegate" Style="{StaticResource {x:Type Button}}" MinHeight="42" Padding="12,8" ToolTip="Submit this prompt as an autonomous task to the Agent Coordinator" Click="DelegatePrompt_Click"/>
+                </StackPanel>
+              </Grid>
+            </StackPanel>
           </Border>
         </StackPanel>
       </Grid>

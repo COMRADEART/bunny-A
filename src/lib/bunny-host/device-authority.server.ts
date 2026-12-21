@@ -126,6 +126,10 @@ export const DEVICE_RIGHTS: Readonly<Record<string, DeviceRight>> = {
   "skydive.start": "chat",
   "skydive.cancel": "supervise",
   "skydive.export": "chat",
+  // Claude-Code / Codex-style structured composer & fast local chat
+  "composer.catalog": "read",
+  "composer.prepare": "read",
+  "chat.respond": "chat",
 };
 export function deviceRight(action: string): DeviceRight | null {
   return Object.hasOwn(DEVICE_RIGHTS, action) ? DEVICE_RIGHTS[action] : null;
