@@ -82,7 +82,7 @@ jobs:
       - name: npm test stage 1 (scripts, without hardware voice tests)
         shell: bash
         run: |
-          [ "$(node scripts/ci/test-stage.mjs count)" = 4 ] || { echo "::error::npm test no longer has 4 stages; update ci.yml"; exit 1; }
+          [ "$(node scripts/ci/test-stage.mjs count)" = 5 ] || { echo "::error::npm test no longer has 5 stages; update ci.yml"; exit 1; }
           node scripts/ci/watchdog.mjs --label stage1 --budget-s 900 --out ci-diag -- bash -c "$(node scripts/ci/test-stage.mjs 0 $TEST_FLAGS)"
         env:
           BUNNY_NATIVE_CC: C:\msys64-ci\msys64\ucrt64\bin\gcc.exe
@@ -99,9 +99,14 @@ jobs:
         env:
           BUNNY_NATIVE_CC: C:\msys64-ci\msys64\ucrt64\bin\gcc.exe
           TEST_FLAGS: --test-reporter=tap --test-timeout=300000
-      - name: npm test stage 4 (npm run test:ma4)
+      - name: npm test stage 4 (npm run test:host-extra)
         shell: bash
-        run: node scripts/ci/watchdog.mjs --label stage4 --budget-s 600 --out ci-diag -- bash -c "$(node scripts/ci/test-stage.mjs 3)"
+        run: node scripts/ci/watchdog.mjs --label stage4 --budget-s 900 --out ci-diag -- bash -c "$(node scripts/ci/test-stage.mjs 3)"
+        env:
+          BUNNY_NATIVE_CC: C:\msys64-ci\msys64\ucrt64\bin\gcc.exe
+      - name: npm test stage 5 (npm run test:ma4)
+        shell: bash
+        run: node scripts/ci/watchdog.mjs --label stage5 --budget-s 600 --out ci-diag -- bash -c "$(node scripts/ci/test-stage.mjs 4)"
         env:
           BUNNY_NATIVE_CC: C:\msys64-ci\msys64\ucrt64\bin\gcc.exe
       - uses: actions/upload-artifact@v7
