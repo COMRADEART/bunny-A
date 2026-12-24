@@ -12,7 +12,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { HostContainment } from "./failure.server.ts";
 import { startHost, streamSse } from "./http.server.ts";
 import { prepareComposerPrompt } from "./composer.server.ts";
@@ -122,7 +122,7 @@ test("vault: a Host with its own data directory never opens the owner's vault", 
     assert.equal(skyDriveRootFor({ data: "/x", installed: false, explicit: false }), join(homedir(), "BunnySkyDrive"));
     assert.equal(skyDriveRootFor({ data: "/x", installed: true, explicit: true }), join(homedir(), "BunnySkyDrive"));
     process.env.BUNNY_SKYDRIVE_ROOT = "/chosen";
-    assert.equal(skyDriveRootFor({ data: "/x", installed: false, explicit: true }), "/chosen");
+    assert.equal(skyDriveRootFor({ data: "/x", installed: false, explicit: true }), resolve("/chosen"), "the chosen folder, with a drive letter on Windows");
   } finally { if (saved === undefined) delete process.env.BUNNY_SKYDRIVE_ROOT; else process.env.BUNNY_SKYDRIVE_ROOT = saved; }
 });
 
