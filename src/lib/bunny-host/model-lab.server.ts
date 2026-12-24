@@ -64,11 +64,13 @@ const TOO_SLOW = 10;
 const share = (probe: unknown, names: readonly string[]) => names.filter((name) => (probe as Record<string, unknown> | null)?.[name] === 1).length / names.length;
 const missed = (probe: unknown, names: readonly string[]) => names.filter((name) => (probe as Record<string, unknown> | null)?.[name] !== 1);
 
-/** The best model for a job. Close scores are a tie, and then the faster one wins. */
+/** The best model for a job. Close scores are a tie, but only a clearly faster model wins one against a better score. */
 export function bestModel(scores: readonly LabScore[], role: GoalRole, avoid: readonly string[] = []): string | null {
-  const fit = scores.filter((item) => !item.error && item[role] > 0 && !avoid.includes(item.model));
-  const top = Math.max(...fit.map((item) => item[role]));
-  return fit.filter((item) => item[role] >= top - 5).sort((a, b) => b.tokensPerSecond - a.tokensPerSecond)[0]?.model ?? null;
+  const fit = scores.filter((item) => !item.error && item[role] > 0 && !avoid.includes(item.model)).sort((a, b) => b[role] - a[role] || b.tokensPerSecond - a.tokensPerSecond);
+  const top = fit[0];
+  if (!top) return null;
+  const fastest = fit.filter((item) => item[role] >= top[role] - 5).sort((a, b) => b.tokensPerSecond - a.tokensPerSecond)[0]!;
+  return (fastest.tokensPerSecond >= top.tokensPerSecond * 1.25 ? fastest : top).model;
 }
 
 /** One lucky or unlucky answer must not decide: the same model has scored 100 and 0 on the same job. */

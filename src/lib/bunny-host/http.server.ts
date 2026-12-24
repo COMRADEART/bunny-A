@@ -652,13 +652,14 @@ async function openHost(
     const { base, model, context } = await goalModel(requested, signal);
     return streamLocalChat({ base, model, messages, format: schema, signal, options: { num_ctx: context, num_predict: maxTokens, temperature: 0.4, presence_penalty: 0 } });
   };
+  const unloadModel = async (model: string) => { await fetch(`${ollamaBaseUrl()}/api/generate`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, keep_alive: 0 }), signal: AbortSignal.timeout(10_000) }); };
   // Measures the installed models on the jobs a goal is made of; goals then use the best one for each job.
   const modelLab = new ModelLab({
     stateFile: join(dataDirectory, "model-lab.json"),
     models: (signal) => usableLocalModels(ollamaBaseUrl(), signal),
     chat: goalChat,
     tryPage,
-    unload: async (model) => { await fetch(`${ollamaBaseUrl()}/api/generate`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, keep_alive: 0 }), signal: AbortSignal.timeout(10_000) }); },
+    unload: unloadModel,
     onUpdate: (type, detail) => manager.emit(db.event(type, null, detail)),
   });
   const goals = new GoalEngine({
@@ -668,8 +669,9 @@ async function openHost(
       try { return (await goalModel(requested, signal)).context; } catch { signal.throwIfAborted(); return 8_192; }
     },
     chat: goalChat,
-    tryPage: async (files, signal) => (await tryPage(files, signal))?.problems ?? null,
+    tryPage,
     pickModel: (role, avoid) => modelLab.best(role, avoid),
+    unload: unloadModel,
     files: {
       list: (folder) => {
         const walk = (path: string): { path: string; size: number; updatedAt: number }[] =>

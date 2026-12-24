@@ -30,7 +30,7 @@ requestAnimationFrame(frame);</script></body></html>`;
 
 test("page check: a correct game passes every measurement", { skip }, async () => {
   const result = await tryPage(page(APPLES), live, { probe: BUILD_PROBE });
-  assert.deepEqual(result, { problems: [], probe: { state: 1, moves: 1, falls: 1, catches: 1, loses: 1 } });
+  assert.deepEqual(result, { problems: [], log: [], probe: { state: 1, moves: 1, falls: 1, catches: 1, loses: 1 } });
 });
 test("page check: the broken game fails, and its right repair passes", { skip }, async () => {
   const [bad, good] = await Promise.all([tryPage(BROKEN, live, { probe: FIX_PROBE }), tryPage(new Map([
@@ -39,8 +39,84 @@ test("page check: the broken game fails, and its right repair passes", { skip },
     ["game.js", BROKEN.get("game.js")!.replace("let particles = [];\n", "").replace("window.innerWidth / window.innerHeight", "window.innerWidth - 40").replace(/\b([ab])\.w\b/g, "$1.width").replace(/\b([ab])\.h\b/g, "$1.height").replace('getElementById("score")', 'getElementById("score-display")')],
   ]), live, { probe: FIX_PROBE })]);
   assert.match(bad!.problems[0]!, /'particles' has already been declared \(game\.js line 1/);
-  assert.deepEqual(good, { problems: [], probe: { moves: 1, hits: 1, shown: 1, wide: 1, particles: 1, gone: 1 } });
+  assert.deepEqual(good, { problems: [], log: [], probe: { moves: 1, hits: 1, shown: 1, wide: 1, particles: 1, gone: 1 } });
 });
+const TODO = `<!DOCTYPE html><html><body><form id="f"><input id="t" required><button>Add</button></form><p id="left"></p>
+<button class="tab" data-show="all">All</button><button class="tab" data-show="done">Done</button><ul id="list"></ul><script>
+let items = JSON.parse(localStorage.getItem("items") || "[]"), show = "all"; const $ = (id) => document.getElementById(id);
+function save() { localStorage.setItem("items", JSON.stringify(items)); draw(); }
+function draw() { $("list").innerHTML = ""; for (const item of items.filter((i) => show === "all" || i.done)) { const li = document.createElement("li"), box = document.createElement("input"), del = document.createElement("button");
+  box.type = "checkbox"; box.checked = item.done; box.onchange = () => { item.done = box.checked; save(); }; del.textContent = "Delete"; del.onclick = () => { items = items.filter((i) => i !== item); save(); }; li.append(item.text, box, del); $("list").append(li); }
+  $("left").textContent = items.filter((i) => !i.done).length + " left"; }
+$("f").onsubmit = (e) => { e.preventDefault(); items.push({ text: $("t").value, done: false }); $("t").value = ""; save(); };
+document.querySelectorAll(".tab").forEach((b) => b.onclick = () => { show = b.dataset.show; draw(); }); draw();</script></body></html>`;
+test("page check: an ordinary page is used too: its form, its buttons, and what it remembers", { skip, timeout: 60_000 }, async () => {
+  const but = (from: string, to: string) => { assert.ok(TODO.includes(from), from); return tryPage(page(TODO.replace(from, to)), live); };
+  const quiet = (body: string) => tryPage(page(body), live);
+  const [good, add, idle, del, tick, tab, saved, contact, settings, limits] = await Promise.all([
+    tryPage(page(TODO), live), but("items.push(", "itms.push("), but("items.push({ text: $(\"t\").value, done: false }); $(\"t\").value = \"\"; save();", "$(\"t\").value = \"\";"), but("items = items.filter((i) => i !== item)", "items.remove(item)"),
+    but("item.done = box.checked;", "item.state.done = box.checked;"), but("show = b.dataset.show;", "shw.x = 1;"), but("show = \"all\";", "show = \"all\"; if (items.length) items[0].tags.join();"),
+    quiet(`<form><input name="a"><button>Send</button></form>`),
+    quiet(`<form onsubmit="event.preventDefault(); localStorage.name = document.querySelector('input').value"><input><button>Save</button></form>`),
+    quiet(`<form onsubmit="event.preventDefault(); if (document.querySelector('input').validity.valid) document.body.append('ok')"><input type="number" min="40" max="50" required><input type="email" required><input pattern="[A-Z]{9}" required><button>Go</button></form>`),
+  ]);
+  assert.deepEqual(good!.problems, []);
+  assert.match(good!.log.join("\n"), /Pressed "Delete" next to "Eggs" -> .*\n.*Pressed the checkbox next to "Bread ?Delete" -> /, "the reader is told which one");
+  assert.match(add!.problems.join(), /itms is not defined/);
+  assert.match(idle!.problems.join(), /"Add" changes nothing/);
+  assert.match(del!.problems.join(), /items\.remove is not a function/);
+  assert.match(tick!.problems.join(), /setting 'done'/);
+  assert.match(tab!.problems.join(), /shw is not defined/);
+  assert.match(saved!.problems.join(), /reading 'join'/, "seen only when the page opens again with saved data");
+  for (const fine of [contact, settings, limits]) assert.deepEqual(fine!.problems, [], "no false alarm");
+});
+const SPEND = `<!DOCTYPE html><html><body><form id="f"><input id="n" required><input id="a" type="number" required><select id="k"><option value="">Pick one</option><option>Food</option><option>Travel</option></select><button>Add</button></form>
+<select id="show"><option value="all">All kinds</option><option>Food</option><option>Travel</option></select><p id="sum"></p><ul id="list"></ul><script>const items = [], $ = (id) => document.getElementById(id);
+function draw() { const seen = items.filter((i) => $("show").value === "all" || i.kind === $("show").value); $("list").innerHTML = seen.map((i) => "<li>" + i.name + "</li>").join(""); $("sum").textContent = "Total " + seen.reduce((t, i) => t + i.cost, 0); }
+$("show").onchange = draw; $("f").onsubmit = (e) => { e.preventDefault(); items.push({ name: $("n").value, cost: +$("a").value, kind: $("k").value }); draw(); }; draw();</script></body></html>`;
+test("page check: lists to choose from are used as well", { skip }, async () => {
+  const [good, bad] = await Promise.all([tryPage(page(SPEND), live), tryPage(page(SPEND.replace("i.kind === $", "i.sort.kind === $")), live)]);
+  assert.deepEqual(good!.problems, []);
+  const log = good!.log.join("\n");
+  assert.match(log, /Typed Bread, 16, Travel and pressed "Add"/, "entries differ, so that a filter and a sum can be seen to work");
+  assert.match(log, /Chose "Food" from a list -> .*Total 17 Eggs$/m);
+  assert.match(log, /Chose "Travel" from a list -> .*Total 16 Bread$/m);
+  assert.match(log, /Chose "All kinds" from a list -> .*Total 33 Bread Eggs$/m);
+  assert.match(bad!.problems.join(), /reading 'kind'/);
+});
+const CARDS = (click: string) => `<!doctype html><html><head><style>.card{cursor:pointer;display:inline-block;width:60px;height:60px}</style></head><body><p id="moves">Moves: 0</p><div id="board"></div><script>
+let open = [], moves = 0;
+["A","B","C","A","D","C","B","D"].forEach((face) => {
+  const card = document.createElement("div"); card.className = "card"; card.innerHTML = "<span>" + face + "</span>";
+  card.addEventListener("click", () => { ${click} });
+  document.getElementById("board").append(card);
+});
+</script></body></html>`;
+const FLIP = `if (open.length === 2 || card.classList.length > 1) return;
+  card.classList.add("flipped"); open.push(card); if (open.length < 2) return;
+  document.getElementById("moves").textContent = "Moves: " + ++moves;
+  if (open[0].textContent === open[1].textContent) { open.forEach((c) => { c.className = "card matched"; }); open = []; }
+  else setTimeout(() => { open.forEach((c) => { c.className = "card"; }); open = []; }, 600);`;
+test("page check: cards and squares that are not buttons are clicked as well", { skip, timeout: 60_000 }, async () => {
+  const signal = new AbortController().signal, look = (html: string) => tryPage(new Map([["index.html", html]]), signal);
+  const [good, settled, dead, squares] = await Promise.all([look(CARDS(FLIP)), look(CARDS(FLIP).replace("</style>", ".matched{cursor:default}</style>")), look(CARDS("")), look(`<!doctype html><html><body><div>${"<button class=cell onclick=\"this.textContent||=(window.n=!window.n)?'X':'O'\"></button>".repeat(9)}</div></body></html>`)]);
+  assert.deepEqual(good!.problems, []);
+  const log = good!.log.join("\n");
+  assert.match(log, /Clicked card 1 of 8: it was "card", now it is "card flipped" -> .*\[1 "card flipped", 7 "card"\]/);
+  assert.match(log, /Clicked card 8 of 8: it was "card", now it is "card flipped" -> Moves: 1 .*\[2 "card flipped", 6 "card"\]/);
+  assert.match(log, /Waited a moment: card 1 is now "card", card 8 is now "card", card 5 is now "card" -> Moves: 1 .*\[8 "card"\]/);
+  assert.match(log, /Clicked two that are alike \(card 1 and 4\): they were "card", now they are "card matched" and "card matched" -> Moves: 2 .*2 "card matched"/);
+  assert.match(settled!.log.join("\n"), /they were "card", now they are "card matched" and "card matched" -> .*\[2 "card matched", 6 "card"\]/, "a finished card that no longer asks to be clicked still counts");
+  assert.match(dead!.problems.join(), /Clicking the 8 "card" parts changes nothing/);
+  assert.deepEqual(squares!.problems, []);
+  assert.match(squares!.log.join("\n"), /Clicked cell 9 of 9: it was "cell", now it is "cell" -> X O/);
+});
+
+test("page check: the log tells only what a person could see", { skip }, async () => {
+  const seen = await tryPage(page(`<p>plain</p><p style="opacity:0">faded</p><p style="visibility:hidden">unseen</p><div style="backface-visibility:hidden"><b>secret</b></div>`), live);
+  assert.match(seen!.log[0]!, /^Opened -> plain \(what is on the turning cards cannot be read here, only their state\)$/);
+});
+
 test("page check: a page cannot reach this computer or the internet, and an endless loop is ended", { skip, timeout: 60_000 }, async () => {
   const [nosy, stuck, frozen] = await Promise.all([
     tryPage(page(`<script>window.got = []; for (const u of ["http://127.0.0.1:43119/health", "http://localhost:11434/api/tags", "https://example.com/", "file:///etc/hosts"]) fetch(u).then(() => got.push(u), () => 0);
@@ -61,6 +137,14 @@ test("model lab: the best score wins, a near tie goes to the faster one, and fai
   assert.equal(bestModel(scores, "plan"), "weak");
   assert.equal(bestModel(scores, "review"), null);
 });
+test("model lab: a hair more speed does not beat a better score", () => {
+  const measured = [score("qwen", { plan: 100, code: 83, tokensPerSecond: 52.6 }), score("inkling", { plan: 100, code: 88, tokensPerSecond: 51.3 }), score("bolt", { plan: 100, code: 50, tokensPerSecond: 128.8 })];
+  for (const scores of [measured, [...measured].reverse()]) {
+    assert.equal(bestModel(scores, "code"), "inkling");
+    assert.equal(bestModel(scores, "plan"), "bolt");
+    assert.equal(bestModel(scores, "plan", ["bolt"]), "qwen", "equal scores: any extra speed decides");
+  }
+});
 test("model lab: a model that sometimes fails loses to one that is steady", () => {
   const wild = averageScore([100, 100, 0].map((code) => score("wild", { code }))), steady = averageScore([88, 88, 88].map((code) => score("steady", { code })));
   assert.deepEqual([wild.code, steady.code, wild.runs], [67, 88, 3]);
@@ -71,7 +155,7 @@ test("model lab: measures each model, saves, survives one that fails, and stops"
   let slow = false;
   const deps = {
     stateFile: join(dir, "lab.json"), models: async () => [{ name: "good", size: 1 }, { name: "bad", size: 2 }],
-    tryPage: async (_files: ReadonlyMap<string, string>, _signal: AbortSignal, { probe }: { probe: string }) => ({ problems: [], probe: probe === BUILD_PROBE ? { state: 1, moves: 1, falls: 1, catches: 1, loses: 1 } : { moves: 1, hits: 1, shown: 1, wide: 1, particles: 1, gone: 1 } }),
+    tryPage: async (_files: ReadonlyMap<string, string>, _signal: AbortSignal, { probe }: { probe: string }) => ({ problems: [], log: [], probe: probe === BUILD_PROBE ? { state: 1, moves: 1, falls: 1, catches: 1, loses: 1 } : { moves: 1, hits: 1, shown: 1, wide: 1, particles: 1, gone: 1 } }),
     chat: async ({ model, messages, schema, signal }: Parameters<GoalDeps["chat"]>[0]) => {
       if (slow) await new Promise((_, no) => signal.addEventListener("abort", () => no(signal.reason), { once: true }));
       if (model === "bad") throw new Error("does not load");
@@ -94,17 +178,17 @@ test("model lab: measures each model, saves, survives one that fails, and stops"
 });
 
 /** A goal with one page. `works` says what the browser would find in index.html. */
-async function goal(replies: (prompt: string, model: string | null) => string, works: (html: string) => string[], until: string) {
+async function goal(replies: (prompt: string, model: string | null) => string, works: (html: string) => string[], until: string, used: (html: string) => string[] = () => []) {
   const dir = mkdtempSync(join(tmpdir(), "bunny-goal-page-")), files = new Map<string, string>(), models: string[] = [];
   const engine = new GoalEngine({
     stateFile: join(dir, "goals.json"), contextTokens: async () => 32_768, retryDelaysMs: [1],
     files: { list: (folder) => [...files].filter(([path]) => path.startsWith(`${folder}/`)).map(([path, text]) => ({ path, size: text.length, updatedAt: 0 })), read: (path) => files.get(path)!, write: (path, content) => void files.set(path, content) },
-    tryPage: async (all) => works(all.get("index.html") ?? ""),
+    tryPage: async (all) => ({ problems: works(all.get("index.html") ?? ""), log: used(all.get("index.html") ?? "") }),
     pickModel: (role, avoid) => (role === "code" ? ["coder", "second"].find((name) => !avoid.includes(name)) ?? null : role),
     chat: async ({ model, messages, schema }) => {
-      const prompt = messages.map((item) => item.content).join("\n"), kind = !schema ? "code" : "complete" in (schema as { properties: object }).properties ? "review" : "plan";
+      const prompt = messages.map((item) => item.content).join("\n"), kind = !schema ? "code" : "checks" in (schema as { properties: object }).properties ? "usage" : "complete" in (schema as { properties: object }).properties ? "review" : "plan";
       models.push(`${kind}:${model}`);
-      return { text: /THIS STEP: Check:/.test(prompt) ? "=== NOTES ===\nfine\n=== END NOTES ===" : replies(kind === "code" ? prompt : kind, model), truncated: false, outputTokens: 1, model: model! };
+      return { text: /THIS STEP: Check:/.test(prompt) ? "=== NOTES ===\nfine\n=== END NOTES ===" : replies(kind === "code" || kind === "usage" ? prompt : kind, model), truncated: false, outputTokens: 1, model: model! };
     },
   });
   try {
@@ -134,6 +218,29 @@ test("goal: a page that never works pauses with the real error instead of using 
   const { run } = await goal((prompt) => prompt === "plan" ? JSON.stringify({ steps: steps("Build it") }) : prompt === "review" ? assert.fail("no opinion is needed about a broken page") : html("bad"), (text) => (text ? ["boom (index.html line 1: x)"] : []), "paused");
   assert.match(run.reason!, /still does not work.*boom/);
   assert.ok(run.modelCalls < 20);
+});
+const usage = (fine: boolean) => JSON.stringify({ checks: [{ line: 1, expected: "0 left", happened: "0 left", matches: true }, { line: 2, expected: "Milk is listed", happened: "nothing is listed", matches: fine }] });
+test("goal: a page that runs without errors but does the wrong thing is repaired", async () => {
+  const { run, models, html: result } = await goal((prompt) => prompt === "plan" ? JSON.stringify({ steps: steps("Build it") }) : prompt === "review" ? JSON.stringify({ complete: true, summary: "s", steps: [] })
+    : /TASK:\nGo through the lines/.test(prompt) ? usage(prompt.includes("shows Milk")) : html(/expected: Milk is listed/.test(prompt) ? "right" : "wrong"), () => [], "completed", (text) => ["Opened -> 0 left", `Typed Milk and pressed "Add" -> ${text.includes("right") ? "shows Milk" : "0 left"}`]);
+  assert.match(result, /right/);
+  assert.ok(run.steps.some((step) => /^Repair: /.test(step.title) && step.state === "done"));
+  assert.equal(models.filter((item) => item === "usage:review").length, 2, "asked again after the repair");
+});
+test("goal: a repair that finds nothing wrong may leave the page alone", async () => {
+  let looks = 0;
+  const { run, html: result } = await goal((prompt) => prompt === "plan" ? JSON.stringify({ steps: steps("Build it") }) : prompt === "review" ? JSON.stringify({ complete: true, summary: "s", steps: [] })
+    : /TASK:\nGo through the lines/.test(prompt) ? usage(++looks > 1) : /THIS STEP: Repair/.test(prompt) ? "=== NOTES ===\nit is right\n=== END NOTES ===" : html("v1"), () => [], "completed", () => ["Opened -> 0 left", "Typed Milk -> Milk"]);
+  assert.equal(run.steps.find((step) => /^Repair: /.test(step.title))!.state, "done");
+  assert.match(result, /v1/);
+});
+test("goal: an opinion about how the page behaves cannot keep a goal going for ever, nor can an unreadable one stop it", async () => {
+  for (const answer of [usage(false), "nonsense"]) {
+    let builds = 0;
+    const { run } = await goal((prompt) => prompt === "plan" ? JSON.stringify({ steps: steps("Build it") }) : prompt === "review" ? JSON.stringify({ complete: true, summary: "s", steps: [] })
+      : /TASK:\nGo through the lines/.test(prompt) ? answer : html(`v${++builds}`), () => [], "completed", () => ["Opened -> 0 left", "Typed Milk -> 0 left"]);
+    assert.equal(run.steps.filter((step) => /^Repair: /.test(step.title)).length, answer === "nonsense" ? 0 : 2);
+  }
 });
 test("goal: the same suggestions again and again end the run", async () => {
   let reviews = 0;
