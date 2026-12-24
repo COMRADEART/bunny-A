@@ -10,6 +10,7 @@ import { modelActivity, personalAgentRows, reviewsLabel, telemetryView } from ".
 import { WEAPON_LABEL } from "@/lib/bunny-host/personal-agents";
 import { drawerEdgeFor } from "@/lib/bunny-host/widgets";
 import { escapeClosesDrawer } from "./workspace-layout";
+import { ThinkingOrb } from "./thinking-orb";
 
 /**
  * The right context panel: Personal Agents, reviews, Host state, what models are running, real Host telemetry and quick
@@ -53,7 +54,8 @@ export function ContextPanel({
     const onKey = (event: KeyboardEvent) => {
       if (!escapeClosesDrawer(event, panelRef.current?.contains(document.activeElement) ?? false)) return;
       event.preventDefault();
-      toggle();
+      focusToggle.current = true;
+      onToggle();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -92,6 +94,7 @@ export function ContextPanel({
       data-collapsed="false"
       data-open={placement === "drawer" ? "true" : undefined}
       data-edge={placement === "drawer" ? edge : undefined}
+      data-fl-card=""
       ref={panelRef}
       aria-label="Context panel"
     >
@@ -158,7 +161,8 @@ export function ContextPanel({
         <h3 id="cx-models">Model activity</h3>
         {running.length === 0 && <p className="cx-muted">{live ? "Nothing is running on your Host." : "Host not live. Running work is not shown."}</p>}
         {running.map((row) => (
-          <div className="cx-row" key={row.taskId} style={{ gridTemplateColumns: "minmax(0,1fr)" }}>
+          <div className="cx-row" key={row.taskId} style={{ gridTemplateColumns: live ? "20px minmax(0,1fr)" : "minmax(0,1fr)" }}>
+            {live ? <ThinkingOrb state="working" size={20} theme="auto" aria-hidden="true" /> : null}
             <span className="cx-copy">
               <strong>{row.title}</strong>
               <small>

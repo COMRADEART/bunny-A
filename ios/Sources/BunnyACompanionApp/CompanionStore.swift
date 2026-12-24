@@ -22,9 +22,15 @@ final class CompanionStore: ObservableObject {
     @Published var snapshot: [String: Any] = [:]
     @Published var hostEpoch: String = ""
     @Published var statusLine: String = "Not paired"
+    @Published var transportMode: String = "Connecting"
+    @Published var lastLatencyMs: Int? = nil
+    @Published var lastSyncAt: Date? = nil
     @Published var errorBanner: String? = nil
     @Published var turns: [ChatTurnRecord] = []
     @Published var isPairing: Bool = false
+    @Published var pendingInviteOrigin: String = ""
+    @Published var pendingInviteCode: String = ""
+    @Published var inviteNotice: String? = nil
 
     // Bunny SkyDrive mobile sync state
     @Published var skyDrivePath: String = ""
@@ -41,7 +47,11 @@ final class CompanionStore: ObservableObject {
     private let client = CompanionClient()
     private let pollPolicy = PollPolicy()
     private var pollTask: Task<Void, Never>? = nil
+    private var sseTask: Task<Void, Never>? = nil
+    private var debounceTask: Task<Void, Never>? = nil
+    private var streamLive: Bool = false
     private var consecutiveFailures = 0
+    private var streamFailures = 0
 
     init(store: SessionStoreProtocol = KeychainSessionStore()) {
         self.store = store
@@ -59,57 +69,171 @@ final class CompanionStore: ObservableObject {
         turns.contains(where: { $0.blocksNewSend })
     }
 
-    // MARK: - Foreground Polling Lifecycle (matches Android onStart/onStop)
+    // MARK: - Foreground Polling & Real-Time SSE Lifecycle
+
+    func handleIncomingURL(_ url: URL) {
+        if applyPastedInvite(url.absoluteString) {
+            return
+        }
+        errorBanner = "Unrecognized pairing link. Only fragment-based bunnya://pair or https:// invites are accepted."
+    }
+
+    @discardableResult
+    func applyPastedInvite(_ raw: String) -> Bool {
+        guard let parsed = PairingInvite.parse(raw) else { return false }
+        pendingInviteOrigin = parsed.origin
+        pendingInviteCode = parsed.code
+        errorBanner = nil
+        inviteNotice = "Invite loaded for \(parsed.origin) — review the address and tap Pair Securely."
+        return true
+    }
 
     func startPolling() {
-        guard session != nil, pollTask == nil else { return }
-        pollTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self = self else { break }
-                let delayMs = await self.pollOnce()
-                try? await Task.sleep(nanoseconds: UInt64(max(500, delayMs)) * 1_000_000)
+        guard session != nil else { return }
+        if pollTask == nil {
+            pollTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    guard let self = self else { break }
+                    let delayMs = await self.pollOnce()
+                    try? await Task.sleep(nanoseconds: UInt64(max(500, delayMs)) * 1_000_000)
+                }
             }
         }
+        startEventStream()
     }
 
     func stopPolling() {
         pollTask?.cancel()
         pollTask = nil
+        sseTask?.cancel()
+        sseTask = nil
+        debounceTask?.cancel()
+        debounceTask = nil
+        streamLive = false
+    }
+
+    func syncNow() async {
+        _ = await pollOnce()
+        if !streamLive && session != nil {
+            sseTask?.cancel()
+            sseTask = nil
+            streamFailures = 0
+            startEventStream()
+        }
+    }
+
+    private func startEventStream() {
+        guard session != nil, sseTask == nil else { return }
+        sseTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self = self, let current = self.session else { break }
+                let cursor = (self.snapshot["cursor"] as? Int64)
+                    ?? (self.snapshot["cursor"] as? Int).map(Int64.init)
+                    ?? 0
+                do {
+                    try await self.client.openEventStream(session: current, after: cursor) { [weak self] signal in
+                        Task { @MainActor in
+                            self?.handleStreamSignal(signal)
+                        }
+                    }
+                    self.streamLive = false
+                    if self.consecutiveFailures == 0 { self.transportMode = "HTTPS Poll" }
+                    if !Task.isCancelled {
+                        self.streamFailures += 1
+                        let delay = PollPolicy.backoff(consecutiveFailures: self.streamFailures, retryAfterMs: 0)
+                        try? await Task.sleep(nanoseconds: UInt64(max(1000, delay)) * 1_000_000)
+                    }
+                } catch let failure as HostFailure {
+                    self.streamLive = false
+                    if failure.kind == .auth {
+                        self.errorBanner = failure.message
+                        self.transportMode = "Offline"
+                        self.stopPolling()
+                        try? self.store.erase()
+                        self.session = nil
+                        self.statusLine = "Pairing required"
+                        return
+                    }
+                    self.streamFailures += 1
+                    self.transportMode = self.consecutiveFailures == 0 ? "HTTPS Poll" : "Reconnecting"
+                    let delay = PollPolicy.backoff(consecutiveFailures: self.streamFailures, retryAfterMs: failure.kind == .identity ? 30_000 : failure.retryAfterMs)
+                    try? await Task.sleep(nanoseconds: UInt64(max(1000, delay)) * 1_000_000)
+                } catch {
+                    if Task.isCancelled { break }
+                    self.streamLive = false
+                    self.streamFailures += 1
+                    self.transportMode = self.consecutiveFailures == 0 ? "HTTPS Poll" : "Reconnecting"
+                    let delay = PollPolicy.backoff(consecutiveFailures: self.streamFailures, retryAfterMs: 0)
+                    try? await Task.sleep(nanoseconds: UInt64(max(1000, delay)) * 1_000_000)
+                }
+            }
+        }
+    }
+
+    private func handleStreamSignal(_ signal: SseSignal) {
+        switch signal {
+        case .ready, .heartbeat:
+            streamFailures = 0
+            streamLive = true
+            transportMode = "Live SSE"
+            if signal == .ready {
+                scheduleDebouncedRefresh()
+            }
+        case .invalidate:
+            scheduleDebouncedRefresh()
+        }
+    }
+
+    private func scheduleDebouncedRefresh() {
+        debounceTask?.cancel()
+        debounceTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled else { return }
+            _ = await self?.pollOnce()
+        }
     }
 
     private func pollOnce() async -> Int64 {
         guard let current = session else { return PollPolicy.otherMs }
         let gen = pollPolicy.issue()
         do {
-            let snap = try await client.fetchState(session: current)
+            let result = try await client.fetchStateTimed(session: current)
             guard pollPolicy.accept(gen) else {
-                return PollPolicy.interval(chatPending: hasActiveChat, tasksTab: selectedTab == .tasks)
+                return streamLive ? 25_000 : PollPolicy.interval(chatPending: hasActiveChat, tasksTab: selectedTab == .tasks)
             }
             consecutiveFailures = 0
             errorBanner = nil
-            snapshot = snap
-            if let idObj = snap["hostIdentity"] as? [String: Any], let ep = idObj["epoch"] as? String {
+            lastLatencyMs = result.latencyMs
+            lastSyncAt = Date()
+            snapshot = result.snapshot
+            transportMode = streamLive ? "Live SSE" : "HTTPS Poll"
+            if let idObj = result.snapshot["hostIdentity"] as? [String: Any], let ep = idObj["epoch"] as? String {
                 hostEpoch = ep
             }
-            statusLine = "Connected · Epoch \(hostEpoch.prefix(8))"
-            updateFollowedTurns(from: snap)
-            return PollPolicy.interval(chatPending: hasActiveChat, tasksTab: selectedTab == .tasks)
+            statusLine = "\(transportMode) · \(result.latencyMs) ms"
+            updateFollowedTurns(from: result.snapshot)
+            return streamLive ? 25_000 : PollPolicy.interval(chatPending: hasActiveChat, tasksTab: selectedTab == .tasks)
         } catch let failure as HostFailure {
-            if failure.kind == .auth || failure.kind == .identity {
+            if failure.kind == .auth {
                 errorBanner = failure.message
+                transportMode = "Offline"
                 stopPolling()
                 try? store.erase()
                 session = nil
                 statusLine = "Pairing required"
                 return PollPolicy.otherMs
             }
+            // An untrusted certificate or another Host is often just the network (a hotel sign-in page): keep the pairing, as
+            // Android does, and let the owner decide in Settings. Only a refused credential (401) ends it.
             consecutiveFailures += 1
             errorBanner = failure.message
+            transportMode = "Reconnecting"
             statusLine = "Reconnecting…"
-            return PollPolicy.backoff(consecutiveFailures: consecutiveFailures, retryAfterMs: failure.retryAfterMs)
+            return PollPolicy.backoff(consecutiveFailures: consecutiveFailures, retryAfterMs: failure.kind == .identity ? 30_000 : failure.retryAfterMs)
         } catch {
             consecutiveFailures += 1
             errorBanner = error.localizedDescription
+            transportMode = "Reconnecting"
             return PollPolicy.backoff(consecutiveFailures: consecutiveFailures, retryAfterMs: 0)
         }
     }
@@ -154,6 +278,9 @@ final class CompanionStore: ObservableObject {
             let paired = try await client.pair(origin: origin, code: code.trimmingCharacters(in: .whitespacesAndNewlines), deviceName: devName)
             try store.save(paired)
             session = paired
+            pendingInviteOrigin = ""
+            pendingInviteCode = ""
+            inviteNotice = nil
             statusLine = "Paired with \(paired.hostId.prefix(8))"
             startPolling()
         } catch {
@@ -183,7 +310,10 @@ final class CompanionStore: ObservableObject {
         let opId = UUID().uuidString.lowercased()
         let record = ChatTurnRecord(id: opId, prompt: trimmed, hostId: current.hostId, epoch: hostEpoch)
         turns.append(record)
-        let idx = turns.count - 1
+        // Looked up after the wait: unpairing meanwhile empties the list.
+        func update(_ change: (inout ChatTurnRecord) -> Void) {
+            if let idx = turns.firstIndex(where: { $0.id == opId }) { change(&turns[idx]) }
+        }
 
         do {
             let res = try await client.sendCommand(
@@ -199,23 +329,24 @@ final class CompanionStore: ObservableObject {
             )
             let taskObj = (res["task"] as? [String: Any]) ?? ((res["data"] as? [String: Any])?["task"] as? [String: Any]) ?? [:]
             let tid = taskObj["id"] as? String
-            turns[idx].taskId = tid
-            turns[idx].model = taskObj["model"] as? String
-            turns[idx].state = tid != nil ? .following : .completed
-            turns[idx].detail = ((taskObj["state"] as? String) == "waiting_for_approval")
-                ? "Queued — approve on desktop workstation"
-                : "Running on workstation…"
+            update { turn in
+                turn.taskId = tid
+                turn.model = taskObj["model"] as? String
+                turn.state = tid != nil ? .following : .completed
+                turn.detail = ((taskObj["state"] as? String) == "waiting_for_approval")
+                    ? "Queued — approve on desktop workstation"
+                    : "Running on workstation…"
+            }
         } catch let failure as HostFailure {
-            turns[idx].applyFailure(failure)
+            update { $0.applyFailure(failure) }
         } catch {
-            turns[idx].applyFailure(HostFailure.unknown(operationId: opId))
+            update { $0.applyFailure(HostFailure.unknown(operationId: opId)) }
         }
     }
 
     func reconcileTurn(_ turnId: String) async {
         guard let current = session,
-              let idx = turns.firstIndex(where: { $0.id == turnId }),
-              turns[idx].state == .outcomeUnknown else { return }
+              turns.contains(where: { $0.id == turnId && $0.state == .outcomeUnknown }) else { return }
         let checkOpId = UUID().uuidString.lowercased()
         do {
             let res = try await client.sendCommand(
@@ -226,6 +357,7 @@ final class CompanionStore: ObservableObject {
                 operationId: checkOpId
             )
             let d = (res["data"] as? [String: Any]) ?? res
+            guard let idx = turns.firstIndex(where: { $0.id == turnId }) else { return }
             turns[idx].applyReconciliation(
                 opId: (d["operationId"] as? String) ?? "",
                 opHostId: current.hostId,

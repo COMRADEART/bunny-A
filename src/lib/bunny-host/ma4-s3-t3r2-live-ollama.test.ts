@@ -8,6 +8,8 @@ import { type TaskSpec, type Envelope } from "./ma4/task-runtime.ts";
 import { SimulatedCrash } from "./ma4/task-runtime.server.ts";
 
 const REAL_MODEL = "qwen2.5-coder:7b";
+// These measure one pinned model. Without it nothing is measured, and that is never reported as a pass.
+const live = { skip: (await localModelAvailable(REAL_MODEL)) ? false : `SKIPPED (not passed): ${REAL_MODEL} is not installed in Ollama` };
 const EXPECTED_DIGEST = "dae161e27b0e90dd1856c8bb3209201fd6736d8eb66298e75ed87571486f4364";
 const EVIDENCE_DIR = join(process.cwd(), "test-results", "ma4-s3-t3r2");
 mkdirSync(EVIDENCE_DIR, { recursive: true });
@@ -17,7 +19,7 @@ function recordEvidence(workflow: string, data: Record<string, unknown>) {
   writeFileSync(filePath, JSON.stringify(data, null, 2), "utf8");
 }
 
-test("Live Ollama T3R2: Model identity and digest verification", async () => {
+test("Live Ollama T3R2: Model identity and digest verification", live, async () => {
   const res = await fetch("http://127.0.0.1:11434/api/tags");
   assert.equal(res.status, 200);
   const data = (await res.json()) as { models: Array<{ name: string; digest: string }> };
@@ -29,7 +31,7 @@ test("Live Ollama T3R2: Model identity and digest verification", async () => {
   );
 });
 
-test("Live Ollama Workflow A: Grounded read with evidence-backed summary", { timeout: 120_000 }, async () => {
+test("Live Ollama Workflow A: Grounded read with evidence-backed summary", { ...live, timeout: 120_000 }, async () => {
   const isAvailable = await localModelAvailable(REAL_MODEL);
   if (!isAvailable) throw new Error(`Real model ${REAL_MODEL} is not available locally.`);
 
@@ -104,7 +106,7 @@ test("Live Ollama Workflow A: Grounded read with evidence-backed summary", { tim
   }
 });
 
-test("Live Ollama Workflow B: Failing tests truthfully reported without false pass", { timeout: 120_000 }, async () => {
+test("Live Ollama Workflow B: Failing tests truthfully reported without false pass", { ...live, timeout: 120_000 }, async () => {
   const startTime = Date.now();
   const r = await rig({
     call: localModelCall,

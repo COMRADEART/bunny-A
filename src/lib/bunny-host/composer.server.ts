@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { SkyDriveVault } from "./skydrive.server.ts";
 
@@ -327,10 +327,12 @@ function resolveProjectFile(relPath: string, project: ComposerProjectRef | null)
         error: `File not found inside ${project.name}: ${cleanRel}`,
       };
     }
-    const lst = lstatSync(candidate);
-    if (lst.isSymbolicLink()) {
-      const targetReal = realpathSync(candidate);
-      if (targetReal !== rootReal && !targetReal.startsWith(rootReal + sep)) {
+    // The real file decides, wherever in the path a link sits and whatever the link is called.
+    const targetReal = realpathSync(candidate);
+    const targetName = basename(targetReal).toLowerCase();
+    const outside = !targetReal.startsWith(rootReal + sep);
+    if (outside || BLOCKED_BASENAMES.has(targetName) || targetName.startsWith(".env.") || BLOCKED_EXTENSIONS.has(extname(targetName))
+      || [cleanRel, relative(rootReal, targetReal)].some((path) => path.split(/[\\/]/).some((segment) => segment.toLowerCase() === ".git"))) {
         return {
           ref,
           kind: "file",
@@ -341,9 +343,8 @@ function resolveProjectFile(relPath: string, project: ComposerProjectRef | null)
           content: "",
           truncated: false,
           ok: false,
-          error: "Symlink escapes the registered project root.",
+          error: outside ? "Symlink escapes the registered project root." : "Refused a sensitive file or git metadata.",
         };
-      }
     }
     const st = statSync(candidate);
     if (!st.isFile()) {

@@ -1,0 +1,281 @@
+import AppKit
+import SwiftUI
+
+@main struct Test {
+  @MainActor static func main() {
+    let a = NSApplication.shared
+    a.setActivationPolicy(.accessory)
+    let d = BunnyAppDelegate()
+    d.applicationDidFinishLaunching(
+      Notification(name: NSApplication.didFinishLaunchingNotification))
+    let w = d.mainWindow!
+    let s = d.store
+    s.statusText = "Host credentials not found — start Bunny Host"
+    func capture(_ v: NSView, _ name: String) {
+      RunLoop.main.run(until: Date().addingTimeInterval(0.16))
+      v.layoutSubtreeIfNeeded()
+      let b = v.bounds
+      print(name, b)
+      let rep = v.bitmapImageRepForCachingDisplay(in: b)!
+      v.cacheDisplay(in: b, to: rep)
+      try! rep.representation(using: .png, properties: [:])!.write(
+        to: URL(fileURLWithPath: name + ".png"))
+    }
+    for width in [820, 1040, 1440] {
+      w.setContentSize(NSSize(width: width, height: width == 820 ? 560 : width == 1040 ? 700 : 900))
+      for (idx, t) in WorkstationTab.allCases.enumerated() {
+        let item = a.mainMenu!.items.last!.submenu!
+        let n = item.items.firstIndex(where: { $0.keyEquivalent == String(idx + 1) })!
+        item.items[n].target = d
+        item.performActionForItem(at: n)
+        precondition(s.selectedTab == t)
+        func shot(_ key: String) { capture(w.contentView!, "\(width)-" + key) }
+        switch t {
+        case .chat:
+          for mode in ComposerMode.allCases {
+            s.composerMode = mode
+            s.composerShowTaskSpec = true
+            shot("chat-" + mode.rawValue)
+          }
+          s.composerMode = .ask
+        case .tasks:
+          for x in TasksSubTab.allCases {
+            s.tasksSubTab = x
+            shot(x.rawValue)
+          }
+        case .settings:
+          for x in SettingsSubTab.allCases {
+            s.settingsSubTab = x
+            shot(x.rawValue)
+          }
+        default: shot(t.rawValue)
+        }
+      }
+    }
+    // Exercise the Orbit rail with a local snapshot, without dispatching Host commands.
+    w.setContentSize(NSSize(width: 1200, height: 750))
+    s.selectedTab = .chat
+    s.connected = true
+    s.snapshot = [
+      "missions": ["missions": [
+        ["id": "test-run", "title": "Offline sync", "state": "running",
+         "steps": ["completed", "completed", "completed", "running", "pending"].map { ["state": $0] }],
+        ["id": "test-plan", "title": "Sync tests", "state": "waiting_for_approval"]
+      ]],
+      "tasks": [["id": "test-access", "state": "waiting_for_approval", "prompt": "Read project notes"]],
+      "personalAgents": ["slots": ["Gada", "Spear", "Chakra", "Sword"].enumerated().map { index, name in
+        ["weapon": name.lowercased(), "presentation": ["label": name, "state": index < 2 ? "running" : "idle"]]
+      }]
+    ]
+    precondition(s.pendingApprovals.count == 2)
+    capture(w.contentView!, "orbit-mission")
+    s.chatMessages = [ChatMessage(speaker: "You", isUser: true, text: "How is sync testing going?"),
+                      ChatMessage(speaker: "Bunny", isUser: false, text: "Three of five steps are complete.")]
+    capture(w.contentView!, "orbit-conversation")
+    s.chatMessages = []
+    s.selectedTab = .tasks
+    s.tasksSubTab = .agents
+    capture(w.contentView!, "orbit-agents")
+    s.selectedTab = .approvals
+    capture(w.contentView!, "orbit-approvals")
+    // Connections hub, folder tasks and phone guide with sample Host facts.
+    func app(_ id: String, _ name: String, _ found: Bool, _ execution: String, _ auth: String) -> [String: Any] {
+      ["id": id, "name": name, "found": found, "execution": execution, "authentication": auth, "version": found ? "1.0" : NSNull(),
+       "routes": [["dispatch": true, "connectionId": id + ":native_cli:default"]], "install": ["source": "https://example.com"]]
+    }
+    let claude = app("anthropic", "Claude / Claude Code", true, "routable", "signed_in")
+    precondition(AppLinkStatus.describe(claude, provider: ["availability": "ready"]).label == "Connected")
+    typealias Dive = LiveSkydiveController
+    precondition(Dive.actionRefusal(capturedApp: 7, currentApp: 7, capturedMode: "act", currentMode: "act", shieldedApp: nil) == nil)
+    precondition(Dive.actionRefusal(capturedApp: 7, currentApp: 8, capturedMode: "act", currentMode: "act", shieldedApp: nil) != nil)
+    precondition(Dive.actionRefusal(capturedApp: nil, currentApp: nil, capturedMode: "act", currentMode: "act", shieldedApp: nil) != nil)
+    precondition(Dive.actionRefusal(capturedApp: 7, currentApp: 7, capturedMode: "guide", currentMode: "act", shieldedApp: nil) != nil)
+    precondition(Dive.actionRefusal(capturedApp: 7, currentApp: 7, capturedMode: "act", currentMode: "act", shieldedApp: "1Password") != nil)
+    let typed = String(repeating: "a", count: 15) + "🐰b"
+    precondition(Dive.typingChunks(typed).allSatisfy { !UTF16.isLeadSurrogate($0.last!) })
+    precondition(String(decoding: Dive.typingChunks(typed).flatMap { $0 }, as: UTF16.self) == typed)
+    precondition(parseTeamRequirements("|\n| x\nhtml_id main | Has main").count == 1)
+    precondition(AppLinkStatus.describe(claude, provider: ["availability": "rate_limited"]).tone == .attention)
+    precondition(AppLinkStatus.describe(app("openai", "Codex", true, "routable", "signed_out"), provider: nil).step == .signIn)
+    precondition(AppLinkStatus.describe(app("openai", "Codex", false, "routable", "unknown"), provider: nil).step == .install)
+    precondition(AppLinkStatus.describe(app("openai", "Codex", true, "routable", "account_switched"), provider: nil).step == .confirmAccount)
+    precondition(AppLinkStatus.describe(app("opencode", "OpenCode", true, "detect_only", "signed_in"), provider: nil).tone == .quiet)
+    s.snapshot = [
+      "providers": [["id": "claude", "availability": "ready"], ["id": "openrouter", "availability": "unavailable"]],
+      "harnesses": ["harnesses": [app("openai", "ChatGPT / Codex", true, "routable", "signed_out"), claude,
+                                  app("ollama", "Ollama", true, "disabled", "not_required"), app("opencode", "OpenCode", true, "detect_only", "unknown")]],
+      "persistentTasks": ["tasks": [
+        ["id": "t1", "title": "Find the launch date", "state": "COMPLETED", "display": "Completed", "progress": ["done": 2, "total": 2]],
+        ["id": "t2", "title": "Summarise open work", "state": "PAUSED", "display": "Needs attention", "progress": ["done": 1, "total": 2],
+         "blocked": ["detail": "Only 2.2 GiB of memory is free."]]]]
+    ]
+    s.connectorRoots = [["id": "notes", "label": "Notes", "path": "/Users/me/Notes"], ["id": "work", "label": "Work", "path": "/Users/me/Work"]]
+    s.connFiles = ["README.md"]
+    s.connGoal = "When do we launch?"
+    s.connPlanFolder = "Notes"
+    s.connResults = ["t1": "The launch is on March 14."]
+    s.pendingPlan = ["ok": true, "spec": ["title": "Find the launch date", "steps": [
+      ["kind": "file.read", "input": ["path": "README.md"]], ["kind": "local.generate", "model": "nemotron-3.5-bolt:e4b"]]]]
+    s.remoteReadiness = ["tailscale": ["installed": true, "running": true, "signedIn": true, "origin": "https://my-mac.tail1234.ts.net"],
+                         "companion": ["reachable": true], "serveCommand": "tailscale serve --bg http://127.0.0.1:8084"]
+    for width in [820, 1200] {
+      w.setContentSize(NSSize(width: width, height: 1000))
+      s.selectedTab = .settings
+      s.settingsSubTab = .connections
+      capture(w.contentView!, "hub-\(width)")
+      s.settingsSubTab = .pairing
+      capture(w.contentView!, "phone-\(width)")
+      s.selectedTab = .tasks
+      s.tasksSubTab = .connected
+      capture(w.contentView!, "folder-\(width)")
+    }
+    precondition(PlanWording.relative(URL(fileURLWithPath: "/a/Notes/x/y.md"), to: "/a/Notes") == "x/y.md")
+    precondition(PlanWording.relative(URL(fileURLWithPath: "/a/Notes2/y.md"), to: "/a/Notes") == nil)
+    precondition(PlanWording.uniqueRootId("My Notes!", taken: ["my-notes"]) == "my-notes-2")
+    // Section sync: unchanged sections are kept, removed ones go, and a gap asks for everything again.
+    let first = StateSync.merge(snapshot: [:], tags: [:], reply: ["sections": ["tasks": "a", "old": "b"], "changed": ["tasks": [1], "old": 2]])!
+    precondition(first.visible && first.snapshot.count == 2)
+    let same = StateSync.merge(snapshot: first.snapshot, tags: first.tags, reply: ["sections": ["tasks": "a", "old": "b"], "changed": [:]])!
+    precondition(!same.visible && same.snapshot.count == 2)
+    let next = StateSync.merge(snapshot: first.snapshot, tags: first.tags, reply: ["sections": ["tasks": "a"], "changed": [:]])!
+    precondition(next.visible && next.snapshot["old"] == nil && next.snapshot["tasks"] != nil)
+    precondition(StateSync.merge(snapshot: first.snapshot, tags: first.tags, reply: ["sections": ["tasks": "z"], "changed": [:]]) == nil)
+    let clock = StateSync.merge(snapshot: ["p": ["at": 1, "tasks": ["x"]]], tags: ["p": "1"], reply: ["sections": ["p": "2"], "changed": ["p": ["at": 2, "tasks": ["x"]]]])!
+    precondition(!clock.visible)
+    precondition(StateSync.merge(snapshot: clock.snapshot, tags: clock.tags, reply: ["sections": ["p": "3"], "changed": ["p": ["at": 3, "tasks": ["y"]]]])!.visible)
+    precondition(StateSync.tagHeader([:]) == "none" && StateSync.tagHeader(["b": "2", "a": "1"]) == "a=1,b=2")
+    s.pendingPlan = nil
+    s.connectorRoots = []
+    s.remoteReadiness = [:]
+    s.connected = false
+    s.snapshot = [:]
+    s.selectedTab = .chat
+    s.chatDraft = "Draft for UI test"
+    s.showToast("SkyDrive: Host credentials missing.")
+    capture(w.contentView!, "error")
+    precondition(s.chatDraft == "Draft for UI test")
+    s.snapshot = ["personalAgentContext": ["slots": [
+      ["slot": 1, "memories": [["key": "one"]]], ["slot": 2, "memories": [["key": "two"]]]
+    ]]]
+    s.lotusLayer = "agent:1"
+    precondition(s.lotusMemories.first?["key"] as? String == "one")
+    s.lotusRecallResult = "older result"
+    s.lotusLayer = "agent:2"
+    precondition(s.lotusRecallResult.isEmpty && s.lotusMemories.first?["key"] as? String == "two")
+    let voice = AppStore.voiceResponse(["data": ["level": ["rms": 0.25]]])
+    precondition(jsonDouble(jsonDict(voice, "level") ?? [:], "rms") == 0.25)
+    s.snapshot = ["voice": ["inputTurnId": "new", "turnId": "old"]]
+    precondition(s.inputTurn == "new")
+    s.snapshot = [:]
+    s.composerHistory = ["first", "second"]
+    s.recallComposerHistory(older: true)
+    precondition(s.chatDraft == "second")
+    s.recallComposerHistory(older: true)
+    precondition(s.chatDraft == "first")
+    s.recallComposerHistory(older: false)
+    s.recallComposerHistory(older: false)
+    precondition(s.chatDraft == "Draft for UI test")
+    let input = BunnyComposerNSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 100))
+    var sent = 0
+    var older = 0
+    var newer = 0
+    input.onSubmit = { sent += 1 }
+    input.onHistoryOlder = { older += 1 }
+    input.onHistoryNewer = { newer += 1 }
+    func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
+      let e = NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+        windowNumber: w.windowNumber, context: nil, characters: "\r",
+        charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: code)!
+      input.keyDown(with: e)
+    }
+    key(126)
+    input.browsingHistory = true
+    input.string = "first"
+    key(126)
+    key(125)
+    precondition(older == 2 && newer == 1)
+    key(36, .shift)
+    precondition(input.string.contains("\n") && sent == 0)
+    key(36)
+    key(76)
+    precondition(sent == 2)
+    // Past chats: New keeps the old one, reopening restores it exactly, an interrupted answer is not left "streaming".
+    func wait(_ work: @escaping @MainActor () async -> Void) {
+      var finished = false
+      Task { @MainActor in await work(); finished = true }
+      while !finished { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    }
+    s.chatMessages = [
+      ChatMessage(speaker: "You", isUser: true, text: "First question\nmore"),
+      ChatMessage(speaker: "Bunny", isUser: false, text: "First answer 🐰", isStreaming: true),
+    ]
+    let firstChat = s.currentChatId
+    wait { await s.startNewChat() }
+    precondition(s.chatMessages.isEmpty && s.currentChatId != firstChat)
+    s.chatMessages = [ChatMessage(speaker: "You", isUser: true, text: "Second question")]
+    s.showChatHistory()
+    s.chatHistoryOpen = false
+    precondition(s.savedChats.map(\.title) == ["Second question", "First question"])
+    let mode = try! FileManager.default.attributesOfItem(atPath: ChatArchive.folder.appendingPathComponent("\(firstChat.uuidString).json").path)[.posixPermissions] as! Int
+    precondition(mode == 0o600)
+    let history = NSHostingView(rootView: ChatHistoryList(store: s))
+    history.setFrameSize(history.fittingSize)
+    capture(history, "chat-history")
+    wait { await s.openChat(s.savedChats[1]) }
+    precondition(s.currentChatId == firstChat && s.chatMessages.map(\.text) == ["First question\nmore", "First answer 🐰"])
+    precondition(!s.chatMessages[1].isStreaming)
+    // While an answer cannot be ended, the chat stays put.
+    s.chatSending = true
+    wait { await s.startNewChat() }
+    precondition(s.currentChatId == firstChat && s.chatMessages.count == 2)
+    s.chatSending = false
+    wait { await s.deleteChat(firstChat) }
+    precondition(s.chatMessages.isEmpty && s.savedChats.map(\.title) == ["Second question"])
+    // A goal card in the chat: working, then stopped with a reason.
+    s.connected = true
+    for (status, reason) in [("running", ""), ("paused", "The model could not be reached.")] {
+      s.snapshot = ["goals": ["runs": [["id": "g1", "status": status, "activity": "Building the city", "reason": reason, "done": 1, "total": 3, "activeMs": 720_000, "folder": "Goals/x",
+        "steps": [["title": "Page and controls", "state": "done"], ["title": "City", "state": "running"], ["title": "Score", "state": "pending"]]]]]]
+      let card = NSHostingView(rootView: InlineGoalCard(goalId: "g1", store: s).frame(width: 720).background(BunnyPalette.field))
+      card.setFrameSize(card.fittingSize)
+      precondition(card.fittingSize.height > 120)
+      capture(card, "goal-" + status)
+    }
+    // The measured models: one chosen, one that failed.
+    s.snapshot = ["modelLab": ["running": false, "best": ["code": "a:9b", "plan": "a:9b", "review": "a:9b"], "scores": [
+      ["model": "a:9b", "code": 85, "plan": 90, "review": 100, "tokensPerSecond": 51.2, "detail": ["x"]], ["model": "b:30b", "error": "does not load"]]]]
+    let models = NSHostingView(rootView: ModelLabCard(store: s).frame(width: 720).background(BunnyPalette.field))
+    models.setFrameSize(models.fittingSize)
+    precondition(models.fittingSize.height > 80)
+    capture(models, "models")
+    let chatsBefore = s.chatMessages.count
+    wait { await s.sendChat(prompt: "/models") }
+    precondition(s.chatMessages.count == chatsBefore + 1 && s.chatMessages.last?.showsModels == true)
+    s.chatMessages.removeLast()
+    capture(w.contentView!, "chat-header")
+    let hud = NSHostingView(rootView: SkydiveFloatingHudView(controller: d.liveSkydive))
+    hud.setFrameSize(hud.fittingSize)
+    capture(hud, "hud")
+    s.notchVisible = false
+    _ = d.windowShouldClose(w)
+    precondition(!s.notchVisible)
+    s.config.reducedMotion = true
+    d.notchPanel.onSnapComplete = nil
+    for edge in NotchEdge.allCases {
+      for folded in [false, true] {
+        s.config.edge = edge
+        s.config.notchCollapsed = folded
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        d.redockNotch()
+        d.notchPanel.dock(edge: edge, offsetRatio: 0.32)
+        let original = d.notchPanel.frame
+        d.notchPanel.snapToNearestEdge()
+        precondition(
+          abs(original.minX - d.notchPanel.frame.minX) < 2
+            && abs(original.minY - d.notchPanel.frame.minY) < 2)
+        capture(d.notchPanel.contentView!, "notch-\(edge)-\(folded)")
+      }
+    }
+  }
+}

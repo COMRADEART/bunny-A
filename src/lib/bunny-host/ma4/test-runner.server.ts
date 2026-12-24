@@ -3,9 +3,7 @@ import { existsSync, lstatSync, realpathSync, readFileSync, statSync } from "nod
 import { resolve, relative, isAbsolute, extname, join } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import { resolveCommand } from "../../bunny-missions/capabilities/process.server.ts";
-import { trackOwnedChild } from "../owned-processes.server.ts";
-import { systemTool } from "../system-tools.server.ts";
-import { execFile } from "node:child_process";
+import { killOwnedTree, OWN_GROUP, trackOwnedChild } from "../owned-processes.server.ts";
 
 export const sha256 = (content: string | Buffer): string =>
   createHash("sha256").update(content).digest("hex");
@@ -468,6 +466,7 @@ export async function executeDeterministicTest(options: TestRunnerOptions): Prom
     let child: ChildProcess;
     try {
       child = spawn(executableFile, childArgs, {
+        ...OWN_GROUP,
         cwd: canonicalRoot,
         shell: false,
         windowsHide: true,
@@ -524,18 +523,7 @@ export async function executeDeterministicTest(options: TestRunnerOptions): Prom
     child.stdout?.on("data", (chunk: Buffer) => { stdout = append(stdout, chunk); });
     child.stderr?.on("data", (chunk: Buffer) => { stderr = append(stderr, chunk); });
 
-    const killProcessTree = () => {
-      if (child.pid === undefined || child.exitCode !== null) return;
-      if (process.platform === "win32") {
-        try {
-          execFile(systemTool("taskkill.exe"), ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true }, () => {});
-        } catch {
-          child.kill("SIGKILL");
-        }
-      } else {
-        child.kill("SIGKILL");
-      }
-    };
+    const killProcessTree = () => killOwnedTree(child);
 
     const timer = setTimeout(() => {
       timedOut = true;

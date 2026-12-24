@@ -4,6 +4,8 @@ import CoreGraphics
 import Foundation
 import SwiftUI
 
+private let skydiveHUDWidth: CGFloat = 704
+
 // MARK: - Live Skydive Models
 
 struct SkydiveAnnotation: Identifiable {
@@ -96,6 +98,9 @@ final class LiveSkydiveController: ObservableObject {
 
     private var loopTask: Task<Void, Never>? = nil
     private var stepTask: Task<Void, Never>? = nil
+    private var stepSerial = 0
+    private var capturedApp: pid_t? = nil
+    private var capturedMode = ""
 
     private let shieldedAppKeywords: [String] = [
         "1password",
@@ -141,7 +146,7 @@ final class LiveSkydiveController: ObservableObject {
 
         if hudPanel == nil {
             let hud = SkydiveHudPanel(
-                contentRect: NSRect(x: 0, y: 0, width: 580, height: 155),
+                contentRect: NSRect(x: 0, y: 0, width: skydiveHUDWidth, height: 155),
                 styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered,
                 defer: false
@@ -176,19 +181,19 @@ final class LiveSkydiveController: ObservableObject {
         let targetHeight = desiredHudHeight()
         let cur = hud.frame
         let topY = cur.maxY
-        let newFrame = NSRect(x: cur.origin.x, y: topY - targetHeight, width: 580, height: targetHeight)
-        hud.setFrame(newFrame, display: true, animate: animate && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        let newFrame = NSRect(x: cur.origin.x, y: topY - targetHeight, width: skydiveHUDWidth, height: targetHeight)
+        hud.setFrame(newFrame, display: true, animate: animate && store?.config.reducedMotion != true && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 
     private func positionHudTopCenter(animate: Bool) {
         guard let hud = hudPanel else { return }
         let screen = NSScreen.main ?? NSScreen.screens.first
         let vis = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let w: CGFloat = 580
+        let w: CGFloat = skydiveHUDWidth
         let h = desiredHudHeight()
         let x = vis.midX - w / 2.0
         let y = vis.maxY - h - 18
-        hud.setFrame(NSRect(x: x, y: y, width: w, height: h), display: true, animate: animate)
+        hud.setFrame(NSRect(x: x, y: y, width: w, height: h), display: true, animate: animate && store?.config.reducedMotion != true && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 
     private func syncOverlayBoundsAndVisibility() {
@@ -238,7 +243,8 @@ final class LiveSkydiveController: ObservableObject {
 
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .mouseMoved]) { [weak self] event in
             let eventType = event.type
-            let keyCode = event.keyCode
+            if eventType == .keyDown && event.isARepeat { return }
+            let keyCode = eventType == .keyDown ? event.keyCode : 0
             let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             let mouseLoc = NSEvent.mouseLocation
             Task { @MainActor [weak self] in
@@ -248,7 +254,8 @@ final class LiveSkydiveController: ObservableObject {
 
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .mouseMoved]) { [weak self] event in
             let eventType = event.type
-            let keyCode = event.keyCode
+            if eventType == .keyDown && event.isARepeat { return event }
+            let keyCode = eventType == .keyDown ? event.keyCode : 0
             let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             let mouseLoc = NSEvent.mouseLocation
             let consumed = MainActor.assumeIsolated { () -> Bool in
@@ -279,13 +286,13 @@ final class LiveSkydiveController: ObservableObject {
     ) -> Bool {
         if type == .keyDown {
             // Control + Space (keyCode 49) -> Toggle Skydive HUD from any app
-            if keyCode == 49 && modifiers.contains(.control) && !modifiers.contains(.command) && !modifiers.contains(.option) {
+            if keyCode == 49 && modifiers.contains(.control) && !modifiers.contains(.command) && !modifiers.contains(.option) && !modifiers.contains(.shift) {
                 toggleHud()
                 return true
             }
 
             // Command + D (keyCode 2) while HUD is visible -> Toggle Voice Listening
-            if isPanelVisible && keyCode == 2 && modifiers.contains(.command) && !modifiers.contains(.control) && !modifiers.contains(.option) {
+            if isPanelVisible && keyCode == 2 && modifiers.contains(.command) && !modifiers.contains(.control) && !modifiers.contains(.option) && !modifiers.contains(.shift) {
                 toggleVoice()
                 return true
             }
@@ -355,37 +362,63 @@ final class LiveSkydiveController: ObservableObject {
         return jsonBool(store.voiceState, "capturing")
     }
 
+    private var voiceWatch: Task<Void, Never>?
+
     func toggleVoice() {
         guard let store, store.connected else {
             narration = "Connect Bunny Host to use voice dictation."
             return
         }
-        let v = store.voiceState
-        let voiceOpen = jsonBool(v, "open")
-        let voiceCapturing = jsonBool(v, "capturing")
-        let turnId = jsonStr(v, "activeTurnId")
-        Task { @MainActor [weak self] in
-            guard let self, let store = self.store else { return }
+        voiceWatch?.cancel()
+        voiceWatch = Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard await store.refreshState(), !Task.isCancelled, self.isPanelVisible else { return }
+            let voiceOpen = jsonBool(store.voiceState, "open")
+            let voiceCapturing = jsonBool(store.voiceState, "capturing")
+            let turnId = store.inputTurn
             if !voiceOpen {
-                let res = await store.sendCommand("voice.session.open", data: ["mode": "push_to_talk"])
-                if res.ok {
-                    _ = await store.sendCommand("voice.listen.start", data: ["source": "live_skydive"])
-                    self.statusBadge = "Listening…"
-                } else {
-                    self.narration = "Voice unavailable: \(res.error ?? "check mic settings")"
+                let opened = await store.sendCommand("voice.session.open", data: ["mode": "push_to_talk"])
+                guard opened.ok else {
+                    self.narration = opened.error ?? "Voice unavailable"
+                    return
                 }
-            } else if voiceCapturing {
-                _ = await store.sendCommand("voice.listen.end", data: ["turnId": turnId])
-                self.statusBadge = "Processing Voice"
-            } else {
-                _ = await store.sendCommand("voice.listen.start", data: ["source": "live_skydive"])
-                self.statusBadge = "Listening…"
             }
+            guard !Task.isCancelled, self.isPanelVisible else { return }
+            let response = voiceCapturing
+                ? await store.sendCommand("voice.listen.end", data: ["turnId": turnId])
+                : await store.sendCommand("voice.listen.start", data: ["source": "live_skydive"])
+            guard response.ok else {
+                self.statusBadge = "Voice unavailable"
+                self.narration = response.error ?? "Check the microphone."
+                await store.refreshState()
+                return
+            }
+            self.statusBadge = voiceCapturing ? "Processing Voice" : "Listening…"
+            let result = AppStore.voiceResponse(response.data)
+            let expected = voiceCapturing ? turnId : jsonStr(result, "inputTurnId", default: jsonStr(result, "turnId"))
             await store.refreshState()
-            let transcript = store.lastVoiceTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !transcript.isEmpty && self.promptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                self.promptDraft = transcript
+            guard !expected.isEmpty else { return }
+            for _ in 0..<80 {
+                let state = store.voiceState
+                guard !Task.isCancelled, self.isPanelVisible, jsonBool(state, "open") else { return }
+                guard store.inputTurn == expected || jsonStr(state, "turnId") == expected else { return }
+                let busy = jsonBool(state, "capturing") || jsonStr(state, "state") == "ARMING"
+                let text = jsonStr(state, "finalTranscript").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !busy && !text.isEmpty {
+                    if self.promptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { self.promptDraft = text }
+                    self.statusBadge = "Ready"
+                    return
+                }
+                if !busy, let error = jsonDict(state, "error") {
+                    self.statusBadge = "Voice unavailable"
+                    self.narration = jsonStr(error, "message")
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard !Task.isCancelled else { return }
+                await store.refreshState()
             }
+            self.statusBadge = "Ready"
         }
     }
 
@@ -497,6 +530,48 @@ final class LiveSkydiveController: ObservableObject {
 
     // MARK: - Step Execution & Continuous Loop
 
+    /// The Step button and Enter. Tracked, so an emergency stop also cancels a step that is waiting for the model.
+    func step() {
+        guard !isRunning else { return }
+        stepTask = Task { @MainActor [weak self] in await self?.runSingleStep() }
+    }
+
+    /// Why an action must not run now, or nil. The model answers seconds after the capture; the screen may have changed.
+    nonisolated static func actionRefusal(capturedApp: pid_t?, currentApp: pid_t?, capturedMode: String, currentMode: String, shieldedApp: String?) -> String? {
+        if capturedMode != "act" || currentMode != "act" { return "Act mode was not on for the whole step, so nothing was done." }
+        if let shieldedApp { return "🔒 Privacy Shield: \(shieldedApp) is in front, so nothing was done." }
+        if capturedApp == nil || capturedApp != currentApp { return "Another app came to the front, so nothing was done. Step again to look at it." }
+        return nil
+    }
+
+    /// UTF-16 chunks for key events that never cut a character pair (an emoji) in half.
+    nonisolated static func typingChunks(_ text: String, size: Int = 16) -> [[UInt16]] {
+        let units = Array(text.utf16)
+        var chunks: [[UInt16]] = []
+        var offset = 0
+        while offset < units.count {
+            var end = min(units.count, offset + size)
+            if end < units.count, end - offset > 1, UTF16.isLeadSurrogate(units[end - 1]) { end -= 1 }
+            chunks.append(Array(units[offset..<end]))
+            offset = end
+        }
+        return chunks
+    }
+
+    private func frontmostPid() -> pid_t? { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+
+    /// Runs the action only if the screen it was chosen for is still in front.
+    private func executeIfCurrent(_ action: SkydivePendingAction) {
+        if let refusal = Self.actionRefusal(capturedApp: capturedApp, currentApp: frontmostPid(), capturedMode: capturedMode, currentMode: mode, shieldedApp: matchingShieldedApp()) {
+            isContinuousLoop = false
+            statusBadge = "Not Done"
+            narration = refusal
+            updateHudLayout()
+            return
+        }
+        executeGuardedAction(action)
+    }
+
     func runSingleStep() async {
         guard let store else {
             statusBadge = "No Host"
@@ -517,17 +592,24 @@ final class LiveSkydiveController: ObservableObject {
         hasAccessibilityPermission = AXIsProcessTrusted()
         lastMouseLocation = NSEvent.mouseLocation
         isRunning = true
+        stepSerial += 1
+        let serial = stepSerial
+        capturedApp = frontmostPid()
+        capturedMode = mode
         statusBadge = mode == "act" ? "Looking (Act)…" : "Looking (Guide)…"
         syncOverlayBoundsAndVisibility()
         updateHudLayout()
 
         defer {
-            isRunning = false
+            // A stopped step that ends late must not mark a newer one as finished.
+            if serial == stepSerial { isRunning = false }
             syncOverlayBoundsAndVisibility()
             updateHudLayout()
         }
 
-        guard let imageBase64 = await captureScreenJPEG() else {
+        let captured = await captureScreenJPEG()
+        if Task.isCancelled { return }
+        guard let imageBase64 = captured else {
             if shieldedAppNotice == nil {
                 statusBadge = "Capture Error"
                 narration = "Screen capture failed. Grant Screen Recording permission to Bunny A in System Settings."
@@ -535,8 +617,6 @@ final class LiveSkydiveController: ObservableObject {
             isContinuousLoop = false
             return
         }
-
-        if Task.isCancelled { return }
 
         let goal = promptDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectivePrompt = goal.isEmpty
@@ -550,7 +630,7 @@ final class LiveSkydiveController: ObservableObject {
         let payload: [String: Any] = [
             "prompt": effectivePrompt,
             "goal": effectivePrompt,
-            "mode": mode,
+            "mode": capturedMode,
             "tempo": tempo,
             "step": stepCount + 1,
             "privacyShield": privacyShieldEnabled,
@@ -680,7 +760,7 @@ final class LiveSkydiveController: ObservableObject {
         syncOverlayBoundsAndVisibility()
 
         // Guide mode stops after updating annotations & narration
-        if mode != "act" {
+        if capturedMode != "act" {
             statusBadge = "Guided · #\(stepCount)"
             if parsedAction?.kind == "done" {
                 isContinuousLoop = false
@@ -728,7 +808,7 @@ final class LiveSkydiveController: ObservableObject {
             return
         }
 
-        executeGuardedAction(action)
+        executeIfCurrent(action)
     }
 
     func startContinuousLoop() {
@@ -792,7 +872,7 @@ final class LiveSkydiveController: ObservableObject {
             updateHudLayout()
             return
         }
-        executeGuardedAction(action)
+        executeIfCurrent(action)
         updateHudLayout()
     }
 
@@ -908,12 +988,8 @@ final class LiveSkydiveController: ObservableObject {
 
     private func postUnicodeText(_ text: String) {
         guard !text.isEmpty else { return }
-        let units = Array(text.utf16)
-        let chunkSize = 16
-        var offset = 0
-        while offset < units.count {
-            let end = min(units.count, offset + chunkSize)
-            var chunk = Array(units[offset..<end])
+        for piece in Self.typingChunks(text) {
+            var chunk = piece
             if let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true) {
                 down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
                 down.post(tap: .cghidEventTap)
@@ -922,7 +998,6 @@ final class LiveSkydiveController: ObservableObject {
                 up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
                 up.post(tap: .cghidEventTap)
             }
-            offset = end
         }
     }
 
@@ -1031,16 +1106,16 @@ struct SkydiveAnnotationOverlayView: View {
             ZStack(alignment: .topLeading) {
                 Color.clear
 
-                // Subtle active edge border pulse while Live Skydive is running
+                // Spatial AR corner frame brackets when Live Skydive is active (design-spatial-ar-readouts)
                 if controller.isRunning || controller.isContinuousLoop {
-                    let edgeColor = controller.mode == "act" ? BunnyPalette.warning : Color(red: 0.35, green: 0.78, blue: 1.0)
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(
-                            edgeColor.opacity(0.28 + 0.34 * pulse),
-                            lineWidth: CGFloat(3.0 + 2.5 * pulse)
-                        )
-                        .shadow(color: edgeColor.opacity(0.55), radius: 14)
-                        .padding(3)
+                    let edgeColor = controller.mode == "act" ? BunnyPalette.warning : BunnyPalette.glow
+                    SpatialCornerBracketsShape(cornerLength: 28)
+                        .stroke(edgeColor.opacity(0.65 + 0.30 * pulse), style: StrokeStyle(lineWidth: 2.5, lineCap: .square))
+                        .shadow(color: edgeColor.opacity(0.65), radius: 10)
+                        .padding(10)
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(edgeColor.opacity(0.16 + 0.14 * pulse), lineWidth: 1)
+                        .padding(10)
                 }
 
                 // Annotations
@@ -1048,7 +1123,7 @@ struct SkydiveAnnotationOverlayView: View {
                     annotationNode(ann, screenWidth: w, screenHeight: h, pulse: pulse)
                 }
 
-                // Glowing Bunny Agent Cursor Ring
+                // Precision Spatial AR Agent Reticle + Live Coordinate Readout
                 if let cursor = controller.agentCursorPoint {
                     let cx = CGFloat(cursor.x) * w
                     let cy = CGFloat(cursor.y) * h
@@ -1056,15 +1131,25 @@ struct SkydiveAnnotationOverlayView: View {
 
                     ZStack {
                         Circle()
-                            .stroke(cursorColor.opacity(0.35 + 0.35 * pulse), lineWidth: 2.5)
-                            .frame(width: CGFloat(36 + 12 * pulse), height: CGFloat(36 + 12 * pulse))
-                        Circle()
-                            .stroke(cursorColor, lineWidth: 2.5)
-                            .frame(width: 22, height: 22)
-                            .shadow(color: cursorColor.opacity(0.85), radius: 8)
+                            .stroke(cursorColor.opacity(0.28 + 0.32 * pulse), lineWidth: 1.5)
+                            .frame(width: CGFloat(38 + 10 * pulse), height: CGFloat(38 + 10 * pulse))
+                        SpatialCrosshairShape()
+                            .stroke(cursorColor.opacity(0.95), lineWidth: 1.4)
+                            .frame(width: 26, height: 26)
+                            .shadow(color: cursorColor.opacity(0.85), radius: 6)
                         Circle()
                             .fill(Color.white)
-                            .frame(width: 6, height: 6)
+                            .frame(width: 5, height: 5)
+                            .shadow(color: cursorColor, radius: 4)
+                        Text(String(format: "%02.0f,%02.0f", cursor.x * 100.0, cursor.y * 100.0))
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Color(red: 10/255, green: 10/255, blue: 15/255).opacity(0.92))
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).stroke(cursorColor.opacity(0.65), lineWidth: 0.8))
+                            .offset(x: 28, y: 18)
                     }
                     .position(x: cx, y: cy)
                 }
@@ -1134,20 +1219,24 @@ struct SkydiveAnnotationOverlayView: View {
             .position(x: px, y: max(28, py - 14))
 
         default:
-            // Rounded target box
+            // Spatial AR Measurement Bracket Target Box (design-spatial-ar-readouts)
             ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(accent.opacity(0.11))
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(accent.opacity(0.08))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(accent.opacity(0.75 + 0.25 * pulse), lineWidth: 2.6)
-                            .shadow(color: accent.opacity(0.85), radius: 8)
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(accent.opacity(0.32), lineWidth: 1)
+                    )
+                    .overlay(
+                        SpatialCornerBracketsShape(cornerLength: min(16, min(pw, ph) * 0.35))
+                            .stroke(accent.opacity(0.85 + 0.15 * pulse), style: StrokeStyle(lineWidth: 2.4, lineCap: .square))
+                            .shadow(color: accent.opacity(0.8), radius: 7)
                     )
                     .frame(width: pw, height: ph)
 
                 if !ann.label.isEmpty {
                     calloutPill(text: ann.label, accent: accent)
-                        .offset(x: 0, y: -26)
+                        .offset(x: 0, y: -28)
                 }
             }
             .position(x: px + pw / 2.0, y: py + ph / 2.0)
@@ -1155,21 +1244,76 @@ struct SkydiveAnnotationOverlayView: View {
     }
 
     private func calloutPill(text: String, accent: Color) -> some View {
-        HStack(spacing: 5) {
-            Circle()
+        HStack(spacing: 6) {
+            Rectangle()
                 .fill(accent)
-                .frame(width: 6, height: 6)
+                .frame(width: 3, height: 11)
+                .clipShape(Capsule())
             Text(text)
-                .font(.system(size: 11.5, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .foregroundColor(.white)
                 .lineLimit(1)
         }
         .padding(.horizontal, 9)
-        .padding(.vertical, 4)
-        .background(Color(red: 11/255, green: 15/255, blue: 26/255).opacity(0.92))
-        .clipShape(Capsule())
-        .overlay(Capsule().stroke(accent.opacity(0.85), lineWidth: 1.2))
-        .shadow(color: Color.black.opacity(0.55), radius: 6, x: 0, y: 2)
+        .padding(.vertical, 4.5)
+        .background(Color(red: 10/255, green: 10/255, blue: 16/255).opacity(0.95))
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .stroke(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.28), accent.opacity(0.85), Color.white.opacity(0.10)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.1
+                )
+        )
+        .shadow(color: Color.black.opacity(0.68), radius: 10, x: 0, y: 3)
+    }
+}
+
+private struct SpatialCornerBracketsShape: Shape {
+    let cornerLength: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let len = max(6, min(cornerLength, min(rect.width, rect.height) * 0.45))
+        var p = Path()
+        // Top-left
+        p.move(to: CGPoint(x: rect.minX, y: rect.minY + len))
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.minX + len, y: rect.minY))
+        // Top-right
+        p.move(to: CGPoint(x: rect.maxX - len, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + len))
+        // Bottom-left
+        p.move(to: CGPoint(x: rect.minX, y: rect.maxY - len))
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX + len, y: rect.maxY))
+        // Bottom-right
+        p.move(to: CGPoint(x: rect.maxX - len, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - len))
+        return p
+    }
+}
+
+private struct SpatialCrosshairShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let cx = rect.midX
+        let cy = rect.midY
+        let gap: CGFloat = 5
+        var p = Path()
+        p.move(to: CGPoint(x: cx, y: rect.minY))
+        p.addLine(to: CGPoint(x: cx, y: cy - gap))
+        p.move(to: CGPoint(x: cx, y: cy + gap))
+        p.addLine(to: CGPoint(x: cx, y: rect.maxY))
+        p.move(to: CGPoint(x: rect.minX, y: cy))
+        p.addLine(to: CGPoint(x: cx - gap, y: cy))
+        p.move(to: CGPoint(x: cx + gap, y: cy))
+        p.addLine(to: CGPoint(x: rect.maxX, y: cy))
+        return p
     }
 }
 
@@ -1212,8 +1356,16 @@ struct SkydiveFloatingHudView: View {
         return String(format: "%.1fs · %@", secs, controller.lastModelName)
     }
 
+    private var activeHudOrb: BunnyOrbState? {
+        if controller.isVoiceCapturing { return .listening }
+        if controller.isRunning || controller.isContinuousLoop {
+            return controller.mode == "act" ? .working : .solving
+        }
+        return nil
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 9) {
             topControlStrip
             narrationStrip
 
@@ -1232,67 +1384,98 @@ struct SkydiveFloatingHudView: View {
             promptBar
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .frame(width: 564)
+        .padding(.vertical, 12)
+        .frame(width: skydiveHUDWidth - 16)
         .background(
             ZStack {
                 VisualEffectGlass()
+                // Black Liquid Glass HUD shell (legible over bright white pages & dark editors alike)
                 LinearGradient(
                     colors: [
-                        Color(red: 12/255, green: 16/255, blue: 28/255).opacity(0.88),
-                        Color(red: 19/255, green: 25/255, blue: 42/255).opacity(0.84),
+                        Color(hex: "#29233E")!,
+                        BunnyPalette.elevated,
                     ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
+                    startPoint: .top,
+                    endPoint: .bottom
                 )
                 LinearGradient(
-                    colors: [Color.white.opacity(0.11), Color.clear],
+                    colors: [Color.white.opacity(0.035), Color.clear],
                     startPoint: .top,
-                    endPoint: .center
+                    endPoint: UnitPoint(x: 0.5, y: 0.34)
                 )
             }
         )
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(
-                    controller.pendingConfirmation != nil
-                        ? BunnyPalette.warning.opacity(0.85)
-                        : (controller.isRunning ? BunnyPalette.glow.opacity(0.85) : BunnyPalette.glassEdge.opacity(0.85)),
-                    lineWidth: 1.2
+            RoundedRectangle(cornerRadius: 19, style: .continuous)
+                .strokeBorder(
+                    AnyShapeStyle(
+                        LinearGradient(
+                            colors: controller.pendingConfirmation != nil
+                                ? [BunnyPalette.warning.opacity(0.95), BunnyPalette.warning.opacity(0.45), Color.white.opacity(0.10)]
+                                : (controller.isRunning || controller.isContinuousLoop
+                                    ? [Color.white.opacity(0.30), BunnyPalette.glow.opacity(0.80), Color.white.opacity(0.08)]
+                                    : [Color.white.opacity(0.24), BunnyPalette.glow.opacity(0.32), Color.white.opacity(0.06)]),
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    ),
+                    lineWidth: 1.15
                 )
         )
-        .shadow(color: Color.black.opacity(0.55), radius: 18, x: 0, y: 8)
+        .beautifulShadow(.lg)
         .padding(8)
     }
 
     private var topControlStrip: some View {
         HStack(spacing: 6) {
-            Text("🪂 Bunny Live Skydive")
-                .font(.system(size: 12, weight: .bold))
-                .foregroundColor(BunnyPalette.text)
-                .lineLimit(1)
+            HStack(spacing: 6) {
+                if let orb = activeHudOrb {
+                    ThinkingOrbView(state: orb, size: .compact20)
+                } else {
+                    Image(systemName: "circle.hexagongrid.fill")
+                        .foregroundColor(BunnyPalette.glow)
+                        .shadow(color: BunnyPalette.glow.opacity(0.75), radius: 4)
+                }
+                Text("Skydive")
+                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                    .tracking(0.6)
+                    .foregroundColor(BunnyPalette.text)
+                    .lineLimit(1)
+            }
 
-            // Guide / Act segmented pill
+            // Segmented Field Menu: Guide / Act
             HStack(spacing: 2) {
-                modePill(id: "guide", label: "Guide", tint: Color(red: 0.35, green: 0.78, blue: 1.0))
+                modePill(id: "guide", label: "Guide", tint: BunnyPalette.action)
                 modePill(id: "act", label: "Act", tint: BunnyPalette.warning)
             }
-            .padding(2)
-            .background(BunnyPalette.field.opacity(0.9))
-            .clipShape(Capsule())
+            .padding(2.5)
+            .background(Color(red: 13/255, green: 13/255, blue: 21/255).opacity(0.95))
+            .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8.5, style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
 
-            // Tempo pills
+            // Tempo segmented strip
             HStack(spacing: 2) {
-                tempoPill(id: "deliberate", label: "Delib")
-                tempoPill(id: "balanced", label: "Bal")
+                tempoPill(id: "deliberate", label: "Deliberate")
+                tempoPill(id: "balanced", label: "Balanced")
                 tempoPill(id: "fast", label: "Fast")
             }
-            .padding(2)
-            .background(BunnyPalette.field.opacity(0.9))
-            .clipShape(Capsule())
+            .padding(2.5)
+            .background(Color(red: 13/255, green: 13/255, blue: 21/255).opacity(0.95))
+            .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8.5, style: .continuous).strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
 
             Spacer(minLength: 2)
+
+            if controller.stepCount > 0 {
+                Text(String(format: "S%02d", controller.stepCount))
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundColor(BunnyPalette.glow)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(BunnyPalette.glow.opacity(0.14))
+                    .clipShape(Capsule())
+            }
 
             // Privacy Shield toggle
             Button {
@@ -1302,17 +1485,26 @@ struct SkydiveFloatingHudView: View {
                     controller.updateHudLayout()
                 }
             } label: {
-                Text(controller.privacyShieldEnabled ? "🔒 Shield" : "🔓 Off")
+                Label(
+                    controller.privacyShieldEnabled ? "Shield" : "Off",
+                    systemImage: controller.privacyShieldEnabled ? "lock.shield.fill" : "lock.open"
+                )
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundColor(controller.privacyShieldEnabled ? BunnyPalette.positive : BunnyPalette.muted)
-                    .padding(.horizontal, 7)
+                    .padding(.horizontal, 7.5)
                     .padding(.vertical, 3.5)
                     .background(
                         controller.privacyShieldEnabled
-                            ? BunnyPalette.positive.opacity(0.18)
+                            ? BunnyPalette.positive.opacity(0.16)
                             : BunnyPalette.elevated.opacity(0.8)
                     )
                     .clipShape(Capsule())
+                    .overlay(
+                        Capsule().strokeBorder(
+                            controller.privacyShieldEnabled ? BunnyPalette.positive.opacity(0.32) : Color.white.opacity(0.10),
+                            lineWidth: 1
+                        )
+                    )
             }
             .buttonStyle(.plain)
             .help("Privacy Shield pauses screen capture over password managers")
@@ -1348,12 +1540,13 @@ struct SkydiveFloatingHudView: View {
             Button {
                 controller.hideHud()
             } label: {
-                Text("×")
-                    .font(.system(size: 13, weight: .bold))
+                Image(systemName: "xmark")
+                    .font(.system(size: 9.5, weight: .bold))
                     .foregroundColor(BunnyPalette.muted)
                     .frame(width: 22, height: 22)
                     .background(BunnyPalette.elevated.opacity(0.85))
                     .clipShape(Circle())
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
             }
             .buttonStyle(.plain)
             .help("Hide Live Skydive HUD (Control+Space to reopen)")
@@ -1370,11 +1563,11 @@ struct SkydiveFloatingHudView: View {
         } label: {
             Text(label)
                 .font(.system(size: 10.5, weight: .semibold))
-                .foregroundColor(active ? .black : BunnyPalette.muted)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
+                .foregroundColor(active ? Color(red: 13/255, green: 13/255, blue: 21/255) : BunnyPalette.muted)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3.5)
                 .background(active ? tint : Color.clear)
-                .clipShape(Capsule())
+                .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -1385,12 +1578,12 @@ struct SkydiveFloatingHudView: View {
             controller.tempo = id
         } label: {
             Text(label)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundColor(active ? .white : BunnyPalette.subtle)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background(active ? BunnyPalette.action : Color.clear)
-                .clipShape(Capsule())
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .foregroundColor(active ? BunnyPalette.bg : BunnyPalette.muted)
+                .padding(.horizontal, 6.5)
+                .padding(.vertical, 3.5)
+                .background(active ? BunnyPalette.action.opacity(0.85) : Color.clear)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
         .buttonStyle(.plain)
         .help("Step pace: \(id.capitalized)")
@@ -1400,7 +1593,7 @@ struct SkydiveFloatingHudView: View {
         HStack(spacing: 8) {
             Text(controller.statusBadge)
                 .font(.system(size: 10, weight: .bold, design: .monospaced))
-                .foregroundColor(controller.isRunning ? .white : BunnyPalette.text)
+                .foregroundColor(controller.isRunning ? BunnyPalette.bg : BunnyPalette.text)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
                 .background(controller.isRunning ? BunnyPalette.action : BunnyPalette.elevated)
@@ -1442,7 +1635,10 @@ struct SkydiveFloatingHudView: View {
 
     private var accessibilityBanner: some View {
         HStack(spacing: 8) {
-            Text("⚠️ Accessibility permission required to click/type in Act mode.")
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(BunnyPalette.warning)
+            Text("Accessibility permission required to click/type in Act mode.")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundColor(BunnyPalette.warning)
                 .lineLimit(1)
@@ -1485,7 +1681,10 @@ struct SkydiveFloatingHudView: View {
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text(isHighRisk ? "🛑 High-Risk Action" : "⚠️ Confirm Guarded Action")
+                Label(
+                    isHighRisk ? "High-Risk Action" : "Confirm Guarded Action",
+                    systemImage: isHighRisk ? "hand.raised.fill" : "exclamationmark.shield.fill"
+                )
                     .font(.system(size: 11, weight: .bold))
                     .foregroundColor(tone)
                 Text(action.summaryLine)
@@ -1540,28 +1739,26 @@ struct SkydiveFloatingHudView: View {
                 .foregroundColor(BunnyPalette.text)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
-                .background(BunnyPalette.field.opacity(0.95))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(BunnyPalette.border, lineWidth: 1)
-                )
+                .insetGlassWell(cornerRadius: 9)
                 .onSubmit {
-                    Task { await controller.runSingleStep() }
+                    controller.step()
                 }
 
             Button {
-                Task { await controller.runSingleStep() }
+                controller.step()
             } label: {
-                Text(controller.isRunning ? "…" : "Step")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 7)
-                    .background(controller.isRunning ? BunnyPalette.action.opacity(0.55) : BunnyPalette.action)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                HStack(spacing: 5) {
+                    if controller.isRunning {
+                        ThinkingOrbView(state: controller.mode == "act" ? .working : .solving, size: .compact20)
+                    } else {
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 10.5, weight: .bold))
+                    }
+                    Text(controller.isRunning ? "Running" : "Step")
+                        .font(.system(size: 11.5, weight: .semibold))
+                }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(GlassPrimaryButtonStyle())
             .disabled(controller.isRunning)
 
             Button {
@@ -1573,7 +1770,8 @@ struct SkydiveFloatingHudView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
                     .background(controller.isContinuousLoop ? BunnyPalette.positive : BunnyPalette.elevated)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
             }
             .buttonStyle(.plain)
 
@@ -1590,7 +1788,8 @@ struct SkydiveFloatingHudView: View {
                 .padding(.horizontal, 9)
                 .padding(.vertical, 7)
                 .background(controller.isVoiceCapturing ? BunnyPalette.positive : BunnyPalette.elevated)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
             }
             .buttonStyle(.plain)
             .help("Toggle Voice Dictation (⌘D)")

@@ -27,6 +27,7 @@ import {
 import { API_KEY_SHAPE, DpapiProtector, type SecretProtector } from "./jev-secrets.server.ts";
 import { registerDiagnosticSecret } from "./failure.server.ts";
 import { locate, systemContext, type Launchable } from "./discovery.server.ts";
+import { launchMacSignIn } from "./mac-signin.server.ts";
 import { systemTool } from "./system-tools.server.ts";
 import { pruneUsage } from "./usage-retention.server.ts";
 
@@ -93,8 +94,9 @@ function initial(id: string): ConnectionView {
 
 /** Provider-owned interactive sign-in. The user owns the visible console; Bunny captures no output or secrets. */
 function launchNative(launch: Launchable, args: readonly string[], env: Record<string, string>) {
+  if (process.platform === "darwin") return launchMacSignIn(launch, args, env);
   if (process.platform !== "win32")
-    throw new Error("Native sign-in opens on the Windows workstation only.");
+    throw new Error("Native sign-in opens on the Windows or macOS workstation only.");
   const q = (s: string) => `'${s.replace(/'/g, "''")}'`;
   const script = `& ${q(launch.command)} ${[...launch.args, ...args].map(q).join(" ")}`;
   const child = spawn(

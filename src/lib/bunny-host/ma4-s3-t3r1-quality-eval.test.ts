@@ -3,13 +3,15 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { rig, envelope, spec } from "./ma4-s2t2-fixtures.ts";
-import { localModelCall } from "./ma4/task-executors.server.ts";
+import { localModelCall, localModelAvailable } from "./ma4/task-executors.server.ts";
 
 const REAL_MODEL = "qwen2.5-coder:7b";
+// These measure one pinned model. Without it nothing is measured, and that is never reported as a pass.
+const live = { skip: (await localModelAvailable(REAL_MODEL)) ? false : `SKIPPED (not passed): ${REAL_MODEL} is not installed in Ollama` };
 const RESULTS_DIR = join(process.cwd(), "test-results", "ma4-s3-t3r1");
 mkdirSync(RESULTS_DIR, { recursive: true });
 
-test("Phase 4: Frozen C0–C3 Representative Quality Evaluation Suite", { timeout: 180_000 }, async () => {
+test("Phase 4: Frozen C0–C3 Representative Quality Evaluation Suite", { ...live, timeout: 180_000 }, async () => {
   const metrics = {
     totalTasks: 0,
     validPlanCount: 0,

@@ -88,6 +88,9 @@ export type HostSnapshot = {
   skydrive?: import("./skydrive.server.ts").SkyDriveSummary;
   /** Bunny SkyDive — Multi-altitude deep-dive research & swarm mode snapshot. */
   skydive?: import("./skydive.server.ts").SkyDiveSnapshot;
+  /** Bunny Goal — long-running work on one goal. Workstation only. */
+  goals?: ReturnType<import("./goal-run.server.ts").GoalEngine["snapshot"]>;
+  modelLab?: ReturnType<import("./model-lab.server.ts").ModelLab["snapshot"]>;
   /** NVIDIA-Labs NOCA (Open Computer Agent) — Observation-bound, exact-approval, evidence-gated runs. */
   noca?: import("./noca/types.ts").NocaSnapshot;
 };

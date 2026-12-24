@@ -18,6 +18,8 @@ import { elapsed } from "./ui-model";
 import { WidgetSurface, type WidgetOpeners } from "./widgets";
 import type { SlotId } from "@/lib/bunny-host/personal-agents";
 import { islandPresence, providerSetupLine } from "./journey-model";
+import { ThinkingOrb } from "./thinking-orb";
+import { orbStateForTaskPhase } from "./thinking-orb-model";
 import {
   evaluateLocalModelReadiness,
   GUIDED_ONBOARDING_STAGE_IDS,
@@ -101,8 +103,28 @@ export function IslandStatus({ now }: { now: number }) {
     taskState,
     elapsed: elapsedLabel === "—" ? null : elapsedLabel,
   });
+  const orbState =
+    live
+      ? orbStateForTaskPhase(
+          presence.state === "listening"
+            ? "listening"
+            : presence.state === "speaking" || presence.state === "streaming"
+              ? "composing"
+              : presence.state === "thinking"
+                ? "solving"
+                : presence.state === "working" ||
+                    presence.state === "processing" ||
+                    presence.state === "multi" ||
+                    presence.state === "handoff"
+                  ? taskState === "routing"
+                    ? "routing"
+                    : "working"
+                  : null,
+        )
+      : null;
   return (
     <p className="island-status" role="status" data-island={presence.state}>
+      {orbState ? <ThinkingOrb state={orbState} size={20} theme="auto" aria-hidden="true" /> : null}
       <strong>{presence.title}</strong>
       <span>{presence.detail}</span>
     </p>

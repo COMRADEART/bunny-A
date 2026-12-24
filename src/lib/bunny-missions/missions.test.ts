@@ -934,3 +934,15 @@ test("MA1: a direct task's approval item leaves the inbox once the task is appro
     env.launched.forEach((run) => run.finish({ ok: true, output: "done" }));
   } finally { await env.cleanup(); }
 });
+
+test("local-only work that must open files is refused before a mission is saved, naming an agent that can do it", async () => {
+  const env = await setup({ providers: ["ollama", "claude"] });
+  try {
+    const build = { objective: "Execute this approved plan:\n\nBuild a small game in index.html", mode: "fast" as const, origin: "workstation" };
+    assert.throws(() => env.missions.create({ ...build, localOnly: true }), (error: Error) => error.name === "CommandRefusedError" && /Local only is on/.test(error.message) && /Claude/.test(error.message));
+    assert.equal(env.missions.store.missions().length, 0, "nothing was saved");
+    assert.equal(env.launched.length, 0, "nothing was sent anywhere");
+    assert.equal(env.missions.create({ ...build, localOnly: false }).state, "waiting_for_approval");
+    assert.equal(env.missions.create({ objective: "Summarize", mode: "fast", origin: "workstation", localOnly: true, steps: [model("Writer", "Summarize hello")] }).state, "waiting_for_approval", "text-only local work is still fine");
+  } finally { await env.cleanup(); }
+});

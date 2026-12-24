@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 
 /**
  * Bunny SkyDive — Multi-Altitude Deep-Dive Research & Swarm Mode.
@@ -210,6 +210,8 @@ function writeJsonAtomic(filePath: string, data: unknown): void {
   renameSync(tmp, filePath);
 }
 
+export const MAX_RUNNING_DIVES = 3;
+
 export class SkyDiveEngine {
   private readonly deps: SkyDiveEngineDeps;
   private dives: SkyDiveRecord[] = [];
@@ -302,6 +304,9 @@ export class SkyDiveEngine {
     if (!topic) {
       throw new Error("SkyDive requires a topic or objective.");
     }
+    // Each dive makes many model calls; without a bound, repeated starts would swamp this computer.
+    if (this.dives.filter((dive) => dive.status === "running").length >= MAX_RUNNING_DIVES)
+      throw new Error(`${MAX_RUNNING_DIVES} SkyDives are already running. Wait for one to finish or cancel it.`);
     const preset = parseSkyDivePreset(input.preset);
     const localOnly = input.localOnly !== false;
     const requestedModel = typeof input.model === "string" && input.model.trim() && input.model !== "auto" ? input.model.trim().slice(0, 120) : null;
@@ -353,6 +358,8 @@ export class SkyDiveEngine {
     };
 
     this.dives.unshift(dive);
+    // Memory keeps what the file keeps.
+    this.dives = this.dives.filter((kept, index) => index < 50 || kept.status === "running");
     this.save();
 
     const controller = new AbortController();

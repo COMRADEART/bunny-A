@@ -30,7 +30,7 @@ struct NocaScreen: View {
 
                     HStack(spacing: 8) {
                         TextField("Goal for NOCA (e.g. Inspect repo status and check desktop windows)…", text: $store.nocaGoal)
-                            .textFieldStyle(.roundedBorder)
+                            .glassInputWell()
                             .onSubmit { Task { await store.planNocaRun() } }
 
                         Picker("Project", selection: $store.nocaProjectId) {
@@ -41,30 +41,32 @@ struct NocaScreen: View {
                                 Text(name).tag(pid)
                             }
                         }
+                        .labelsHidden()
                         .frame(width: 155)
 
-                        Button(store.nocaBusy ? "Working…" : "Plan NOCA Run") {
+                        Button {
                             Task { await store.planNocaRun() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if store.nocaBusy {
+                                    ThinkingOrbView(state: .solving, size: .compact20)
+                                }
+                                Text(store.nocaBusy ? "Planning…" : "Plan NOCA Run")
+                                    .font(.system(size: 12, weight: .semibold))
+                            }
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(GlassPrimaryButtonStyle())
                         .disabled(store.nocaBusy || store.nocaGoal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.connected)
                     }
 
-                    HStack(spacing: 14) {
-                        Toggle("computer_use", isOn: $store.nocaUseComputer)
-                            .toggleStyle(.checkbox)
-                            .font(.system(size: 11.5, design: .monospaced))
-                        Toggle("browser_use", isOn: $store.nocaUseBrowser)
-                            .toggleStyle(.checkbox)
-                            .font(.system(size: 11.5, design: .monospaced))
-                        Toggle("terminal_use", isOn: $store.nocaUseTerminal)
-                            .toggleStyle(.checkbox)
-                            .font(.system(size: 11.5, design: .monospaced))
+                    HStack(spacing: 8) {
+                        GlassCapabilityToggle(label: "computer_use", isOn: $store.nocaUseComputer)
+                        GlassCapabilityToggle(label: "browser_use", isOn: $store.nocaUseBrowser)
+                        GlassCapabilityToggle(label: "terminal_use", isOn: $store.nocaUseTerminal)
                         Spacer()
                         TextField("Optional requirements (one per line or paste)", text: $store.nocaRequirementsText)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11.5))
-                            .frame(maxWidth: 360)
+                            .glassInputWell(verticalPadding: 5.5)
+                            .frame(maxWidth: 340)
                     }
                 }
             }
@@ -119,11 +121,25 @@ struct NocaScreen: View {
                                                 .foregroundColor(BunnyPalette.muted)
                                         }
                                     }
-                                    .padding(9)
+                                    .padding(10)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(sel ? BunnyPalette.action.opacity(0.32) : BunnyPalette.elevated.opacity(0.55))
-                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(sel ? BunnyPalette.glow : BunnyPalette.border, lineWidth: 1))
-                                    .cornerRadius(8)
+                                    .background(
+                                        LinearGradient(
+                                            colors: sel
+                                                ? [BunnyPalette.glow.opacity(0.18), BunnyPalette.action.opacity(0.12)]
+                                                : [BunnyPalette.elevated.opacity(0.62), BunnyPalette.field.opacity(0.55)],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        )
+                                    )
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .strokeBorder(
+                                                sel ? BunnyPalette.glow.opacity(0.65) : BunnyPalette.border,
+                                                lineWidth: 1
+                                            )
+                                    )
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -157,27 +173,36 @@ struct NocaScreen: View {
                                             .foregroundColor(BunnyPalette.warning)
                                     }
                                     HStack(spacing: 8) {
-                                        Button("Run Next Step") { Task { await store.stepNocaRun() } }
-                                            .buttonStyle(.borderedProminent)
+                                        Button { Task { await store.stepNocaRun() } } label: {
+                                            Label("Run Next Step", systemImage: "play.fill")
+                                        }
+                                            .buttonStyle(GlassPrimaryButtonStyle())
                                             .disabled(store.nocaBusy || pendingCall != nil || status == "uncertain" || status == "stopped")
 
-                                        Button("Assess Evidence") { Task { await store.assessNocaRun() } }
-                                            .buttonStyle(.bordered)
+                                        Button { Task { await store.assessNocaRun() } } label: {
+                                            Label("Assess Evidence", systemImage: "checkmark.shield")
+                                        }
+                                            .buttonStyle(GlassSecondaryButtonStyle())
                                             .disabled(store.nocaBusy)
 
                                         if status == "uncertain" {
-                                            Button("Reconcile State") { Task { await store.reconcileNocaRun() } }
-                                                .buttonStyle(.borderedProminent)
-                                                .tint(BunnyPalette.warning)
+                                            Button { Task { await store.reconcileNocaRun() } } label: {
+                                                Label("Reconcile State", systemImage: "arrow.triangle.2.circlepath")
+                                            }
+                                                .buttonStyle(GlassPrimaryButtonStyle(tint: BunnyPalette.warning))
                                         } else {
-                                            Button("Reconcile") { Task { await store.reconcileNocaRun() } }
-                                                .buttonStyle(.bordered)
+                                            Button { Task { await store.reconcileNocaRun() } } label: {
+                                                Label("Reconcile", systemImage: "arrow.triangle.2.circlepath")
+                                            }
+                                                .buttonStyle(GlassSecondaryButtonStyle())
                                                 .disabled(store.nocaBusy)
                                         }
 
                                         Spacer()
-                                        Button("Stop") { Task { await store.stopNocaRun() } }
-                                            .tint(BunnyPalette.negative)
+                                        Button { Task { await store.stopNocaRun() } } label: {
+                                            Label("Stop", systemImage: "stop.fill")
+                                        }
+                                            .buttonStyle(GlassDangerButtonStyle())
                                             .disabled(status == "stopped" || status == "completed")
                                     }
                                 }
@@ -213,12 +238,10 @@ struct NocaScreen: View {
                                         .cornerRadius(6)
                                     HStack(spacing: 8) {
                                         Button("Approve Exact Call") { Task { await store.approveNocaPendingCall() } }
-                                            .buttonStyle(.borderedProminent)
-                                            .tint(BunnyPalette.positive)
+                                            .buttonStyle(GlassPrimaryButtonStyle(tint: BunnyPalette.positive))
                                             .disabled(store.nocaBusy)
                                         Button("Deny") { Task { await store.denyNocaPendingCall() } }
-                                            .buttonStyle(.bordered)
-                                            .tint(BunnyPalette.negative)
+                                            .buttonStyle(GlassDangerButtonStyle())
                                             .disabled(store.nocaBusy)
                                     }
                                 }

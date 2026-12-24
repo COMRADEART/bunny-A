@@ -440,6 +440,9 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
     uiStudio: undefined,
     // Agent boxes run code on the workstation; devices neither see nor drive them.
     boxes: undefined,
+    // Goals belong to the workstation: devices neither see nor steer them.
+    goals: undefined,
+    modelLab: undefined,
     devices: (snapshot.devices ?? [])
       .filter((device) => device.id === principal.id)
       .map((device) => ({ ...device, expiresAt: principal.expiresAt, lastSeenAt: presence.lastSeen(principal.id) })),

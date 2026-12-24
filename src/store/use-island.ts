@@ -232,6 +232,7 @@ type Island = Preferences & {
   }[];
   revokeDevice: (id: string) => void;
   pairCode: string | null;
+  pairCodeExpiresAt: number | null;
   localOnly: boolean;
   /** Host-owned mission state (null until a Host that knows missions answers). */
   missions: MissionSnapshot | null;
@@ -982,6 +983,7 @@ export const useIsland = create<Island>((set, get) => {
       performance: [],
       remoteUrl: null,
       pairCode: null,
+      pairCodeExpiresAt: null,
       cursor: 0,
     });
     get().connectionEvent({ type: "pairing", code });
@@ -1365,6 +1367,7 @@ export const useIsland = create<Island>((set, get) => {
     performance: [],
     remoteConfigured: false,
     pairCode: null,
+    pairCodeExpiresAt: null,
     localOnly: false,
     remoteUrl: null,
     devices: [],
@@ -1897,7 +1900,10 @@ export const useIsland = create<Island>((set, get) => {
     openDecision: (decisionTaskId) => set({ decisionTaskId, sheet: "decision" }),
     createPairCode: () => {
       void command("pairing.create", {}).then((result) =>
-        set({ pairCode: result?.pairCode ?? null }),
+        set({
+          pairCode: result?.pairCode ?? null,
+          pairCodeExpiresAt: result?.pairCode ? Date.now() + 600_000 : null,
+        }),
       );
     },
     setLocalOnly: (localOnly) => set({ localOnly }),

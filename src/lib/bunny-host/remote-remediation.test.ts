@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { realpathSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -43,7 +43,7 @@ async function until<T>(check: () => Promise<T | false | undefined>, label: stri
   throw new Error(`Timed out: ${label}`);
 }
 async function fixture(filesystem = new FilesystemCapability()) {
-  const directory = mkdtempSync(join(tmpdir(), "bunny-t9r-remote-"));
+  const directory = mkdtempSync(join(realpathSync(tmpdir()), "bunny-t9r-remote-"));
   const root = join(directory, "project-a"), otherRoot = join(directory, "project-b");
   for (const path of [root, otherRoot]) { mkdirSync(path); writeFileSync(join(path, "seed.txt"), "seed"); }
   const boot = async () => {
@@ -483,7 +483,7 @@ test("T9R four-way phone/desktop race resolves one request exactly once", async 
 
 test("T9R DEV-01: a device-approved local tool-free task is never rerouted to a tool-capable provider", async () => {
   const run = async (by: string) => {
-    const directory = mkdtempSync(join(tmpdir(), "bunny-t9r-reroute-"));
+    const directory = mkdtempSync(join(realpathSync(tmpdir()), "bunny-t9r-reroute-"));
     const db = new HostDatabase(join(directory, "host.sqlite"));
     const providers: ProviderId[] = ["ollama", "claude"];
     const launched: { id: ProviderId; finish: (result: AdapterResult) => void }[] = [];

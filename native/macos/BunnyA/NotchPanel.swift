@@ -2,15 +2,22 @@ import AppKit
 import SwiftUI
 
 struct VisualEffectGlass: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .hudWindow
     func makeNSView(context: Context) -> NSVisualEffectView {
         let v = NSVisualEffectView()
-        v.material = .hudWindow
+        v.material = material
         v.blendingMode = .behindWindow
         v.state = .active
         v.wantsLayer = true
+        v.isHidden = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+            || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         return v
     }
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
+        nsView.isHidden = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+            || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+    }
 }
 
 struct AnimatedChipView: View {
@@ -113,8 +120,8 @@ struct AnimatedChipView: View {
                         .frame(width: 12, height: 12)
                         .opacity(badgeOpacity)
                         .overlay(
-                            Text(chip.needsAttention ? "!" : (chip.isFailed ? "✕" : (chip.isCompleted ? "✓" : "▶")))
-                                .font(.system(size: 7.5, weight: .bold))
+                            Image(systemName: chip.needsAttention ? "exclamationmark" : (chip.isFailed ? "xmark" : (chip.isCompleted ? "checkmark" : "play.fill")))
+                                .font(.system(size: 6.5, weight: .bold))
                                 .foregroundColor(chip.needsAttention ? .black : .white)
                         )
                 }
@@ -153,24 +160,24 @@ struct NotchContentView: View {
         return max(0, filtered.count - 8)
     }
 
-    private var voiceInfo: (label: String, glyph: String, avatar: String, color: Color) {
-        guard store.connected else { return ("Voice offline", "💤", "idle", Color(red: 32/255, green: 38/255, blue: 54/255)) }
+    private var voiceInfo: (label: String, sfSymbol: String, avatar: String, color: Color) {
+        guard store.connected else { return ("Voice offline", "moon.zzz.fill", "idle", Color(red: 32/255, green: 32/255, blue: 49/255)) }
         let v = store.voiceState
         let open = jsonBool(v, "open")
         let st = jsonStr(v, "state", default: "IDLE").uppercased()
         let muted = jsonBool(v, "muted")
         let hasActive = store.notchChips.contains(where: { $0.isActive })
-        if !open { return ("Voice off", "🎙️", hasActive ? "processing" : "idle", BunnyPalette.elevated) }
-        if muted || st == "MUTED" { return ("Muted", "🔇", "sleeping", Color(red: 32/255, green: 38/255, blue: 54/255)) }
+        if !open { return ("Voice off", "mic.fill", hasActive ? "processing" : "idle", BunnyPalette.elevated) }
+        if muted || st == "MUTED" { return ("Muted", "mic.slash.fill", "sleeping", Color(red: 32/255, green: 32/255, blue: 49/255)) }
         switch st {
-        case "ARMING": return ("Mic starting", "🎙️", "listening", Color(red: 40/255, green: 60/255, blue: 150/255))
-        case "LISTENING": return ("Listening", "🔴", "listening", Color(red: 53/255, green: 80/255, blue: 214/255))
-        case "TRANSCRIBING": return ("Recognizing", "✍️", "thinking", Color(red: 53/255, green: 80/255, blue: 214/255))
-        case "PROCESSING": return ("Thinking", "💭", "thinking", Color(red: 53/255, green: 80/255, blue: 214/255))
-        case "SPEAKING": return ("Speaking", "🔊", "speaking", Color(red: 109/255, green: 79/255, blue: 224/255))
-        case "INTERRUPTED": return ("Interrupted", "⏸", "interrupted", Color(red: 28/255, green: 36/255, blue: 56/255))
-        case "ERROR", "DEVICE_UNAVAILABLE": return ("Voice error", "⚠️", "idle", Color(red: 70/255, green: 34/255, blue: 40/255))
-        default: return ("Voice on", "🎙️", hasActive ? "processing" : "idle", BunnyPalette.elevated)
+        case "ARMING": return ("Mic starting", "mic.fill", "listening", Color(red: 40/255, green: 60/255, blue: 150/255))
+        case "LISTENING": return ("Listening", "waveform", "listening", Color(red: 53/255, green: 80/255, blue: 214/255))
+        case "TRANSCRIBING": return ("Recognizing", "ellipsis.bubble.fill", "thinking", Color(red: 53/255, green: 80/255, blue: 214/255))
+        case "PROCESSING": return ("Thinking", "ellipsis.bubble.fill", "thinking", Color(red: 53/255, green: 80/255, blue: 214/255))
+        case "SPEAKING": return ("Speaking", "speaker.wave.2.fill", "speaking", Color(red: 109/255, green: 79/255, blue: 224/255))
+        case "INTERRUPTED": return ("Interrupted", "pause.fill", "interrupted", Color(red: 32/255, green: 32/255, blue: 57/255))
+        case "ERROR", "DEVICE_UNAVAILABLE": return ("Voice error", "exclamationmark.triangle.fill", "idle", Color(red: 78/255, green: 34/255, blue: 40/255))
+        default: return ("Voice on", "mic.fill", hasActive ? "processing" : "idle", BunnyPalette.elevated)
         }
     }
 
@@ -179,6 +186,21 @@ struct NotchContentView: View {
         let db = 20.0 * log10(rms)
         let norm = max(0.0, min(1.0, (db + 60.0) / 60.0))
         return (norm * 20.0).rounded() / 20.0
+    }
+
+    private var activeOrbState: BunnyOrbState? {
+        guard store.connected else { return nil }
+        let v = store.voiceState
+        if jsonBool(v, "open") && !jsonBool(v, "muted") {
+            switch jsonStr(v, "state", default: "").uppercased() {
+            case "ARMING", "LISTENING": return .listening
+            case "TRANSCRIBING", "PROCESSING": return .solving
+            case "SPEAKING": return .composing
+            default: break
+            }
+        }
+        if store.notchChips.contains(where: { $0.isActive }) { return .working }
+        return nil
     }
 
     var body: some View {
@@ -197,15 +219,15 @@ struct NotchContentView: View {
             ZStack {
                 if !th.isHighContrast { VisualEffectGlass() }
                 LinearGradient(
-                    colors: [th.fill.opacity(th.isHighContrast ? 1.0 : 0.78), th.fillEnd.opacity(th.isHighContrast ? 1.0 : 0.72)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
+                    colors: [th.fill, th.fillEnd],
+                    startPoint: .top,
+                    endPoint: .bottom
                 )
-                if th.sheenAlpha > 0 {
+                if th.sheenAlpha > 0 && !th.isHighContrast {
                     LinearGradient(
-                        colors: [Color.white.opacity(th.sheenAlpha), Color.clear],
+                        colors: [Color.white.opacity(th.sheenAlpha * 0.55), Color.clear],
                         startPoint: .top,
-                        endPoint: .center
+                        endPoint: UnitPoint(x: 0.5, y: 0.36)
                     )
                 }
             }
@@ -213,18 +235,53 @@ struct NotchContentView: View {
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .stroke(th.stroke.opacity(th.rimAlpha), lineWidth: th.borderWidth)
+                .strokeBorder(
+                    th.isHighContrast
+                        ? AnyShapeStyle(th.stroke)
+                        : AnyShapeStyle(
+                            LinearGradient(
+                                colors: [
+                                    th.glow.opacity(0.68 * th.rimAlpha),
+                                    th.glow.opacity(0.32 * th.rimAlpha),
+                                    th.stroke.opacity(0.45 * th.rimAlpha),
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        ),
+                    lineWidth: th.borderWidth
+                )
         )
-        .shadow(color: th.isHighContrast ? .clear : Color.black.opacity(0.45), radius: 14, x: 0, y: 4)
+        .beautifulShadow(th.isHighContrast ? .none : .lg)
         .padding(10)
         .onTapGesture(count: 2) { onOpenMain(nil) }
     }
 
+    private func gripDots(vertical: Bool, color: Color) -> some View {
+        Group {
+            if vertical {
+                VStack(spacing: 3) {
+                    ForEach(0..<3, id: \.self) { _ in
+                        HStack(spacing: 3) {
+                            Circle().fill(color.opacity(0.45)).frame(width: 2.5, height: 2.5)
+                            Circle().fill(color.opacity(0.45)).frame(width: 2.5, height: 2.5)
+                        }
+                    }
+                }
+            } else {
+                HStack(spacing: 3) {
+                    ForEach(0..<3, id: \.self) { _ in
+                        Circle().fill(color.opacity(0.45)).frame(width: 2.5, height: 2.5)
+                    }
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
     private func horizontalBody(theme th: ResolvedNotchTheme) -> some View {
         HStack(spacing: 8) {
-            Text("⋮⋮")
-                .font(.system(size: 13, weight: .bold))
-                .foregroundColor(th.muted.opacity(0.75))
+            gripDots(vertical: true, color: th.muted)
 
             if !visibleChips.isEmpty {
                 HStack(spacing: 4) {
@@ -256,27 +313,42 @@ struct NotchContentView: View {
             bunnyButton(size: 38, theme: th)
 
             if !collapsed {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(store.connected ? "Bunny A · M6" : "Bunny A · Offline")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundColor(th.ink)
-                        .lineLimit(1)
+                VStack(alignment: .leading, spacing: 1.5) {
+                    HStack(spacing: 5.5) {
+                        if let orb = activeOrbState {
+                            ThinkingOrbView(state: orb, size: .compact20, paused: reducedMotion)
+                        } else {
+                            Circle()
+                                .fill(store.connected ? BunnyPalette.positive : BunnyPalette.negative)
+                                .frame(width: 6, height: 6)
+                                .shadow(color: (store.connected ? BunnyPalette.positive : BunnyPalette.negative).opacity(0.75), radius: 3.5)
+                        }
+                        Text(store.connected ? "Bunny A" : "Offline")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .tracking(-0.2)
+                            .foregroundColor(th.ink)
+                            .lineLimit(1)
+                    }
                     Text(subtitleText)
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                         .foregroundColor(th.muted)
                         .lineLimit(1)
-                        .frame(maxWidth: 220, alignment: .leading)
+                        .frame(maxWidth: 210, alignment: .leading)
                 }
 
                 if !store.pendingApprovals.isEmpty {
                     Button { onOpenMain(.approvals) } label: {
-                        Text("! \(store.pendingApprovals.count) Approval")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(.black)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(BunnyPalette.warning)
-                            .clipShape(Capsule())
+                        HStack(spacing: 4) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 9.5, weight: .bold))
+                            Text("\(store.pendingApprovals.count) Approval")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundColor(.black)
+                        .padding(.horizontal, 8.5)
+                        .padding(.vertical, 4)
+                        .background(BunnyPalette.warning)
+                        .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -287,62 +359,78 @@ struct NotchContentView: View {
                     onOpenMain(.chat)
                 } label: {
                     HStack(spacing: 5) {
-                        Text("\(vi.glyph) \(vi.label)")
+                        Image(systemName: vi.sfSymbol)
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(vi.label)
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundColor(BunnyPalette.text)
                         if jsonBool(store.voiceState, "capturing") && !jsonBool(store.voiceState, "muted") {
                             ZStack(alignment: .leading) {
-                                Capsule().fill(Color.white.opacity(0.2)).frame(width: 26, height: 5)
-                                Capsule().fill(BunnyPalette.positive).frame(width: max(2, 26 * levelFraction), height: 5)
+                                Capsule().fill(Color.white.opacity(0.2)).frame(width: 28, height: 5)
+                                Capsule()
+                                    .fill(LinearGradient(colors: [BunnyPalette.positive, BunnyPalette.glow], startPoint: .leading, endPoint: .trailing))
+                                    .frame(width: max(3, 28 * levelFraction), height: 5)
                             }
                         }
                     }
-                    .padding(.horizontal, 8)
+                    .foregroundColor(BunnyPalette.text)
+                    .padding(.horizontal, 9)
                     .padding(.vertical, 4)
-                    .background(vi.color)
+                    .background(vi.color.opacity(0.88))
                     .clipShape(Capsule())
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
                 }
                 .buttonStyle(.plain)
 
                 if store.activeStoppableItem != nil {
                     Button { Task { await store.stopActive() } } label: {
-                        Text("■ Stop")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(BunnyPalette.negative)
-                            .clipShape(Capsule())
+                        HStack(spacing: 4) {
+                            Image(systemName: "stop.fill").font(.system(size: 8.5))
+                            Text("Stop").font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 8.5)
+                        .padding(.vertical, 4)
+                        .background(BunnyPalette.negative)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                 }
 
-                Button("⤢") { onOpenMain(nil) }
+                // Segmented glass utility dock (Open Workstation + Dock Edge)
+                HStack(spacing: 2) {
+                    Button { onOpenMain(nil) } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(th.ink)
+                            .frame(width: 24, height: 24)
+                            .background(Color.white.opacity(0.06))
+                            .clipShape(Circle())
+                    }
                     .buttonStyle(.plain)
                     .help("Open Workstation")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(th.ink)
-                    .frame(width: 26, height: 26)
-                    .background(th.fillEnd.opacity(0.9))
-                    .clipShape(Circle())
 
-                Button("⚓") { onCycleEdge() }
+                    Button { onCycleEdge() } label: {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(th.muted)
+                            .frame(width: 24, height: 24)
+                            .clipShape(Circle())
+                    }
                     .buttonStyle(.plain)
                     .help("Dock Edge (\(edge.rawValue))")
-                    .font(.system(size: 12))
-                    .foregroundColor(th.ink)
-                    .frame(width: 26, height: 26)
-                    .background(th.fillEnd.opacity(0.9))
-                    .clipShape(Circle())
+                }
+                .padding(2.5)
+                .background(th.fillEnd)
+                .clipShape(Capsule())
+                .overlay(Capsule().strokeBorder(Color.white.opacity(th.isHighContrast ? 0 : 0.12), lineWidth: 1))
             }
         }
     }
 
     private func verticalBody(theme th: ResolvedNotchTheme) -> some View {
         VStack(spacing: 8) {
-            Text("⋯")
-                .font(.system(size: 13, weight: .bold))
-                .foregroundColor(th.muted.opacity(0.75))
+            gripDots(vertical: false, color: th.muted)
 
             ForEach(visibleChips) { chip in
                 AnimatedChipView(chip: chip, isHorizontal: false, reducedMotion: reducedMotion, theme: th) {
@@ -355,69 +443,114 @@ struct NotchContentView: View {
                 }
             }
 
+            if overflowCount > 0 {
+                Button("+\(overflowCount)") {
+                    store.tasksSubTab = .agents
+                    onOpenMain(.tasks)
+                }
+                .buttonStyle(.plain)
+                .help("Show remaining agents")
+            }
             bunnyButton(size: 34, theme: th)
 
             if !collapsed {
                 if !store.pendingApprovals.isEmpty {
-                    Button("!") { onOpenMain(.approvals) }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundColor(.black)
-                        .frame(width: 28, height: 28)
-                        .background(BunnyPalette.warning)
-                        .clipShape(Circle())
-                }
-                Button(voiceInfo.glyph) { onOpenMain(.chat) }
+                    Button { onOpenMain(.approvals) } label: {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(.black)
+                            .frame(width: 28, height: 28)
+                            .background(BunnyPalette.warning)
+                            .clipShape(Circle())
+                    }
                     .buttonStyle(.plain)
-                    .frame(width: 28, height: 28)
-                    .background(voiceInfo.color)
-                    .clipShape(Circle())
+                }
+                Button { onOpenMain(.chat) } label: {
+                    Image(systemName: voiceInfo.sfSymbol)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(BunnyPalette.text)
+                        .frame(width: 28, height: 28)
+                        .background(voiceInfo.color)
+                        .clipShape(Circle())
+                        .overlay(Circle().strokeBorder(Color.white.opacity(th.isHighContrast ? 0 : 0.14), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
                 if store.activeStoppableItem != nil {
-                    Button("■") { Task { await store.stopActive() } }
-                        .buttonStyle(.plain)
-                        .foregroundColor(.white)
-                        .frame(width: 28, height: 28)
-                        .background(BunnyPalette.negative)
-                        .clipShape(Circle())
+                    Button { Task { await store.stopActive() } } label: {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(.white)
+                            .frame(width: 28, height: 28)
+                            .background(BunnyPalette.negative)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
                 }
-                Button("⤢") { onOpenMain(nil) }
-                    .buttonStyle(.plain)
-                    .foregroundColor(th.ink)
-                    .frame(width: 28, height: 28)
-                    .background(th.fillEnd)
-                    .clipShape(Circle())
-                Button("⚓") { onCycleEdge() }
-                    .buttonStyle(.plain)
-                    .foregroundColor(th.ink)
-                    .frame(width: 28, height: 28)
-                    .background(th.fillEnd)
-                    .clipShape(Circle())
+                Button { onOpenMain(nil) } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(th.ink)
+                        .frame(width: 28, height: 28)
+                        .background(th.fillEnd)
+                        .clipShape(Circle())
+                        .overlay(Circle().strokeBorder(Color.white.opacity(th.isHighContrast ? 0 : 0.12), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                Button { onCycleEdge() } label: {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(th.ink)
+                        .frame(width: 28, height: 28)
+                        .background(th.fillEnd)
+                        .clipShape(Circle())
+                        .overlay(Circle().strokeBorder(Color.white.opacity(th.isHighContrast ? 0 : 0.12), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
             }
         }
     }
 
     private var subtitleText: String {
-        if !store.connected { return store.statusText }
+        if !store.connected { return store.statusText.uppercased() }
         let activeCount = store.notchChips.filter { $0.isActive }.count
-        if activeCount > 0 { return "\(activeCount) active · \(store.eventsConnected ? "live stream" : "polling")" }
-        return "Ready · \(store.providers.count) providers · \(store.eventsConnected ? "live" : "3s poll")"
+        if activeCount > 0 { return "\(activeCount) ACTIVE · \(store.eventsConnected ? "LIVE" : "POLL")" }
+        return "READY · \(store.providers.count) PROVIDERS · \(store.eventsConnected ? "LIVE" : "3S")"
     }
 
     private func bunnyButton(size: CGFloat, theme th: ResolvedNotchTheme) -> some View {
         Button(action: onToggleCollapse) {
             ZStack {
-                Circle().fill(th.fillEnd)
-                if let img = CharacterArt.image(named: "bunny.\(voiceInfo.avatar)") ?? CharacterArt.image(named: "bunny.idle") {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [th.glow.opacity(0.36), th.fillEnd],
+                            center: UnitPoint(x: 0.5, y: 0.35),
+                            startRadius: 2,
+                            endRadius: size * 0.65
+                        )
+                    )
+                if let img = CharacterArt.image(named: voiceInfo.avatar == "idle" ? "bunny.hero" : "bunny.\(voiceInfo.avatar)") ?? CharacterArt.image(named: "bunny.idle") {
                     Image(nsImage: img)
                         .resizable()
                         .scaledToFit()
-                        .padding(3)
+                        .padding(3.5)
                 } else {
-                    Text("🐰").font(.system(size: size * 0.55))
+                    Image(systemName: "hare.fill")
+                        .font(.system(size: size * 0.42, weight: .semibold))
+                        .foregroundColor(th.ink)
                 }
             }
             .frame(width: size, height: size)
-            .overlay(Circle().stroke(store.connected ? th.glow : th.muted, lineWidth: 1.5))
+            .overlay(
+                Circle().strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.28), (store.connected ? th.glow : th.muted).opacity(0.75), Color.white.opacity(0.08)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.4
+                )
+            )
         }
         .buttonStyle(.plain)
         .help(collapsed ? "Expand Glass Notch" : "Collapse Glass Notch")
@@ -429,6 +562,7 @@ final class GlassNotchPanel: NSPanel {
     private var fullscreenTimer: Timer? = nil
     private var yieldedForFullscreen = false
     var userWantsVisible = true
+    var reduceMotion = false
 
     init(rootView: some View) {
         super.init(
@@ -510,21 +644,16 @@ final class GlassNotchPanel: NSPanel {
         let minD = min(dTop, dBot, dLeft, dRight)
 
         let edge: NotchEdge
-        let ratio: Double
-        if minD == dTop {
-            edge = .top
-            ratio = Double((midX - vis.minX) / max(1, vis.width))
-        } else if minD == dBot {
-            edge = .bottom
-            ratio = Double((midX - vis.minX) / max(1, vis.width))
-        } else if minD == dLeft {
-            edge = .left
-            ratio = Double((vis.maxY - midY) / max(1, vis.height))
-        } else {
-            edge = .right
-            ratio = Double((vis.maxY - midY) / max(1, vis.height))
-        }
-        let clamped = max(0.05, min(0.95, ratio))
+        if minD == dTop { edge = .top }
+        else if minD == dBot { edge = .bottom }
+        else if minD == dLeft { edge = .left }
+        else { edge = .right }
+
+        // Invert dock's origin and available travel so repeated snaps stay put.
+        let horizontal = edge == .top || edge == .bottom
+        let travel = horizontal ? vis.width - frame.width : vis.height - frame.height
+        let origin = horizontal ? frame.minX - vis.minX : vis.maxY - frame.maxY
+        let clamped = travel > 0 ? max(0, min(1, origin / travel)) : 0.5
         onSnapComplete?(edge, clamped)
         dock(edge: edge, offsetRatio: clamped, on: screen)
     }
@@ -556,6 +685,6 @@ final class GlassNotchPanel: NSPanel {
         }
         x = max(vis.minX - 6, min(vis.maxX - w + 6, x))
         y = max(vis.minY - 6, min(vis.maxY - h + 6, y))
-        self.setFrame(NSRect(x: x, y: y, width: w, height: h), display: true, animate: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        self.setFrame(NSRect(x: x, y: y, width: w, height: h), display: true, animate: !reduceMotion && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 }

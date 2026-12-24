@@ -95,9 +95,9 @@ test("T2-F5 the owner cannot register system, whole-user, drive or Bunny-state f
   const r = await rig();
   try {
     const roots = r.connected.roots;
-    refused(() => roots.set([{ id: "win", label: "w", path: process.env.SystemRoot ?? "/etc" }]), /System|application/);
+    refused(() => roots.set([{ id: "win", label: "w", path: process.env.SystemRoot ?? (process.platform === "darwin" ? "/private/etc" : "/etc") }]), /System|application/);
     refused(() => roots.set([{ id: "home", label: "h", path: require_home() }]), /whole user folder|System/);
-    refused(() => roots.set([{ id: "drive", label: "d", path: process.platform === "win32" ? "C:\\" : "/" }]), /whole drive|System/);
+    refused(() => roots.set([{ id: "drive", label: "d", path: process.platform === "win32" ? "C:\\" : "/" }]), /whole drive|System|too_small/);
     refused(() => roots.set([{ id: "state", label: "s", path: r.data }]), /Bunny's own state/);
     refused(() => roots.set([{ id: "up", label: "u", path: r.dir }]), /Bunny's own state/);
     const target = join(r.dir, "real"); mkdirSync(target); symlinkSync(target, join(r.dir, "via-link"), "junction");

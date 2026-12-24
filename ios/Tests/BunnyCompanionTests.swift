@@ -150,6 +150,46 @@ enum BunnyCompanionTestRunner {
             exit(1)
         }
 
+        // 7. PairingInvite strict fragment-only parsing
+        do {
+            let code = "AbCdEfGh12345678"
+            let https = PairingInvite.parse("https://mac.tailnet.ts.net/?companion=1#pair=\(code)")
+            check(https == ParsedPairingInvite(origin: "https://mac.tailnet.ts.net/", code: code), "parses HTTPS companion invite")
+            let deep = PairingInvite.parse("bunnya://pair#origin=https%3A%2F%2Fmac.tailnet.ts.net%3A8443&code=\(code)")
+            check(deep == ParsedPairingInvite(origin: "https://mac.tailnet.ts.net:8443/", code: code), "parses bunnya:// deep link")
+            let block = PairingInvite.parse("Bunny A Pairing Invite\nAddress: https://mac.tailnet.ts.net\nCode: \(code)")
+            check(block == ParsedPairingInvite(origin: "https://mac.tailnet.ts.net/", code: code), "parses multi-line invite")
+
+            for bad in [
+                "https://mac.tailnet.ts.net/?code=\(code)",
+                "bunnya://pair?code=\(code)",
+                "http://mac.tailnet.ts.net/?companion=1#pair=\(code)",
+                "https://localhost/?companion=1#pair=\(code)",
+                "https://127.0.0.1/?companion=1#pair=\(code)",
+                "bunnya://other#origin=https%3A%2F%2Fmac.tailnet.ts.net&code=\(code)",
+                "not-a-link",
+            ] {
+                check(PairingInvite.parse(bad) == nil, "PairingInvite must reject: \(bad)")
+            }
+        }
+
+        // 8. SseFrameParser real-time event parsing
+        do {
+            var parser = SseFrameParser()
+            check(parser.feed(line: ": comment") == nil, "comment ignored")
+            check(parser.feed(line: "event: ready") == nil, "ready waits for blank line")
+            check(parser.feed(line: "data: {\"ok\":true}") == nil, "data waits for blank line")
+            check(parser.feed(line: "") == .ready, "ready emitted on blank line")
+            check(parser.feed(line: "event: hb") == nil, "hb waits for blank line")
+            check(parser.feed(line: "") == .heartbeat, "heartbeat emitted")
+            check(parser.feed(line: "data: 42\r") == nil, "CRLF handled")
+            check(parser.feed(line: "\r") == .invalidate, "data frame emits invalidate")
+            // The real stream arrives as bytes, and the empty line between frames must survive.
+            var stream = SseFrameParser()
+            let signals = Array("event: ready\ndata: 1\n\nevent: hb\ndata: 2\n\nid: 7\r\ndata: 3\r\n\r\n".utf8).compactMap { stream.feed(byte: $0) }
+            check(signals == [.ready, .heartbeat, .invalidate], "byte stream emits every frame")
+        }
+
         print("iOS BunnyCompanionCore tests: \(passed)/\(passed) checks passed!")
     }
 }

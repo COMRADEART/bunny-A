@@ -1,3 +1,5 @@
+import { isRemoteOllamaTag } from "../orch/exec.server.ts";
+import { ollamaBaseUrl, selectOllamaModel } from "./ollama-local.server.ts";
 import { createHash, randomUUID } from "node:crypto";
 
 /**
@@ -105,6 +107,7 @@ export type LiveSkydiveVisionModelRequest = {
   userPrompt: string;
   imageBase64: string;
   model: string | null;
+  localOnly: boolean;
   signal: AbortSignal;
 };
 
@@ -473,12 +476,6 @@ export function parseLiveSkydiveModelResponse(
   };
 }
 
-function normalizeOllamaBaseUrl(host?: string): string {
-  const raw = (host ?? process.env.OLLAMA_HOST ?? "http://127.0.0.1:11434").trim();
-  const withScheme = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
-  return withScheme.replace(/\/+$/, "");
-}
-
 function isEmbeddingModelName(name: string): boolean {
   return EMBEDDING_MODEL_RE.test(name);
 }
@@ -486,11 +483,16 @@ function isEmbeddingModelName(name: string): boolean {
 async function resolveOllamaVisionModel(
   baseUrl: string,
   requestedModel: string | null,
+  localOnly: boolean,
   signal: AbortSignal,
 ): Promise<{ model: string | null; error: string | null }> {
   const trimmedReq = typeof requestedModel === "string" ? requestedModel.trim() : "";
-  if (trimmedReq && trimmedReq.toLowerCase() !== "auto" && !isEmbeddingModelName(trimmedReq)) {
-    return { model: trimmedReq, error: null };
+  const named = !!trimmedReq && trimmedReq.toLowerCase() !== "auto" && !isEmbeddingModelName(trimmedReq);
+  // A screen frame leaves this computer only when local-only is off and the owner named the hosted model.
+  if (named || localOnly) {
+    const choice = await selectOllamaModel({ base: baseUrl, requested: trimmedReq || null, localOnly, signal });
+    if (choice.refusal) return { model: null, error: choice.refusal };
+    if (named) return { model: choice.model, error: choice.model ? null : "Failed to query Ollama tags." };
   }
 
   const tagsRes = await fetch(`${baseUrl}/api/tags`, {
@@ -505,9 +507,10 @@ async function resolveOllamaVisionModel(
   }
 
   const tagsJson = (await tagsRes.json()) as {
-    models?: Array<{ name?: string; model?: string }>;
+    models?: Array<{ name?: string; model?: string; remote_host?: unknown; remote_model?: unknown }>;
   };
   const candidates = (Array.isArray(tagsJson.models) ? tagsJson.models : [])
+    .filter((m) => !isRemoteOllamaTag({ ...m, name: m.name ?? m.model }))
     .map((m) => (m.name ?? m.model ?? "").trim())
     .filter((name) => Boolean(name) && !isEmbeddingModelName(name));
 
@@ -560,11 +563,11 @@ async function resolveOllamaVisionModel(
 
 function createDefaultOllamaVisionRunner(ollamaHost?: string) {
   return async (req: LiveSkydiveVisionModelRequest): Promise<LiveSkydiveVisionModelResult> => {
-    const baseUrl = normalizeOllamaBaseUrl(ollamaHost);
+    const baseUrl = ollamaBaseUrl(ollamaHost);
     let resolvedModel: string | null = null;
 
     try {
-      const resolved = await resolveOllamaVisionModel(baseUrl, req.model, req.signal);
+      const resolved = await resolveOllamaVisionModel(baseUrl, req.model, req.localOnly, req.signal);
       if (!resolved.model) {
         return {
           ok: false,
@@ -849,6 +852,7 @@ export class LiveSkydiveEngine {
         userPrompt,
         imageBase64,
         model: input.model ?? null,
+        localOnly: input.localOnly !== false,
         signal: controller.signal,
       });
     } catch (err) {

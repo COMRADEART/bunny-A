@@ -48,7 +48,11 @@ async function voiceStack(adapter: ProviderAdapter) {
     runtimeDirectory: join(dir, "runtime"),
     exit: () => assert.fail("voice admission test must never hit the fatal path"),
   });
-  const tasks = new TaskManager(db, join(dir, "workspace"), [adapter], { containment });
+  const tasks = new TaskManager(db, join(dir, "workspace"), [adapter], {
+    containment,
+    // Model facts are fixtures: this PC's own Ollama is never read.
+    modelProbes: { ollamaProbe: async () => ({ up: false, models: [] }) },
+  });
   containment.options.persist = (type, detail, owner) => tasks.emit(db.event(type, owner.taskId ?? null, detail, owner.missionId ?? null));
   await tasks.discover();
   return { dir, db, tasks, cleanup: () => { db.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); } };

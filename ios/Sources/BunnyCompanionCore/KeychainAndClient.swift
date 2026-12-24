@@ -84,6 +84,15 @@ public final class CompanionClient: NSObject, URLSessionTaskDelegate {
         return URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
     }()
 
+    private lazy var streamSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieAcceptPolicy = .never
+        cfg.timeoutIntervalForRequest = 35
+        cfg.timeoutIntervalForResource = 0
+        return URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
+    }()
+
     // Refuse ALL HTTP redirects (exact parity with Android setInstanceFollowRedirects(false))
     public func urlSession(
         _ session: URLSession,
@@ -188,6 +197,54 @@ public final class CompanionClient: NSObject, URLSessionTaskDelegate {
             throw HostFailure(kind: .identity, message: "A different workstation answered. Pair again if this is expected.", code: "HOST_IDENTITY_CHANGED")
         }
         return snapshot
+    }
+
+    public func fetchStateTimed(session paired: PairedSession) async throws -> (snapshot: [String: Any], latencyMs: Int) {
+        let start = Date()
+        let snapshot = try await fetchState(session: paired)
+        let ms = max(0, Int(Date().timeIntervalSince(start) * 1000.0))
+        return (snapshot, ms)
+    }
+
+    public func openEventStream(
+        session paired: PairedSession,
+        after: Int64 = 0,
+        onSignal: @escaping (SseSignal) -> Void
+    ) async throws {
+        var req = try makeRequest(
+            origin: paired.origin,
+            path: "api/bunny-events?after=\(max(0, after))",
+            method: "GET",
+            token: paired.token
+        )
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        let (bytes, resp): (URLSession.AsyncBytes, URLResponse)
+        do {
+            (bytes, resp) = try await streamSession.bytes(for: req)
+        } catch let urlErr as URLError {
+            if urlErr.code == .serverCertificateUntrusted || urlErr.code == .secureConnectionFailed {
+                throw HostFailure(kind: .identity, message: "The workstation's HTTPS certificate was not trusted.")
+            }
+            throw HostFailure(kind: .network, message: "Activity stream unavailable.")
+        }
+        guard let http = resp as? HTTPURLResponse else {
+            throw HostFailure(kind: .protocolError, message: "Invalid stream response.")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw HostFailure.classifyRefusal(
+                status: http.statusCode,
+                code: nil,
+                message: nil,
+                retryAfterMs: 5000,
+                operationId: nil
+            )
+        }
+        var parser = SseFrameParser()
+        for try await byte in bytes {
+            if let signal = parser.feed(byte: byte) {
+                onSignal(signal)
+            }
+        }
     }
 
     public func sendCommand(

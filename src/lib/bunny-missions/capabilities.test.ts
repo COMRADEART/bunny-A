@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -13,7 +13,7 @@ import { CapabilityBus, type CapabilityRequest } from "./capabilities/bus.server
 import { FilesystemCapability, GitCapability, NotificationsCapability, TerminalCapability } from "./capabilities/local.server.ts";
 import { BrowserCapability, blockedHost, safeUrl } from "./capabilities/browser.server.ts";
 import { ComputerCapability } from "./capabilities/computer.server.ts";
-import { realGit, resolveCommand } from "./capabilities/process.server.ts";
+import { bundledNpmCli, realGit, resolveCommand } from "./capabilities/process.server.ts";
 import { SkillLibrary } from "./skills.server.ts";
 import { communicationConnectors } from "./capabilities/connectors.server.ts";
 import { envelopeFrom, scopeFor } from "./authorization.server.ts";
@@ -74,6 +74,19 @@ test("terminal capability runs argv without a shell, bounds time and escalates d
   } finally { await h.cleanup(); }
 });
 
+test("npm resolves only to this Node's bundled CLI, in the Windows and the macOS/Linux layout", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "bunny-npm-layout-")));
+  try {
+    const place = (...parts: string[]) => { const folder = join(dir, ...parts, "npm", "bin"); mkdirSync(folder, { recursive: true }); const file = join(folder, "npm-cli.js"); writeFileSync(file, ""); return file; };
+    const windows = place("win", "node_modules"); const posix = place("posix", "lib", "node_modules");
+    assert.equal(bundledNpmCli("npm", join(dir, "win", "node.exe"), "win32"), windows);
+    assert.equal(bundledNpmCli("npm", join(dir, "posix", "bin", "node"), "darwin"), posix);
+    assert.equal(bundledNpmCli("npm", join(dir, "posix", "bin", "node"), "linux"), posix);
+    assert.equal(bundledNpmCli("npx", join(dir, "posix", "bin", "node"), "darwin"), null, "a missing CLI is never replaced by one from PATH");
+    assert.equal(bundledNpmCli("npm", join(dir, "win", "node"), "darwin"), null, "the other platform's layout is not accepted");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("MA0R: same-basename rogue executable and changed PATH cannot inherit an approved executable identity", async () => {
   const h = harness(); const originalPath = process.env.PATH;
   const commandScope = (command: string) => envelopeFrom(scopeFor([{ executor: { kind: "capability", action: "terminal.exec", params: { command } }, scope: { root: h.root, access: "write", isolation: "shared" }, providerConstraints: {}, verification: [], requiredCapabilities: [] }], h.root, "fast"), "identity-test", "workstation", 60_000);
@@ -117,7 +130,7 @@ test("git capability: status, diff artifact, commit, isolated worktree, merge an
     const tree = await h.bus.request(h.request("git.worktree_add", { name: "coding" }, missionReq));
     const worktree = tree.result?.output as { path: string; branch: string };
     assert.equal(tree.run?.status, "succeeded"); assert.ok(existsSync(join(worktree.path, "a.txt")));
-    assert.ok(worktree.path.startsWith(join(h.dir, "worktrees")), "worktrees live under the Host data folder");
+    assert.ok(worktree.path.startsWith(join(realpathSync(h.dir), "worktrees")), "worktrees live under the Host data folder");
     writeFileSync(join(worktree.path, "b.txt"), "from worktree\n"); git(worktree.path, "add", "."); git(worktree.path, "commit", "-qm", "worktree change");
     const merge = await h.bus.request(h.request("git.merge", { branch: worktree.branch }, { direct: { confirmed: true } }));
     assert.equal(merge.run?.status, "succeeded"); assert.ok(existsSync(join(h.root, "b.txt")));

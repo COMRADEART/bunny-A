@@ -3,9 +3,9 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Bunny A — Native Workstation"
         Width="1040" Height="700" MinWidth="820" MinHeight="560"
-        Background="{StaticResource BackgroundBrush}"
+        Background="{StaticResource WorkspaceBackdropBrush}"
         Foreground="{StaticResource TextBrush}"
-        FontFamily="Segoe UI"
+        FontFamily="Segoe UI Variable Text, Segoe UI"
         FontSize="14">
   <Grid>
     <Grid.ColumnDefinitions>
@@ -21,42 +21,42 @@
         <!-- App Header Branding -->
         <StackPanel DockPanel.Dock="Top" Margin="0,0,0,24">
           <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Border Width="36" Height="36" CornerRadius="18" Background="#26304D" BorderThickness="1" BorderBrush="{StaticResource ActionBrush}" Margin="0,0,10,0">
+            <Border Width="38" Height="38" CornerRadius="11" Background="#0D1220" BorderThickness="1" BorderBrush="{StaticResource GlassEdgeBrush}" Margin="0,0,10,0">
               <Image Source="pack://application:,,,/Assets/characters/bunny.hero.png" Stretch="Uniform" Margin="3"/>
             </Border>
             <StackPanel VerticalAlignment="Center">
-              <TextBlock Text="BUNNY A" FontSize="16" FontWeight="Bold" Foreground="{StaticResource TextBrush}"/>
-              <TextBlock Text="LOKAM · Native Workstation" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
+              <TextBlock Text="Bunny A" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"/>
+              <TextBlock Text="LOCAL WORKSTATION" FontSize="9.5" FontFamily="Consolas" Foreground="{StaticResource SubtleBrush}"/>
             </StackPanel>
           </StackPanel>
 
           <!-- Host Connection Capsule -->
-          <Border Background="{StaticResource ElevatedBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10,6" Margin="0,16,0,0">
+          <Border Background="{StaticResource FieldBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="10,8" Margin="0,16,0,0">
             <StackPanel>
               <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <Ellipse x:Name="HostStatusDot" Width="8" Height="8" Fill="{StaticResource WarningBrush}" Margin="0,0,8,0"/>
-                <TextBlock x:Name="HostStatusText" Text="Connecting to Host…" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"/>
+                <TextBlock x:Name="HostStatusText" Text="Connecting to Host…" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"/>
               </StackPanel>
-              <TextBlock x:Name="HostEpochText" Text="Epoch: -" FontSize="10" Foreground="{StaticResource SubtleBrush}" Margin="16,2,0,0"/>
+              <TextBlock x:Name="HostEpochText" Text="Epoch: -" FontSize="10" FontFamily="Consolas" Foreground="{StaticResource SubtleBrush}" Margin="16,3,0,0"/>
             </StackPanel>
           </Border>
         </StackPanel>
 
         <!-- Notch Controls & Bottom Actions -->
         <StackPanel DockPanel.Dock="Bottom" Margin="0,16,0,0">
-          <Button x:Name="ToggleNotchButton" Content="💎 Show Glass Notch" Click="ToggleNotch_Click" Margin="0,0,0,8"/>
-          <Button x:Name="RefreshAllButton" Content="🔄 Refresh State" Click="RefreshAll_Click"/>
-          <Button x:Name="QuitButton" Content="⏻ Quit Bunny A" Click="Quit_Click" Margin="0,8,0,0"/>
+          <Button x:Name="ToggleNotchButton" Content="Show Glass Notch" HorizontalContentAlignment="Left" Click="ToggleNotch_Click" Margin="0,0,0,7"/>
+          <Button x:Name="RefreshAllButton" Content="Refresh State" HorizontalContentAlignment="Left" Click="RefreshAll_Click"/>
+          <Button x:Name="QuitButton" Content="Quit Bunny A" HorizontalContentAlignment="Left" Foreground="{StaticResource NegativeBrush}" Click="Quit_Click" Margin="0,7,0,0"/>
         </StackPanel>
 
         <!-- Minimal 6-Tab Navigation Menu -->
         <StackPanel x:Name="NavButtonsPanel">
-          <Button x:Name="NavChat" Content="💬  Chat" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="Chat" Style="{StaticResource PrimaryButtonStyle}" Margin="0,3"/>
-          <Button x:Name="NavTasks" Content="📦  Tasks" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="Tasks" Margin="0,3"/>
-          <Button x:Name="NavSkyDrive" Content="☁️  SkyDrive" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="SkyDrive" Margin="0,3"/>
-          <Button x:Name="NavApprovals" Content="⚖️  Approvals" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="Approvals" Margin="0,3"/>
-          <Button x:Name="NavLotus" Content="🪷  Memory" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="Memory" Margin="0,3"/>
-          <Button x:Name="NavSettings" Content="⚙️  Settings" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="Settings" Margin="0,3"/>
+          <Button x:Name="NavChat" Content="01  Chat" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="Chat" Style="{StaticResource PrimaryButtonStyle}" Margin="0,3"/>
+          <Button x:Name="NavTasks" Content="02  Tasks" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="Tasks" Margin="0,3"/>
+          <Button x:Name="NavSkyDrive" Content="03  SkyDrive" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="SkyDrive" Margin="0,3"/>
+          <Button x:Name="NavApprovals" Content="04  Approvals" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="Approvals" Margin="0,3"/>
+          <Button x:Name="NavLotus" Content="05  Memory" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="Memory" Margin="0,3"/>
+          <Button x:Name="NavSettings" Content="06  Settings" HorizontalContentAlignment="Left" Click="NavButton_Click" Tag="Settings" Margin="0,3"/>
         </StackPanel>
       </DockPanel>
     </Border>
@@ -72,7 +72,7 @@
       <Border x:Name="TasksSubNavBar" Grid.Row="0" Visibility="Collapsed" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="8,6" Margin="0,0,0,14">
         <StackPanel x:Name="TasksSubButtonsPanel" Orientation="Horizontal">
           <Button x:Name="SubNavAgents" Content="Agents" Tag="Agents" Click="NavButton_Click" Style="{StaticResource PrimaryButtonStyle}" Padding="14,5" Margin="0,0,6,0"/>
-          <Button x:Name="SubNavSkyDive" Content="🪂 SkyDive" Tag="SkyDive" Click="NavButton_Click" Padding="14,5" Margin="0,0,6,0"/>
+          <Button x:Name="SubNavSkyDive" Content="SkyDive" Tag="SkyDive" Click="NavButton_Click" Padding="14,5" Margin="0,0,6,0"/>
           <Button x:Name="SubNavNoca" Content="NOCA" Tag="NOCA" Click="NavButton_Click" Padding="14,5" Margin="0,0,6,0"/>
           <Button x:Name="SubNavProjects" Content="Projects" Tag="Projects" Click="NavButton_Click" Padding="14,5" Margin="0,0,6,0"/>
           <Button x:Name="SubNavConnected" Content="Connected" Tag="Connected" Click="NavButton_Click" Padding="14,5" Margin="0,0,6,0"/>

@@ -90,3 +90,109 @@ public enum ServerAddress {
         return ap == bp
     }
 }
+
+public struct ParsedPairingInvite: Equatable {
+    public let origin: String
+    public let code: String
+
+    public init(origin: String, code: String) {
+        self.origin = origin
+        self.code = code
+    }
+}
+
+/// Fragment-only pairing invite parser. Never accepts `?code=` or `?pair=` query parameters.
+public enum PairingInvite {
+    public static func isValidCode(_ code: String) -> Bool {
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 8 && trimmed.count <= 100 else { return false }
+        return trimmed.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil
+    }
+
+    private static func fragmentMap(_ fragment: String?) -> [String: String] {
+        guard let fragment = fragment, !fragment.isEmpty else { return [:] }
+        var map: [String: String] = [:]
+        for part in fragment.split(separator: "&") {
+            let kv = part.split(separator: "=", maxSplits: 1)
+            guard kv.count == 2 else { continue }
+            let key = String(kv[0]).lowercased()
+            let val = String(kv[1]).removingPercentEncoding ?? String(kv[1])
+            map[key] = val
+        }
+        return map
+    }
+
+    public static func parse(_ raw: String) -> ParsedPairingInvite? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // Multi-line pasted invite ("Address: ..." + "Code: ..." or "Link: ...")
+        if trimmed.contains("\n") {
+            var foundOrigin: String?
+            var foundCode: String?
+            for rawLine in trimmed.components(separatedBy: .newlines) {
+                let line = rawLine.trimmingCharacters(in: .whitespaces)
+                let lower = line.lowercased()
+                if lower.hasPrefix("address:") {
+                    let cand = String(line.dropFirst("address:".count)).trimmingCharacters(in: .whitespaces)
+                    if let norm = try? ServerAddress.normalize(cand) { foundOrigin = norm }
+                } else if lower.hasPrefix("code:") {
+                    let cand = String(line.dropFirst("code:".count)).trimmingCharacters(in: .whitespaces)
+                    if isValidCode(cand) { foundCode = cand }
+                } else if lower.hasPrefix("link:") {
+                    let cand = String(line.dropFirst("link:".count)).trimmingCharacters(in: .whitespaces)
+                    if let parsed = parse(cand) {
+                        if foundOrigin == nil { foundOrigin = parsed.origin }
+                        if foundCode == nil { foundCode = parsed.code }
+                    }
+                }
+            }
+            guard let origin = foundOrigin, let code = foundCode else { return nil }
+            return ParsedPairingInvite(origin: origin, code: code)
+        }
+
+        guard let comps = URLComponents(string: trimmed),
+              let scheme = comps.scheme?.lowercased() else {
+            return nil
+        }
+        // Reject codes leaked in query strings.
+        if let qItems = comps.queryItems, qItems.contains(where: { ["code", "pair"].contains($0.name.lowercased()) }) {
+            return nil
+        }
+        let frag = fragmentMap(comps.fragment)
+
+        if scheme == "bunnya" {
+            guard comps.host?.lowercased() == "pair",
+                  let rawOrigin = frag["origin"],
+                  let rawCode = (frag["code"] ?? frag["pair"])?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  let origin = try? ServerAddress.normalize(rawOrigin),
+                  isValidCode(rawCode) else {
+                return nil
+            }
+            return ParsedPairingInvite(origin: origin, code: rawCode)
+        }
+
+        if scheme == "https" {
+            guard let rawCode = (frag["pair"] ?? frag["code"])?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  isValidCode(rawCode) else {
+                return nil
+            }
+            let baseOrigin: String
+            if let fragOrigin = frag["origin"], !fragOrigin.isEmpty {
+                baseOrigin = fragOrigin
+            } else if let host = comps.host {
+                var o = URLComponents()
+                o.scheme = "https"
+                o.host = host
+                o.port = comps.port
+                baseOrigin = o.string ?? ""
+            } else {
+                return nil
+            }
+            guard let origin = try? ServerAddress.normalize(baseOrigin) else { return nil }
+            return ParsedPairingInvite(origin: origin, code: rawCode)
+        }
+
+        return nil
+    }
+}

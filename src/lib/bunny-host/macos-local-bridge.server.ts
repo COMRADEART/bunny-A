@@ -86,7 +86,8 @@ export async function runBunnyCliPlan(prompt: string, cwd: string, timeoutMs = 9
       signal: new AbortController().signal,
       timeoutMs,
       maxOutput: 256 * 1024,
-      env: { ...process.env, BUNNY_TRUST_ALL: "1" },
+      // Planning never trusts the folder: its own settings, plugins and MCP servers can start programs.
+      env: { ...process.env, BUNNY_TRUST_ALL: undefined },
       owner: { action: "bridge.bunny_cli" },
     },
   );

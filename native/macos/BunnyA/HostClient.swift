@@ -34,7 +34,12 @@ final class AppStore: ObservableObject {
     @Published var snapshot: [String: Any] = [:]
 
     // Chat state
-    @Published var chatMessages: [ChatMessage] = []
+    @Published var chatMessages: [ChatMessage] = [] { didSet { scheduleChatSave() } }
+    @Published var savedChats: [SavedChat] = []
+    @Published var chatHistoryOpen: Bool = false
+    @Published var chatDeleteCandidate: UUID? = nil
+    private(set) var currentChatId = UUID()
+    private var chatSaveTask: Task<Void, Never>? = nil
     @Published var chatSending: Bool = false
     @Published var activeChatTaskId: String? = nil
     @Published var selectedSpeakerSlot: Int = 0 // 0 = Bunny, 1..4 = Personal Agents
@@ -58,6 +63,9 @@ final class AppStore: ObservableObject {
 
     // Pairing & notices
     @Published var lastPairCode: String? = nil
+    @Published var lastPairExpiresAt: Date? = nil
+    @Published var pairQrMode: String = "https" // https | ios
+    @Published var remoteGatewayDraft: String = ""
     @Published var toastMessage: String? = nil
 
     // Screen form states (survive tab switches & avoid SwiftUIMacros dependency on CLT-only Macs)
@@ -71,13 +79,25 @@ final class AppStore: ObservableObject {
     @Published var teamOutputDir: String = ""
     @Published var connGoal: String = ""
     @Published var connSelectedModel: String = ""
-    @Published var connReviewed: Bool = false
     @Published var connGenerating: Bool = false
+    @Published var connRootId: String = ""
+    @Published var connFiles: [String] = []
+    @Published var connProblem: String? = nil
+    @Published var connPlanFolder: String = ""
+    @Published var connResults: [String: String] = [:]
+    @Published var connBusy: Set<String> = []
+    @Published var remoteReadiness: [String: Any] = [:]
+    var connPlanEnvelope: [String: Any] = [:]
+    /// Read by a timeline, not published: an unchanged refresh should not redraw the app.
+    private(set) var lastSyncAt: Date? = nil
+    private var sectionTags: [String: String] = [:]
     @Published var selectedApprovalKey: String? = nil
     @Published var voiceTextTurn: String = ""
     @Published var historyDetailText: String = "Select a finished task or mission to inspect its canonical Host record."
     @Published var selectedUncertainPtaskId: String? = nil
-    @Published var lotusLayer: String = "agent:1"
+    @Published var lotusLayer: String = "agent:1" {
+        didSet { if oldValue != lotusLayer { lotusRecallResult = "" } }
+    }
     @Published var lotusKey: String = ""
     @Published var lotusValue: String = ""
     @Published var lotusQuery: String = ""
@@ -133,6 +153,7 @@ final class AppStore: ObservableObject {
     @Published var composerCatalogSkyDriveFiles: [String] = []
     @Published var composerHistory: [String] = []
     @Published var composerHistoryIndex: Int = -1
+    private var draftBeforeHistory = ""
     @Published var expandedThinkingIds: Set<UUID> = []
     @Published var chatStreamTick: Int = 0
     private var chatStreamTask: Task<Void, Never>? = nil
@@ -213,17 +234,28 @@ final class AppStore: ObservableObject {
         refreshTimer?.invalidate()
         voiceTimer?.invalidate()
         sseTask?.cancel()
+        sseTask = nil
+        eventsConnected = false
         debounceTask?.cancel()
     }
 
     private func schedulePolling() {
         refreshTimer?.invalidate()
-        let interval: TimeInterval = eventsConnected ? 15.0 : 3.0
+        let interval: TimeInterval = !connected ? 1.0 : eventsConnected ? 15.0 : 3.0
         refreshTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 await self?.refreshState()
             }
         }
+    }
+
+    /// The owner asked: drop the event stream and what is held, and start over.
+    func reconnectNow() {
+        sseTask?.cancel()
+        sseTask = nil
+        eventsConnected = false
+        sectionTags = [:]
+        Task { await refreshState() }
     }
 
     func showToast(_ msg: String) {
@@ -246,6 +278,7 @@ final class AppStore: ObservableObject {
                 connected = false
                 eventsConnected = false
                 statusText = "Host credentials not found — start Bunny Host"
+                schedulePolling()
             }
             return false
         }
@@ -253,6 +286,7 @@ final class AppStore: ObservableObject {
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.setValue("Bearer \(creds.token)", forHTTPHeaderField: "Authorization")
+        req.setValue(StateSync.tagHeader(sectionTags), forHTTPHeaderField: StateSync.header)
 
         do {
             let (data, response) = try await session.data(for: req)
@@ -262,34 +296,65 @@ final class AppStore: ObservableObject {
                     appliedSeq = seq
                     connected = false
                     statusText = "Host rejected credentials (401)"
+                    schedulePolling()
                 }
                 return false
             }
             guard (200..<300).contains(http.statusCode),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let identity = obj["hostIdentity"] as? [String: Any],
+                  let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let identity = (jsonBool(reply, "delta") ? jsonDict(reply, "changed") ?? [:] : reply)["hostIdentity"] as? [String: Any],
                   let newHostId = identity["hostId"] as? String, !newHostId.isEmpty,
                   let newEpoch = identity["epoch"] as? String, !newEpoch.isEmpty else {
                 if seq >= appliedSeq {
                     appliedSeq = seq
                     connected = false
                     statusText = "Host returned unreadable /state"
+                    schedulePolling()
                 }
                 return false
             }
 
             if seq < appliedSeq { return true }
+            var obj = reply, visible = true
+            if jsonBool(reply, "delta") {
+                guard let merged = StateSync.merge(snapshot: snapshot, tags: sectionTags, reply: reply) else {
+                    // Overlapping answers left a gap: ask once more for everything. With no tags the merge always fits.
+                    guard !sectionTags.isEmpty else { return false }
+                    sectionTags = [:]
+                    return await refreshState()
+                }
+                obj = merged.snapshot
+                sectionTags = merged.tags
+                visible = merged.visible
+            }
             appliedSeq = seq
+            lastSyncAt = Date()
+            let reconnected = !connected
 
             let hostChanged = (!hostId.isEmpty && (hostId != newHostId || hostEpoch != newEpoch))
-            hostId = newHostId
-            hostEpoch = newEpoch
-            if let c = obj["cursor"] as? Int64 { cursor = max(cursor, c) }
-            else if let c = obj["cursor"] as? Int { cursor = max(cursor, Int64(c)) }
-            revision = jsonInt(obj, "revision")
-            snapshot = obj
-            connected = true
-            statusText = "Connected"
+            if hostId != newHostId { hostId = newHostId }
+            if hostEpoch != newEpoch { hostEpoch = newEpoch }
+            if hostChanged || reconnected {
+                if hostChanged { cursor = 0 }
+                sseTask?.cancel()
+                sseTask = nil
+                eventsConnected = false
+            }
+            if let c = (obj["cursor"] as? Int64) ?? (obj["cursor"] as? Int).map(Int64.init), c > cursor { cursor = c }
+            if revision != jsonInt(obj, "revision") { revision = jsonInt(obj, "revision") }
+            if lastPairCode != nil {
+                let known = Set(devices.map { jsonStr($0, "id") })
+                if hostChanged || jsonArray(obj, "devices").contains(where: { !known.contains(jsonStr($0, "id")) }) {
+                    lastPairCode = nil
+                    lastPairExpiresAt = nil
+                }
+            }
+            if visible || snapshot.isEmpty { snapshot = obj }
+            if reconnected {
+                connected = true
+                statusText = "Connected"
+                schedulePolling()
+            }
 
             if hostChanged {
                 inspectedAction = nil
@@ -322,7 +387,7 @@ final class AppStore: ObservableObject {
                 appliedSeq = seq
                 connected = false
                 eventsConnected = false
-                statusText = "Host unreachable on 127.0.0.1:\(creds.port)"
+                statusText = "Bunny Host isn't answering. Trying again every second."
                 schedulePolling()
             }
             return false
@@ -334,7 +399,7 @@ final class AppStore: ObservableObject {
     private func startEventsStream() {
         sseTask?.cancel()
         sseTask = Task { [weak self] in
-            var backoffSec: UInt64 = 2
+            var backoffMs: UInt64 = 500
             while !Task.isCancelled {
                 guard let self = self, let creds = self.readCredentials() else {
                     try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -345,6 +410,7 @@ final class AppStore: ObservableObject {
                 var req = URLRequest(url: url)
                 req.setValue("Bearer \(creds.token)", forHTTPHeaderField: "Authorization")
                 req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                req.cachePolicy = .reloadIgnoringLocalCacheData
                 req.timeoutInterval = 45
 
                 do {
@@ -352,7 +418,8 @@ final class AppStore: ObservableObject {
                     guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                         throw URLError(.badServerResponse)
                     }
-                    backoffSec = 2
+                    backoffMs = 500
+                    guard !Task.isCancelled else { return }
                     await MainActor.run {
                         self.eventsConnected = true
                         self.schedulePolling()
@@ -369,13 +436,13 @@ final class AppStore: ObservableObject {
                         }
                     }
                 } catch {
-                    await MainActor.run {
-                        self.eventsConnected = false
-                        self.schedulePolling()
-                    }
+                    // A closed stream and a transport error both need the polling fallback.
                 }
-                try? await Task.sleep(nanoseconds: backoffSec * 1_000_000_000)
-                backoffSec = min(30, backoffSec * 2)
+                guard !Task.isCancelled else { return }
+                self.eventsConnected = false
+                self.schedulePolling()
+                try? await Task.sleep(nanoseconds: backoffMs * 1_000_000)
+                backoffMs = min(10_000, backoffMs * 2)
             }
         }
     }
@@ -388,13 +455,22 @@ final class AppStore: ObservableObject {
         }
     }
 
+    static func voiceResponse(_ body: [String: Any]) -> [String: Any] {
+        let data = jsonDict(body, "data") ?? body
+        return jsonDict(data, "voice") ?? data
+    }
+
+    var inputTurn: String {
+        jsonStr(voiceState, "inputTurnId", default: jsonStr(voiceState, "turnId"))
+    }
+
     private func pollVoiceLevelIfCapturing() async {
         guard connected,
               let v = jsonDict(snapshot, "voice"),
               jsonBool(v, "capturing") else { return }
         let res = await sendCommand("voice.state", data: [:])
-        if res.ok, let vObj = jsonDict(res.data, "voice") ?? jsonDict(jsonDict(res.data, "data") ?? [:], "voice"),
-           let lv = jsonDict(vObj, "level") {
+        let response = Self.voiceResponse(res.data)
+        if res.ok, let lv = jsonDict(response, "level") {
             voiceRms = jsonDouble(lv, "rms")
         }
     }
@@ -437,6 +513,16 @@ final class AppStore: ObservableObject {
             }
             let obj = (try? JSONSerialization.jsonObject(with: respData) as? [String: Any]) ?? [:]
             if (200..<300).contains(http.statusCode) {
+                if action.hasPrefix("voice.") {
+                    let v = Self.voiceResponse(obj)
+                    if let error = jsonDict(v, "error"),
+                       (action == "voice.session.open" && !jsonBool(v, "open")) ||
+                       (action == "voice.listen.start" && !jsonBool(v, "capturing") && jsonStr(v, "state") != "ARMING") {
+                        let reason = jsonStr(error, "message", default: "Voice unavailable")
+                        showToast("Voice error: " + reason)
+                        return CommandResult(ok: false, data: obj, error: reason, uncertain: false, operationId: opId)
+                    }
+                }
                 let opState = jsonStr(jsonDict(obj, "operation") ?? [:], "state")
                 if opState == "failed" {
                     return CommandResult(ok: false, data: obj, error: jsonStr(obj, "error", default: "Operation failed."), uncertain: false, operationId: opId)
@@ -467,9 +553,31 @@ final class AppStore: ObservableObject {
     var personalAgentSlots: [[String: Any]] { jsonArray(jsonDict(snapshot, "personalAgents") ?? [:], "slots") }
     var agents: [[String: Any]] { jsonArray(jsonDict(snapshot, "agents") ?? [:], "agents") }
     var projects: [[String: Any]] { jsonArray(snapshot, "projects") }
-    var lotusMemories: [[String: Any]] { jsonArray(jsonDict(snapshot, "lotus") ?? [:], "memories") }
+    var lotusSlot: Int { Int(lotusLayer.split(separator: ":").last ?? "") ?? 1 }
+
+    var lotusMemories: [[String: Any]] {
+        let slots = jsonArray(jsonDict(snapshot, "personalAgentContext") ?? [:], "slots")
+        if let slot = slots.first(where: { jsonInt($0, "slot") == lotusSlot }) {
+            return jsonArray(slot, "memories")
+        }
+        return jsonArray(jsonDict(snapshot, "lotus") ?? [:], "memories").filter {
+            jsonStr($0, "scope") == lotusLayer
+        }
+    }
+
+    func recallMemory() async {
+        let slot = lotusSlot, query = lotusQuery
+        let res = await sendCommand("lotus.recall", data: ["slot": slot, "query": query])
+        guard slot == lotusSlot, query == lotusQuery else { return }
+        let lines = jsonDict(res.data, "data")?["lines"] as? [String] ?? []
+        lotusRecallResult = res.ok ? (lines.isEmpty ? "No matching memories" : lines.joined(separator: "\n")) : (res.error ?? "Recall failed")
+    }
     var skyDriveSummary: [String: Any] { jsonDict(snapshot, "skydrive") ?? [:] }
     var skyDiveDives: [[String: Any]] { jsonArray(jsonDict(snapshot, "skydive") ?? [:], "dives") }
+    /// Unsent notes, by goal.
+    @Published var goalNotes: [String: String] = [:]
+    var modelLab: [String: Any] { jsonDict(snapshot, "modelLab") ?? [:] }
+    var goalRuns: [[String: Any]] { jsonArray(jsonDict(snapshot, "goals") ?? [:], "runs") }
     var nocaRuns: [[String: Any]] { jsonArray(jsonDict(snapshot, "noca") ?? [:], "runs") }
 
     func loadNocaRun(_ id: String) async {
@@ -482,9 +590,11 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func planNocaRun(goalOverride: String? = nil) async {
+    /// The id of the run this call planned; nil when none was planned (an earlier run may still be selected).
+    @discardableResult
+    func planNocaRun(goalOverride: String? = nil) async -> String? {
         let goal = (goalOverride ?? nocaGoal).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !goal.isEmpty, !nocaBusy else { return }
+        guard !goal.isEmpty, !nocaBusy else { return nil }
         nocaBusy = true
         defer { nocaBusy = false }
 
@@ -519,9 +629,10 @@ final class AppStore: ObservableObject {
             selectedNocaRunDetail = run
             showToast("NOCA run planned (\(jsonArray(run, "steps").count) steps)")
             await refreshState()
-        } else {
-            showToast("NOCA plan failed: \(res.error ?? "error")")
+            return rid.isEmpty ? nil : rid
         }
+        showToast("NOCA plan failed: \(res.error ?? "error")")
+        return nil
     }
 
     func stepNocaRun() async {
@@ -678,8 +789,27 @@ final class AppStore: ObservableObject {
         }
     }
     var devices: [[String: Any]] { jsonArray(snapshot, "devices") }
+    var activeDeviceCount: Int { devices.filter { !jsonBool($0, "revoked") }.count }
+    var remoteConfigured: Bool { jsonBool(snapshot, "remoteConfigured") }
+    var remoteUrl: String { jsonStr(snapshot, "remoteUrl") }
     var voiceState: [String: Any] { jsonDict(snapshot, "voice") ?? [:] }
     var thermalState: [String: Any] { jsonDict(snapshot, "thermal") ?? [:] }
+
+    func configureRemoteGateway(url: String, enabled: Bool) async {
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        var payload: [String: Any] = ["enabled": enabled]
+        if enabled {
+            payload["url"] = trimmed
+        }
+        let res = await sendCommand("remote.configure", data: payload)
+        if res.ok {
+            showToast(enabled ? "HTTPS gateway saved" : "Remote gateway disabled")
+            if enabled { remoteGatewayDraft = "" }
+            await refreshState()
+        } else {
+            showToast("Gateway error: \(res.error ?? "failed")")
+        }
+    }
 
     var modelOptions: [ModelOption] {
         var opts: [ModelOption] = [ModelOption(id: "auto", label: "Auto (Host Router)", provider: "auto", model: nil, isLocal: true)]
@@ -736,7 +866,7 @@ final class AppStore: ObservableObject {
                 ))
             }
             // 4. Consequential mission permission requests
-            for r in jsonArray(m, "requests") where jsonStr(r, "status") == "pending" || r["decision"] == nil {
+            for r in jsonArray(m, "requests") where jsonDouble(r, "resolvedAt") == 0 {
                 let rid = jsonStr(r, "id")
                 let reason = jsonStr(r, "reason", default: jsonStr(r, "action", default: "Permission required"))
                 let digest = jsonDict(r, "promotion").flatMap { $0["contentHash"] as? String }
@@ -871,6 +1001,7 @@ final class AppStore: ObservableObject {
         guard !composerHistory.isEmpty else { return }
         if older {
             if composerHistoryIndex < 0 {
+                draftBeforeHistory = chatDraft
                 composerHistoryIndex = composerHistory.count - 1
             } else if composerHistoryIndex > 0 {
                 composerHistoryIndex -= 1
@@ -883,7 +1014,8 @@ final class AppStore: ObservableObject {
                 chatDraft = composerHistory[composerHistoryIndex]
             } else {
                 composerHistoryIndex = -1
-                chatDraft = ""
+                chatDraft = draftBeforeHistory
+                draftBeforeHistory = ""
             }
         }
     }
@@ -927,24 +1059,159 @@ final class AppStore: ObservableObject {
             "localOnly": localOnly,
         ]
         if !composerProjectId.isEmpty { payload["projectId"] = composerProjectId }
+        let chat = currentChatId
         let res = await sendCommand("mission.create", data: payload)
         if res.ok {
             let mObj = jsonDict(res.data, "mission") ?? jsonDict(jsonDict(res.data, "data") ?? [:], "mission") ?? [:]
             let mid = jsonStr(mObj, "id")
             let mTitle = jsonStr(mObj, "title", default: "Planned Mission")
-            chatMessages.append(ChatMessage(
+            // Another chat may have been opened meanwhile; the mission itself is in Tasks either way.
+            if chat == currentChatId { chatMessages.append(ChatMessage(
                 speaker: "Agent Coordinator",
                 isUser: false,
                 text: "Mission **\(mTitle)** drafted from your plan. Review and approve it below or in the Approval Center.",
                 meta: "Mission · \(jsonStr(mObj, "state", default: "waiting_for_approval"))",
                 mode: .build,
                 linkedMissionId: mid.isEmpty ? nil : mid
-            ))
+            )) }
             showToast("Mission drafted from plan")
             await refreshState()
         } else {
-            showToast("Mission draft failed: \(res.error ?? "error")")
+            // The reason needs reading and acting on; a toast is gone in seconds.
+            let reason = "Mission not created: \(res.error ?? "Unknown error")"
+            if chat == currentChatId { chatMessages.append(ChatMessage(speaker: "Agent Coordinator", isUser: false, text: reason, mode: .build)) }
+            else { showToast(reason) }
         }
+    }
+
+    // MARK: Past chats
+
+    private func scheduleChatSave() {
+        chatSaveTask?.cancel()
+        chatSaveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            if !Task.isCancelled { self?.saveCurrentChat() }
+        }
+    }
+
+    /// False when the chat could not be written; callers then keep it on screen.
+    @discardableResult
+    func saveCurrentChat() -> Bool {
+        chatSaveTask?.cancel()
+        guard !chatMessages.isEmpty else { return true }
+        do {
+            try ChatArchive.save(SavedChat(id: currentChatId, messages: chatMessages))
+            return true
+        } catch {
+            showToast("This chat could not be saved: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// Ends any answer still being written, so its text cannot land in another chat, then saves this one.
+    private func leaveChat() async -> Bool {
+        chatStreamTask?.cancel()
+        activeChatTaskId = nil
+        for _ in 0..<40 where chatSending { try? await Task.sleep(nanoseconds: 100_000_000) }
+        guard !chatSending else {
+            showToast("This chat is still working. Try again in a moment.")
+            return false
+        }
+        return saveCurrentChat()
+    }
+
+    func startNewChat() async {
+        guard await leaveChat() else { return }
+        currentChatId = UUID()
+        chatMessages.removeAll()
+        composerAttachments.removeAll()
+    }
+
+    func showChatHistory() {
+        saveCurrentChat()
+        savedChats = ChatArchive.list()
+        chatDeleteCandidate = nil
+        chatHistoryOpen = true
+    }
+
+    func openChat(_ chat: SavedChat) async {
+        chatHistoryOpen = false
+        guard chat.id != currentChatId, await leaveChat() else { return }
+        currentChatId = chat.id
+        chatMessages = chat.messages.map { message in
+            var restored = message
+            if restored.isStreaming { restored.isStreaming = false; restored.meta = "Interrupted" }
+            return restored
+        }
+        selectedTab = .chat
+        if let dive = chat.messages.last(where: { $0.linkedSkyDiveId != nil })?.linkedSkyDiveId { await loadSkyDiveDetail(dive) }
+    }
+
+    func deleteChat(_ id: UUID) async {
+        chatDeleteCandidate = nil
+        if id == currentChatId {
+            guard await leaveChat() else { return }
+            currentChatId = UUID()
+            chatMessages.removeAll()
+        }
+        do { try ChatArchive.delete(id) } catch { showToast("Could not delete the chat: \(error.localizedDescription)") }
+        savedChats = ChatArchive.list()
+    }
+
+    /// Starts a long-running goal. What this chat already produced goes along as material.
+    private func startGoal(_ goal: String) async {
+        guard !goal.isEmpty else {
+            chatMessages.append(ChatMessage(speaker: "Bunny Goal", isUser: false, text: "Write what you want after /goal, for example: /goal Make a complete 3D city game.", mode: .goal))
+            return
+        }
+        let earlier = chatMessages.dropLast().suffix(10)
+            .filter { !$0.text.isEmpty && $0.linkedGoalId == nil && $0.showsModels == nil && $0.linkedMissionId == nil && $0.linkedSkyDiveId == nil }
+            .map { "\($0.isUser ? "Owner" : "Bunny"): \($0.text)" }.joined(separator: "\n\n")
+        var data: [String: Any] = ["goal": goal]
+        if !earlier.isEmpty { data["seed"] = String(earlier.suffix(100_000)) }
+        // Goals run on this Mac only. A cloud choice in the model menu falls back to the automatic local one.
+        let opt = modelOptions.first(where: { $0.id == selectedModelId })
+        if let opt, opt.provider == "ollama", opt.isLocal, let model = opt.model { data["model"] = model }
+        let res = await sendCommand("goalrun.start", data: data)
+        guard res.ok, let run = jsonDict(jsonDict(res.data, "data") ?? res.data, "run") else {
+            chatMessages.append(ChatMessage(speaker: "Bunny Goal", isUser: false, text: "The goal was not started: \(res.error ?? "unknown error")", mode: .goal))
+            return
+        }
+        chatMessages.append(ChatMessage(
+            speaker: "Bunny Goal",
+            isUser: false,
+            text: "Working on **\(goal)**. This runs on your Mac until it is done, for up to \(jsonInt(run, "limitMs") / 3_600_000) hours. You can keep chatting, switch chats or close this window.",
+            meta: "Goal · local",
+            mode: .goal,
+            linkedGoalId: jsonStr(run, "id")
+        ))
+        await refreshState()
+    }
+
+    /// Tests the installed local models, or stops doing so.
+    func modelLabCommand(_ action: String) async {
+        let res = await sendCommand(action, data: [:])
+        if !res.ok { showToast(res.error ?? "That did not work.") }
+        await refreshState()
+    }
+
+    func goalCommand(_ action: String, _ id: String, text: String? = nil) async -> Bool {
+        var data: [String: Any] = ["id": id]
+        if let text { data["text"] = text }
+        let res = await sendCommand(action, data: data)
+        if !res.ok { showToast(res.error ?? "That did not work.") }
+        await refreshState()
+        return res.ok
+    }
+
+    /// Opens the finished page, or the folder when there is no page yet.
+    func openGoalResult(_ folder: String, page: Bool) {
+        let root = jsonStr(skyDriveSummary, "root")
+        guard !root.isEmpty, !folder.isEmpty else { showToast("The folder is not known yet."); return }
+        let url = URL(fileURLWithPath: root, isDirectory: true).appendingPathComponent(folder, isDirectory: true)
+        let index = url.appendingPathComponent("index.html")
+        guard FileManager.default.fileExists(atPath: url.path) else { showToast("No files yet."); return }
+        NSWorkspace.shared.open(page && FileManager.default.fileExists(atPath: index.path) ? index : url)
     }
 
     func sendChat(prompt: String) async {
@@ -960,9 +1227,8 @@ final class AppStore: ObservableObject {
 
         // Instant /clear command
         if trimmed.lowercased() == "/clear" {
-            chatMessages.removeAll()
-            composerAttachments.removeAll()
-            showToast("Conversation cleared")
+            await startNewChat()
+            showToast("New chat started. The old one is in Chats.")
             return
         }
 
@@ -974,9 +1240,10 @@ final class AppStore: ObservableObject {
                 selectedTab = .tasks
                 return
             }
+            chatSending = true
+            defer { chatSending = false }
             chatMessages.append(ChatMessage(speaker: "You", isUser: true, text: trimmed, meta: "NOCA", mode: .build))
-            await planNocaRun(goalOverride: nocaGoalText)
-            let rid = selectedNocaRunId
+            let rid = await planNocaRun(goalOverride: nocaGoalText) ?? ""
             chatMessages.append(ChatMessage(
                 speaker: "Bunny NOCA",
                 isUser: false,
@@ -988,6 +1255,13 @@ final class AppStore: ObservableObject {
             ))
             tasksSubTab = .noca
             selectedTab = .tasks
+            return
+        }
+
+        // /models -> what each local model is good at, measured on this Mac
+        if trimmed.lowercased() == "/models" {
+            chatMessages.append(ChatMessage(speaker: "Bunny", isUser: false, text: "These are the models on this Mac, tested on the jobs a goal is made of. A goal uses the best one for each job, unless you choose a model yourself.", meta: "Models · local", showsModels: true))
+            await refreshState()
             return
         }
 
@@ -1008,12 +1282,18 @@ final class AppStore: ObservableObject {
             if let sp = trimmed.firstIndex(of: " ") {
                 bodyText = String(trimmed[sp...]).trimmingCharacters(in: .whitespacesAndNewlines)
             }
+        } else if lower.hasPrefix("/goal ") || lower == "/goal" {
+            effectiveMode = .goal
+            bodyText = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
         } else if lower.hasPrefix("/ask ") {
             effectiveMode = .ask
         } else if lower.hasPrefix("/review ") || lower.hasPrefix("/fix ") || lower.hasPrefix("/explain ") {
             effectiveMode = .ask
         }
 
+        // The choice at the moment of sending holds for this whole message: switching the toggle while a local answer is
+        // streaming must not send the same words to a cloud provider.
+        let localOnly = self.localOnly
         let currentAttachments = composerAttachments
         let currentCriteria = composerAcceptanceCriteria
             .split(separator: "\n")
@@ -1076,6 +1356,12 @@ final class AppStore: ObservableObject {
             return
         }
 
+        // Goal -> the Host works on it for hours; the card in this chat follows it
+        if effectiveMode == .goal {
+            await startGoal(bodyText)
+            return
+        }
+
         // 3. Build Mode -> resolve @context + criteria via composer.prepare, then draft structured Mission
         if effectiveMode == .build {
             var prepData: [String: Any] = [
@@ -1088,11 +1374,16 @@ final class AppStore: ObservableObject {
             if !currentVerify.isEmpty { prepData["verifyCommand"] = currentVerify }
 
             let prep = await sendCommand("composer.prepare", data: prepData)
+            guard prep.ok else {
+                // Going on would create a mission without the files, criteria and check the owner asked for.
+                composerAttachments = currentAttachments
+                chatMessages.append(ChatMessage(speaker: "Agent Coordinator", isUser: false, text: "No mission was created: \(prep.error ?? "the request could not be prepared").", mode: .build))
+                return
+            }
             let prepPayload = jsonDict(prep.data, "data") ?? prep.data
             let enrichedObjective = jsonStr(prepPayload, "enrichedPrompt", default: bodyText.isEmpty ? trimmed : bodyText)
             let resolvedRefs = jsonArray(prepPayload, "attachments")
-                .filter { jsonBool($0, "ok") }
-                .map { jsonStr($0, "ref") }
+                .map { jsonBool($0, "ok") ? jsonStr($0, "ref") : "\(jsonStr($0, "ref")) (not attached)" }
 
             var missionPayload: [String: Any] = [
                 "objective": enrichedObjective,
@@ -1144,8 +1435,9 @@ final class AppStore: ObservableObject {
             // Build bounded multi-turn conversation history (exclude current turn & placeholder)
             let historySlice = chatMessages.dropLast(2).suffix(10).compactMap { msg -> [String: String]? in
                 let t = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !t.isEmpty, msg.linkedMissionId == nil, msg.linkedSkyDiveId == nil else { return nil }
-                return ["role": msg.isUser ? "user" : "assistant", "content": String(t.prefix(4000))]
+                guard !t.isEmpty, msg.linkedMissionId == nil, msg.linkedSkyDiveId == nil, msg.linkedGoalId == nil, msg.showsModels == nil else { return nil }
+                // Sent whole: the Host fits the history to the model and keeps how each answer ended, which "continue" needs.
+                return ["role": msg.isUser ? "user" : "assistant", "content": String(t.prefix(100_000))]
             }
 
             var reqBody: [String: Any] = [
@@ -1262,7 +1554,7 @@ final class AppStore: ObservableObject {
                             }
                         case "fallback":
                             let reason = jsonStr(obj, "reason")
-                            if self.localOnly {
+                            if localOnly {
                                 if placeholderIdx < self.chatMessages.count {
                                     self.chatMessages[placeholderIdx].isStreaming = false
                                     self.chatMessages[placeholderIdx].text = "Local model unavailable: \(reason.isEmpty ? "Check Ollama" : reason)"
@@ -1279,7 +1571,7 @@ final class AppStore: ObservableObject {
                                 if self.chatMessages[placeholderIdx].text.isEmpty {
                                     self.chatMessages[placeholderIdx].text = "Error: \(err)"
                                 }
-                                self.chatMessages[placeholderIdx].meta = "ollama · \(streamModel) · error"
+                                self.chatMessages[placeholderIdx].meta = "ollama · \(streamModel) · error: \(err)"
                             }
                         default:
                             break
@@ -1356,6 +1648,8 @@ final class AppStore: ObservableObject {
         while Date() < deadline && activeChatTaskId == taskId {
             try? await Task.sleep(nanoseconds: 500_000_000)
             _ = await refreshState()
+            // "New" empties the conversation while the task goes on; there is no message left to update.
+            guard placeholderIdx < chatMessages.count else { break }
             if let live = tasks.first(where: { jsonStr($0, "id") == taskId }) {
                 let st = jsonStr(live, "state")
                 let out = jsonStr(live, "output")
@@ -1383,7 +1677,12 @@ final class AppStore: ObservableObject {
                 }
             }
         }
-        if placeholderIdx < chatMessages.count { chatMessages[placeholderIdx].isStreaming = false }
+        if placeholderIdx < chatMessages.count {
+            chatMessages[placeholderIdx].isStreaming = false
+            if ["Thinking…", "Waiting in Approval Center…"].contains(chatMessages[placeholderIdx].text) {
+                chatMessages[placeholderIdx].text = "No answer arrived here yet. See **Tasks** for this request."
+            }
+        }
         activeChatTaskId = nil
     }
 
@@ -1391,6 +1690,13 @@ final class AppStore: ObservableObject {
         if let st = chatStreamTask {
             st.cancel()
             chatStreamTask = nil
+            return // The answer being written is what Stop is for; an unrelated mission keeps running.
+        }
+        if let id = activeChatTaskId {
+            activeChatTaskId = nil
+            _ = await sendCommand("stop", data: ["id": id, "reason": "user_stop"])
+            await refreshState()
+            return
         }
         guard let item = activeStoppableItem else {
             activeChatTaskId = nil

@@ -1,3 +1,5 @@
+import { defaultLocalChatModel, isEmbeddingModel } from "../router.ts";
+import { ollamaBaseUrl, selectOllamaModel } from "../ollama-local.server.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -115,15 +117,14 @@ function extractJsonObject(raw: string): Record<string, unknown> | null {
   }
 }
 
+/** NOCA's own default: a local NVIDIA Nemotron when one is installed, otherwise the model Chat prefers. A requested model always wins. */
+export function preferredNocaModel(names: readonly string[]): string | null {
+  return names.find((name) => /nemotron/i.test(name) && !isEmbeddingModel(name) && !/(:|-)cloud$/i.test(name)) ?? defaultLocalChatModel(names);
+}
+
 async function pickOllamaChatModel(ollamaBase: string, requested: string | null, signal: AbortSignal): Promise<string | null> {
   if (requested && requested !== "auto" && !/embed/i.test(requested)) return requested;
-  const tagsRes = await fetch(`${ollamaBase}/api/tags`, {
-    signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]),
-  });
-  if (!tagsRes.ok) return null;
-  const json = (await tagsRes.json()) as { models?: { name?: string }[] };
-  const names = (json.models ?? []).map((m) => m.name ?? "").filter((n) => n && !/embed/i.test(n));
-  return names.find((n) => /qwen3\.5|qwen3|llama|mistral|gemma/i.test(n)) ?? names[0] ?? null;
+  return (await selectOllamaModel({ base: ollamaBase, requested: null, localOnly: false, signal, prefer: preferredNocaModel })).model;
 }
 
 async function defaultOllamaPlanner(req: {
@@ -135,7 +136,7 @@ async function defaultOllamaPlanner(req: {
   signal: AbortSignal;
 }): Promise<NocaPlannerOutput | null> {
   try {
-    const ollamaBase = (process.env.OLLAMA_HOST || "http://127.0.0.1:11434").replace(/\/+$/, "");
+    const ollamaBase = ollamaBaseUrl();
     const model = await pickOllamaChatModel(ollamaBase, req.model, req.signal);
     if (!model) return null;
 
@@ -335,6 +336,10 @@ export class NocaRuntime {
           return {
             ...run,
             status: "stopped" as const,
+            // A step that was mid-action has no known outcome; it is never left looking active.
+            steps: run.steps.map((step) => step.state === "running"
+              ? { ...step, state: "uncertain" as const, error: "Host restarted during this step; its outcome is unknown.", finishedAt: this.now() }
+              : step),
             lastError: "Host restarted while NOCA run was active.",
             updatedAt: this.now(),
           };
@@ -1110,6 +1115,8 @@ export class NocaRuntime {
 
   stop(runId: string, reason = "Stopped by operator."): NocaRun {
     const run = this.requireRun(runId);
+    // A finished run keeps its recorded result.
+    if (["completed", "failed", "stopped"].includes(run.status)) return structuredClone(run);
     const ac = this.activeControllers.get(runId);
     if (ac) {
       ac.abort(reason);

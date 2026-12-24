@@ -85,6 +85,11 @@ Run-Checked 'java' @('-cp',$tests,'com.routeragent.jev.ManifestLauncherTest',(Jo
 # E3-A: the device-local appearance model (strict schema reads, the published Glass Intensity mapping, fixed palettes).
 Run-Checked 'javac' @('--release','8','-d',$tests,(Join-Path $sourceDirectory 'java/com/routeragent/jev/CompanionAppearance.java'),(Join-Path $workspace 'android/tests/CompanionAppearanceTest.java'))
 Run-Checked 'java' @('-cp',$tests,'com.routeragent.jev.CompanionAppearanceTest')
+# Fragment-only pairing invite parser and real-time SSE line parser.
+Run-Checked 'javac' @('--release','8','-encoding','UTF-8','-d',$tests,(Join-Path $sourceDirectory 'java/com/routeragent/jev/ServerAddress.java'),(Join-Path $sourceDirectory 'java/com/routeragent/jev/PairingInvite.java'),(Join-Path $workspace 'android/tests/PairingInviteTest.java'))
+Run-Checked 'java' @('-cp',$tests,'com.routeragent.jev.PairingInviteTest')
+Run-Checked 'javac' @('--release','8','-encoding','UTF-8','-d',$tests,(Join-Path $sourceDirectory 'java/com/routeragent/jev/SseLineParser.java'),(Join-Path $workspace 'android/tests/SseLineParserTest.java'))
+Run-Checked 'java' @('-cp',$tests,'com.routeragent.jev.SseLineParserTest')
 # MA5-S1: the core journeys are native. The compiled app must not reference android.webkit at all.
 $dexBytes = [IO.File]::ReadAllBytes((Join-Path $dex 'classes.dex'))
 if ([Text.Encoding]::ASCII.GetString($dexBytes).Contains('Landroid/webkit/')) { throw 'classes.dex references android.webkit; the companion must not depend on a WebView.' }
