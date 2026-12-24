@@ -48,6 +48,27 @@ test("local chat: a model that got stuck repeating itself is stopped early; ordi
     assert.ok(sent < 2_000, `stopped after ${sent} lines`);
   } finally { server.closeAllConnections(); server.close(); }
   const map = Array.from({ length: 14 }, () => `  "${".".repeat(40)}",\n`).join(""), list = Array.from({ length: 200 }, (_, i) => `  { id: ${i}, x: 0, y: 0 },\n`).join("");
-  for (const fine of [map, list, "x".repeat(300), ""]) assert.equal(repeats(fine), false);
-  for (const stuck of ["a".repeat(2_500), "I am sorry. ".repeat(200), `start\n${"\n".repeat(2_100)}`]) assert.equal(repeats(stuck), true);
+  const block = (n: number) => `function part${n}() {\n${Array.from({ length: 20 }, (_, i) => `  const value${i} = ${i} * 2;\n`).join("")}}\n`;
+  for (const fine of [map, list, Array.from({ length: 12 }, (_, n) => block(n)).join(""), block(1).repeat(2), "x".repeat(300), ""]) assert.equal(repeats(fine), false);
+  for (const stuck of ["a".repeat(2_500), "I am sorry. ".repeat(200), `start\n${"\n".repeat(2_100)}`, `start\n${block(1).repeat(9)}`, `start\n${block(1).repeat(9).slice(0, -77)}`]) assert.equal(repeats(stuck), true);
+});
+
+test("local chat: a model that asked to think little goes in circles unseen is stopped; normal thinking is not", async () => {
+  for (const [size, values, looped] of [[8_000, ["minimal"], false], [60_000, ["minimal"], true], [60_000, [true], false]] as const) {
+    let sent = 0;
+    const server = createServer((req, res) => {
+      if (req.url === "/api/show") return void res.end(JSON.stringify({ thinking: { values } }));
+      const timer = setInterval(() => {
+        if (sent < size) { sent += 1_000; res.write(`${JSON.stringify({ message: { content: "", thinking: `Wait, ${sent}. `.padEnd(1_000, "hm ") } })}\n`); return; }
+        clearInterval(timer); res.end(`${JSON.stringify({ message: { content: "done" }, done: true, eval_count: 1 })}\n`);
+      }, 1);
+      res.on("close", () => clearInterval(timer));
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    try {
+      const reply = await streamLocalChat({ base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, model: `think-${size}-${values[0]}`, messages: [], options: {}, signal: new AbortController().signal });
+      assert.deepEqual([reply.looped, reply.text], looped ? [true, ""] : [false, "done"], `${size} ${values[0]}`);
+      if (looped) assert.ok(sent < 30_000, `stopped after ${sent}`);
+    } finally { server.closeAllConnections(); server.close(); }
+  }
 });

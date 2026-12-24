@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkFile, codeClues, fitHistory, GoalEngine, joinReply, looseFind, missingReferences, parseOutput, stitch, type GoalChat, type GoalDeps } from "./goal-run.server.ts";
+import { checkFile, codeClues, fitHistory, GoalEngine, GOAL_FORMAT, joinReply, looseFind, missingReferences, parseOutput, stitch, type GoalChat, type GoalDeps } from "./goal-run.server.ts";
 
 const signalless = (text: string, truncated = false) => ({ text, truncated, outputTokens: 1, model: "fake" });
 const file = (name: string, body: string, notes = "") => `=== FILE: ${name} ===\n${body}\n=== END FILE ===\n${notes ? `=== NOTES ===\n${notes}\n=== END NOTES ===` : ""}`;
@@ -246,6 +246,17 @@ test("goal: names that do not add up are found, and working code raises no clue"
 });
 
 const change = (find: string, replace: string, path = "a.js") => `=== EDIT: ${path} ===\n<<<<<<< FIND\n${find}\n=======\n${replace}\n>>>>>>> REPLACE\n=== END EDIT ===`;
+test("goal: changes in labelled sections are read, however the model closes them", () => {
+  const part = (find: string, replace: string, end = "=== END EDIT ===") => `=== EDIT: a.js ===\n--- FIND ---\n${find}\n--- REPLACE ---\n${replace}${replace && "\n"}${end}`;
+  const read = (text: string) => { const out = parseOutput(text); return [out.open, out.edits.map((item) => [item.path, item.find, item.replace])]; };
+  for (const end of ["=== END EDIT ===", "--- END EDIT ===", "--- END EDIT ---", "=== END EDIT ---", "--- REPLACE ---\n=== END EDIT ===", "--- END REPLACE ---\n=== END EDIT ==="])
+    assert.deepEqual(read(`${part("a\n  b", "c", end)}\n\n${part("d", "", end)}\n=== NOTES ===\nn\n=== END NOTES ===`), [false, [["a.js", "a\n  b", "c"], ["a.js", "d", ""]]], end);
+  assert.deepEqual(read("=== EDIT: a.js ===\n--- FIND ---\na\n--- REPLACE ---\nb\n--- FIND ---\nc\n--- REPLACE ---\nd\n=== END EDIT ==="), [false, [["a.js", "a", "b"], ["a.js", "c", "d"]]], "two changes in one block");
+  assert.equal(parseOutput("=== EDIT: a.js ===\n--- FIND ---\na\n--- REPLACE ---\nb").open, true);
+  // Closing with a line that looks like the divider is what small models trip over.
+  assert.doesNotMatch(GOAL_FORMAT, /^={5,}$/m);
+  assert.equal(parseOutput(GOAL_FORMAT.slice(GOAL_FORMAT.indexOf("=== FILE"))).edits.length, 1, "the format shown to the model is one that is read");
+});
 test("goal: a line break the model forgot between two blocks loses nothing", () => {
   const out = parseOutput(`${change("a", "b")}${change("c", "d")}=== NOTES ===\nn\n=== END NOTES ===`);
   assert.deepEqual([out.open, out.edits.map((item) => item.find + item.replace), out.notes], [false, ["ab", "cd"], "n"]);

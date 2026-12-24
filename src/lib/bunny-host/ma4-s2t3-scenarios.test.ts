@@ -33,7 +33,7 @@ async function bench(o: { model: ReturnType<typeof fakeModel>; services?: Return
   const now = () => Date.now() + clock.offset;
   const port = await freePort();
   const options = { dataDirectory: stateDir, root: cwd, port, adapters: [], sample: telemetry,
-    ptasks: { executors: [localGenerate, localReview], call: o.model.call, modelAvailable: async (m: string) => m === MODEL, now },
+    ptasks: { executors: [localGenerate, localReview], call: o.model.call, modelAvailable: async (m: string) => m === MODEL, resources: () => ({ ok: true, detail: "" }), now },
     connected: { allowLoopback: true, services: o.services ?? null },
     proactive: { now, maxSleepMs: 2_000 } };
   let host: Host = await startHost(options);

@@ -115,7 +115,7 @@ const unfence = (text: string) => {
 };
 const BLOCK = /^=== (FILE|EDIT|NOTES)(?:: *(.+?))? *===[ \t]*\n([\s\S]*?)^=== END(?: \1)? *===[ \t]*$/gm;
 /** A line break forgotten after one block would hide the next, and with it a whole good reply. */
-const separate = (text: string) => text.replace(/^(>>>>>>> REPLACE)[ \t]*(?==== END)/gm, "$1\n").replace(/^(=== END(?: (?:FILE|EDIT|NOTES))? ===)[ \t]*(?==== (?:FILE|EDIT|NOTES)\b)/gm, "$1\n");
+const separate = (text: string) => text.replace(/^[-=]{3} END (FILE|EDIT|NOTES) [-=]{3}/gm, "=== END $1 ===").replace(/^(>>>>>>> REPLACE)[ \t]*(?==== END)/gm, "$1\n").replace(/^(=== END(?: (?:FILE|EDIT|NOTES))? ===)[ \t]*(?==== (?:FILE|EDIT|NOTES)\b)/gm, "$1\n");
 export function parseOutput(reply: string): GoalOutput {
   const text = separate(reply);
   const out: GoalOutput = { files: [], edits: [], notes: "", open: false };
@@ -123,7 +123,10 @@ export function parseOutput(reply: string): GoalOutput {
     const [, kind, path, body] = match;
     if (kind === "NOTES") out.notes = body!.trim();
     else if (path && kind === "FILE") out.files.push({ path: path.trim(), content: unfence(body!) });
-    else if (path) for (const edit of body!.matchAll(/^<<<<<<< FIND[ \t]*\n([\s\S]*?)\n=======[ \t]*\n([\s\S]*?)\n?>>>>>>> REPLACE[ \t]*$/gm)) out.edits.push({ path: path.trim(), find: edit[1]!, replace: edit[2]! });
+    // The second style, as git writes conflicts, is no longer asked for: small models confuse its divider with the end of
+    // the block and then repeat it for ever. Some still answer that way.
+    else if (path) for (const style of [/^--- FIND ---[ \t]*\n([\s\S]*?)\n--- REPLACE ---[ \t]*\n([\s\S]*?)\n?(?=^--- (?:FIND|REPLACE|END\b.*) ---|(?![\s\S]))/gm, /^<<<<<<< FIND[ \t]*\n([\s\S]*?)\n=======[ \t]*\n([\s\S]*?)\n?>>>>>>> REPLACE[ \t]*$/gm])
+      for (const edit of body!.matchAll(style)) out.edits.push({ path: path.trim(), find: edit[1]!, replace: edit[2]! });
   }
   out.open = /^=== (?:FILE|EDIT)/m.test(text.replace(BLOCK, ""));
   return out;
@@ -255,16 +258,18 @@ the complete file
 === END FILE ===
 A change to part of an existing file (FIND must be copied exactly from it and occur once):
 === EDIT: name.ext ===
-<<<<<<< FIND
+--- FIND ---
 old lines
-=======
+--- REPLACE ---
 new lines
->>>>>>> REPLACE
 === END EDIT ===
 Always end with what later steps must know (names, functions, decisions), in at most 8 short lines:
 === NOTES ===
 ...
 === END NOTES ===`;
+
+/** The model thought in circles and gave no answer. Asked the same again, it does the same again. */
+class NoAnswer extends Error {}
 
 export class GoalEngine {
   private readonly deps: GoalDeps;
@@ -439,13 +444,14 @@ export class GoalEngine {
         const started = Date.now();
         try {
           const reply = await this.deps.chat({ model, messages, schema, maxTokens, signal });
+          if (reply.looped && !reply.text.trim()) throw new NoAnswer("The model thought in circles and gave no answer.");
           if (!reply.text.trim()) throw new Error("The model gave an empty answer.");
           run.modelCalls++; run.outputTokens += reply.outputTokens; run.modelUsed = reply.model; this.loaded.add(reply.model);
           if (reply.looped && ++stuck < 3) { attempt--; continue; } // another try usually goes well; more of the same never does
           return reply;
         } catch (error) {
           signal.throwIfAborted();
-          if (attempt >= delays.length) throw error;
+          if (error instanceof NoAnswer || attempt >= delays.length) throw error;
           run.activity = `Model problem (${problemLine(error)}). Trying again.`;
           this.update(run, "goal.waiting", run.activity);
           await new Promise<void>((resolve) => {
@@ -542,16 +548,26 @@ export class GoalEngine {
     step.state = "running";
     run.activity = step.title;
     this.update(run, "goal.step", step.title);
-    let feedback = "", problems: string[] = [];
+    let feedback = "", problems: string[] = [], circles = false;
     try {
       const before = this.ownFiles(run), worked = (await this.pageProblems(before, signal))?.length === 0;
       const first = this.modelFor(run, "code");
       for (let attempt = 0; attempt <= GOAL_LIMITS.repairs; attempt++) {
         // A model that failed twice rarely sees its own mistake; the next best one may.
-        const model = attempt < 2 || !first ? first : this.modelFor(run, "code", [first]) ?? first;
+        const model = (attempt < 2 && !circles) || !first ? first : this.modelFor(run, "code", [first]) ?? first;
         const { reply, chars } = await this.window(model, signal);
         const task = `THIS STEP: ${step.title}\n${step.detail}${step.files.length ? `\nFiles: ${step.files.join(", ")}` : ""}${feedback}\n\n${GOAL_FORMAT}`;
-        const output = parseOutput(await this.ask(run, model, `${this.brief(run, chars - task.length - GOAL_SYSTEM.length, step.files)}\n\n${task}`, signal, reply));
+        let answer: string;
+        try { answer = await this.ask(run, model, `${this.brief(run, chars - task.length - GOAL_SYSTEM.length, step.files)}\n\n${task}`, signal, reply); }
+        catch (error) {
+          if (!(error instanceof NoAnswer)) throw error;
+          if (step.check) break; // looked for a fault and found none it could name: what is there stays
+          problems = [error.message];
+          if (circles && model === first) break; // there is no other model to ask
+          circles = true;
+          continue;
+        }
+        const output = parseOutput(answer);
         signal.throwIfAborted();
         const applied = await this.apply(run, output, step.check);
         problems = applied.problems;

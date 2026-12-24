@@ -70,7 +70,7 @@ export async function tryPage(files: ReadonlyMap<string, string>, signal: AbortS
     await page.waitForTimeout(800);
     if (options.play !== false) {
       const button = page.locator("button, [role=button], input[type=button], a").filter({ hasText: /start|play|begin|new game|go!?$/i }).first();
-      if (await button.isVisible().catch(() => false)) {
+      if (await button.isVisible().catch(() => false) && await button.isEnabled().catch(() => false)) {
         const label = clip((await button.innerText().catch(() => "")).trim(), 30);
         await button.click({ timeout: 2_000 }).catch(() => add(`The "${label}" button did not answer a click: something covers it, or its code never ends.`));
         await page.waitForTimeout(500);
@@ -228,9 +228,11 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
       const after = await now();
       await note(`Clicked ${kind.name} ${index + 1} of ${kind.count}: it was ${as(kind.each[index])}, now it is ${as(after?.each[index])}`, after?.states);
     }
+    const still = await shown(page);
     await page.waitForTimeout(1_500);
+    const same = await shown(page) === still;
     const later = await now();
-    await note(`Waited a moment: ${clicked.map((index) => `${later?.name ?? "part"} ${index + 1} is now ${as(later?.each[index])}`).join(", ")}`, later?.states);
+    await note(`Nobody clicked for a moment${same ? ", and nothing changed" : ""}: ${clicked.map((index) => `${later?.name ?? "part"} ${index + 1} is now ${as(later?.each[index])}`).join(", ")}`, later?.states);
     if (kind && clicked.length === 3 && !reacted) add(`Clicking the ${kind.count} "${kind.name}" parts changes nothing on the page.`);
     const alike = await tiles(page, "alike");
     if (alike?.at.length === 2 && await press(0) && await press(1)) {

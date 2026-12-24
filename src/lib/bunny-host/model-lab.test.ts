@@ -104,12 +104,20 @@ test("page check: cards and squares that are not buttons are clicked as well", {
   const log = good!.log.join("\n");
   assert.match(log, /Clicked card 1 of 8: it was "card", now it is "card flipped" -> .*\[1 "card flipped", 7 "card"\]/);
   assert.match(log, /Clicked card 8 of 8: it was "card", now it is "card flipped" -> Moves: 1 .*\[2 "card flipped", 6 "card"\]/);
-  assert.match(log, /Waited a moment: card 1 is now "card", card 8 is now "card", card 5 is now "card" -> Moves: 1 .*\[8 "card"\]/);
+  assert.match(log, /Nobody clicked for a moment: card 1 is now "card", card 8 is now "card", card 5 is now "card" -> Moves: 1 .*\[8 "card"\]/);
   assert.match(log, /Clicked two that are alike \(card 1 and 4\): they were "card", now they are "card matched" and "card matched" -> Moves: 2 .*2 "card matched"/);
   assert.match(settled!.log.join("\n"), /they were "card", now they are "card matched" and "card matched" -> .*\[2 "card matched", 6 "card"\]/, "a finished card that no longer asks to be clicked still counts");
   assert.match(dead!.problems.join(), /Clicking the 8 "card" parts changes nothing/);
   assert.deepEqual(squares!.problems, []);
   assert.match(squares!.log.join("\n"), /Clicked cell 9 of 9: it was "cell", now it is "cell" -> X O/);
+});
+
+test("page check: a greyed-out start button is not a fault, and a moment without clicks is called that", { skip }, async () => {
+  const [grey, covered, cards] = await Promise.all([tryPage(page(`<p>Playing</p><button disabled>New Game</button>`), live),
+    tryPage(page(`<button>New Game</button><div style="position:fixed;inset:0;background:red"></div>`), live), tryPage(page(CARDS("card.classList.add('taken');")), live)]);
+  assert.deepEqual(grey!.problems, []);
+  assert.match(covered!.problems.join(), /did not answer a click/);
+  assert.match(cards!.log.join("\n"), /Nobody clicked for a moment, and nothing changed: card 1 is now "card taken"/);
 });
 
 test("page check: the log tells only what a person could see", { skip }, async () => {
@@ -178,6 +186,7 @@ test("model lab: measures each model, saves, survives one that fails, and stops"
 });
 
 /** A goal with one page. `works` says what the browser would find in index.html. */
+const CIRCLES = "thinks and never answers";
 async function goal(replies: (prompt: string, model: string | null) => string, works: (html: string) => string[], until: string, used: (html: string) => string[] = () => []) {
   const dir = mkdtempSync(join(tmpdir(), "bunny-goal-page-")), files = new Map<string, string>(), models: string[] = [];
   const engine = new GoalEngine({
@@ -188,7 +197,8 @@ async function goal(replies: (prompt: string, model: string | null) => string, w
     chat: async ({ model, messages, schema }) => {
       const prompt = messages.map((item) => item.content).join("\n"), kind = !schema ? "code" : "checks" in (schema as { properties: object }).properties ? "usage" : "complete" in (schema as { properties: object }).properties ? "review" : "plan";
       models.push(`${kind}:${model}`);
-      return { text: /THIS STEP: Check:/.test(prompt) ? "=== NOTES ===\nfine\n=== END NOTES ===" : replies(kind === "code" || kind === "usage" ? prompt : kind, model), truncated: false, outputTokens: 1, model: model! };
+      const text = /THIS STEP: Check:/.test(prompt) ? "=== NOTES ===\nfine\n=== END NOTES ===" : replies(kind === "code" || kind === "usage" ? prompt : kind, model);
+      return { text: text === CIRCLES ? "" : text, truncated: false, outputTokens: 1, model: model!, looped: text === CIRCLES };
     },
   });
   try {
@@ -233,6 +243,18 @@ test("goal: a repair that finds nothing wrong may leave the page alone", async (
     : /TASK:\nGo through the lines/.test(prompt) ? usage(++looks > 1) : /THIS STEP: Repair/.test(prompt) ? "=== NOTES ===\nit is right\n=== END NOTES ===" : html("v1"), () => [], "completed", () => ["Opened -> 0 left", "Typed Milk -> Milk"]);
   assert.equal(run.steps.find((step) => /^Repair: /.test(step.title))!.state, "done");
   assert.match(result, /v1/);
+});
+test("goal: a model that only thinks in circles is not asked the same again", async () => {
+  let looks = 0, repairs = 0;
+  const review = JSON.stringify({ complete: true, summary: "s", steps: [] }), log = () => ["Opened -> 0 left", "Typed Milk -> Milk"];
+  const repaired = await goal((prompt) => prompt === "plan" ? JSON.stringify({ steps: steps("Build it") }) : prompt === "review" ? review
+    : /TASK:\nGo through the lines/.test(prompt) ? usage(++looks > 1) : /THIS STEP: Repair/.test(prompt) ? (repairs++, CIRCLES) : html("v1"), () => [], "completed", log);
+  assert.equal(repairs, 1);
+  assert.equal(repaired.run.steps.find((step) => /^Repair: /.test(step.title))!.state, "done", "it found nothing to correct");
+  assert.match(repaired.html, /v1/);
+  const built = await goal((prompt, model) => prompt === "plan" ? JSON.stringify({ steps: steps("Build it") }) : prompt === "review" ? review : model === "coder" ? CIRCLES : html("second"), () => [], "completed");
+  assert.match(built.html, /second/);
+  assert.equal(built.models.filter((name) => name === "code:coder").length, 2, "once for the step, once for the final check");
 });
 test("goal: an opinion about how the page behaves cannot keep a goal going for ever, nor can an unreadable one stop it", async () => {
   for (const answer of [usage(false), "nonsense"]) {
