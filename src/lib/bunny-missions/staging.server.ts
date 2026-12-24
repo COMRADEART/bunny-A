@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import type { HostDatabase } from "../bunny-host/persistence.server.ts";
+import { systemPath } from "../bunny-host/state-paths.server.ts";
 import { canonical, within } from "./paths.server.ts";
 import type { DeviceWriteClass } from "./authorization.server.ts";
 
@@ -77,7 +78,7 @@ export class DeviceStaging {
       if (lstatSync(at).isSymbolicLink()) throw new Error("The staging folder path contains a link or junction.");
       if (dirname(at) === at || at === resolve(this.dataDirectory)) break;
     }
-    if (canonical(root) !== resolve(root)) throw new Error("The staging folder resolves through an alias.");
+    if (canonical(root) !== systemPath(root)) throw new Error("The staging folder resolves through an alias.");
     for (const project of projectRoots)
       if (within(project, root) || within(root, project)) throw new Error("The staging folder overlaps a project root; staging refuses to run there.");
     return root;

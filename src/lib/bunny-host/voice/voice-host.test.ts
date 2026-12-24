@@ -96,7 +96,14 @@ test("V02 V24 V57 an explicit open either starts contained or reports an honest 
     const response = await f.command("voice.session.open", { mode: "push_to_talk" });
     assert.equal(response.status, 200);
     const data = response.body.data as { open: boolean; error: { code: string } | null };
-    if (process.platform === "win32") {
+    if (process.platform === "darwin") {
+      if (data.open) {
+        assert.equal(data.error?.code === "NOT_WINDOWS", false);
+        assert.equal(((await f.command("voice.state")).body.data as { open: boolean }).open, true);
+      } else {
+        assert.ok(["WORKER_INTEGRITY", "INTERNAL", "TIMEOUT"].includes(data.error?.code ?? ""), JSON.stringify(data.error));
+      }
+    } else if (process.platform === "win32") {
       // The worker exe is built separately; without its build record the Host refuses to launch it.
       if (data.open === false) assert.ok(["WORKER_INTEGRITY", "INTERNAL", "TIMEOUT"].includes(data.error?.code ?? ""), JSON.stringify(data.error));
     } else {
@@ -176,7 +183,7 @@ test("T10 H10 a degraded Host keeps stop, mute, release and state working and re
   }
 });
 
-test("T10 H11 a full voice turn over the Host HTTP surface journals no transcript or answer text", { skip: process.platform !== "win32" && "Windows only" }, async () => {
+test("T10 H11 a full voice turn over the Host HTTP surface journals no transcript or answer text", { skip: !["win32", "darwin"].includes(process.platform) && "Requires a native voice worker" }, async () => {
   const f = await fixture({ voice: { workerExtraArgs: ["--output", "null"] } });
   const transcript = "What is the capital of France, my private question?";
   try {

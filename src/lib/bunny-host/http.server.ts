@@ -1,6 +1,7 @@
 import { redactReviewListing } from "../bunny-missions/authorization.server.ts";
 import { DATA_CATEGORIES, ROUTING_MODES } from "./ma4/hybrid.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { spawn } from "node:child_process";
 import { randomBytes, createHash, timingSafeEqual, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -44,7 +45,9 @@ import { WorkerStore } from "./workers.server.ts";
 import { HarnessStore, probeHarness } from "./harnesses.server.ts";
 import { HARNESS_SCHEMA, harnessViews, judgeHarness } from "./harnesses.ts";
 import { CONNECTION_CATALOG } from "./connections.ts";
-import { freemem, totalmem } from "node:os";
+import { totalmem } from "node:os";
+import { localContextTokens, streamLocalChat } from "./ollama-local.server.ts";
+import { availableMemoryBytes } from "./system-memory.server.ts";
 import { FAIRNESS_SETTING, ROUTING_PRIORITIES, admitStep, readFairness, validateFairness, type FairnessSettings, type RoutingPriority } from "./fairness.ts";
 import { sessionLedgerView } from "./session-ledger.ts";
 import { routingLedgerView } from "./routing-store.server.ts";
@@ -66,8 +69,14 @@ import { PersonalAgentContextStore } from "./personal-agent-context.server.ts";
 import { PERSONAL_AGENT_CONTEXT_SCHEMA, answerFromOwnFacts, cleanTurn, parseIdentity, parseSlot, personalAgentName, validateProfile, type ConversationTurn } from "./personal-agent-context.ts";
 import { LotusStore } from "./lotus.server.ts";
 import { parseLayer, parseScope, rank, render, type LotusMemory, type LotusScope } from "./lotus.ts";
-import { SkyDriveError, SkyDriveVault, defaultSkyDriveRoot } from "./skydrive.server.ts";
-import { SkyDiveEngine } from "./skydive.server.ts";
+import { SkyDriveError, SKYDRIVE_MAX_FILE_BYTES, SkyDriveVault, skyDriveRootFor } from "./skydrive.server.ts";
+import { ollamaBaseUrl, CHAT_IDLE_MS, idleAbort, selectOllamaModel, usableLocalModels, leastThinking } from "./ollama-local.server.ts";
+import { remoteReadiness } from "./remote-readiness.server.ts";
+import { parseSectionTags, stateDelta, STATE_SECTIONS_HEADER } from "./state-delta.ts";
+import { MAX_RUNNING_DIVES, SkyDiveEngine } from "./skydive.server.ts";
+import { fitHistory, GoalEngine, type GoalChat } from "./goal-run.server.ts";
+import { ModelLab } from "./model-lab.server.ts";
+import { tryPage } from "./page-check.server.ts";
 import { LiveSkydiveEngine, type LiveSkydiveMode, type LiveSkydiveTempo } from "./live-skydive.server.ts";
 import { createLocalNocaControllers } from "./noca/controllers.server.ts";
 import { NocaStaleStateError } from "./noca/observations.server.ts";
@@ -216,14 +225,19 @@ function equal(a: string, b: string) {
     bb = Buffer.from(b);
   return aa.length === bb.length && timingSafeEqual(aa, bb);
 }
-async function body(request: IncomingMessage) {
+/** Characters left for earlier chat turns: the window minus room for the answer, at a conservative 3 per token. */
+function historyRoom(context: number | null, used: number): number {
+  const tokens = context ?? 8_192;
+  return Math.max(2_000, (tokens - Math.min(12_000, Math.floor(tokens * 0.4))) * 3 - used);
+}
+async function body(request: IncomingMessage, limit = 4_000_000) {
   // Decoded once, from all the bytes: decoding chunk by chunk turns a character split across two chunks into U+FFFD.
   const bytes = await new Promise<Buffer>((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
     request.on("data", (chunk: Buffer) => {
       size += chunk.length;
-      if (size <= 4_000_000) return void chunks.push(chunk);
+      if (size <= limit) return void chunks.push(chunk);
       // Stop reading without destroying the socket, so the caller receives the 413 instead of a connection reset.
       request.pause();
       request.removeAllListeners("data");
@@ -269,6 +283,7 @@ export function streamSse(
 ) {
   let cursor = after,
     closed = false,
+    again = false,
     pumping = false;
   const close = () => {
     if (closed) return;
@@ -290,7 +305,12 @@ export function streamSse(
     });
   };
   const pump = async () => {
-    if (closed || pumping) return;
+    if (closed) return;
+    if (pumping) {
+      // Arrived while this client was draining: read again before going idle, or it waits for the next event.
+      again = true;
+      return;
+    }
     pumping = true;
     try {
       let batches = 0;
@@ -299,6 +319,7 @@ export function streamSse(
           close();
           return;
         }
+        again = false;
         const events = read(cursor);
         for (const event of events) {
           if (!authorized() || response.destroyed || response.writableEnded) {
@@ -314,7 +335,7 @@ export function streamSse(
             if (closed) return;
           }
         }
-        if (events.length < 500 || ++batches >= 40) break;
+        if ((events.length < 500 && !again) || ++batches >= 40) break;
       }
     } catch (error) {
       failed(error);
@@ -352,6 +373,8 @@ type HostOptions = {
     removeProcessHandlers?: () => void;
     adapters?: ProviderAdapter[];
     sample?: () => Promise<HostSample>;
+    /** Test-only: how long a silent local model is waited for. */
+    chatIdleMs?: number;
     /** M-A-3 T10 test-only voice worker flags (fixture input, null output). Never reachable from HTTP. */
     voice?: { workerExtraArgs?: string[]; recognitionOnly?: boolean };
     /**
@@ -586,7 +609,7 @@ async function openHost(
   const lotus = new LotusStore(db);
   lotus.prune(Date.now());
   // Bunny SkyDrive: local-first private cloud vault hosted on this workstation (synced across paired devices via HTTPS).
-  const skyDrive = new SkyDriveVault(defaultSkyDriveRoot());
+  const skyDrive = new SkyDriveVault(skyDriveRootFor({ data: dataDirectory, installed: paths.installed, explicit: !!(options.dataDirectory ?? process.env.BUNNY_HOST_DATA_DIRECTORY) }));
   const runSkyDrive = <T>(fn: () => T): T => {
     try {
       return fn();
@@ -618,6 +641,58 @@ async function openHost(
       throw err;
     }
   };
+  // Bunny Goal: long-running work on one goal. Local models only; it writes only into its own SkyDrive folder.
+  const goalModel = async (requested: string | null, signal: AbortSignal) => {
+    const base = ollamaBaseUrl();
+    const { model, refusal } = await selectOllamaModel({ base, requested, localOnly: true, signal });
+    if (!model) throw new Error(refusal ?? "No local Ollama model is available.");
+    return { base, model, context: (await localContextTokens(base, model, signal)) ?? 8_192 };
+  };
+  const goalChat: GoalChat = async ({ model: requested, messages, schema, maxTokens, signal }) => {
+    const { base, model, context } = await goalModel(requested, signal);
+    return streamLocalChat({ base, model, messages, format: schema, signal, options: { num_ctx: context, num_predict: maxTokens, temperature: 0.4, presence_penalty: 0 } });
+  };
+  // Measures the installed models on the jobs a goal is made of; goals then use the best one for each job.
+  const modelLab = new ModelLab({
+    stateFile: join(dataDirectory, "model-lab.json"),
+    models: (signal) => usableLocalModels(ollamaBaseUrl(), signal),
+    chat: goalChat,
+    tryPage,
+    unload: async (model) => { await fetch(`${ollamaBaseUrl()}/api/generate`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, keep_alive: 0 }), signal: AbortSignal.timeout(10_000) }); },
+    onUpdate: (type, detail) => manager.emit(db.event(type, null, detail)),
+  });
+  const goals = new GoalEngine({
+    stateFile: join(dataDirectory, "goals.json"),
+    contextTokens: async (requested, signal) => {
+      // An outage here is retried by the model call that follows; a small window is always safe.
+      try { return (await goalModel(requested, signal)).context; } catch { signal.throwIfAborted(); return 8_192; }
+    },
+    chat: goalChat,
+    tryPage: async (files, signal) => (await tryPage(files, signal))?.problems ?? null,
+    pickModel: (role, avoid) => modelLab.best(role, avoid),
+    files: {
+      list: (folder) => {
+        const walk = (path: string): { path: string; size: number; updatedAt: number }[] =>
+          skyDrive.list(path).entries.flatMap((entry) => (entry.kind === "folder" ? walk(entry.path) : [{ path: entry.path, size: entry.size, updatedAt: entry.updatedAt }]));
+        try { return walk(folder); } catch (error) { if (error instanceof SkyDriveError && error.status === 404) return []; throw error; }
+      },
+      read: (path) => {
+        const file = skyDrive.read(path);
+        if (file.encoding !== "utf8") throw new Error("Not a text file.");
+        return file.content;
+      },
+      write: (path, content) => { skyDrive.write(path, { content, encoding: "utf8", actor: "goal" }); },
+    },
+    onUpdate: (type, detail) => manager.emit(db.event(type, null, detail)),
+    keepAwake: process.platform !== "darwin" ? undefined : () => {
+      const child = spawn("/usr/bin/caffeinate", ["-i", "-w", String(process.pid)], { stdio: "ignore" });
+      child.on("error", () => undefined); // the goal still runs; the Mac may just sleep
+      return () => { child.kill(); };
+    },
+  });
+  const runGoal = <T>(fn: () => T): T => {
+    try { return fn(); } catch (error) { throw new CodedRefusal("GOAL_REFUSED", error instanceof Error ? error.message : String(error), 409); }
+  };
   // Bunny SkyDive: multi-altitude deep-dive research & swarm mode.
   // Fast local-first Ollama path (think:false avoids 60s hidden-reasoning stalls on Qwen3/3.5), falling back to manager.submit.
   const skyDive = new SkyDiveEngine({
@@ -626,25 +701,19 @@ async function openHost(
       if (signal.aborted) return { ok: false, output: "", model: null, provider: null, error: "Cancelled" };
       if (localOnly) {
         try {
-          const ollamaBase = (process.env.OLLAMA_HOST || "http://127.0.0.1:11434").replace(/\/+$/, "");
-          let chosenModel = model && model !== "auto" ? model : null;
-          if (!chosenModel) {
-            const tagsRes = await fetch(`${ollamaBase}/api/tags`, { signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]) });
-            if (tagsRes.ok) {
-              const tagsJson = (await tagsRes.json()) as { models?: { name?: string }[] };
-              const names = (tagsJson.models ?? []).map((m) => m.name ?? "").filter((n) => n && !/embed/i.test(n));
-              chosenModel = names.find((n) => /qwen3\.5|qwen3|llama|mistral|gemma/i.test(n)) ?? names[0] ?? null;
-            }
-          }
+          const ollamaBase = ollamaBaseUrl();
+          const { model: chosenModel, refusal } = await selectOllamaModel({ base: ollamaBase, requested: model, localOnly, signal });
+          if (refusal) return { ok: false, output: "", model: null, provider: "ollama", error: refusal };
           if (chosenModel) {
+            const { think, thinks } = await leastThinking(ollamaBase, chosenModel, signal);
             const chatRes = await fetch(`${ollamaBase}/api/chat`, {
               method: "POST",
               headers: { "content-type": "application/json" },
               body: JSON.stringify({
                 model: chosenModel,
                 stream: false,
-                think: false,
-                options: { num_predict: 380, temperature: 0.35 },
+                think,
+                options: { num_predict: thinks ? 1_900 : 380, temperature: 0.35 },
                 messages: [{ role: "user", content: prompt }],
               }),
               signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
@@ -657,7 +726,7 @@ async function openHost(
               }
             }
           }
-        } catch (err) {
+        } catch {
           if (signal.aborted) return { ok: false, output: "", model: null, provider: "ollama", error: "Cancelled" };
           // Fall through to canonical Host manager.submit below
         }
@@ -955,7 +1024,7 @@ async function openHost(
     }
     return live;
   };
-  const memoryUsedPercent = () => (1 - freemem() / totalmem()) * 100;
+  const memoryUsedPercent = () => (1 - availableMemoryBytes() / totalmem()) * 100;
   missions.missionAdmissionGate = (missionId) => {
     const slot = slotForMission(missionId);
     if (slot === null) return null;
@@ -1074,6 +1143,8 @@ async function openHost(
       boxes: boxes.view(),
       skydrive: skyDrive.summary(),
       skydive: skyDive.snapshot(),
+      goals: goals.snapshot(),
+      modelLab: modelLab.snapshot(),
       noca: noca.snapshot(),
       personalAgentContext: (() => {
         const byId = new Map((canonical.agents?.agents ?? []).map((agent) => [agent.id, agent]));
@@ -1516,8 +1587,18 @@ async function openHost(
     return { ...withVerdicts, voice: voice.snapshot() };
   };
   manager.remoteConfigured = !!process.env.BUNNY_REMOTE_ORIGIN || existsSync(paths.remote);
-  if (existsSync(paths.remote))
-    manager.remoteUrl = JSON.parse(readFileSync(paths.remote, "utf8")).url;
+  if (existsSync(paths.remote)) {
+    // A damaged file leaves the address unknown; it must not stop the whole Host from starting.
+    try {
+      const { url } = JSON.parse(readFileSync(paths.remote, "utf8")) as { url?: unknown };
+      if (typeof url === "string") manager.remoteUrl = url;
+    } catch { console.error("remote.json could not be read; the phone address is unknown until it is written again."); }
+  }
+  else {
+    // The address the owner saved here. A tunnel worker's remote.json, where there is one, stays the authority.
+    const savedRemote = (db.db.prepare("SELECT value FROM settings WHERE key='remote_address'").get() as { value: string } | undefined)?.value;
+    if (savedRemote) { manager.remoteUrl = savedRemote; manager.remoteConfigured = true; }
+  }
   let pairing: { codeHash: string; expiresAt: number } | null = null;
   // Per-client limit stops guessing from one source; the global cap stops header rotation.
   // Pairing codes carry 96 bits of entropy, so both limits are defence in depth.
@@ -1575,7 +1656,12 @@ async function openHost(
       const after = Number(path.searchParams.get("after") ?? 0);
       if (!Number.isSafeInteger(after) || after < 0) throw new CommandRefusedError("Invalid event cursor.");
       if (local && (path.pathname === "/state" || path.pathname === "/events")) workstationClients.seen = Date.now();
-      if (req.method === "GET" && path.pathname === "/state") return json(res, viewFor(after, principal));
+      if (req.method === "GET" && path.pathname === "/state") {
+        const view = viewFor(after, principal);
+        // Workstation only: a paired device always gets its own redacted projection in full.
+        const held = local ? parseSectionTags(req.headers[STATE_SECTIONS_HEADER]) : null;
+        return json(res, held ? stateDelta(view as unknown as Record<string, unknown>, held) : view);
+      }
       if (req.method === "GET" && path.pathname === "/events") {
         if (local) { workstationClients.streams++; res.once("close", () => { workstationClients.streams--; workstationClients.seen = Date.now(); }); }
         if (device && !deviceStreams.admit(device.id))
@@ -1630,34 +1716,24 @@ async function openHost(
           if (!res.destroyed && !res.writableEnded) res.write(`${JSON.stringify(obj)}\n`);
         };
 
-        const ollamaBase = (process.env.OLLAMA_HOST || "http://127.0.0.1:11434").replace(/\/+$/, "");
+        const ollamaBase = ollamaBaseUrl();
         const requestedModel = typeof input.model === "string" && input.model.trim() && input.model !== "auto" ? input.model.trim() : null;
         const thinkEnabled = input.think === true;
         const historyRaw = Array.isArray(input.history) ? input.history : [];
         const boundedHistory = historyRaw
           .filter((h): h is { role?: unknown; content?: unknown } => !!h && typeof h === "object")
           .slice(-12)
-          .map((h) => ({
-            role: h.role === "assistant" ? "assistant" : "user",
-            content: typeof h.content === "string" ? h.content.slice(0, 6000) : "",
-          }))
+          .map((h) => ({ role: h.role === "assistant" ? "assistant" : "user", content: typeof h.content === "string" ? h.content : "" }))
           .filter((h) => h.content.trim().length > 0);
 
         const controller = new AbortController();
-        res.once("close", () => controller.abort());
+        const idle = idleAbort(options.chatIdleMs ?? CHAT_IDLE_MS);
+        res.once("close", () => { idle.clear(); controller.abort(); });
         const startedAt = Date.now();
         try {
-          let chosenModel = requestedModel && !/embed/i.test(requestedModel) ? requestedModel : null;
+          const { model: chosenModel, refusal } = await selectOllamaModel({ base: ollamaBase, requested: requestedModel, localOnly: input.localOnly === true, signal: controller.signal });
           if (!chosenModel) {
-            const tagsRes = await fetch(`${ollamaBase}/api/tags`, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(4000)]) });
-            if (tagsRes.ok) {
-              const tagsJson = (await tagsRes.json()) as { models?: { name?: string }[] };
-              const names = (tagsJson.models ?? []).map((m) => m.name ?? "").filter((n) => n && !/embed/i.test(n));
-              chosenModel = names.find((n) => /qwen3\.5|qwen3|llama|mistral|gemma/i.test(n)) ?? names[0] ?? null;
-            }
-          }
-          if (!chosenModel) {
-            emitLine({ type: "fallback", reason: "No local Ollama model available." });
+            emitLine({ type: "fallback", reason: refusal ?? "No local Ollama model available." });
             res.end();
             return;
           }
@@ -1683,21 +1759,23 @@ async function openHost(
               error: a.error,
             })),
           });
+          const context = await localContextTokens(ollamaBase, chosenModel, controller.signal);
+          idle.touch();
           const chatRes = await fetch(`${ollamaBase}/api/chat`, {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({
               model: chosenModel,
               stream: true,
-              think: thinkEnabled,
-              options: { temperature: prepared.mode === "plan" ? 0.25 : 0.35 },
+              think: thinkEnabled || (await leastThinking(ollamaBase, chosenModel, controller.signal)).think,
+              options: { temperature: prepared.mode === "plan" ? 0.25 : 0.35, ...(context ? { num_ctx: context } : {}) },
               messages: [
                 { role: "system", content: finalSystemPrompt },
-                ...boundedHistory,
+                ...fitHistory(boundedHistory, historyRoom(context, finalSystemPrompt.length + prepared.enrichedPrompt.length)),
                 { role: "user", content: prepared.enrichedPrompt },
               ],
             }),
-            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(180_000)]),
+            signal: AbortSignal.any([controller.signal, idle.signal]),
           });
           if (!chatRes.ok || !chatRes.body) {
             emitLine({ type: "fallback", reason: `Ollama returned HTTP ${chatRes.status}` });
@@ -1726,7 +1804,7 @@ async function openHost(
                 return;
               }
               if (part.model) finalModel = part.model;
-              if (part.message?.thinking) emitLine({ type: "thinking", delta: part.message.thinking });
+              if (part.message?.thinking && thinkEnabled) emitLine({ type: "thinking", delta: part.message.thinking });
               if (part.message?.content) emitLine({ type: "delta", delta: part.message.content });
               if (part.done) {
                 inputTokens = part.prompt_eval_count ?? 0;
@@ -1740,6 +1818,7 @@ async function openHost(
             while (true) {
               const { done, value } = await reader.read();
               if (done) break;
+              idle.touch();
               buf += decoder.decode(value, { stream: true });
               let nl: number;
               while ((nl = buf.indexOf("\n")) >= 0) {
@@ -1771,7 +1850,9 @@ async function openHost(
       }
       if (req.method !== "POST" || path.pathname !== "/command")
         return json(res, { error: "Not found" }, 404);
-      const input = await body(req);
+      // The workstation may upload a whole SkyDrive file (base64 adds a third); paired devices keep the small limit.
+      const input = await body(req, local ? Math.ceil(SKYDRIVE_MAX_FILE_BYTES * 1.4) : undefined);
+      if (input.action !== "skydrive.write" && Number(req.headers["content-length"] ?? 0) > 4_000_000) throw new CodedRefusal("REQUEST_TOO_LARGE", "Request too large.", 413);
       // Body delivery can be delayed while another request revokes the device. Revalidate at dispatch.
       if (device) {
         const currentAuth = authenticateDevice(db.db, hash(bearer));
@@ -1834,6 +1915,9 @@ async function openHost(
         "agent.authorization.deny",
         "agent.authorization.revoke",
         "skydive.cancel",
+        "goalrun.stop",
+        "goalrun.pause",
+        "modellab.stop",
         "live_skydive.stop",
         "live_skydive.status",
         "noca.stop",
@@ -2122,6 +2206,10 @@ async function openHost(
               data.path == null ? null : text(data.path, 2000),
             );
             break;
+          case "remote.readiness":
+            if (!local) throw new WorkstationRequiredError("Phone setup is checked only on the workstation.");
+            extra = { data: await remoteReadiness() };
+            break;
           case "remote.configure":
             if (!local)
               throw new Error("Remote connection configuration requires workstation access.");
@@ -2141,6 +2229,8 @@ async function openHost(
               manager.remoteUrl = url.origin;
             }
             manager.remoteConfigured = data.enabled;
+            if (data.enabled) db.db.prepare("INSERT INTO settings(key,value) VALUES('remote_address',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(manager.remoteUrl);
+            else db.db.prepare("DELETE FROM settings WHERE key='remote_address'").run();
             break;
           case "thermal.configure":
             if (!local)
@@ -2423,7 +2513,8 @@ async function openHost(
           case "skydrive.write": {
             const result = runSkyDrive(() =>
               skyDrive.write(data.path, {
-                content: typeof data.content === "string" ? data.content : "",
+                // Passed through as it came: the vault refuses anything but text, instead of saving an empty file over a real one.
+                content: data.content as string,
                 encoding: data.encoding === "base64" ? "base64" : "utf8",
                 expectedSha256: typeof data.expectedSha256 === "string" ? data.expectedSha256 : null,
                 actor,
@@ -2503,6 +2594,44 @@ async function openHost(
             extra = { data: res };
             break;
           }
+          case "modellab.start": {
+            if (goals.snapshot().runs.some((run) => run.status === "running" || run.status === "queued")) throw new CodedRefusal("MODEL_LAB_REFUSED", "A goal is running. Pause it first, so the test does not slow it down.", 409);
+            modelLab.start(typeof data.model === "string" && data.model ? data.model : null);
+            extra = { data: { modelLab: modelLab.snapshot() } };
+            break;
+          }
+          case "modellab.stop": {
+            await modelLab.stop();
+            extra = { data: { modelLab: modelLab.snapshot() } };
+            break;
+          }
+          case "goalrun.start": {
+            await modelLab.stop(); // the owner's work comes before measuring; finished models keep their scores
+            const run = runGoal(() => goals.start({
+              goal: typeof data.goal === "string" ? data.goal : "",
+              model: typeof data.model === "string" && data.model !== "auto" ? data.model : null,
+              hours: data.hours === undefined ? undefined : Number(data.hours),
+              seed: typeof data.seed === "string" ? data.seed.slice(0, 200_000) : undefined,
+            }));
+            extra = { data: { run } };
+            break;
+          }
+          case "goalrun.pause":
+          case "goalrun.stop": {
+            const id = String(data.id ?? "");
+            runGoal(() => goals.get(id));
+            extra = { data: { run: await goals.stop(id, action === "goalrun.pause" ? "paused" : "stopped") } };
+            break;
+          }
+          case "goalrun.resume": {
+            await modelLab.stop();
+            extra = { data: { run: runGoal(() => goals.resume(String(data.id ?? ""))) } };
+            break;
+          }
+          case "goalrun.steer": {
+            extra = { data: { run: runGoal(() => goals.steer(String(data.id ?? ""), typeof data.text === "string" ? data.text : "")) } };
+            break;
+          }
           case "skydive.list": {
             extra = { data: skyDive.snapshot() };
             break;
@@ -2516,6 +2645,8 @@ async function openHost(
           case "skydive.start": {
             const topic = typeof data.topic === "string" ? data.topic.trim() : "";
             if (!topic) throw new CodedRefusal("INVALID_INPUT", "Enter a topic or objective to launch a SkyDive.", 400);
+            if (skyDive.list().filter((item) => item.status === "running").length >= MAX_RUNNING_DIVES)
+              throw new CodedRefusal("SKYDIVE_BUSY", `${MAX_RUNNING_DIVES} SkyDives are already running. Wait for one to finish or cancel it.`, 409);
             const dive = skyDive.start({
               topic,
               preset: data.preset,
@@ -2770,40 +2901,32 @@ async function openHost(
               projects,
               skyDrive,
             });
-            const ollamaBase = (process.env.OLLAMA_HOST || "http://127.0.0.1:11434").replace(/\/+$/, "");
+            const ollamaBase = ollamaBaseUrl();
             const requestedModel = typeof data.model === "string" && data.model.trim() && data.model !== "auto" ? data.model.trim() : null;
             const thinkEnabled = data.think === true;
             const historyRaw = Array.isArray(data.history) ? data.history : [];
             const boundedHistory = historyRaw
               .filter((h): h is { role?: unknown; content?: unknown } => !!h && typeof h === "object")
               .slice(-12)
-              .map((h) => ({
-                role: h.role === "assistant" ? "assistant" : "user",
-                content: typeof h.content === "string" ? h.content.slice(0, 6000) : "",
-              }))
+              .map((h) => ({ role: h.role === "assistant" ? "assistant" : "user", content: typeof h.content === "string" ? h.content : "" }))
               .filter((h) => h.content.trim().length > 0);
             const startedAt = Date.now();
-            let chosenModel = requestedModel;
-            if (!chosenModel) {
-              const tagsRes = await fetch(`${ollamaBase}/api/tags`, { signal: AbortSignal.timeout(4000) });
-              if (tagsRes.ok) {
-                const tagsJson = (await tagsRes.json()) as { models?: { name?: string }[] };
-                const names = (tagsJson.models ?? []).map((m) => m.name ?? "").filter((n) => n && !/embed/i.test(n));
-                chosenModel = names.find((n) => /qwen3\.5|qwen3|llama|mistral|gemma/i.test(n)) ?? names[0] ?? null;
-              }
-            }
+            // A paired phone only ever reaches models on this computer (deviceMayLaunch), whatever it asks for.
+            const { model: chosenModel, refusal } = await selectOllamaModel({ base: ollamaBase, requested: requestedModel, localOnly: !local || data.localOnly === true, signal: AbortSignal.timeout(180_000) });
+            if (refusal) throw new CodedRefusal("LOCAL_ONLY", refusal, 409);
             if (!chosenModel) throw new CodedRefusal("MODEL_UNAVAILABLE", "No local Ollama model is available.", 503);
+            const context = await localContextTokens(ollamaBase, chosenModel, AbortSignal.timeout(10_000));
             const chatRes = await fetch(`${ollamaBase}/api/chat`, {
               method: "POST",
               headers: { "content-type": "application/json" },
               body: JSON.stringify({
                 model: chosenModel,
                 stream: false,
-                think: thinkEnabled,
-                options: { temperature: prepared.mode === "plan" ? 0.25 : 0.35 },
+                think: thinkEnabled || (await leastThinking(ollamaBase, chosenModel, AbortSignal.timeout(10_000))).think,
+                options: { temperature: prepared.mode === "plan" ? 0.25 : 0.35, ...(context ? { num_ctx: context } : {}) },
                 messages: [
                   { role: "system", content: prepared.systemPrompt },
-                  ...boundedHistory,
+                  ...fitHistory(boundedHistory, historyRoom(context, prepared.systemPrompt.length + prepared.enrichedPrompt.length)),
                   { role: "user", content: prepared.enrichedPrompt },
                 ],
               }),
@@ -2819,7 +2942,7 @@ async function openHost(
             extra = {
               data: {
                 content: (payload.message?.content ?? "").trim(),
-                thinking: (payload.message?.thinking ?? "").trim(),
+                thinking: thinkEnabled ? (payload.message?.thinking ?? "").trim() : "",
                 model: payload.model ?? chosenModel,
                 provider: "ollama",
                 mode: prepared.mode,
@@ -3408,6 +3531,8 @@ async function openHost(
         // M-A-3 T10: release the microphone and speaker before anything else stops.
         await voice.close().catch(() => undefined);
         // MA4-S2-T1: running task steps stop and are handed to recovery with their durable state intact.
+        await modelLab.stop().catch(() => undefined);
+        await goals.close().catch(() => undefined); // the step in progress runs again after the restart
         await proactive.close().catch(() => undefined);
         await ptasks.close().catch(error => { taskCleanupErrors.push(error); });
         await connected.close().catch(error => { taskCleanupErrors.push(error); });
@@ -3520,6 +3645,8 @@ async function openHost(
       "SUBSYSTEM_FAILURE",
     ),
   );
+  // A model removed since the last test must not be chosen. Without Ollama the goal waits for it anyway.
+  void modelLab.refresh(AbortSignal.timeout(5_000)).catch(() => undefined).finally(() => goals.resumeAll());
   console.log(`Bunny-A Host ready on loopback (${manager.instanceId}).`);
   return { server, manager, missions, agents, projects, ptasks, proactive, connected, close, token, port, containment };
 }

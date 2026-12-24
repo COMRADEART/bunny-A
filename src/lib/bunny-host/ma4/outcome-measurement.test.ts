@@ -253,7 +253,9 @@ test("outcome measurement: PersistentTaskRuntime records verifiable outcome on t
     assert.equal(outcome.projectId, "proj-1");
     assert.equal(outcome.status, "success");
     assert.equal(outcome.evidence.hostVerified.completedContracts, true);
-    assert.ok(outcome.testProcessReceipts.includes("rcpt-echo"));
+    // A tool receipt is evidence of the tool, never of a test process.
+    assert.deepEqual(outcome.testProcessReceipts, []);
+    assert.deepEqual(outcome.evidence.hostVerified.toolExecutionReceipts, ["rcpt-echo"]);
     assert.equal(isVerifiedSuccess(outcome), true);
   } finally {
     await runtime.close();

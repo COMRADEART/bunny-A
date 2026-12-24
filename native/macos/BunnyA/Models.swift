@@ -26,7 +26,7 @@ struct AppConfiguration: Codable {
     var notchOffsetRatio: Double = 0.5
     var notchCollapsed: Bool = false
     var reducedMotion: Bool = false
-    var notchTheme: String = "System" // System | Light | Dark | HighContrast
+    var notchTheme: String = "Orbit" // Orbit | System | Light | Dark | HighContrast
     var pinnedModel: String = "auto"
 
     var edge: NotchEdge {
@@ -132,6 +132,14 @@ struct ResolvedNotchTheme {
             )
         }
 
+        if config.notchTheme == "Orbit" {
+            return ResolvedNotchTheme(
+                fill: Color(hex: "#29233E")!, fillEnd: BunnyPalette.sidebar,
+                stroke: BunnyPalette.glow, ink: BunnyPalette.text, muted: BunnyPalette.muted,
+                accent: BunnyPalette.action, accentInk: BunnyPalette.bg, glow: BunnyPalette.glow,
+                cornerRadius: isHorizontal ? 21 : 18, borderWidth: 1, sheenAlpha: 0.08,
+                rimAlpha: 1, isHighContrast: false)
+        }
         let uiTheme = jsonDict(snapshot, "uiTheme") ?? [:]
         let notch = jsonDict(uiTheme, "notch") ?? [:]
         let rev = jsonInt(notch, "revision")
@@ -179,7 +187,7 @@ struct ResolvedNotchTheme {
                 stroke: Color(red: 185/255, green: 196/255, blue: 222/255),
                 ink: Color(red: 16/255, green: 20/255, blue: 34/255),
                 muted: Color(red: 82/255, green: 92/255, blue: 118/255),
-                accent: BunnyPalette.action, accentInk: .white, glow: BunnyPalette.glow,
+                accent: BunnyPalette.action, accentInk: BunnyPalette.bg, glow: BunnyPalette.glow,
                 cornerRadius: isHorizontal ? 24 : 20, borderWidth: 1, sheenAlpha: 0.35, rimAlpha: 0.85, isHighContrast: false
             )
         }
@@ -304,6 +312,7 @@ enum TasksSubTab: String, CaseIterable, Identifiable {
 
 enum SettingsSubTab: String, CaseIterable, Identifiable {
     case general = "General & Notch"
+    case connections = "Connections"
     case models = "Models"
     case voice = "Voice"
     case pairing = "Pairing"
@@ -313,11 +322,12 @@ enum SettingsSubTab: String, CaseIterable, Identifiable {
 
 // MARK: - Domain View Models
 
-enum ComposerMode: String, CaseIterable, Identifiable {
+enum ComposerMode: String, CaseIterable, Identifiable, Codable {
     case ask = "ask"
     case plan = "plan"
     case build = "build"
     case skydive = "skydive"
+    case goal = "goal"
 
     var id: String { rawValue }
 
@@ -327,6 +337,7 @@ enum ComposerMode: String, CaseIterable, Identifiable {
         case .plan: return "Plan"
         case .build: return "Build"
         case .skydive: return "SkyDive"
+        case .goal: return "Goal"
         }
     }
 
@@ -336,6 +347,7 @@ enum ComposerMode: String, CaseIterable, Identifiable {
         case .plan: return "list.bullet.clipboard"
         case .build: return "hammer.fill"
         case .skydive: return "paperplane.fill"
+        case .goal: return "infinity"
         }
     }
 
@@ -345,6 +357,7 @@ enum ComposerMode: String, CaseIterable, Identifiable {
         case .plan: return "Generate Plan"
         case .build: return "Draft Mission"
         case .skydive: return "Launch SkyDive"
+        case .goal: return "Start Goal"
         }
     }
 
@@ -354,6 +367,7 @@ enum ComposerMode: String, CaseIterable, Identifiable {
         case .plan: return "Describe what you want to plan… Bunny will outline files, steps, and verification before editing"
         case .build: return "Describe the engineering task to build… Add acceptance criteria & verify command below"
         case .skydive: return "Enter a topic or question for a 30,000 ft → 0 ft multi-altitude SkyDive briefing…"
+        case .goal: return "Describe the finished result you want… Bunny plans it, builds it file by file and keeps improving it, for hours if needed"
         }
     }
 
@@ -363,12 +377,13 @@ enum ComposerMode: String, CaseIterable, Identifiable {
         case .plan: return BunnyPalette.warning
         case .build: return BunnyPalette.positive
         case .skydive: return Color(red: 0.35, green: 0.78, blue: 1.0)
+        case .goal: return BunnyPalette.positive
         }
     }
 }
 
-struct ChatMessage: Identifiable {
-    let id = UUID()
+struct ChatMessage: Identifiable, Codable {
+    var id = UUID()
     let speaker: String
     let isUser: Bool
     var text: String
@@ -378,9 +393,49 @@ struct ChatMessage: Identifiable {
     var attachments: [String] = []
     var linkedMissionId: String? = nil
     var linkedSkyDiveId: String? = nil
+    var linkedGoalId: String? = nil
+    /// Shows the measured local models.
+    var showsModels: Bool? = nil
     var isStreaming: Bool = false
     var canPromoteToMission: Bool = false
-    let timestamp = Date()
+    var timestamp = Date()
+}
+
+/// One conversation as kept on this Mac.
+struct SavedChat: Identifiable, Codable {
+    let id: UUID
+    var messages: [ChatMessage]
+
+    var title: String {
+        let first = messages.first(where: { $0.isUser })?.text ?? messages.first?.text ?? ""
+        let line = first.split(whereSeparator: \.isNewline).first.map(String.init) ?? "Chat"
+        return line.count > 80 ? String(line.prefix(80)) + "…" : line
+    }
+    var updatedAt: Date { messages.last?.timestamp ?? .distantPast }
+}
+
+/// Past chats: one private file each, beside the app's settings. Nothing here is sent anywhere.
+enum ChatArchive {
+    static var folder: URL { AppConfiguration.configURL.deletingLastPathComponent().appendingPathComponent("chats", isDirectory: true) }
+    private static func file(_ id: UUID) -> URL { folder.appendingPathComponent("\(id.uuidString).json") }
+
+    static func save(_ chat: SavedChat) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let url = file(chat.id)
+        try JSONEncoder().encode(chat).write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    /// Newest first. A file that cannot be read is left alone and not listed.
+    static func list() -> [SavedChat] {
+        let urls = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        return urls.filter { $0.pathExtension == "json" }
+            .compactMap { url in (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(SavedChat.self, from: $0) } }
+            .filter { !$0.messages.isEmpty }
+            .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    static func delete(_ id: UUID) throws { try FileManager.default.removeItem(at: file(id)) }
 }
 
 struct PendingApproval: Identifiable {
@@ -421,23 +476,23 @@ struct ModelOption: Identifiable, Hashable {
     let isLocal: Bool
 }
 
-// MARK: - Theme Palette (Dark Glass matching BunnyA.exe)
+// MARK: - Theme Palette (Obsidian Dark Glass)
 
 enum BunnyPalette {
-    static let bg = Color(red: 10/255, green: 13/255, blue: 22/255)          // #0A0D16
-    static let sidebar = Color(red: 20/255, green: 24/255, blue: 36/255)    // #141824
-    static let elevated = Color(red: 31/255, green: 38/255, blue: 59/255)   // #1F263B
-    static let field = Color(red: 13/255, green: 17/255, blue: 29/255)      // #0D111D
-    static let border = Color(red: 42/255, green: 53/255, blue: 80/255)     // #2A3550
-    static let glassEdge = Color(red: 62/255, green: 76/255, blue: 112/255) // #3E4C70
-    static let text = Color(red: 238/255, green: 241/255, blue: 250/255)    // #EEF1FA
-    static let muted = Color(red: 154/255, green: 163/255, blue: 184/255)   // #9AA3B8
-    static let subtle = Color(red: 107/255, green: 117/255, blue: 141/255)  // #6B758D
-    static let action = Color(red: 74/255, green: 91/255, blue: 224/255)    // #4A5BE0
-    static let glow = Color(red: 91/255, green: 108/255, blue: 255/255)     // #5B6CFF
-    static let positive = Color(red: 34/255, green: 160/255, blue: 107/255) // #22A06B
-    static let negative = Color(red: 229/255, green: 72/255, blue: 77/255)  // #E5484D
-    static let warning = Color(red: 229/255, green: 160/255, blue: 0/255)   // #E5A000
+    static let bg = Color(hex: "#101019")!
+    static let sidebar = Color(hex: "#151520")!
+    static let elevated = Color(hex: "#1B1B29")!
+    static let field = Color(hex: "#12121E")!
+    static let border = Color(red: 160/255, green: 175/255, blue: 230/255).opacity(0.14)
+    static let glassEdge = Color.white.opacity(0.14)
+    static let text = Color(hex: "#F4F3FF")!
+    static let muted = Color(hex: "#ACAEC7")!
+    static let subtle = Color(hex: "#9999B6")!
+    static let action = Color(hex: "#BBA2FF")!
+    static let glow = Color(hex: "#C2A9FF")!
+    static let positive = Color(red: 52/255, green: 211/255, blue: 153/255)   // #34D399
+    static let negative = Color(red: 248/255, green: 113/255, blue: 113/255)  // #F87171
+    static let warning = Color(red: 251/255, green: 191/255, blue: 36/255)    // #FBBF24
 }
 
 // MARK: - Bundled Character Art Loader

@@ -1,5 +1,10 @@
 import { execFile } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { Agent as HttpAgent, request as httpRequest } from "node:http";
+import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
+import { connect as connectTcp, isIP, type Socket } from "node:net";
+import { connect as connectTls } from "node:tls";
+import { runCommand } from "../../bunny-missions/capabilities/process.server.ts";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DEFAULT_SHIELDED_APPS, isShieldedTarget } from "../live-skydive.server.ts";
 import { blockedHost, resolvePublic, safeUrl } from "../../bunny-missions/capabilities/browser-network.server.ts";
@@ -137,9 +142,9 @@ export function buildSanitizedEnv(base: NodeJS.ProcessEnv = process.env): NodeJS
   for (const key of STRIPPED_SECRET_ENV_KEYS) {
     delete clean[key];
   }
-  // Strip any unexpected token/secret keys containing explicit API key suffixes while keeping PATH/HOME/LANG.
+  // Anything else named like a credential goes too; PATH, HOME, LANG and ordinary settings stay.
   for (const key of Object.keys(clean)) {
-    if (/(?:^|_)(?:API_KEY|SECRET_KEY|HOST_TOKEN|AUTH_TOKEN|PRIVATE_KEY)$/i.test(key)) {
+    if (/(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIALS?|DATABASE_URL|_DSN)$/i.test(key)) {
       delete clean[key];
     }
   }
@@ -183,6 +188,16 @@ function runExec(
       },
     );
   });
+}
+
+/** One approved command as Missions run them: contained, so its descendants end with it on a timeout or Stop. */
+async function runTerminal(argv: string[], cwd: string, signal: AbortSignal): ReturnType<typeof runExec> {
+  try {
+    const run = await runCommand(argv[0]!, argv.slice(1), { cwd, signal, timeoutMs: CMD_TIMEOUT_MS, maxOutput: MAX_CMD_OUTPUT_BYTES, env: buildSanitizedEnv() });
+    return { ok: run.exitCode === 0 && !run.aborted, code: run.exitCode, stdout: run.stdout, stderr: run.stderr || (run.aborted ? "Stopped." : ""), timedOut: run.timedOut };
+  } catch (error) {
+    return { ok: false, code: null, stdout: "", stderr: error instanceof Error ? error.message : String(error), timedOut: false };
+  }
 }
 
 function assertConfinedPath(
@@ -239,7 +254,8 @@ function assertConfinedPath(
   }
 
   const relPosix = relCheck.replace(/\\/g, "/");
-  if (relPosix === ".git" || relPosix.startsWith(".git/")) {
+  // Any case (macOS and Windows open .GIT as .git) and any depth (submodules and nested repositories).
+  if ([raw, relPosix].some((path) => path.split("/").some((segment) => segment.toLowerCase() === ".git"))) {
     throw new Error("Refused access to .git metadata/hooks directory.");
   }
 
@@ -345,12 +361,56 @@ function isDangerousCommandArgv(argv: string[]): string | null {
   return null;
 }
 
+/** Windows a plan may see: a protected app stays hidden when it is open behind the front window, not only in front. */
+export function visibleWindows<T extends { name: string; title: string }>(windows: readonly T[]): T[] {
+  return windows.filter((window) => !isShieldedTarget(window.name, window.title, DEFAULT_SHIELDED_APPS));
+}
+
+const MAX_PAGE_BYTES = 512 * 1024;
+/**
+ * GET from the address that was checked. fetch() would look the name up again, and a hostile DNS server can answer the
+ * second lookup with a private address. TLS still verifies the certificate for the name. Reading stops at MAX_PAGE_BYTES.
+ */
+function fetchPinned(url: URL, address: string, headers: Record<string, string>, signal: AbortSignal, dial?: (address: string, port: number) => Socket): Promise<Response> {
+  const secure = url.protocol === "https:";
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  const port = Number(url.port || (secure ? 443 : 80));
+  return new Promise((done, fail) => {
+    const socket = dial ? dial(address, port) : connectTcp({ host: address, port });
+    // An Agent of its own: a createConnection passed as a request option is ignored, and the name would be looked up again.
+    const agent = secure ? new HttpsAgent({ keepAlive: false }) : new HttpAgent({ keepAlive: false });
+    agent.createConnection = () => (secure ? connectTls({ socket, host, ...(isIP(host) ? {} : { servername: host }) }) : socket);
+    const request = (secure ? httpsRequest : httpRequest)(url, {
+      agent,
+      signal,
+      headers: { ...headers, "accept-encoding": "identity" },
+    }, (response) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      const finish = () => {
+        const status = response.statusCode ?? 502;
+        const location = response.headers.location;
+        const body = status === 204 || status === 205 || status === 304 ? null : Buffer.concat(chunks);
+        done(new Response(body, { status, headers: location ? { location } : {} }));
+        request.destroy();
+      };
+      response.on("data", (chunk: Buffer) => { chunks.push(chunk); size += chunk.length; if (size >= MAX_PAGE_BYTES) finish(); });
+      response.on("end", finish);
+      response.on("error", fail);
+    });
+    request.on("error", (error) => { socket.destroy(); fail(error); });
+    request.end();
+  });
+}
+
 export type LocalNocaControllersOptions = {
   skyDriveRoot: string;
   /** Test seam: override public DNS resolution (production uses `resolvePublic`). */
   resolveUrl?: (url: URL) => Promise<string>;
-  /** Test seam: override fetch (production uses global `fetch`). */
+  /** Test seam: override fetch (production dials the checked address, see `fetchPinned`). */
   fetchImpl?: typeof fetch;
+  /** Test seam: the TCP connection to the checked address. */
+  connect?: (address: string, port: number) => Socket;
 };
 
 export function createLocalNocaControllers(options: LocalNocaControllersOptions): Record<NocaProfile, NocaControllerAdapter> {
@@ -402,7 +462,7 @@ export function createLocalNocaControllers(options: LocalNocaControllersOptions)
       if (shieldedApp) {
         return { frontmostApp, windowTitle: "[SHIELDED]", nodes: [], shieldedApp };
       }
-      const nodes: NocaObservedNode[] = (parsed.windows ?? []).slice(0, 30).map((w, i) => ({
+      const nodes: NocaObservedNode[] = visibleWindows(parsed.windows ?? []).slice(0, 30).map((w, i) => ({
         nodeId: `win_${w.pid || i + 1}`,
         role: w.front ? "frontmost_window" : "window",
         name: w.name,
@@ -439,7 +499,7 @@ export function createLocalNocaControllers(options: LocalNocaControllersOptions)
         frontmostApp: front,
         windowTitle: front,
         shieldedApp: null,
-        nodes: list.map((w, i) => ({ nodeId: `win_${w.pid || i + 1}`, role: "window", name: w.name, value: w.title, interactive: true })),
+        nodes: visibleWindows(list).map((w, i) => ({ nodeId: `win_${w.pid || i + 1}`, role: "window", name: w.name, value: w.title, interactive: true })),
       };
     } catch {
       return { frontmostApp: "Windows Desktop", windowTitle: "", nodes: [], shieldedApp: null };
@@ -499,11 +559,12 @@ export function createLocalNocaControllers(options: LocalNocaControllersOptions)
           const jxa = `
             const se = Application("System Events");
             const needle = ${JSON.stringify(target.toLowerCase())};
+            const shielded = ${JSON.stringify(DEFAULT_SHIELDED_APPS)};
             let hit = null;
             for (const p of se.applicationProcesses.whose({ backgroundOnly: false })()) {
               try {
                 const name = String(p.name());
-                if (name.toLowerCase().includes(needle)) { p.frontmost = true; hit = name; break; }
+                if (name.toLowerCase().includes(needle) && !shielded.some((entry) => name.toLowerCase().includes(entry))) { p.frontmost = true; hit = name; break; }
               } catch (e) {}
             }
             if (!hit) throw new Error("Window not found: " + needle);
@@ -544,7 +605,6 @@ export function createLocalNocaControllers(options: LocalNocaControllersOptions)
   };
 
   const resolveUrl = options.resolveUrl ?? ((u: URL) => resolvePublic(u, { allowLoopback: false }));
-  const fetchImpl = options.fetchImpl ?? fetch;
 
   async function fetchPublicPage(rawUrl: string, signal: AbortSignal) {
     let current = rawUrl.trim();
@@ -554,14 +614,13 @@ export function createLocalNocaControllers(options: LocalNocaControllersOptions)
         throw new Error(`Blocked host: ${parsed.hostname}`);
       }
       // DNS-rebinding protection: verify ALL resolved answers are globally routable public IPs BEFORE dialing.
-      await resolveUrl(parsed);
+      const address = await resolveUrl(parsed);
 
-      const res = await fetchImpl(parsed.toString(), {
-        method: "GET",
-        redirect: "manual",
-        headers: { "user-agent": "BunnyA-NOCA/2.4" },
-        signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
-      });
+      const bounded = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
+      const headers = { "user-agent": "BunnyA-NOCA/2.4" };
+      const res = options.fetchImpl
+        ? await options.fetchImpl(parsed.toString(), { method: "GET", redirect: "manual", headers, signal: bounded })
+        : await fetchPinned(parsed, address, headers, bounded, options.connect);
 
       if (res.status >= 300 && res.status < 400) {
         const loc = res.headers.get("location");
@@ -759,17 +818,15 @@ export function createLocalNocaControllers(options: LocalNocaControllersOptions)
         };
       }
       if (action === "terminal.run") {
-        const argv = Array.isArray(args.argv)
-          ? args.argv.filter((a): a is string => typeof a === "string").slice(0, 32)
-          : [];
+        // The approval covers these exact arguments, so a malformed list is refused, never trimmed into another command.
+        const argv = Array.isArray(args.argv) ? (args.argv as string[]) : [];
+        if (argv.length > 32 || argv.some((a) => typeof a !== "string" || a.includes("\0"))) {
+          const reason = "Refused command: argv must be at most 32 plain strings.";
+          return { ok: false, summary: reason, payload: reason };
+        }
         const danger = isDangerousCommandArgv(argv);
         if (danger) return { ok: false, summary: danger, payload: danger };
-        const r = await runExec(argv[0], argv.slice(1), {
-          cwd,
-          signal,
-          timeoutMs: CMD_TIMEOUT_MS,
-          env: buildSanitizedEnv(),
-        });
+        const r = await runTerminal(argv, cwd, signal);
         if (r.timedOut) {
           return {
             ok: false,

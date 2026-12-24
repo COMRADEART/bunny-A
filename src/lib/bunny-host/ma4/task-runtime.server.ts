@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import type { ChildProcess } from "node:child_process";
+import { killOwnedTree } from "../owned-processes.server.ts";
 import { isTrustedLocalActor } from "../../bunny-missions/authorization.server.ts";
 import { CHECKPOINT_SECRET_PATTERNS } from "../agent-checkpoint.server.ts";
 import { gateCalls, coordinatorChannel, type CoordinatorChannel } from "./coordinator.ts";
@@ -693,7 +694,7 @@ export class PersistentTaskRuntime {
       // Anything else: leave the durable state as it is. The lease lapses and recovery classifies the step honestly.
       this.emit("ptask.worker_error", shortError(error), id);
     } finally {
-      for (const child of a.children) if (child.exitCode === null && child.signalCode === null) try { child.kill(); } catch { /* already gone */ }
+      for (const child of a.children) if (child.exitCode === null && child.signalCode === null) killOwnedTree(child);
     }
   }
 

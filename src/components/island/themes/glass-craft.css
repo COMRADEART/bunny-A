@@ -1,0 +1,926 @@
+/*
+ * Refined Liquid Glass & Tactile Craft (MengTo skills layer for Bunny-A's default glass theme).
+ *
+ * Skills applied:
+ *   - glass-dark-ui & dark-glass-clean-layout: smoky frosted depth, architectural rails, calm hierarchy
+ *   - css-border-gradient: masked 1px directional gradient borders calibrated separately for light & dark
+ *   - gradient-border-flashlight: pointer-driven neighborhood light across card rims & surfaces
+ *   - beautiful-shadows: 3-tier neutral multi-layered elevation tokens (sm / md / lg)
+ *   - progressive-blur: 6-step masked scroll-edge softening beneath the sticky topbar
+ *   - animation-systems: GPU-only transform/opacity choreography with expo-out settle & reduced-motion parity
+ *   - audit-ai-design-slop: crisp button hover states (no brightness(0.95) mud) & fixed command-palette tokens
+ *
+ * Non-negotiable invariants:
+ *   - Strictly scoped to [data-ui-theme="glass"] so the other 21 themes stay untouched.
+ *   - Never sets or overrides --blur (blur remains owned solely by the transparency preference).
+ *   - Never sets position: relative on sticky/fixed layout elements (.app-sidebar, .cx-panel, .ws-drawer, .app-topbar).
+ *   - All decorative layers vanish under reduced transparency, high contrast, forced colors, and coarse pointers.
+ */
+
+/* ============================================================================ tokens (elevation & motion) */
+.bunny-app.t8-app[data-ui-theme="glass"],
+.t8-dialog[data-ui-theme="glass"] {
+  --ease-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-micro: 150ms;
+  --dur-ui: 220ms;
+  --dur-panel: 300ms;
+  --dur-enter: 420ms;
+
+  /* Beautiful Shadows — light mode (neutral layered elevation) */
+  --shadow-beautiful-sm:
+    0px 2px 3px -1px rgba(18, 23, 38, 0.08),
+    0px 1px 0px 0px rgba(25, 28, 33, 0.03),
+    0px 0px 0px 1px rgba(25, 28, 33, 0.06);
+  --shadow-beautiful-md:
+    0px 0px 0px 1px rgba(18, 23, 38, 0.05),
+    0px 1px 1px -0.5px rgba(18, 23, 38, 0.05),
+    0px 3px 3px -1.5px rgba(18, 23, 38, 0.05),
+    0px 6px 6px -3px rgba(18, 23, 38, 0.05),
+    0px 12px 12px -6px rgba(18, 23, 38, 0.06),
+    0px 24px 24px -12px rgba(18, 23, 38, 0.06);
+  --shadow-beautiful-lg:
+    0 2.8px 2.2px rgba(18, 23, 38, 0.03),
+    0 6.7px 5.3px rgba(18, 23, 38, 0.045),
+    0 12.5px 10px rgba(18, 23, 38, 0.055),
+    0 22.3px 17.9px rgba(18, 23, 38, 0.068),
+    0 41.8px 33.4px rgba(18, 23, 38, 0.08),
+    0 72px 64px rgba(18, 23, 38, 0.1);
+
+  --gc-rim-a: rgba(255, 255, 255, 0.92);
+  --gc-rim-b: color-mix(in srgb, var(--action) 20%, transparent);
+  --gc-rim-c: rgba(30, 40, 80, 0.12);
+  --gc-fl-rim: rgba(42, 86, 198, 0.42);
+  --gc-fl-rim-mid: rgba(42, 86, 198, 0.14);
+  --gc-fl-surface: rgba(42, 86, 198, 0.045);
+  --gc-hero-glow: rgba(42, 86, 198, 0.07);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-theme="dark"],
+.t8-dialog[data-ui-theme="glass"][data-theme="dark"] {
+  /* Beautiful Shadows — dark mode (deep smoky depth + subtle top specular hairline) */
+  --shadow-beautiful-sm:
+    0px 2px 4px -1px rgba(0, 0, 0, 0.42),
+    0px 1px 0px 0px rgba(255, 255, 255, 0.04) inset;
+  --shadow-beautiful-md:
+    0px 1px 2px rgba(0, 0, 0, 0.36),
+    0px 4px 8px -2px rgba(0, 0, 0, 0.34),
+    0px 12px 24px -6px rgba(0, 0, 0, 0.38),
+    0px 24px 40px -12px rgba(0, 0, 0, 0.44);
+  --shadow-beautiful-lg:
+    0px 2px 4px rgba(0, 0, 0, 0.4),
+    0px 10px 20px -4px rgba(0, 0, 0, 0.45),
+    0px 24px 48px -12px rgba(0, 0, 0, 0.55),
+    0px 48px 80px -16px rgba(0, 0, 0, 0.62);
+
+  --gc-rim-a: rgba(255, 255, 255, 0.24);
+  --gc-rim-b: color-mix(in srgb, var(--action) 34%, transparent);
+  --gc-rim-c: rgba(255, 255, 255, 0.05);
+  --gc-fl-rim: rgba(154, 182, 255, 0.72);
+  --gc-fl-rim-mid: rgba(154, 182, 255, 0.18);
+  --gc-fl-surface: rgba(154, 182, 255, 0.085);
+  --gc-hero-glow: rgba(124, 155, 255, 0.12);
+}
+
+/* ============================================================================ smoky glass shell & layout */
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .app-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 15;
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--glass-rim-color, #fff) 10%, transparent) 0%, transparent 100%),
+    color-mix(in srgb, var(--glass) 88%, transparent);
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
+  border-bottom: 1px solid var(--border);
+  box-shadow: 0 1px 0 var(--glass-edge) inset;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .app-sidebar nav button {
+  border-radius: 10px;
+  transition:
+    background-color var(--dur-micro) var(--ease-expo),
+    color var(--dur-micro) var(--ease-expo),
+    box-shadow var(--dur-micro) var(--ease-expo),
+    transform var(--dur-micro) var(--ease-expo);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .app-sidebar nav button[aria-current="page"] {
+  background: color-mix(in srgb, var(--action) 14%, transparent);
+  color: var(--fg);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--action) 24%, transparent),
+    0 1px 0 rgba(255, 255, 255, 0.08) inset;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .app-sidebar nav button[aria-current="page"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 22%;
+  bottom: 22%;
+  width: 2.5px;
+  border-radius: 999px;
+  background: var(--action);
+  pointer-events: none;
+}
+
+/* Tabular mono metadata & refined stream indicator */
+.bunny-app.t8-app[data-ui-theme="glass"] :is(.stream-indicator, .cx-badge, .nav-count, .cx-section dl) {
+  font-variant-numeric: tabular-nums;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .stream-indicator {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--field);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-beautiful-sm);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  letter-spacing: 0.01em;
+}
+
+/* Subtle architectural vertical rails + 6px corner markers around main content on wide desktop (container-lines skill) */
+@media (min-width: 1200px) {
+  .bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"]:not([data-surface="companion"]) .workspace-content {
+    position: relative;
+    border-inline: 1px solid color-mix(in srgb, var(--border) 58%, transparent);
+    padding-inline: var(--s5);
+  }
+  .bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"]:not([data-surface="companion"]) .workspace-content::before,
+  .bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"]:not([data-surface="companion"]) .workspace-content::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    width: 5px;
+    height: 5px;
+    border-radius: 1px;
+    background: color-mix(in srgb, var(--action) 55%, var(--border));
+    pointer-events: none;
+  }
+  .bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"]:not([data-surface="companion"]) .workspace-content::before {
+    left: -3px;
+  }
+  .bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"]:not([data-surface="companion"]) .workspace-content::after {
+    right: -3px;
+  }
+}
+
+/* ============================================================================ atmospheric light-fold backdrop */
+.bunny-app.t8-app[data-ui-theme="glass"] .glass-atmosphere-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.92;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .app-sidebar,
+.bunny-app.t8-app[data-ui-theme="glass"] .app-main {
+  z-index: 1;
+}
+
+/* ============================================================================ refined shell chrome & instrument hierarchy */
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .app-sidebar {
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--glass-rim-color, #fff) 7%, transparent) 0%, transparent 24%),
+    color-mix(in srgb, var(--glass) 92%, transparent);
+  border-right: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .sidebar-brand .brand-button {
+  letter-spacing: -0.02em;
+  font-weight: 600;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .app-topbar kbd {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  margin-left: 6px;
+  border-radius: 5px;
+  background: var(--field);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  color: var(--muted);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .island-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .routing-headline {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .ch-agent .ch-copy strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .ch-agent[data-active="true"] {
+  border-color: color-mix(in srgb, var(--action) 42%, var(--border));
+}
+
+/* Segmented depth mode selector inside composer */
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .mode-selector {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--field);
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .mode-selector button {
+  border-radius: 999px;
+  border: 1px solid transparent;
+  transition:
+    background-color var(--dur-micro) var(--ease-expo),
+    color var(--dur-micro) var(--ease-expo),
+    box-shadow var(--dur-micro) var(--ease-expo);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .mode-selector button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--action) 18%, var(--elevated));
+  border-color: color-mix(in srgb, var(--action) 38%, transparent);
+  box-shadow: var(--shadow-beautiful-sm), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+/* Terminal-grade I/O row rhythm for missions, tasks, approvals */
+.bunny-app.t8-app[data-ui-theme="glass"] :is(.ch-mission-row, .ap-row) {
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 48%, transparent);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] :is(.ch-mission-row, .ap-row):last-child {
+  border-bottom: 0;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .section-heading h2 {
+  letter-spacing: -0.015em;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .eyebrow {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+/* ============================================================================ shade-glass-button-press (fingertip-local deformation & release wave) */
+@keyframes gc-press-wave {
+  0% {
+    opacity: 0.72;
+    transform: translate(-50%, -50%) scale(0.08);
+  }
+  55% {
+    opacity: 0.34;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.15);
+  }
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] :is(.btn, .ch-chip, .ch-quick button, .mode-selector button, .quiet-button, .icon-button) {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] :is(.btn, .ch-chip, .ch-quick button, .mode-selector button, .quiet-button, .icon-button)[data-gp-held="true"] {
+  background-image: radial-gradient(
+    90px circle at var(--gp-x, 50%) var(--gp-y, 50%),
+    rgba(255, 255, 255, 0.14),
+    rgba(255, 255, 255, 0.03) 52%,
+    transparent 74%
+  );
+  transform: scale(0.985);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] :is(.btn, .ch-chip, .ch-quick button, .mode-selector button, .quiet-button, .icon-button)[data-gp-wave="true"]::before {
+  content: "";
+  position: absolute;
+  left: var(--gp-x, 50%);
+  top: var(--gp-y, 50%);
+  width: calc(var(--gp-reach, 96px) * 2.15);
+  height: calc(var(--gp-reach, 96px) * 2.15);
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 0;
+  background: radial-gradient(
+    circle,
+    transparent 42%,
+    rgba(180, 206, 255, 0.32) 64%,
+    rgba(255, 255, 255, 0.48) 72%,
+    transparent 84%
+  );
+  animation: gc-press-wave 760ms var(--ease-expo) forwards;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-theme="light"][data-material="glass"] :is(.btn, .ch-chip, .ch-quick button, .mode-selector button, .quiet-button, .icon-button)[data-gp-wave="true"]::before {
+  background: radial-gradient(
+    circle,
+    transparent 42%,
+    rgba(42, 86, 198, 0.2) 64%,
+    rgba(42, 86, 198, 0.34) 72%,
+    transparent 84%
+  );
+}
+
+/* Calm hero question with restrained radial atmosphere */
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .ch-hero {
+  position: relative;
+  isolation: isolate;
+  padding: var(--s5) 0 var(--s4);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .ch-hero::before {
+  content: "";
+  position: absolute;
+  inset: -24px -16px -12px;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(480px 140px at 14% 58%, var(--gc-hero-glow), transparent 72%);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .ch-hero h1 {
+  letter-spacing: -0.028em;
+  line-height: 1.15;
+}
+
+/* Level-1 hero composer card elevation & focus ring */
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .chat-compose {
+  box-shadow:
+    var(--shadow-beautiful-lg),
+    inset 0 1px 0 var(--glass-edge);
+  transition:
+    box-shadow var(--dur-ui) var(--ease-expo),
+    border-color var(--dur-ui) var(--ease-expo);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .chat-compose:focus-within {
+  box-shadow:
+    var(--shadow-beautiful-lg),
+    0 0 0 3px color-mix(in srgb, var(--action) 24%, transparent),
+    inset 0 1px 0 var(--glass-edge);
+}
+
+/* Compact chips, starters & secondary pills */
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] :is(.ch-chip, .ch-quick button, .st-tag) {
+  box-shadow: var(--shadow-beautiful-sm);
+  transition:
+    background-color var(--dur-micro) var(--ease-expo),
+    border-color var(--dur-micro) var(--ease-expo),
+    transform var(--dur-micro) var(--ease-expo),
+    color var(--dur-micro) var(--ease-expo);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] :is(.ch-chip, .ch-quick button, .st-tag):hover {
+  background: var(--hover);
+  border-color: color-mix(in srgb, var(--action) 34%, var(--border));
+}
+
+/* Anti-slop button hover: replace brightness(0.95) mud with crisp tonal shift & tactile press */
+.bunny-app.t8-app[data-ui-theme="glass"] .btn:hover:not(:disabled) {
+  filter: none;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .btn.primary {
+  box-shadow:
+    var(--shadow-beautiful-sm),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  transition:
+    background-color var(--dur-micro) var(--ease-expo),
+    box-shadow var(--dur-micro) var(--ease-expo),
+    transform var(--dur-micro) var(--ease-expo);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .btn.primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--action) 90%, #000);
+  box-shadow:
+    var(--shadow-beautiful-md),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-theme="dark"] .btn.primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--action) 88%, #fff);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .btn.secondary {
+  box-shadow: var(--shadow-beautiful-sm);
+  transition:
+    background-color var(--dur-micro) var(--ease-expo),
+    border-color var(--dur-micro) var(--ease-expo),
+    transform var(--dur-micro) var(--ease-expo);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .btn.secondary:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: color-mix(in srgb, var(--action) 28%, var(--border));
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+/* Keep sticky Context panel cleanly below the sticky topbar and above the progressive blur band */
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .workspace-split > .cx-panel:not(.ws-drawer) {
+  top: calc(58px + var(--s4));
+  max-height: calc(100dvh - 58px - 2 * var(--s4));
+  z-index: 9;
+}
+
+/* Fix undefined CSS custom properties in command palette + frosted dialog elevation */
+html[data-ui-theme="glass"] .t8-overlay {
+  background: rgba(4, 6, 12, 0.44);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+
+.t8-dialog[data-ui-theme="glass"][data-material="glass"] {
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--glass-rim-color, #fff) 10%, transparent) 0%, transparent 18%),
+    color-mix(in srgb, var(--glass-solid) 92%, transparent);
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--blur)) saturate(var(--glass-saturate));
+  border: 1px solid var(--border);
+  box-shadow:
+    var(--shadow-beautiful-lg),
+    inset 0 1px 0 var(--glass-edge);
+}
+
+.t8-dialog[data-ui-theme="glass"] .command-palette [cmdk-input],
+.t8-dialog[data-ui-theme="glass"].command-palette [cmdk-input] {
+  border-bottom: 1px solid var(--border);
+}
+
+.t8-dialog[data-ui-theme="glass"] .command-palette [cmdk-item][data-selected="true"],
+.t8-dialog[data-ui-theme="glass"].command-palette [cmdk-item][data-selected="true"] {
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--action) 28%, transparent);
+}
+
+.t8-dialog[data-ui-theme="glass"] .command-palette [cmdk-group-heading],
+.t8-dialog[data-ui-theme="glass"].command-palette [cmdk-group-heading] {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.t8-dialog[data-ui-theme="glass"] .command-palette [cmdk-empty],
+.t8-dialog[data-ui-theme="glass"].command-palette [cmdk-empty] {
+  color: var(--muted);
+  opacity: 1;
+}
+
+/* ============================================================================ masked 1px gradient borders */
+/* Never set position: relative on sticky/fixed elements (.app-sidebar, .cx-panel, .ws-drawer, .app-topbar). */
+@supports ((mask-composite: exclude) or (-webkit-mask-composite: xor)) {
+  .bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] :is(.t8-surface, .ch-agent, .st-card, .tg-preset, .wd-card) {
+    position: relative;
+    border-color: color-mix(in srgb, var(--border) 65%, transparent);
+    box-shadow: var(--shadow-beautiful-md), inset 0 1px 0 var(--glass-edge);
+  }
+
+  .bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .chat-compose {
+    box-shadow: var(--shadow-beautiful-lg), inset 0 1px 0 var(--glass-edge);
+  }
+
+  .bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] :is(.t8-surface, .ch-agent, .st-card, .tg-preset, .wd-card)::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1px;
+    pointer-events: none;
+    background: linear-gradient(145deg, var(--gc-rim-a) 0%, var(--gc-rim-b) 44%, var(--gc-rim-c) 100%);
+    -webkit-mask:
+      linear-gradient(#fff 0 0) content-box,
+      linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+      linear-gradient(#fff 0 0) content-box,
+      linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+  }
+
+  .bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"][data-hc="true"] :is(.t8-surface, .ch-agent, .st-card, .tg-preset, .wd-card)::before {
+    display: none;
+  }
+}
+
+/* ============================================================================ gradient border flashlight */
+@media (hover: hover) and (pointer: fine) {
+  @supports ((mask-composite: exclude) or (-webkit-mask-composite: xor)) {
+    .bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] :is([data-fl-card], .t8-surface, .ch-agent, .st-card, .tg-preset, .wd-card)::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      padding: 1px;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity var(--dur-ui) var(--ease-expo);
+      background: radial-gradient(
+        280px circle at var(--fl-x, -999px) var(--fl-y, -999px),
+        var(--gc-fl-rim),
+        var(--gc-fl-rim-mid) 42%,
+        transparent 72%
+      );
+      -webkit-mask:
+        linear-gradient(#fff 0 0) content-box,
+        linear-gradient(#fff 0 0);
+      -webkit-mask-composite: xor;
+      mask:
+        linear-gradient(#fff 0 0) content-box,
+        linear-gradient(#fff 0 0);
+      mask-composite: exclude;
+    }
+
+    .bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] :is([data-fl-card], .t8-surface, .ch-agent, .st-card, .tg-preset, .wd-card)[data-fl-lit="true"]::after {
+      opacity: 1;
+    }
+
+    .bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] :is([data-fl-card], .t8-surface, .ch-agent, .st-card, .tg-preset, .wd-card)[data-fl-lit="true"] {
+      background:
+        radial-gradient(260px circle at var(--fl-x, -999px) var(--fl-y, -999px), var(--gc-fl-surface), transparent 70%),
+        linear-gradient(180deg, color-mix(in srgb, var(--glass-rim-color, #fff) calc(var(--glass-sheen, 18%) * 0.12), transparent) 0%, transparent calc(4px + var(--glass-refract, 2px))),
+        var(--glass);
+    }
+
+    .bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"][data-theme="light"] :is([data-fl-card], .t8-surface, .ch-agent, .st-card, .tg-preset, .wd-card)[data-fl-lit="true"] {
+      background:
+        radial-gradient(260px circle at var(--fl-x, -999px) var(--fl-y, -999px), var(--gc-fl-surface), transparent 70%),
+        linear-gradient(180deg, color-mix(in srgb, var(--glass-rim-color, #fff) var(--glass-sheen, 18%), transparent) 0%, transparent calc(8px + 2 * var(--glass-refract, 2px))),
+        var(--glass);
+    }
+
+    .bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .cx-panel[data-fl-lit="true"]::after {
+      display: block;
+    }
+  }
+}
+
+/* ============================================================================ progressive blur (top edge) */
+.glass-progressive-blur {
+  display: none;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .glass-progressive-blur {
+  display: block;
+  position: sticky;
+  top: 57px;
+  z-index: 8;
+  height: 28px;
+  margin-bottom: -28px;
+  pointer-events: none;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .glass-progressive-blur[data-placement="bottom"] {
+  top: auto;
+  bottom: 0;
+  margin-bottom: 0;
+  margin-top: -28px;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .glass-progressive-blur > div,
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .glass-progressive-blur::before,
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .glass-progressive-blur::after {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .glass-progressive-blur::before {
+  content: "";
+  z-index: 1;
+  -webkit-backdrop-filter: blur(0.5px);
+  backdrop-filter: blur(0.5px);
+  -webkit-mask-image: linear-gradient(to top, transparent 0%, #000 12.5%, #000 25%, transparent 37.5%);
+  mask-image: linear-gradient(to top, transparent 0%, #000 12.5%, #000 25%, transparent 37.5%);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .glass-progressive-blur > div:nth-of-type(1) {
+  z-index: 2;
+  -webkit-backdrop-filter: blur(1px);
+  backdrop-filter: blur(1px);
+  -webkit-mask-image: linear-gradient(to top, transparent 12.5%, #000 25%, #000 37.5%, transparent 50%);
+  mask-image: linear-gradient(to top, transparent 12.5%, #000 25%, #000 37.5%, transparent 50%);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .glass-progressive-blur > div:nth-of-type(2) {
+  z-index: 3;
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+  -webkit-mask-image: linear-gradient(to top, transparent 25%, #000 37.5%, #000 50%, transparent 62.5%);
+  mask-image: linear-gradient(to top, transparent 25%, #000 37.5%, #000 50%, transparent 62.5%);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .glass-progressive-blur > div:nth-of-type(3) {
+  z-index: 4;
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+  -webkit-mask-image: linear-gradient(to top, transparent 37.5%, #000 50%, #000 62.5%, transparent 75%);
+  mask-image: linear-gradient(to top, transparent 37.5%, #000 50%, #000 62.5%, transparent 75%);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .glass-progressive-blur > div:nth-of-type(4) {
+  z-index: 5;
+  -webkit-backdrop-filter: blur(5px);
+  backdrop-filter: blur(5px);
+  -webkit-mask-image: linear-gradient(to top, transparent 50%, #000 62.5%, #000 75%, transparent 87.5%);
+  mask-image: linear-gradient(to top, transparent 50%, #000 62.5%, #000 75%, transparent 87.5%);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .glass-progressive-blur > div:nth-of-type(5) {
+  z-index: 6;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  -webkit-mask-image: linear-gradient(to top, transparent 62.5%, #000 75%, #000 87.5%, transparent 100%);
+  mask-image: linear-gradient(to top, transparent 62.5%, #000 75%, #000 87.5%, transparent 100%);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .glass-progressive-blur > div:nth-of-type(6),
+.bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .glass-progressive-blur::after {
+  content: "";
+  z-index: 7;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  -webkit-mask-image: linear-gradient(to top, transparent 78%, #000 100%);
+  mask-image: linear-gradient(to top, transparent 78%, #000 100%);
+}
+
+/* ============================================================================ animation systems choreography */
+@keyframes gc-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .bunny-app.t8-app[data-ui-theme="glass"][data-motion="full"] .ch-hero {
+    animation: gc-rise var(--dur-enter) var(--ease-expo) 0ms both;
+  }
+  .bunny-app.t8-app[data-ui-theme="glass"][data-motion="full"] .chat-compose {
+    animation: gc-rise var(--dur-enter) var(--ease-expo) 50ms both;
+  }
+  .bunny-app.t8-app[data-ui-theme="glass"][data-motion="full"] .ch-agents {
+    animation: gc-rise var(--dur-enter) var(--ease-expo) 100ms both;
+  }
+  .bunny-app.t8-app[data-ui-theme="glass"][data-motion="full"] .ch-missions {
+    animation: gc-rise var(--dur-enter) var(--ease-expo) 140ms both;
+  }
+  .bunny-app.t8-app[data-ui-theme="glass"][data-motion="full"] .ch-tasks {
+    animation: gc-rise var(--dur-enter) var(--ease-expo) 180ms both;
+  }
+
+  .bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"][data-motion="full"] :is(.ch-agent, .st-card, .tg-preset) {
+    transition:
+      transform var(--dur-ui) var(--ease-expo),
+      box-shadow var(--dur-ui) var(--ease-expo),
+      border-color var(--dur-ui) var(--ease-expo);
+  }
+  .bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"][data-motion="full"] :is(.ch-agent, .st-card, .tg-preset):hover {
+    transform: translateY(-1.5px);
+  }
+
+  .bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"][data-motion="full"] .ch-mission-row {
+    transition: background-color var(--dur-micro) var(--ease-expo);
+  }
+}
+
+/* ============================================================================ accessibility & fallback gates */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .bunny-app.t8-app[data-ui-theme="glass"][data-material="glass"] .glass-progressive-blur {
+    display: none;
+  }
+  .t8-dialog[data-ui-theme="glass"][data-material="glass"] {
+    background: var(--glass-solid);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .bunny-app.t8-app[data-ui-theme="glass"] .glass-atmosphere-canvas,
+  .bunny-app.t8-app[data-ui-theme="glass"] .glass-progressive-blur,
+  .bunny-app.t8-app[data-ui-theme="glass"] :is([data-fl-card], .t8-surface, .ch-agent, .st-card, .tg-preset, .wd-card)::after {
+    display: none !important;
+  }
+  .bunny-app.t8-app[data-ui-theme="glass"] .app-topbar,
+  .t8-dialog[data-ui-theme="glass"] {
+    background: var(--glass-solid);
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  html[data-ui-theme="glass"] .t8-overlay {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .bunny-app.t8-app[data-ui-theme="glass"] .glass-atmosphere-canvas,
+  .bunny-app.t8-app[data-ui-theme="glass"] .glass-progressive-blur,
+  .bunny-app.t8-app[data-ui-theme="glass"] .ch-hero::before,
+  .bunny-app.t8-app[data-ui-theme="glass"] :is(.t8-surface, .ch-agent, .st-card, .tg-preset, .wd-card)::before,
+  .bunny-app.t8-app[data-ui-theme="glass"] :is([data-fl-card], .t8-surface, .ch-agent, .st-card, .tg-preset, .wd-card)::after {
+    display: none !important;
+  }
+  .bunny-app.t8-app[data-ui-theme="glass"] .app-topbar,
+  .t8-dialog[data-ui-theme="glass"] {
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+    box-shadow: none;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  html[data-ui-theme="glass"] .t8-overlay {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+
+@media (pointer: coarse) {
+  .bunny-app.t8-app[data-ui-theme="glass"] :is([data-fl-card], .t8-surface, .ch-agent, .st-card, .tg-preset, .wd-card)::after {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bunny-app.t8-app[data-ui-theme="glass"] *,
+  .bunny-app.t8-app[data-ui-theme="glass"] *::before,
+  .bunny-app.t8-app[data-ui-theme="glass"] *::after {
+    transition-duration: 0ms !important;
+    animation-duration: 0ms !important;
+    animation-delay: 0ms !important;
+  }
+  .bunny-app.t8-app[data-ui-theme="glass"] :is(.ch-agent, .st-card, .tg-preset):hover,
+  .bunny-app.t8-app[data-ui-theme="glass"] .btn:active:not(:disabled) {
+    transform: none !important;
+  }
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"]:is([data-motion="off"], [data-motion="reduced"]) :is(.ch-hero, .chat-compose, .ch-agents, .ch-missions, .ch-tasks) {
+  animation: none !important;
+  transform: none !important;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"]:is([data-motion="off"], [data-motion="reduced"]) :is(.ch-agent, .st-card, .tg-preset):hover,
+.bunny-app.t8-app[data-ui-theme="glass"]:is([data-motion="off"], [data-motion="reduced"]) .btn:active:not(:disabled) {
+  transform: none !important;
+}
+
+/* ============================================================================ cross-app pairing hub & presence */
+.bunny-app.t8-app[data-ui-theme="glass"] .pairing-countdown {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--positive);
+  margin-bottom: var(--s3);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .pairing-countdown[data-expired="true"] {
+  color: var(--negative);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .pairing-qr-layout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s4);
+  text-align: left;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .pairing-qr-well {
+  padding: 12px;
+  border-radius: 14px;
+  background: #ffffff;
+  border: 1px solid rgba(18, 23, 38, 0.14);
+  box-shadow: var(--shadow-beautiful-md);
+  line-height: 0;
+  forced-color-adjust: none;
+  flex-shrink: 0;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .pairing-qr-svg {
+  display: block;
+  width: 168px;
+  height: 168px;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .pairing-qr-details {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .pairing-qr-modes {
+  display: inline-flex;
+  align-self: flex-start;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--field);
+  border: 1px solid var(--border);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .pairing-qr-modes button {
+  min-height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .pairing-qr-modes button[aria-selected="true"] {
+  background: var(--action);
+  color: var(--action-ink);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .pairing-copy-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  margin-top: var(--s1);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .pairing-copy-status {
+  color: var(--positive);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .device-platform-tag {
+  display: inline-flex;
+  align-items: center;
+  margin-left: var(--s2);
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--field);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  vertical-align: middle;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .device-presence-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: var(--s2);
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--field);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  vertical-align: middle;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .device-presence-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .device-presence-pill[data-presence="online"] {
+  color: var(--positive);
+  border-color: color-mix(in srgb, var(--positive) 36%, transparent);
+  background: color-mix(in srgb, var(--positive) 12%, transparent);
+}
+
+.bunny-app.t8-app[data-ui-theme="glass"] .device-presence-pill[data-presence="revoked"] {
+  color: var(--negative);
+  border-color: color-mix(in srgb, var(--negative) 32%, transparent);
+  background: color-mix(in srgb, var(--negative) 10%, transparent);
+}
+

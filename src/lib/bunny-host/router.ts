@@ -16,6 +16,13 @@ const STATUS: Record<string,string>={not_installed:"is not installed",authentica
 export function runsLocally(provider: Pick<ProviderLive,"local_or_cloud"|"remoteModels"> | undefined, model: string | null | undefined): boolean {
   return !!provider && provider.local_or_cloud === "local" && !!model && !(provider.remoteModels ?? []).includes(model) && !/(:|-)cloud$/i.test(model);
 }
+/** Embedding-only models have no text generation; Ollama lists them beside chat models. */
+export const isEmbeddingModel = (model: string) => /embed/i.test(model);
+/** The local chat model Bunny prefers when nothing was chosen: the same preference order Chat uses, never an embedding model. */
+export function defaultLocalChatModel(models: readonly string[]): string | null {
+  const chat = models.filter((model) => !isEmbeddingModel(model));
+  return chat.find((model) => /qwen3\.5|qwen3|llama|mistral|gemma/i.test(model)) ?? chat[0] ?? null;
+}
 /** The model a local-only task should use. A listed local preference wins. Otherwise the current local model, otherwise the first local model. */
 export function localModel(provider: ProviderLive, preference?: string | null): string | null {
   if (preference && (provider.models ?? []).includes(preference) && runsLocally(provider, preference)) return preference;

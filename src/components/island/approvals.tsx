@@ -52,7 +52,7 @@ export function Approvals() {
           {here} of {items.length} can be answered from this {viewer === "device" ? "device" : "workstation"}.
         </p>
       )}
-      <section className="t8-surface" aria-label="Pending asks">
+      <section className="t8-surface" data-fl-card="" aria-label="Pending asks">
         {items.map((item) => (
           <ApprovalRow key={item.id} item={item} canAct={canAct} />
         ))}

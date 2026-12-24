@@ -163,6 +163,16 @@ const TEXT_EXTENSIONS = new Set([
   ".sh", ".toml", ".ini", ".xml", ".log", ".env", ".sql", ".c", ".h", ".cs", ".java",
 ]);
 
+/**
+ * Whether a folder name opens the metadata folder. macOS and Windows ignore case, macOS also folds compatibility
+ * letters (U+017F is "s", U+212A is "k"), and Windows drops trailing dots and spaces, so an exact match is not enough.
+ */
+function isReservedSegment(segment: string): boolean {
+  return segment.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, "").toLowerCase().replace(/[. ]+$/, "") === SKYDRIVE_META_DIR;
+}
+const SHA256 = /^[a-f0-9]{64}$/;
+const UUID = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+
 function normalizeMacSystemPath(p: string): string {
   if (process.platform !== "darwin") return p;
   if (p === "/var" || p.startsWith("/var/")) return `/private${p}`;
@@ -213,7 +223,7 @@ export function normalizeVirtualPath(raw: unknown, allowRoot = false): string {
     if (!seg || seg === "." || seg === "..") {
       throw new SkyDriveError("PATH_TRAVERSAL", "Path traversal segments ('.', '..', empty) are not allowed.");
     }
-    if (seg === SKYDRIVE_META_DIR) {
+    if (isReservedSegment(seg)) {
       throw new SkyDriveError("RESERVED_PATH", "The internal .skydrive metadata folder cannot be accessed directly.");
     }
     if (/[<>:"|?*]/.test(seg)) {
@@ -236,9 +246,12 @@ function writeJsonAtomic(filePath: string, payload: unknown): void {
 
 function readJsonOr<T>(filePath: string, fallback: T): T {
   if (!existsSync(filePath)) return fallback;
+  const text = readFileSync(filePath, "utf8");
   try {
-    return JSON.parse(readFileSync(filePath, "utf8")) as T;
+    return JSON.parse(text) as T;
   } catch {
+    // The next save would replace it, and with it the only record of the history or Trash. Keep it for recovery.
+    renameSync(filePath, `${filePath}.damaged-${Date.now()}`);
     return fallback;
   }
 }
@@ -247,6 +260,15 @@ export function defaultSkyDriveRoot(): string {
   const env = process.env.BUNNY_SKYDRIVE_ROOT?.trim();
   if (env) return resolve(env);
   return join(homedir(), "BunnySkyDrive");
+}
+
+/**
+ * The vault a Host opens. A Host given its own data directory (tests, rigs, disposable Hosts) keeps its vault there, so it
+ * can never read or change the owner's files; the owner's own Host, installed or default, uses the shared folder.
+ */
+export function skyDriveRootFor(state: { data: string; installed: boolean; explicit: boolean }): string {
+  if (process.env.BUNNY_SKYDRIVE_ROOT?.trim() || state.installed || !state.explicit) return defaultSkyDriveRoot();
+  return join(state.data, "BunnySkyDrive");
 }
 
 export class SkyDriveVault {
@@ -280,11 +302,14 @@ export class SkyDriveVault {
     let cursor = this.root;
     for (const seg of segments) {
       cursor = join(cursor, seg);
-      if (existsSync(cursor)) {
-        const st = lstatSync(cursor);
-        if (st.isSymbolicLink()) {
-          throw new SkyDriveError("SYMLINK_REJECTED", `Symbolic links are not permitted inside SkyDrive (${virtualPath}).`, 403);
-        }
+      // lstat, not existsSync: a link whose target is missing is still a link.
+      const st = lstatSync(cursor, { throwIfNoEntry: false });
+      if (st?.isSymbolicLink()) {
+        throw new SkyDriveError("SYMLINK_REJECTED", `Symbolic links are not permitted inside SkyDrive (${virtualPath}).`, 403);
+      }
+      // Whatever the spelling (a Windows short name, for example), the metadata folder itself is never entered.
+      if (st?.isDirectory() && this.sameEntry(cursor, this.metaDir)) {
+        throw new SkyDriveError("RESERVED_PATH", "The internal .skydrive metadata folder cannot be accessed directly.");
       }
     }
     const normalizedCursor = normalizeMacSystemPath(resolve(cursor));
@@ -294,9 +319,15 @@ export class SkyDriveVault {
     return normalizedCursor;
   }
 
+  private sameEntry(a: string, b: string): boolean {
+    const x = lstatSync(a, { bigint: true, throwIfNoEntry: false }), y = lstatSync(b, { bigint: true, throwIfNoEntry: false });
+    return !!x && !!y && x.ino === y.ino && x.dev === y.dev;
+  }
+
+  // Index values become file names below, so only the shapes this vault writes are accepted from disk.
   private loadVersions(): SkyDriveVersion[] {
     const data = readJsonOr<{ versions?: SkyDriveVersion[] }>(this.versionsIndexFile, {});
-    return Array.isArray(data.versions) ? data.versions : [];
+    return Array.isArray(data.versions) ? data.versions.filter((v) => typeof v?.path === "string" && SHA256.test(v.sha256)) : [];
   }
 
   private saveVersions(versions: SkyDriveVersion[]): void {
@@ -305,7 +336,7 @@ export class SkyDriveVault {
 
   private loadTrash(): SkyDriveTrashItem[] {
     const data = readJsonOr<{ items?: SkyDriveTrashItem[] }>(this.trashIndexFile, {});
-    return Array.isArray(data.items) ? data.items : [];
+    return Array.isArray(data.items) ? data.items.filter((i) => typeof i?.originalPath === "string" && UUID.test(i.id)) : [];
   }
 
   private saveTrash(items: SkyDriveTrashItem[]): void {
@@ -325,7 +356,7 @@ export class SkyDriveVault {
     const entries: SkyDriveManifestEntry[] = [];
     const walk = (dirVirtual: string, dirFull: string) => {
       for (const dirent of readdirSync(dirFull, { withFileTypes: true })) {
-        if (dirent.name === SKYDRIVE_META_DIR || dirent.isSymbolicLink()) continue;
+        if (isReservedSegment(dirent.name) || dirent.isSymbolicLink()) continue;
         const childVirtual = dirVirtual ? `${dirVirtual}/${dirent.name}` : dirent.name;
         const childFull = join(dirFull, dirent.name);
         const st = lstatSync(childFull);
@@ -456,7 +487,7 @@ export class SkyDriveVault {
     const vCounts = this.versionCountMap();
     const entries: SkyDriveEntry[] = [];
     for (const dirent of readdirSync(fullDir, { withFileTypes: true })) {
-      if (dirent.name === SKYDRIVE_META_DIR) continue;
+      if (isReservedSegment(dirent.name)) continue;
       if (dirent.isSymbolicLink()) continue;
       const childVirtual = dirPath ? `${dirPath}/${dirent.name}` : dirent.name;
       const childFull = join(fullDir, dirent.name);
@@ -573,7 +604,9 @@ export class SkyDriveVault {
     if (!existsSync(fullFrom)) {
       throw new SkyDriveError("NOT_FOUND", `Source not found: /${fromPath}`, 404);
     }
-    if (existsSync(fullTo)) {
+    // On a case-insensitive disk "Readme.md" already "exists" as "README.md"; that is a rename, not a collision.
+    const caseOnly = fromPath.normalize("NFC").toLowerCase() === toPath.normalize("NFC").toLowerCase() && this.sameEntry(fullFrom, fullTo);
+    if (existsSync(fullTo) && !caseOnly) {
       throw new SkyDriveError("ALREADY_EXISTS", `Destination already exists: /${toPath}`, 409);
     }
     mkdirSync(dirname(fullTo), { recursive: true });
@@ -636,7 +669,7 @@ export class SkyDriveVault {
       throw new SkyDriveError("NOT_FOUND", `Trash item not found: ${trashId}`, 404);
     }
     const item = items[idx];
-    const destVirtual = overridePath ? normalizeVirtualPath(overridePath, false) : item.originalPath;
+    const destVirtual = normalizeVirtualPath(overridePath || item.originalPath, false);
     const destFull = this.resolveSafe(destVirtual);
     if (existsSync(destFull)) {
       throw new SkyDriveError("ALREADY_EXISTS", `Cannot restore: /${destVirtual} already exists.`, 409);
@@ -692,7 +725,10 @@ export class SkyDriveVault {
       throw new SkyDriveError("NOT_FOUND", `Version blob ${target.sha256.slice(0, 12)} missing on disk.`, 404);
     }
     const fullPath = this.resolveSafe(filePath);
-    if (existsSync(fullPath) && lstatSync(fullPath).isFile()) {
+    if (existsSync(fullPath) && lstatSync(fullPath).isDirectory()) {
+      throw new SkyDriveError("IS_A_FOLDER", `A folder now exists at /${filePath}.`, 409);
+    }
+    if (existsSync(fullPath)) {
       const currentSha = sha256Buffer(readFileSync(fullPath));
       if (currentSha !== target.sha256) {
         this.snapshotVersion(filePath, fullPath, opts.actor ?? "workstation");
@@ -716,7 +752,7 @@ export class SkyDriveVault {
       if (hits.length >= maxResults) return;
       for (const dirent of readdirSync(dirFull, { withFileTypes: true })) {
         if (hits.length >= maxResults) return;
-        if (dirent.name === SKYDRIVE_META_DIR || dirent.isSymbolicLink()) continue;
+        if (isReservedSegment(dirent.name) || dirent.isSymbolicLink()) continue;
         const childVirtual = dirVirtual ? `${dirVirtual}/${dirent.name}` : dirent.name;
         const childFull = join(dirFull, dirent.name);
         const st = statSync(childFull);
@@ -775,7 +811,7 @@ export class SkyDriveVault {
 
     const walk = (dirVirtual: string, dirFull: string) => {
       for (const dirent of readdirSync(dirFull, { withFileTypes: true })) {
-        if (dirent.name === SKYDRIVE_META_DIR || dirent.isSymbolicLink()) continue;
+        if (isReservedSegment(dirent.name) || dirent.isSymbolicLink()) continue;
         const childVirtual = dirVirtual ? `${dirVirtual}/${dirent.name}` : dirent.name;
         const childFull = join(dirFull, dirent.name);
         const st = lstatSync(childFull);

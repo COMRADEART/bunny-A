@@ -8,6 +8,7 @@ import { effectivePreference, withLegacyVariant } from "./theme-model";
 import "./themes/fonts";
 import "./themes/engine.css";
 import "./themes/themes.css";
+import "./themes/glass-craft.css";
 
 const subscribeDark = (notify: () => void) => {
   const query = window.matchMedia?.("(prefers-color-scheme: dark)");

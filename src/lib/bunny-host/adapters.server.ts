@@ -10,6 +10,7 @@ import { scrubChildEnvironment } from "./connections.ts";
 import type { NativeAccount } from "./connections.server.ts";
 import { CODEX_READ_DISABLED_FEATURES, CodexCompatibilityGate, emptyCodexCompatibility, executableStamp } from "./codex-compatibility.server.ts";
 export { CODEX_READ_DISABLED_FEATURES } from "./codex-compatibility.server.ts";
+import { defaultLocalChatModel, isEmbeddingModel } from "./router.ts";
 import { hasTool, locate, systemContext, type DiscoveryContext, type Launchable } from "./discovery.server.ts";
 import { ClaudeNormalizer, CodexNormalizer, ClineNormalizer, normalizedTool as toolType } from "./events.ts";
 import { safeError } from "./failure.server.ts";
@@ -169,7 +170,8 @@ export class OllamaAdapter implements ProviderAdapter {
     live.executable = located.launch?.path ?? null; live.installed = found.up || !!live.executable;
     live.authenticated = found.up; live.authenticatedState = "not_required";
     live.availability = found.up && found.models.length ? "ready" : found.up ? "unavailable" : live.installed ? "offline" : "not_installed";
-    live.models = found.models; live.current_model = found.models[0] ?? null; live.remoteModels = found.remote ?? [];
+    live.models = found.models; live.remoteModels = found.remote ?? [];
+    live.current_model = defaultLocalChatModel(found.models.filter((model) => !live.remoteModels!.includes(model))) ?? defaultLocalChatModel(found.models);
     live.evidence = [`GET http://127.0.0.1:11434/api/tags → ${found.up ? `${found.models.length} models${live.remoteModels.length ? `, cloud-hosted: ${live.remoteModels.join(", ")}` : ""}` : "unreachable"}`];
     live.detail = found.up ? found.models.join(", ") || "Service reachable; no models installed." : live.installed ? "Installed, but the service is unreachable at 127.0.0.1:11434." : "Not detected on this workstation.";
     if (found.up) {
@@ -181,7 +183,7 @@ export class OllamaAdapter implements ProviderAdapter {
         const response = await fetch("http://127.0.0.1:11434/api/ps", { signal: AbortSignal.timeout(2000) });
         if (response.ok) {
           const loaded = await response.json() as { models?: { name?: string; size_vram?: number; context_length?: number }[] };
-          const current = loaded.models?.find((model) => model.name && found.models.includes(model.name));
+          const current = loaded.models?.find((model) => model.name && !isEmbeddingModel(model.name) && found.models.includes(model.name));
           if (current) { live.current_model = current.name!; live.vram = typeof current.size_vram === "number" ? `${(current.size_vram / 1024 ** 3).toFixed(2)} GB loaded VRAM` : null; live.detail += ` Loaded: ${current.name}${typeof current.context_length === "number" ? `; context ${current.context_length}` : ""}.`; }
         }
       } catch { /* Service/model discovery remains available when /api/ps is unsupported. */ }

@@ -5,6 +5,8 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Clipboard,
+  Copy,
   Folder,
   House,
   Info,
@@ -70,6 +72,8 @@ import {
   type StepCounts,
 } from "./phone-model.ts";
 import { pairingCodeFromLocation } from "./journey-model";
+import { buildPairingLinks, formatCountdown, PAIR_CODE_TTL_MS, parsePairingInvite } from "./pairing-invite";
+import { QrCodeSvg } from "./qr-code";
 import { PersistentTasks } from "./ptasks";
 import { Proactive } from "./proactive";
 import "./phone.css";
@@ -1111,6 +1115,9 @@ export function Pairing({ compact = false }: { compact?: boolean }) {
   const [name, setName] = useState("Phone companion");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
+  const [qrMode, setQrMode] = useState<"https" | "ios">("https");
+  const [copyFeedback, setCopyFeedback] = useState("");
+  const [pairNow, setPairNow] = useState(() => Date.now());
   const secure = typeof window !== "undefined" && window.location.protocol === "https:";
   // M-A-3 T9: any non-workstation origin (the secure companion address) is a device; it pairs, never issues codes.
   const remoteOrigin =
@@ -1121,6 +1128,53 @@ export function Pairing({ compact = false }: { compact?: boolean }) {
     remoteOrigin ||
     store.viewer?.kind === "device" ||
     store.connection.state === "pairing";
+  const expiresAt = store.pairCode ? (store.pairCodeExpiresAt ?? pairNow + PAIR_CODE_TTL_MS) : null;
+  const remainingMs = expiresAt ? expiresAt - pairNow : 0;
+  const expired = !!store.pairCode && store.pairCodeExpiresAt !== null && remainingMs <= 0;
+
+  useEffect(() => {
+    if (!store.pairCode || !store.pairCodeExpiresAt) return;
+    setPairNow(Date.now());
+    const id = window.setInterval(() => setPairNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [store.pairCode, store.pairCodeExpiresAt]);
+
+  useEffect(() => {
+    if (!copyFeedback) return;
+    const id = window.setTimeout(() => setCopyFeedback(""), 2400);
+    return () => window.clearTimeout(id);
+  }, [copyFeedback]);
+
+  let links: { httpsLink: string; nativeLink: string; inviteText: string } | null = null;
+  if (store.pairCode && store.remoteUrl) {
+    try {
+      links = buildPairingLinks(store.remoteUrl, store.pairCode);
+    } catch {
+      links = null;
+    }
+  }
+
+  const copyText = async (value: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopyFeedback(label);
+    } catch {
+      setCopyFeedback("Copy unavailable in this browser");
+    }
+  };
+
+  const applyInviteString = (raw: string): boolean => {
+    const parsed = parsePairingInvite(raw);
+    if (!parsed) return false;
+    setCode(parsed.code);
+    setStatus(
+      parsed.origin
+        ? `Invite loaded for ${parsed.origin}. Review and tap Pair this device.`
+        : "Pairing code loaded. Tap Pair this device to confirm.",
+    );
+    return true;
+  };
+
   return (
     <section className={`pairing glass ${compact ? "compact" : ""}`}>
       <div className="pairing-title">
@@ -1130,11 +1184,11 @@ export function Pairing({ compact = false }: { compact?: boolean }) {
         <p>
           {companion
             ? "Enter the one-time code from Bunny on your PC."
-            : "Pair a phone or laptop with this PC."}
+            : "Pair an iPhone, Android phone, or browser with this PC."}
         </p>
         <span className="caption">
           <ShieldCheck size={14} />
-          Private access · one-time pairing
+          Private access · fragment-only invite · one-time pairing
         </span>
       </div>
       {!companion ? (
@@ -1142,7 +1196,7 @@ export function Pairing({ compact = false }: { compact?: boolean }) {
           <div className="pairing-workstation">
             <p className="caption">
               {store.remoteConfigured
-                ? "This PC manages your paired devices and their secure connection."
+                ? "Scan with your phone camera, or copy an invite for Android, iOS, or web."
                 : "Remote access is not set up on this PC."}
             </p>
             {store.remoteUrl ? (
@@ -1167,14 +1221,77 @@ export function Pairing({ compact = false }: { compact?: boolean }) {
             </button>
             {store.pairCode ? (
               <div className="pairing-code-display">
-                <code>{store.pairCode}</code>
-                <small>Single use · expires in 10 minutes. The device still confirms this code with this PC.</small>
-                {store.remoteUrl ? (
-                  <a href={`${store.remoteUrl}/?companion=1#pair=${encodeURIComponent(store.pairCode)}`}>
-                    Open the companion with this code filled in
-                  </a>
+                <div className="pairing-countdown" data-expired={expired ? "true" : undefined} role="status">
+                  {expired
+                    ? "Code expired — create a fresh code"
+                    : store.pairCodeExpiresAt
+                      ? `Expires in ${formatCountdown(remainingMs)}`
+                      : "Single use · expires in 10 minutes"}
+                </div>
+                {links && !expired ? (
+                  <div className="pairing-qr-layout">
+                    <div className="pairing-qr-well">
+                      <QrCodeSvg
+                        value={qrMode === "ios" ? links.nativeLink : links.httpsLink}
+                        label={qrMode === "ios" ? "iOS Bunny A pairing QR code" : "Web and Android Bunny A pairing QR code"}
+                        size={168}
+                      />
+                    </div>
+                    <div className="pairing-qr-details">
+                      <div className="pairing-qr-modes" role="tablist" aria-label="QR target">
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={qrMode === "https"}
+                          onClick={() => setQrMode("https")}
+                        >
+                          Android / Web
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={qrMode === "ios"}
+                          onClick={() => setQrMode("ios")}
+                        >
+                          iOS App
+                        </button>
+                      </div>
+                      <code>{store.pairCode}</code>
+                      <small>
+                        {qrMode === "ios"
+                          ? "Scan with iPhone Camera to open Bunny-A with address and code pre-filled."
+                          : "Scan with Android or browser camera, or copy the invite below."}
+                      </small>
+                      <div className="pairing-copy-row">
+                        <button type="button" className="btn secondary" onClick={() => void copyText(store.pairCode!, "Copied code")}>
+                          <Copy size={14} /> Copy code
+                        </button>
+                        <button type="button" className="btn secondary" onClick={() => void copyText(links!.inviteText, "Copied invite for iOS/Android")}>
+                          <Clipboard size={14} /> Copy invite
+                        </button>
+                      </div>
+                      {copyFeedback ? (
+                        <small className="pairing-copy-status" role="status" aria-live="polite">
+                          {copyFeedback}
+                        </small>
+                      ) : null}
+                    </div>
+                  </div>
                 ) : (
-                  <small>Secure companion address unavailable, so there is no link to open.</small>
+                  <>
+                    <code>{store.pairCode}</code>
+                    <div className="pairing-copy-row">
+                      <button type="button" className="btn secondary" onClick={() => void copyText(store.pairCode!, "Copied code")}>
+                        <Copy size={14} /> Copy code
+                      </button>
+                    </div>
+                    <small>Single use · expires in 10 minutes. The device still confirms this code with this PC.</small>
+                    {copyFeedback ? (
+                      <small className="pairing-copy-status" role="status" aria-live="polite">
+                        {copyFeedback}
+                      </small>
+                    ) : null}
+                  </>
                 )}
               </div>
             ) : null}
@@ -1215,18 +1332,46 @@ export function Pairing({ compact = false }: { compact?: boolean }) {
             />
           </label>
           <label className="field">
-            Pairing code
+            Pairing code or invite
             <input
-              placeholder="Enter your one-time code"
+              placeholder="Enter or paste your one-time code"
               value={code}
-              maxLength={100}
-              onChange={(e) => setCode(e.target.value)}
+              maxLength={400}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val.includes("://") || val.includes("\n")) {
+                  if (applyInviteString(val)) return;
+                }
+                setCode(val);
+              }}
+              onPaste={(e) => {
+                const pasted = e.clipboardData?.getData("text") ?? "";
+                if (pasted && (pasted.includes("://") || pasted.includes("\n"))) {
+                  if (applyInviteString(pasted)) e.preventDefault();
+                }
+              }}
               autoComplete="off"
               autoCapitalize="none"
               spellCheck={false}
               required
             />
           </label>
+          <button
+            type="button"
+            className="btn secondary"
+            onClick={async () => {
+              try {
+                const text = await navigator.clipboard.readText();
+                if (!applyInviteString(text)) {
+                  setStatus("Clipboard did not contain a valid Bunny A pairing invite.");
+                }
+              } catch {
+                setStatus("Clipboard read unavailable. Paste directly into the pairing code box.");
+              }
+            }}
+          >
+            <Clipboard size={15} /> Paste invite
+          </button>
           <button className="btn primary" disabled={!code.trim() || !secure || busy}>
             <Link2 size={16} />
             {busy ? "Pairing…" : "Pair this device"}

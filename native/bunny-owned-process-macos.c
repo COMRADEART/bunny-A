@@ -242,26 +242,20 @@ static void set_num(napi_env env, napi_value obj, const char *key, double val) {
 }
 
 static char **split_nul_block(const char *block, size_t len, size_t *out_count) {
-  size_t count = 0;
-  size_t i = 0;
-  while (i < len) {
-    if (block[i] == '\0') break;
-    count++;
-    while (i < len && block[i] != '\0') i++;
-    i++;
-  }
+  /* Every string ends in NUL and one more NUL ends the block. The length decides where it ends, not the first empty
+   * string: "" is a real argument (`--setting-sources ""`), and stopping there dropped the restrictions after it. */
+  if (len < 2 || block[len - 1] != '\0' || block[len - 2] != '\0') return NULL;
+  size_t end = len - 1, count = 0;
+  if (end == 1) end = 0; /* no strings at all */
+  for (size_t i = 0; i < end; i++) if (block[i] == '\0') count++;
   char **vec = calloc(count + 1, sizeof(char *));
   if (!vec) return NULL;
-  size_t idx = 0;
-  i = 0;
-  while (i < len && idx < count) {
-    if (block[i] == '\0') break;
-    vec[idx++] = (char *)(block + i);
-    while (i < len && block[i] != '\0') i++;
-    i++;
+  const char *next = block;
+  for (size_t idx = 0; idx < count; idx++) {
+    vec[idx] = (char *)next;
+    next += strlen(next) + 1;
   }
-  vec[idx] = NULL;
-  if (out_count) *out_count = idx;
+  if (out_count) *out_count = count;
   return vec;
 }
 

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { sameProcessIdentity, survivors } from "./process-tree.server.ts";
 const exec = promisify(execFile);
 for (const mode of ["inspection-failure", "reuse", "positive", "before-failure", "unknown-birth", "image-change", "final-failure", "kill-failure", "native-reuse"]) {
-  test(`IR-H1 real TaskManager Stop: ${mode}`, { timeout: 30000 }, async () => {
+  test(`IR-H1 real TaskManager Stop: ${mode}`, { timeout: 30000, skip: process.platform === "win32" ? false : "SKIPPED (not passed): identity-checked termination exists on Windows only" }, async () => {
     const result = await exec(process.execPath, ["--experimental-strip-types", "--experimental-test-module-mocks", fileURLToPath(new URL("../../../scripts/ir-h1-stop-fixture.mjs", import.meta.url)), mode], { windowsHide: true, timeout: 25000 });
     assert.match(result.stdout, /IR_H1_RESULT/);
   });

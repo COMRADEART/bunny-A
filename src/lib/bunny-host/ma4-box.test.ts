@@ -58,6 +58,7 @@ test("the bootstrap refuses a launcher whose bytes do not match the sha256", { s
     const tampered = Buffer.from(launcher.source); tampered[tampered.length - 2] ^= 1;
     assert.equal(run(tampered).status, 4, "tampered launcher must not run");
     assert.equal(run(launcher.source.subarray(0, 100)).status, 3, "short launcher must not run");
+    if (process.platform !== "linux") return; // seccomp itself exists on Linux only; the refusals above are what a Mac can check
     const ok = run(launcher.source);
     assert.equal(ok.stdout.toString().trim(), "seccomp-ok", ok.stderr.toString());
   } finally { rmSync(home, { recursive: true, force: true }); }

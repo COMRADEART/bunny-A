@@ -52,13 +52,13 @@ async function boot(directory: string, port: number, adapter: ProviderAdapter, v
   const command = async (action: string, data: unknown = {}, token = host.token) => {
     const response = await fetch(`${base}/command`, {
       method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", connection: "close" }, // a restarted Host reuses the port; a kept-alive socket would be the old one
       body: JSON.stringify({ action, data }),
     });
     return { status: response.status, body: (await response.json()) as Body };
   };
   const state = async () => {
-    const response = await fetch(`${base}/state`, { headers: { authorization: `Bearer ${host.token}` } });
+    const response = await fetch(`${base}/state`, { headers: { authorization: `Bearer ${host.token}`, connection: "close" } });
     return (await response.json()) as Body;
   };
   const pair = async (name: string) => {

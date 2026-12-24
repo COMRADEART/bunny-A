@@ -77,6 +77,11 @@ import { escapeClosesDrawer, useWorkspaceLayout } from "./workspace-layout";
 import { drawerEdgeFor } from "@/lib/bunny-host/widgets";
 import { DesignPreview } from "./design-preview";
 import { ThemePreviewBar } from "./theme-gallery";
+import { devicePresenceStatus, inferDevicePlatform } from "./pairing-invite";
+import { usePointerFlashlight } from "./flashlight";
+import { useGlassButtonPress } from "./glass-press";
+import { AtmosphericBackdrop } from "./atmospheric-backdrop";
+import { ProgressiveBlur } from "./progressive-blur";
 import { useReconcileItems } from "./reconciliation";
 import { BunnyCompanion, usePrefersReducedMotion, useHappyWindow } from "./characters";
 import { hostLive } from "./character-model";
@@ -180,6 +185,7 @@ export function Island() {
   // F01: the workspace row allocates from the measured remaining inline size (workspace-layout.ts); demoted columns
   // open as fixed drawers on the edge away from the Notch — the widget drawer's contract, shell-wide.
   const splitRef = useRef<HTMLDivElement>(null);
+  const shellRef = useRef<HTMLDivElement>(null);
   const widgetEdge = drawerEdgeFor(widgetsPref.notchEdge);
   // The demoted widget drawer starts closed on every demotion: on narrow windows the context drawer is already open
   // on the shared edge, so "one drawer on the edge, one above it" is a deliberate ask, never a surprise.
@@ -201,6 +207,10 @@ export function Island() {
   }, [widgetsDrawerOpen]);
   const scope = useThemeScope();
   const ambient = useAmbient();
+  const glassCraftActive =
+    !companion && scope["data-ui-theme"] === "glass" && scope["data-material"] === "glass" && scope["data-hc"] !== "true";
+  usePointerFlashlight(shellRef, glassCraftActive);
+  useGlassButtonPress(shellRef, glassCraftActive);
   useDocumentTheme();
   useHostStream();
   useEffect(() => {
@@ -292,7 +302,8 @@ export function Island() {
     );
   }
   return (
-    <div className="bunny-app t8-app" {...scope} data-ambient={ambient} data-menu={menu} data-focus={focus ? "true" : "false"}>
+    <div ref={shellRef} className="bunny-app t8-app" {...scope} data-ambient={ambient} data-menu={menu} data-focus={focus ? "true" : "false"}>
+      <AtmosphericBackdrop active={glassCraftActive && ambient === "on"} dark={scope["data-theme"] === "dark"} />
       <a href="#bunny-content" className="skip-link">
         Skip to content
       </a>
@@ -403,6 +414,7 @@ export function Island() {
             </button>
           </div>
         </header>
+        <ProgressiveBlur placement="top" />
         <HostHealthWarning />
         <ThemePreviewBar />
         <ConnectionBanner freshness={freshness} />
@@ -976,6 +988,9 @@ function DevicesWorkspace() {
               {store.devices.map((device) => {
                 const diag = projectDeviceDiagnostics({ ...device, revoked: device.revoked === true }, now);
                 const status = deviceStatusPresentation(diag);
+                const presence = devicePresenceStatus(diag.lastSeenAt, device.revoked === true, now);
+                const platform = inferDevicePlatform(diag.name);
+                const platformLabel = platform === "ios" ? "iOS" : platform === "android" ? "Android" : "Web";
                 const ending = status.authority === "active" ? pairingEnding({ createdAt: diag.pairedAt, expiresAt: diag.expiresAt }, now) : null;
                 const guidance = status.label === "Revoked"
                   ? "It can no longer reach this PC. Pairing it again needs a new code."
@@ -990,8 +1005,15 @@ function DevicesWorkspace() {
                 <div className="paired-device-row" key={device.id}>
                   <Smartphone size={16} />
                   <span>
-                    <strong className="wrap-anywhere">{diag.name}</strong>
-                    <small title={`Last seen ${when(diag.lastSeenAt)} · paired ${when(diag.pairedAt)} · pairing ends ${when(diag.expiresAt)}`}>
+                    <strong className="wrap-anywhere">
+                      {diag.name}
+                      <span className="device-platform-tag">{platformLabel}</span>
+                      <span className="device-presence-pill" data-presence={presence.kind}>
+                        <span className="device-presence-dot" aria-hidden="true" />
+                        {presence.label}
+                      </span>
+                    </strong>
+                    <small className="tnum" title={`Last seen ${when(diag.lastSeenAt)} · paired ${when(diag.pairedAt)} · pairing ends ${when(diag.expiresAt)}`}>
                       {status.label} · last seen {agoText(diag.lastSeenAt, now)} · paired {agoText(diag.pairedAt, now)}
                     </small>
                     <small>{guidance}</small>

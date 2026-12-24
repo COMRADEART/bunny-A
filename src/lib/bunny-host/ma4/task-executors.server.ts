@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, realpathSync } from "node:fs";
-import { freemem } from "node:os";
+import { availableMemoryBytes } from "../system-memory.server.ts";
 import { execute, probeOllama } from "../../orch/exec.server.ts";
 import { killProcess, processTable, sameProcessIdentity } from "../process-tree.server.ts";
 import type { ModelCall } from "./coding-workflow.server.ts";
@@ -285,7 +285,7 @@ export async function localModelAvailable(model: string): Promise<boolean> {
   return probe.up && probe.models.includes(model) && !(probe.remote ?? []).includes(model);
 }
 export function memoryFloor(): { ok: boolean; detail: string } {
-  const free = freemem();
+  const free = availableMemoryBytes();
   return free >= MEMORY_FLOOR_BYTES ? { ok: true, detail: "" } : { ok: false, detail: `Only ${(free / 1024 ** 3).toFixed(1)} GiB of memory is free; local models need 4 GiB. Close other apps and resume.` };
 }
 /** Identity from the OS process table: a later cleanup may kill only this exact process (pid, birth time, image). */

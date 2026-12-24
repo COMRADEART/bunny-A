@@ -2,11 +2,19 @@ package com.routeragent.jev;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
 import android.os.Build;
 import android.text.Editable;
@@ -26,11 +34,15 @@ import android.widget.TextView;
 import android.window.OnBackInvokedDispatcher;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.text.DateFormat;
 import java.util.Date;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import javax.net.ssl.HttpsURLConnection;
 
 /** Native Android companion: supervises the workstation over HTTPS. No consequential approval or shell authority. */
 public final class NativeCompanionActivity extends Activity {
@@ -41,9 +53,16 @@ public final class NativeCompanionActivity extends Activity {
     private CompanionAppearance appearance = CompanionAppearance.DEFAULT;
     private CompanionAppearance.Palette palette = CompanionAppearance.Palette.GRAPHITE;
 
-    // Reads and commands run on separate threads so Stop never waits behind a state request.
+    // Reads, commands, and real-time SSE stream run on separate threads so Stop never waits behind a state request.
     private final ExecutorService reads=Executors.newSingleThreadExecutor();
     private final ExecutorService commands=Executors.newSingleThreadExecutor();
+    private final ExecutorService streamExec=Executors.newSingleThreadExecutor();
+    private volatile boolean streamLive=false;
+    private volatile boolean streamActive=false;
+    private volatile HttpsURLConnection activeStreamConn=null;
+    private long lastLatencyMs=-1;
+    private int streamFailures=0;
+    private final Runnable restartStream=new Runnable() { @Override public void run() { startEventStream(); } };
     private final Handler main=new Handler(Looper.getMainLooper());
     private final NativeCompanionClient client=new NativeCompanionClient();
     private LinearLayout root;
@@ -87,7 +106,7 @@ public final class NativeCompanionActivity extends Activity {
         if(chat==null) chat=ChatTurn.Book.decode(chatStore.getString("turns",null)); else chat.interrupted();
         saveChat();
         applyAppearance();
-        root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(BG);
+        root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackground(backdropDrawable());
         root.setOnApplyWindowInsetsListener((view,insets) -> {
             if(Build.VERSION.SDK_INT>=30) Insets30.apply(view,insets);
             else view.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());
@@ -107,13 +126,15 @@ public final class NativeCompanionActivity extends Activity {
     }
 
     @Override protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); out.putInt("tab",activeTab); out.putString("draft",chatDraft); }
-    @Override protected void onStart() { super.onStart(); started=true; if(session!=null) { schedulePoll(0); reconcileOpen(); } }
-    @Override protected void onStop() { started=false; main.removeCallbacks(poll); super.onStop(); }
+    @Override protected void onStart() { super.onStart(); started=true; if(session!=null) { schedulePoll(0); startEventStream(); reconcileOpen(); } }
+    @Override protected void onStop() { started=false; main.removeCallbacks(poll); stopEventStream(); super.onStop(); }
     @Override protected void onDestroy() {
         destroyed=true;
+        stopEventStream();
         main.removeCallbacksAndMessages(null);
         reads.shutdownNow();
         commands.shutdownNow();
+        streamExec.shutdownNow();
         super.onDestroy();
     }
 
@@ -240,10 +261,80 @@ public final class NativeCompanionActivity extends Activity {
     }
 
     // ==========================================
-    // POLLING (HTTP polling, not streaming)
+    // REAL-TIME SSE STREAM (with PollPolicy fallback)
     // ==========================================
 
-    private long pollInterval() { return PollPolicy.interval(chat.following(), activeTab==0); }
+    private void stopEventStream() {
+        streamActive=false;
+        streamLive=false;
+        main.removeCallbacks(restartStream);
+        final HttpsURLConnection conn=activeStreamConn;
+        activeStreamConn=null;
+        if(conn!=null) {
+            Thread t=new Thread(() -> { try { conn.disconnect(); } catch(Exception ignored) {} });
+            t.setDaemon(true);
+            t.start();
+        }
+    }
+
+    private void startEventStream() {
+        if(!started || session==null || destroyed || streamActive) return;
+        main.removeCallbacks(restartStream);
+        streamActive=true;
+        final NativeSessionStore.Session asked=session;
+        final long after=snapshot==null ? 0L : snapshot.optLong("cursor",0L);
+        streamExec.execute(() -> {
+            HttpsURLConnection conn=null;
+            try {
+                conn=client.openEventStream(asked,after);
+                activeStreamConn=conn;
+                BufferedReader reader=new BufferedReader(new InputStreamReader(conn.getInputStream(),StandardCharsets.UTF_8));
+                SseLineParser parser=new SseLineParser();
+                String line;
+                while(streamActive && started && !destroyed && (line=reader.readLine())!=null) {
+                    int signal=parser.feedLine(line);
+                    if(signal==SseLineParser.READY) {
+                        streamFailures=0;
+                        streamLive=true;
+                        post(() -> { if(statusView!=null) statusView.setText(statusLine()); schedulePoll(120); });
+                    } else if(signal==SseLineParser.HEARTBEAT) {
+                        streamFailures=0;
+                        streamLive=true;
+                    } else if(signal==SseLineParser.INVALIDATE) {
+                        post(() -> schedulePoll(120));
+                    }
+                }
+            } catch(Exception e) {
+                if(streamActive && started && !destroyed && asked==session) {
+                    if(e instanceof HostExchange.Failure) {
+                        final HostExchange.Failure f=(HostExchange.Failure) e;
+                        int k=f.kind;
+                        if(k==HostExchange.Failure.AUTH || k==HostExchange.Failure.IDENTITY) {
+                            post(() -> { lastFailure=f; offline(); });
+                            return;
+                        }
+                    }
+                    streamFailures++;
+                }
+            } finally {
+                streamLive=false;
+                streamActive=false;
+                if(activeStreamConn==conn) activeStreamConn=null;
+                if(conn!=null) { try { conn.disconnect(); } catch(Exception ignored) {} }
+            }
+            if(started && session==asked && !destroyed) {
+                long delay=PollPolicy.backoff(Math.max(1,streamFailures),0);
+                main.postDelayed(restartStream,delay);
+                post(() -> { if(statusView!=null) statusView.setText(statusLine()); });
+            }
+        });
+    }
+
+    // ==========================================
+    // POLLING (fast fallback + canonical snapshots)
+    // ==========================================
+
+    private long pollInterval() { return streamLive ? 25000L : PollPolicy.interval(chat.following(), activeTab==0); }
 
     private void schedulePoll(long delayMs) {
         main.removeCallbacks(poll);
@@ -256,9 +347,11 @@ public final class NativeCompanionActivity extends Activity {
         final int generation=policy.issue();
         final NativeSessionStore.Session asked=session;
         reads.execute(() -> {
+            long start=System.currentTimeMillis();
             try {
                 JSONObject fresh=client.state(asked);
-                post(() -> onSnapshot(generation,asked,fresh));
+                long rtt=Math.max(0L,System.currentTimeMillis()-start);
+                post(() -> { lastLatencyMs=rtt; onSnapshot(generation,asked,fresh); });
             } catch(Exception e) {
                 post(() -> onPollFailed(generation,asked,e));
             }
@@ -333,18 +426,108 @@ public final class NativeCompanionActivity extends Activity {
     }
 
     // ==========================================
-    // VIEW HELPERS
+    // LIQUID GLASS VIEW HELPERS & THINKING ORB
     // ==========================================
 
     private int dp(int value) {return Math.round(value*getResources().getDisplayMetrics().density);}
-    private GradientDrawable surface(int color) {return surface(color, 12);}
-    private GradientDrawable surface(int color, int radiusDp) {
-        GradientDrawable d=new GradientDrawable();
-        d.setColor(color);
-        d.setCornerRadius(dp(radiusDp));
+
+    private Drawable backdropDrawable() {
+        int topTint = darkNow() ? Color.argb(255, 13, 18, 32) : Color.argb(255, 234, 239, 248);
+        int bottomTint = darkNow() ? Color.argb(255, 8, 12, 22) : BG;
+        GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{ topTint, BG, bottomTint });
+        return bg;
+    }
+
+    private Drawable surface(int color) {return surface(color, 14);}
+    private Drawable surface(int color, int radiusDp) {
+        int r = dp(radiusDp);
+        GradientDrawable base = new GradientDrawable();
+        base.setColor(color);
+        base.setCornerRadius(r);
         // E3-A: the glass edge - a 1 dp rim whose strength is the intensity's own rim term. Never a blur change.
-        d.setStroke(dp(1), rimStroke);
-        return d;
+        base.setStroke(dp(1), rimStroke);
+
+        if (color == Color.TRANSPARENT) return base;
+
+        // Top specular sheen layer for smoked liquid glass depth
+        int sheenAlpha = darkNow() ? 24 : 72;
+        GradientDrawable sheen = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{ Color.argb(sheenAlpha, 255, 255, 255), Color.TRANSPARENT, Color.TRANSPARENT }
+        );
+        sheen.setCornerRadius(r);
+        LayerDrawable layered = new LayerDrawable(new Drawable[]{ base, sheen });
+        layered.setLayerInset(1, dp(1), dp(1), dp(1), dp(1));
+        return layered;
+    }
+
+    private Drawable interactiveSurface(int color, int radiusDp) {
+        Drawable content = surface(color, radiusDp);
+        if (Build.VERSION.SDK_INT >= 21) {
+            int rippleColor = Color.argb(48, Color.red(ACCENT), Color.green(ACCENT), Color.blue(ACCENT));
+            return new RippleDrawable(ColorStateList.valueOf(rippleColor), content, null);
+        }
+        return content;
+    }
+
+    /** Monochrome Canvas 2D orbiting activity indicator (thinking-orbs skill) with zero dependencies. */
+    private static final class ThinkingOrbView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int inkColor;
+        private long startMs = System.currentTimeMillis();
+        private boolean running = false;
+        private final Runnable frame = new Runnable() {
+            @Override public void run() {
+                if (!running) return;
+                invalidate();
+                postDelayed(this, 33);
+            }
+        };
+
+        ThinkingOrbView(android.content.Context ctx, int color) {
+            super(ctx);
+            this.inkColor = color;
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            running = true;
+            startMs = System.currentTimeMillis();
+            post(frame);
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            running = false;
+            removeCallbacks(frame);
+            super.onDetachedFromWindow();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float w = getWidth();
+            float h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            float cx = w * 0.5f;
+            float cy = h * 0.5f;
+            float radius = Math.min(w, h) * 0.36f;
+            double t = (System.currentTimeMillis() - startMs) / 1000.0;
+            int n = 7;
+            float baseR = Math.max(2f, Math.min(w, h) * 0.075f);
+            int rCol = Color.red(inkColor), gCol = Color.green(inkColor), bCol = Color.blue(inkColor);
+            for (int i = 0; i < n; i++) {
+                float ring = (i % 2 == 0) ? 1.0f : 0.62f;
+                double tilt = (i % 2 == 0) ? 0.55 : -0.68;
+                double a = (i / (double) n) * Math.PI * 2.0 + t * ((i % 2 == 0) ? 1.55 : -2.05);
+                double x0 = Math.cos(a) * radius * ring;
+                double y0 = Math.sin(a) * radius * ring * 0.46;
+                float x = cx + (float) (x0 * Math.cos(tilt) - y0 * Math.sin(tilt));
+                float y = cy + (float) (x0 * Math.sin(tilt) + y0 * Math.cos(tilt));
+                double depth = (Math.sin(a) + 1.0) * 0.5;
+                paint.setColor(Color.argb((int) (255 * (0.28 + depth * 0.68)), rCol, gCol, bCol));
+                canvas.drawCircle(x, y, baseR * (float) (0.72 + depth * 0.42), paint);
+            }
+        }
     }
 
     private TextView text(String value,int size,int color) {
@@ -353,6 +536,12 @@ public final class NativeCompanionActivity extends Activity {
         v.setTextSize(size);
         v.setTextColor(color);
         v.setLineSpacing(dp(3),1.05f);
+        return v;
+    }
+
+    private TextView monoText(String value, int size, int color) {
+        TextView v = text(value, size, color);
+        v.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         return v;
     }
 
@@ -368,8 +557,10 @@ public final class NativeCompanionActivity extends Activity {
         b.setAllCaps(false);
         b.setMinHeight(dp(48));
         b.setTextSize(15);
+        b.setTypeface(Typeface.DEFAULT, primary ? Typeface.BOLD : Typeface.NORMAL);
         b.setTextColor(primary?palette.onAccent:FG);
-        b.setBackground(surface(primary?ACCENT:PANEL));
+        b.setBackground(interactiveSurface(primary?ACCENT:PANEL, 12));
+        if (Build.VERSION.SDK_INT >= 21) b.setElevation(primary ? dp(3) : dp(1));
         b.setOnClickListener(action);
         return b;
     }
@@ -382,6 +573,7 @@ public final class NativeCompanionActivity extends Activity {
 
     private LinearLayout page(String heading) {
         root.removeAllViews();
+        root.setBackground(backdropDrawable());
         statusView=null;
         scroll=new ScrollView(this);
         scroll.setFillViewport(true);
@@ -389,11 +581,11 @@ public final class NativeCompanionActivity extends Activity {
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(dp(20),dp(24),dp(20),dp(24));
 
-        add(body,text("BUNNY A  /  LOKAM · NATIVE COMPANION",11,MUTED),0);
+        add(body,monoText("BUNNY A  ·  COMPANION INSTRUMENT",10,MUTED),0);
         TextView title=text(heading,26,FG);
         title.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
         if(Build.VERSION.SDK_INT>=28) title.setAccessibilityHeading(true);
-        add(body,title,12);
+        add(body,title,10);
 
         scroll.addView(body);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1f));
@@ -402,25 +594,33 @@ public final class NativeCompanionActivity extends Activity {
     }
 
     private View createBottomNavigation() {
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setPadding(dp(12), dp(8), dp(12), dp(10));
+        outer.setBackgroundColor(Color.TRANSPARENT);
+
         LinearLayout nav=new LinearLayout(this);
         nav.setOrientation(LinearLayout.HORIZONTAL);
-        nav.setBackgroundColor(navBg);
-        nav.setPadding(dp(8), dp(6), dp(8), dp(6));
-        nav.addView(createNavItem("📋 Tasks", "Tasks", 0), new LinearLayout.LayoutParams(0, dp(52), 1f));
-        nav.addView(createNavItem("💬 Chat", "Chat", 1), new LinearLayout.LayoutParams(0, dp(52), 1f));
-        nav.addView(createNavItem("☁️ Drive", "SkyDrive", 2), new LinearLayout.LayoutParams(0, dp(52), 1f));
-        nav.addView(createNavItem("⚙️ System", "System", 3), new LinearLayout.LayoutParams(0, dp(52), 1f));
-        return nav;
+        nav.setBackground(surface(navBg, 18));
+        nav.setPadding(dp(6), dp(6), dp(6), dp(6));
+        if (Build.VERSION.SDK_INT >= 21) nav.setElevation(dp(8));
+        nav.addView(createNavItem("Tasks", "Tasks", 0), new LinearLayout.LayoutParams(0, dp(48), 1f));
+        nav.addView(createNavItem("Chat", "Chat", 1), new LinearLayout.LayoutParams(0, dp(48), 1f));
+        nav.addView(createNavItem("Drive", "SkyDrive", 2), new LinearLayout.LayoutParams(0, dp(48), 1f));
+        nav.addView(createNavItem("System", "System", 3), new LinearLayout.LayoutParams(0, dp(48), 1f));
+        outer.addView(nav, new LinearLayout.LayoutParams(-1, -2));
+        return outer;
     }
 
     private Button createNavItem(String label, String name, int index) {
         Button b=new Button(this);
-        b.setText(label);
+        boolean selected=activeTab==index;
+        b.setText(selected ? "● " + label : label);
         b.setAllCaps(false);
         b.setTextSize(13);
-        boolean selected=activeTab==index;
-        b.setTextColor(selected ? ACCENT : MUTED);
-        b.setBackground(surface(selected ? PANEL : Color.TRANSPARENT, 8));
+        b.setTypeface(Typeface.DEFAULT, selected ? Typeface.BOLD : Typeface.NORMAL);
+        b.setTextColor(selected ? FG : MUTED);
+        b.setBackground(interactiveSurface(selected ? washAccent : Color.TRANSPARENT, 13));
         b.setSelected(selected);
         b.setContentDescription(name + " tab" + (selected ? ", selected" : ""));
         b.setOnClickListener(v -> { activeTab=index; renderCurrentTab(true); schedulePoll(0); });
@@ -429,7 +629,17 @@ public final class NativeCompanionActivity extends Activity {
 
     private void loading(String message) {
         LinearLayout body=page("Bunny A");
-        add(body,text(message,16,MUTED),20);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setBackground(surface(PANEL, 14));
+        row.setPadding(dp(14), dp(14), dp(14), dp(14));
+        ThinkingOrbView orb = new ThinkingOrbView(this, FG);
+        LinearLayout.LayoutParams op = new LinearLayout.LayoutParams(dp(22), dp(22));
+        op.rightMargin = dp(12);
+        row.addView(orb, op);
+        row.addView(text(message, 15, MUTED));
+        add(body, row, 18);
     }
 
     private void secure(boolean on) {
@@ -443,13 +653,24 @@ public final class NativeCompanionActivity extends Activity {
 
     private void pairing(String error) {
         main.removeCallbacks(poll);
+        stopEventStream();
         snapshot=null;
         secure(true);
         LinearLayout body=page("Pair with Workstation");
-        add(body,text("Secure companion pairing over HTTPS. Model work and consequential approvals stay on your desktop workstation.",14,MUTED),10);
-        if(error!=null) add(body,text(error,14,WARN),14);
+        add(body,text("Scan a QR code from your desktop, paste an invite, or enter the HTTPS address and one-time code. Credentials stay protected in Android Keystore.",14,MUTED),10);
+        if(error!=null) banner(body,"Pairing notice",error,WARN,washWarn);
 
-        add(body,text("Workstation HTTPS Gateway Address",13,FG),20);
+        final TextView inviteBanner=text("",12,SUCCESS);
+        inviteBanner.setVisibility(View.GONE);
+        inviteBanner.setBackground(surface(washAccent,8));
+        inviteBanner.setPadding(dp(12),dp(8),dp(12),dp(8));
+
+        LinearLayout formCard=new LinearLayout(this);
+        formCard.setOrientation(LinearLayout.VERTICAL);
+        formCard.setBackground(surface(PANEL,14));
+        formCard.setPadding(dp(14),dp(14),dp(14),dp(14));
+
+        formCard.addView(text("Workstation HTTPS Gateway Address",13,FG));
         EditText address=new EditText(this);
         address.setSingleLine(true);
         address.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
@@ -458,13 +679,13 @@ public final class NativeCompanionActivity extends Activity {
         address.setHint("https://your-workstation.example");
         address.setPadding(dp(14),dp(12),dp(14),dp(12));
         address.setMinHeight(dp(48));
-        address.setBackground(surface(PANEL));
+        address.setBackground(surface(ELEVATED,10));
         address.setContentDescription("Workstation HTTPS address");
         // The WebView build saved this address; reuse it once so an upgraded phone does not retype it.
         address.setText(getSharedPreferences("MainActivity",MODE_PRIVATE).getString("server_url",""));
-        add(body,address,6);
+        add(formCard,address,6);
 
-        add(body,text("One-Time 10-Minute Pairing Code",13,FG),18);
+        add(formCard,text("One-Time 10-Minute Pairing Code",13,FG),16);
         EditText code=new EditText(this);
         code.setSingleLine(true);
         code.setSaveEnabled(false);
@@ -474,9 +695,60 @@ public final class NativeCompanionActivity extends Activity {
         code.setHint("Code shown on Workstation");
         code.setPadding(dp(14),dp(12),dp(14),dp(12));
         code.setMinHeight(dp(48));
-        code.setBackground(surface(PANEL));
+        code.setBackground(surface(ELEVATED,10));
         code.setContentDescription("One-time pairing code");
-        add(body,code,6);
+        add(formCard,code,6);
+
+        // Auto-split pasted full invite URLs inside the address field without auto-submitting.
+        final boolean[] applyingInvite={false};
+        address.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s,int start,int count,int after) {}
+            @Override public void onTextChanged(CharSequence s,int start,int before,int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                if(applyingInvite[0] || s==null) return;
+                String val=s.toString();
+                if(val.contains("://") && (val.contains("#") || val.contains("\n"))) {
+                    PairingInvite.Parsed parsed=PairingInvite.parse(val);
+                    if(parsed!=null) {
+                        applyingInvite[0]=true;
+                        address.setText(parsed.origin);
+                        address.setSelection(parsed.origin.length());
+                        code.setText(parsed.code);
+                        inviteBanner.setText("Invite loaded for " + parsed.origin + " — review and tap Pair Securely.");
+                        inviteBanner.setVisibility(View.VISIBLE);
+                        applyingInvite[0]=false;
+                    }
+                }
+            }
+        });
+
+        add(body,button("Paste Pairing Invite",false,v -> {
+            ClipboardManager cm=(ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            ClipData clip=cm==null ? null : cm.getPrimaryClip();
+            if(clip==null || clip.getItemCount()==0) {
+                inviteBanner.setTextColor(WARN);
+                inviteBanner.setText("Clipboard is empty.");
+                inviteBanner.setVisibility(View.VISIBLE);
+                return;
+            }
+            CharSequence raw=clip.getItemAt(0).coerceToText(this);
+            PairingInvite.Parsed parsed=PairingInvite.parse(raw==null ? "" : raw.toString());
+            if(parsed==null) {
+                inviteBanner.setTextColor(WARN);
+                inviteBanner.setText("Clipboard did not contain a valid Bunny A invite.");
+                inviteBanner.setVisibility(View.VISIBLE);
+                return;
+            }
+            applyingInvite[0]=true;
+            address.setText(parsed.origin);
+            code.setText(parsed.code);
+            applyingInvite[0]=false;
+            inviteBanner.setTextColor(SUCCESS);
+            inviteBanner.setText("Invite loaded for " + parsed.origin + " — review and tap Pair Securely.");
+            inviteBanner.setVisibility(View.VISIBLE);
+        }),14);
+        add(body,inviteBanner,10);
+        add(body,formCard,14);
 
         add(body,button("Pair Securely",true,v -> {
             final String origin=address.getText().toString(), pairingCode=code.getText().toString().trim();
@@ -487,14 +759,14 @@ public final class NativeCompanionActivity extends Activity {
                 try {
                     NativeSessionStore.Session paired=client.pair(origin,pairingCode,"Bunny Android Native Companion");
                     store.save(paired);
-                    post(() -> { secure(false); session=paired; activeTab=0; schedulePoll(0); loading("Paired. Loading workstation state…"); });
+                    post(() -> { secure(false); session=paired; activeTab=0; schedulePoll(0); startEventStream(); loading("Paired. Loading workstation state…"); });
                 } catch(HostExchange.Failure f) {
                     post(() -> pairing(f.kind==HostExchange.Failure.NETWORK ? "The workstation could not be reached. Check the address and that it is running." : f.getMessage()));
                 } catch(Exception ex){
                     post(() -> pairing("Pairing failed. Check the address, that the workstation is running, and that the code is fresh."));
                 }
             });
-        }),22);
+        }),18);
         add(body,button("Close",false,v -> finish()),12);
     }
 
@@ -502,12 +774,18 @@ public final class NativeCompanionActivity extends Activity {
     // RENDERING
     // ==========================================
 
+    private String transportLabel() {
+        if(lastFailure!=null) return "Reconnecting";
+        return streamLive ? "Live SSE" : "HTTPS Poll";
+    }
+
     private String statusLine() {
         if(lastFailure!=null) {
             long wait=Math.max(0,(nextRetryAt-System.currentTimeMillis())/1000);
-            return "⚠️ Offline: " + lastFailure.getMessage() + " Showing data from " + DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(lastSyncAt)) + "; retrying in " + wait + " s.";
+            return "[Offline] " + lastFailure.getMessage() + " Data from " + DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(lastSyncAt)) + "; retrying in " + wait + " s.";
         }
-        return "Updated " + DateFormat.getTimeInstance(DateFormat.MEDIUM).format(new Date(lastSyncAt)) + " · refreshes every " + (pollInterval()/1000.0) + " s while open";
+        String lat=lastLatencyMs>=0 ? " · " + lastLatencyMs + " ms" : "";
+        return transportLabel() + lat + " · Updated " + DateFormat.getTimeInstance(DateFormat.MEDIUM).format(new Date(lastSyncAt));
     }
 
     /** Rebuilds the tab only when what it shows changed, so polling does not reset scrolling or typing. */
@@ -542,8 +820,10 @@ public final class NativeCompanionActivity extends Activity {
         b.setAllCaps(false);
         b.setTextSize(13);
         b.setMinHeight(dp(48));
+        b.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         b.setTextColor(color);
-        b.setBackground(surface(washDanger, 6));
+        int bg = (color == DANGER) ? washDanger : (color == WARN ? washWarn : washAccent);
+        b.setBackground(interactiveSurface(bg, 10));
         b.setOnClickListener(action);
         return b;
     }
@@ -555,9 +835,9 @@ public final class NativeCompanionActivity extends Activity {
 
     private void showTasksTab() {
         LinearLayout body=page("Supervised Work");
-        statusView=text(statusLine(), 12, lastFailure==null ? MUTED : WARN);
+        statusView=monoText(statusLine(), 11, lastFailure==null ? MUTED : WARN);
         add(body, statusView, 6);
-        banner(body, "🛡️ Workstation authority", "Approvals, file changes and tools are decided on Windows. This phone can watch and stop work.", WARN, washWarn);
+        banner(body, "WORKSTATION AUTHORITY", "Approvals, file changes and tools are decided on your desktop workstation. This phone can watch and stop work.", WARN, washWarn);
 
         int approvals=0;
         JSONArray missions=snapshot.optJSONObject("missions")==null ? null : snapshot.optJSONObject("missions").optJSONArray("missions");
@@ -606,7 +886,7 @@ public final class NativeCompanionActivity extends Activity {
         diveBox.setOrientation(LinearLayout.VERTICAL);
         diveBox.setBackground(surface(PANEL, 10));
         diveBox.setPadding(dp(12), dp(10), dp(12), dp(10));
-        diveBox.addView(text("🪂 Bunny SkyDive (30k ft → 0 ft)", 14, ACCENT));
+        diveBox.addView(monoText("BUNNY SKYDIVE  ·  30K FT → 0 FT", 11, ACCENT));
         EditText diveInput = new EditText(this);
         diveInput.setSingleLine(true);
         diveInput.setTextColor(FG);
@@ -940,7 +1220,7 @@ public final class NativeCompanionActivity extends Activity {
                 row.setOrientation(LinearLayout.VERTICAL);
                 row.setBackground(surface(PANEL, 8));
                 row.setPadding(dp(12), dp(10), dp(12), dp(10));
-                row.addView(text("🗑 " + item.optString("originalPath", tid), 13, FG));
+                row.addView(text("[Trash] " + item.optString("originalPath", tid), 13, FG));
                 row.addView(smallButton("Restore", SUCCESS, v -> {
                     try { runCommand("skydrive.trash.restore", new JSONObject().put("trashId", tid), r -> loadSkyDrive(skyDrivePath)); } catch (Exception ignored) {}
                 }));
@@ -953,7 +1233,7 @@ public final class NativeCompanionActivity extends Activity {
                 if (e == null) continue;
                 String ep = e.optString("path", "");
                 boolean isDir = "folder".equals(e.optString("kind"));
-                Button itemBtn = button((isDir ? "📁 " : "📄 ") + e.optString("name", ep) + (isDir ? "" : " (" + e.optLong("size", 0) + " B)"), false, v -> {
+                Button itemBtn = button((isDir ? "[Folder] " : "[File] ") + e.optString("name", ep) + (isDir ? "" : " (" + e.optLong("size", 0) + " B)"), false, v -> {
                     if (isDir) {
                         loadSkyDrive(ep);
                     } else {
@@ -1026,18 +1306,24 @@ public final class NativeCompanionActivity extends Activity {
         appearanceSection(body);
         LinearLayout card=new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(surface(PANEL, 10));
+        card.setBackground(surface(PANEL, 12));
         card.setPadding(dp(14), dp(4), dp(14), dp(14));
         row(card, "Status", statusLine(), lastFailure==null ? SUCCESS : WARN);
+        row(card, "Transport", transportLabel() + (lastLatencyMs>=0 ? " (" + lastLatencyMs + " ms round-trip)" : ""), streamLive ? SUCCESS : MUTED);
         row(card, "HTTPS origin", session.origin, FG);
         row(card, "Pinned workstation identity", session.hostId, ACCENT);
         JSONObject identity=snapshot.optJSONObject("hostIdentity");
         row(card, "Host epoch (changes when the Host restarts)", identity==null ? "unknown" : identity.optString("epoch","unknown"), FG);
-        row(card, "Updates", "HTTP polling while this screen is open (every 5–10 s, 1.5 s during a chat). It stops in the background; this is not real-time streaming.", MUTED);
-        row(card, "Notifications", "This companion posts no notifications and requests no notification permission.", MUTED);
+        row(card, "Sync strategy", streamLive
+                ? "Real-time HTTPS SSE push invalidation active with a 25 s canonical safety poll."
+                : "Automatic HTTPS polling fallback active while attempting to restore Live SSE.", MUTED);
+        row(card, "Permissions", "INTERNET only. Zero background telemetry, zero extra permissions.", MUTED);
         add(body, card, 14);
 
-        add(body, button("Sync Now", true, v -> schedulePoll(0)), 20);
+        add(body, button("Test & Sync Now", true, v -> {
+            schedulePoll(0);
+            if(!streamLive) { stopEventStream(); streamFailures=0; startEventStream(); }
+        }), 20);
         add(body, button("Unpair & Revoke This Phone", false, v -> new AlertDialog.Builder(this)
                 .setTitle("Revoke this phone?")
                 .setMessage("The workstation invalidates this phone's credential now, and the phone erases its Android Keystore key.")
@@ -1047,6 +1333,7 @@ public final class NativeCompanionActivity extends Activity {
     }
 
     private void forgetLocally() {
+        stopEventStream();
         boolean cleared=store.clear();
         session=null; snapshot=null; lastFailure=null; chat.turns.clear(); saveChat();
         pairing(cleared ? null : "This phone could not confirm erasing its local key. Clear Bunny A's app data in Android Settings to finish.");
@@ -1054,13 +1341,14 @@ public final class NativeCompanionActivity extends Activity {
 
     private void offline() {
         main.removeCallbacks(poll);
+        stopEventStream();
         secure(false);
         int kind=lastFailure==null ? HostExchange.Failure.NETWORK : lastFailure.kind;
         boolean terminal=kind==HostExchange.Failure.AUTH || kind==HostExchange.Failure.IDENTITY;
         LinearLayout body=page(kind==HostExchange.Failure.AUTH ? "Pair Again" : kind==HostExchange.Failure.IDENTITY ? "Workstation Changed" : "Connection Unavailable");
         add(body, text(lastFailure==null ? "The workstation could not be reached." : lastFailure.getMessage(), 15, terminal ? WARN : MUTED), 16);
         if(!terminal) add(body, text("Retrying automatically in " + Math.max(0,(nextRetryAt-System.currentTimeMillis())/1000) + " s.", 13, MUTED), 8);
-        add(body, button("Try Again Now", !terminal, v -> { lastFailure=null; loading("Connecting securely to workstation…"); schedulePoll(0); }), 24);
+        add(body, button("Try Again Now", !terminal, v -> { lastFailure=null; streamFailures=0; loading("Connecting securely to workstation…"); schedulePoll(0); startEventStream(); }), 24);
         add(body, button("Forget Locally & Re-Pair", terminal, v -> new AlertDialog.Builder(this)
                 .setTitle("Forget this pairing?")
                 .setMessage("Removes this phone's credential and its Android Keystore key. Revoke the device on Windows too if it is still listed.")
@@ -1071,6 +1359,7 @@ public final class NativeCompanionActivity extends Activity {
         if(session==null){pairing(null);return;}
         final NativeSessionStore.Session current=session;
         main.removeCallbacks(poll);
+        stopEventStream();
         loading("Revoking this phone on the workstation…");
         commands.execute(() -> {
             try {

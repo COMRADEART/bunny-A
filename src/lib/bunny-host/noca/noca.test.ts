@@ -1,3 +1,4 @@
+import { preferredNocaModel } from "./runtime.server.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -312,4 +313,10 @@ test("NOCA terminal_use enforces root confinement, secret blocking, and strips A
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("NOCA prefers an installed local Nemotron, never a hosted or embedding one, and otherwise Chat's default", () => {
+  assert.equal(preferredNocaModel(["qwen3.5:9b", "nemotron-3.5-bolt:e4b"]), "nemotron-3.5-bolt:e4b");
+  assert.equal(preferredNocaModel(["nemotron-3-super:cloud", "nemotron-embed:1b", "qwen3.5:9b"]), "qwen3.5:9b");
+  assert.equal(preferredNocaModel(["nomic-embed-text:latest"]), null);
 });

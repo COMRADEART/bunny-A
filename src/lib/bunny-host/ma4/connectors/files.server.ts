@@ -87,10 +87,16 @@ export class FileRootRegistry {
     if (!same(real, resolve(path))) throw new FileScopeError("That folder is reached through a link; register its real location.");
     if (same(dirname(real), real)) throw new FileScopeError("A whole drive cannot be granted.");
     const env = process.env;
-    const system = [env.SystemRoot, env.windir, env.ProgramFiles, env["ProgramFiles(x86)"], env.ProgramData, env.APPDATA, env.LOCALAPPDATA, "/etc", "/usr", "/bin", "/var", "/proc", "/sys"].filter(Boolean) as string[];
+    const system = [env.SystemRoot, env.windir, env.ProgramFiles, env["ProgramFiles(x86)"], env.ProgramData, env.APPDATA, env.LOCALAPPDATA, "/etc", "/usr", "/bin", "/var", "/proc", "/sys",
+      // macOS: the real locations behind its /etc and /var links, and the folders that hold the system, apps and keychains.
+      ...(process.platform === "darwin" ? ["/private/etc", "/private/var", "/System", "/Library", "/Applications", "/sbin", "/cores", join(homedir(), "Library")] : [])].filter(Boolean) as string[];
     const under = (child: string, parent: string) => same(child, parent) || (process.platform === "win32" ? child.toLowerCase().startsWith(parent.toLowerCase().replace(/[\\/]+$/, "") + sep) : child.startsWith(parent.replace(/\/+$/, "") + sep));
-    if (system.some(s => under(real, resolve(s)))) throw new FileScopeError("System and application folders cannot be granted.");
-    if (same(real, homedir())) throw new FileScopeError("Your whole user folder cannot be granted; choose a project folder.");
+    // Per-user temporary folders sit inside /private/var on macOS and are ordinary user files.
+    const temporary = process.platform === "darwin" && under(real, "/private/var/folders") && !same(real, "/private/var/folders");
+    if (same(real, "/private") || !temporary && system.some(s => under(real, resolve(s)))) throw new FileScopeError("System and application folders cannot be granted.");
+    // Below a protected folder (.ssh, .git, .config, ...) no path segment would show it, so walk() could not refuse it.
+    if (real.split(/[\\/]/).some(segment => PROTECTED_DIRS.test(segment))) throw new FileScopeError("Protected application folders (credentials, keys, git data) cannot be granted.");
+    if (under(homedir(), real)) throw new FileScopeError("Your whole user folder cannot be granted; choose a project folder.");
     if (this.protectedPaths.some(p => under(p, real) || under(real, p))) throw new FileScopeError("A granted folder may not contain or sit inside Bunny's own state.");
     return real;
   }

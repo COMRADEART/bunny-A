@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { providerBase } from "./adapters.server.ts";
+import { defaultLocalChatModel } from "./router.ts";
 import { classifyRequirements, effortRequirement, LARGE_CONTEXT_CHARS, type TaskRequirements } from "../orch/router-requirements.ts";
 import {
   ADAPTER_TOOL_CONTRACTS,
@@ -378,6 +379,21 @@ test("T3 §13/§26: exact ties break to the catalogue default, then display orde
     plain.order.map((candidate) => candidate.model_id),
   );
 });
+test("an embedding model is never routed text work, and equal local models fall to Chat's default instead of the alphabet", () => {
+  const installed = ["nomic-embed-text:latest", "hf.co/someone/Raw-30B-GGUF:Q4_K_M", "qwen3.5:9b"];
+  assert.equal(defaultLocalChatModel(installed), "qwen3.5:9b");
+  assert.equal(defaultLocalChatModel(["nomic-embed-text:latest", "custom:7b"]), "custom:7b");
+  assert.equal(defaultLocalChatModel(["nomic-embed-text:latest"]), null, "an embedding model is not a chat fallback");
+  const candidates = buildCandidates(baseInput({
+    providers: [live("ollama")],
+    modelSnapshot: snapshot([ollamaSnapshot(installed.map((model) => fact({ model, embedding: /embed/.test(model), isDefault: model === defaultLocalChatModel(installed) })))]),
+  }));
+  const embedding = candidates.find((candidate) => candidate.model_id === "nomic-embed-text:latest")!;
+  assert.equal(embedding.eligibility, "excluded");
+  assert.match(embedding.exclusion_reasons.join(" "), /embedding model/);
+  assert.equal(selectRoutingCandidate({ candidates, requirements: research }).selected?.model_id, "qwen3.5:9b");
+});
+
 test("T3 §7: routing profiles are Bunny policy priors (POLICY_DEFAULT), never provider-reported", () => {
   const profile = routingProfileFor("claude", null, "PROVIDER_DEFAULT");
   assert.equal(profile.provenance, "POLICY_DEFAULT");

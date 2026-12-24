@@ -99,4 +99,21 @@ final class NativeCompanionClient {
             if(!body.optBoolean("signedOut",false) || !body.optBoolean("revoked",false)) throw new IllegalStateException("Host did not confirm revocation.");
         } finally { c.disconnect(); }
     }
+    HttpsURLConnection openEventStream(NativeSessionStore.Session session, long after) throws Exception {
+        HttpsURLConnection c=open(session.origin,"api/bunny-events?after="+Math.max(0L,after),"GET");
+        c.setReadTimeout(35000);
+        c.setRequestProperty("Accept","text/event-stream");
+        c.setRequestProperty("Cookie","bunny_device="+session.token);
+        int status;
+        try { status=c.getResponseCode(); }
+        catch(javax.net.ssl.SSLException e) { c.disconnect(); throw new Failure(Failure.IDENTITY,"The workstation's HTTPS certificate was not trusted.",null,0); }
+        catch(IOException e) { c.disconnect(); throw new Failure(Failure.NETWORK,"Activity stream unavailable.",null,0); }
+        if(status<200 || status>=300) {
+            String err;
+            try { err=HostExchange.read(c.getErrorStream()); } catch(IOException e) { err=""; }
+            c.disconnect();
+            throw refusal(status,err,null);
+        }
+        return c;
+    }
 }

@@ -21,8 +21,13 @@ swiftc -O \
   -framework Combine \
   -framework AVFoundation \
   -framework Speech \
+  -framework QuartzCore \
+  -framework CoreImage \
   "$SRC_DIR/Models.swift" \
+  "$SRC_DIR/DesignSystem.swift" \
   "$SRC_DIR/HostClient.swift" \
+  "$SRC_DIR/PairingHub.swift" \
+  "$SRC_DIR/ConnectionsHub.swift" \
   "$SRC_DIR/NotchPanel.swift" \
   "$SRC_DIR/LiveSkydive.swift" \
   "$SRC_DIR/NocaScreen.swift" \

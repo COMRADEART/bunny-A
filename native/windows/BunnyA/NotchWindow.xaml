@@ -12,23 +12,28 @@
         SizeToContent="WidthAndHeight"
         MouseLeftButtonDown="Window_MouseLeftButtonDown">
   <Window.Resources>
-    <!-- MA5-S2 notch palette. ApplyTheme() replaces these per Windows theme, transparency setting and high contrast. -->
+    <!-- Black Liquid Glass Notch Palette (MA5-S2 dynamic tokens preserved for ApplyTheme()). -->
     <SolidColorBrush x:Key="NotchText" Color="#EEF1FA"/>
     <SolidColorBrush x:Key="NotchMuted" Color="#9AA3B8"/>
-    <SolidColorBrush x:Key="NotchChip" Color="#1C2438"/>
-    <SolidColorBrush x:Key="NotchChipEdge" Color="#2C3652"/>
+    <SolidColorBrush x:Key="NotchChip" Color="#141928"/>
+    <SolidColorBrush x:Key="NotchChipEdge" Color="#334366"/>
     <SolidColorBrush x:Key="NotchFocus" Color="#B9C6FF"/>
-    <SolidColorBrush x:Key="NotchAccent" Color="#5B6CFF"/>
-    <SolidColorBrush x:Key="NotchAttention" Color="#E5A000"/>
-    <SolidColorBrush x:Key="NotchPositive" Color="#22A06B"/>
-    <SolidColorBrush x:Key="NotchNegative" Color="#E5484D"/>
+    <SolidColorBrush x:Key="NotchAccent" Color="#7C9BFF"/>
+    <SolidColorBrush x:Key="NotchAttention" Color="#F0CF8F"/>
+    <SolidColorBrush x:Key="NotchPositive" Color="#34D399"/>
+    <SolidColorBrush x:Key="NotchNegative" Color="#F87171"/>
     <LinearGradientBrush x:Key="NotchSurface" StartPoint="0,0" EndPoint="0,1">
-      <GradientStop Color="#E61C2236" Offset="0"/>
-      <GradientStop Color="#D9121726" Offset="1"/>
+      <GradientStop Color="#EB090C14" Offset="0"/>
+      <GradientStop Color="#E605070D" Offset="1"/>
     </LinearGradientBrush>
     <LinearGradientBrush x:Key="NotchHighlight" StartPoint="0,0" EndPoint="0,1">
-      <GradientStop Color="#40FFFFFF" Offset="0"/>
-      <GradientStop Color="#00FFFFFF" Offset="0.45"/>
+      <GradientStop Color="#36FFFFFF" Offset="0"/>
+      <GradientStop Color="#00FFFFFF" Offset="0.36"/>
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="NotchRim" StartPoint="0,0" EndPoint="1,1">
+      <GradientStop Color="#44FFFFFF" Offset="0"/>
+      <GradientStop Color="#527C9BFF" Offset="0.45"/>
+      <GradientStop Color="#16FFFFFF" Offset="1"/>
     </LinearGradientBrush>
 
     <!-- Original Bunny A weapon identities, drawn as strokes on a 24×24 grid so they stay legible at 18 px. -->
@@ -110,13 +115,13 @@
          chips do not re-render the whole notch through the blur effect every frame. -->
     <Border x:Name="NotchPlate"
             Background="{DynamicResource NotchSurface}"
-            BorderBrush="{DynamicResource NotchChipEdge}"
+            BorderBrush="{DynamicResource NotchRim}"
             BorderThickness="1"
             CornerRadius="24"
             Margin="12"
             IsHitTestVisible="False">
       <Border.Effect>
-        <DropShadowEffect BlurRadius="22" ShadowDepth="3" Direction="270" Color="#000000" Opacity="0.45"/>
+        <DropShadowEffect BlurRadius="28" ShadowDepth="6" Direction="270" Color="#000000" Opacity="0.58"/>
       </Border.Effect>
     </Border>
     <Border x:Name="NotchBorder"

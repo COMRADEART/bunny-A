@@ -30,6 +30,9 @@ struct BunnyACompanionApp: App {
                         )
                 }
             }
+            .onOpenURL { url in
+                store.handleIncomingURL(url)
+            }
             .onChange(of: scenePhase) { newPhase in
                 if newPhase == .active {
                     store.startPolling()

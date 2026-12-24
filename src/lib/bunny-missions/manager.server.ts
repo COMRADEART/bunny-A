@@ -37,7 +37,7 @@ import { scopedPath } from "./paths.server.ts";
 import { operationContract, crossAppFailure } from "./cross-app.ts";
 import { sha256 } from "./artifacts.server.ts";
 import { calculatorOperation } from "./batches.server.ts";
-import { runsLocally } from "../bunny-host/router.ts";
+import { eligibility, runsLocally } from "../bunny-host/router.ts";
 import { ADAPTER_TOOL_CONTRACTS } from "../bunny-host/routing.server.ts";
 /** Child task states in which its provider session may be alive (T13.3 N-C). */
 const CHILD_LAUNCHED: string[] = ["launching", "running", "verifying", "waiting_for_input", "waiting_for_agent_approval", "paused"];
@@ -743,6 +743,8 @@ export class MissionManager {
       recovery: null,
       accounting: { ...EMPTY_ACCOUNTING },
     };
+    const impossible = team ? null : this.localOnlyRefusal(mission, input.steps);
+    if (impossible) throw new CommandRefusedError(impossible);
     this.store.saveMission(mission);
     this.emit(
       "mission.created",
@@ -750,6 +752,26 @@ export class MissionManager {
       mission.id,
     );
     return this.view(this.plan(mission, input.steps, team ? this.teamPlanningPlan(mission) : undefined));
+  }
+  /** Local-only file work with no local agent that can open files could only ever fail; say so before anything is saved. */
+  localOnlyRefusal(mission: Mission, explicit?: unknown): string | null {
+    const providers = this.tasks.providers;
+    if (!mission.providerConstraints.localOnly || !providers.length) return null;
+    if (providers.some((provider) => provider.local_or_cloud === "local" && provider.capabilities?.includes("filesystem"))) return null;
+    let access: "read" | "write" | null = null;
+    try {
+      const plan = planMission({ objective: mission.objective, mode: mission.mode, root: mission.root, localOnly: true, limits: this.cached.limits, explicit,
+        available: (action) => ["available", "degraded"].includes(this.bus.availability(action)) });
+      for (const step of plan.steps) {
+        if (step.executor.kind !== "model") continue;
+        if (step.access === "write") access = "write";
+        else if (step.requiredCapabilities.some((capability) => capability.startsWith("filesystem."))) access ??= "read";
+      }
+    } catch { return null; } // plan() reports an invalid plan itself.
+    if (!access) return null;
+    const able = providers.filter((provider) => provider.local_or_cloud !== "local" && eligibility(provider, { missionAccess: access!, requiresFilesystem: true }) === null).map((provider) => provider.name);
+    return "Local only is on, and this work has to open or change files. The local models here can only write text, so no mission was created. "
+      + (able.length ? `To run it with ${able.join(" or ")}, turn off Local only and send it again; your request and the files it reads then go to that cloud service.` : "No cloud agent that can do it is ready either; sign in to Claude Code first.");
   }
   /** M-A-3 T11: the planning phase of a team Mission is one Planner Agent step (a real tool-free model call). */
   teamPlanningPlan(mission: Mission): Plan {

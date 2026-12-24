@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { LineFramer, launchVoiceWorker, parseWorkerEvent, VoiceWorkerError, VoiceWorkerProcess, verifyWorkerIntegrity, MAX_LINE_BYTES } from "./voice-worker.server.ts";
 import type { OwnedProcessGroup } from "../owned-process-group.server.ts";
 
+const windowsOnly = { skip: process.platform === "win32" ? false : "SKIPPED (not passed): Windows worker files" };
+
 function fakeRoot(options: { recordHash?: string | null; manifestHash?: string | null; exe?: string; source?: string; recordSourceHash?: string | null } = {}) {
   const root = mkdtempSync(join(tmpdir(), "bunny-voice-worker-"));
   mkdirSync(join(root, "native", "voice"), { recursive: true });
@@ -24,7 +26,7 @@ function fakeRoot(options: { recordHash?: string | null; manifestHash?: string |
   return { root, actual };
 }
 
-test("V54 V25 the worker is verified against its build record before any launch", () => {
+test("V54 V25 the worker is verified against its build record before any launch", windowsOnly, () => {
   const { root, actual } = fakeRoot();
   try {
     assert.equal(verifyWorkerIntegrity(root).sha256, actual);
@@ -42,7 +44,7 @@ test("V54 a binary that differs from its build record is refused with WORKER_INT
   }
 });
 
-test("V54 a release manifest that lists a different hash refuses the worker", () => {
+test("V54 a release manifest that lists a different hash refuses the worker", windowsOnly, () => {
   const { root, actual } = fakeRoot({ manifestHash: "e".repeat(64) });
   try {
     assert.throws(() => verifyWorkerIntegrity(root), /release manifest/);
@@ -52,7 +54,7 @@ test("V54 a release manifest that lists a different hash refuses the worker", ()
   }
 });
 
-test("V54 a matching release manifest is accepted", () => {
+test("V54 a matching release manifest is accepted", windowsOnly, () => {
   const { root, actual } = fakeRoot({ manifestHash: undefined });
   try {
     writeFileSync(join(root, "release-manifest.json"), JSON.stringify({ files: [{ path: "native/voice/bunny-voice-worker.exe", sha256: actual }] }));
@@ -117,7 +119,7 @@ test("parseWorkerEvent accepts a well-formed event and rejects everything else",
 // M-A-3 T10 review round 1 regressions (voice-worker side)
 // ---------------------------------------------------------------------------------------------------------------------
 
-test("containment#3 the build record must name the worker source, and a source edited after the build is refused", () => {
+test("containment#3 the build record must name the worker source, and a source edited after the build is refused", windowsOnly, () => {
   const good = fakeRoot();
   try {
     assert.equal(verifyWorkerIntegrity(good.root).sha256, good.actual);

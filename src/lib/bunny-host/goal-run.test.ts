@@ -1,0 +1,248 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { checkFile, codeClues, fitHistory, GoalEngine, looseFind, missingReferences, parseOutput, stitch, type GoalChat, type GoalDeps } from "./goal-run.server.ts";
+
+const signalless = (text: string, truncated = false) => ({ text, truncated, outputTokens: 1, model: "fake" });
+const file = (name: string, body: string, notes = "") => `=== FILE: ${name} ===\n${body}\n=== END FILE ===\n${notes ? `=== NOTES ===\n${notes}\n=== END NOTES ===` : ""}`;
+const plan = (...titles: string[]) => JSON.stringify({ steps: titles.map((title) => ({ title, detail: title, files: [`${title}.js`] })) });
+const verdict = (complete: boolean, ...titles: string[]) => JSON.stringify({ complete, summary: "sum", steps: titles.map((title) => ({ title, detail: title, files: [`${title}.js`] })) });
+type Ask = { kind: "plan" | "review" | "step"; prompt: string; tokens: number };
+
+/** Final checks answer "nothing to change" unless a test says otherwise. */
+const FINE = "=== NOTES ===\nfine\n=== END NOTES ===";
+function rig(answer: (ask: Ask, index: number, signal: AbortSignal) => ReturnType<GoalChat> | string, options: { context?: number; dir?: string; files?: Map<string, string>; checks?: boolean } = {}) {
+  const dir = options.dir ?? mkdtempSync(join(tmpdir(), "bunny-goal-test-"));
+  const files = options.files ?? new Map<string, string>(), asks: Ask[] = [];
+  let clock = 0;
+  const times = new Map<string, number>();
+  const deps: GoalDeps = {
+    stateFile: join(dir, "goals.json"),
+    contextTokens: async () => options.context ?? 32_768,
+    retryDelaysMs: [1, 1, 1],
+    files: {
+      list: (folder) => [...files].filter(([path]) => path.startsWith(`${folder}/`)).map(([path, text]) => ({ path, size: text.length, updatedAt: times.get(path) ?? 0 })),
+      read: (path) => files.get(path)!,
+      write: (path, content) => { files.set(path, content); times.set(path, ++clock); },
+    },
+    chat: async ({ messages, schema, maxTokens, signal }) => {
+      const prompt = messages.map((message) => message.content).join("\n");
+      const ask: Ask = { kind: !schema ? "step" : "complete" in (schema as { properties: object }).properties ? "review" : "plan", prompt, tokens: Math.ceil(prompt.length / 3) + maxTokens };
+      asks.push(ask);
+      const reply = /THIS STEP: Check:/.test(prompt) && !options.checks ? FINE : await answer(ask, asks.length - 1, signal);
+      return typeof reply === "string" ? signalless(reply) : reply;
+    },
+  };
+  const engine = new GoalEngine(deps);
+  const until = async (id: string, status: string) => {
+    for (let i = 0; i < 600; i++) { if (engine.get(id).status === status) return engine.get(id); await new Promise((done) => setTimeout(done, 10)); }
+    assert.fail(`still ${engine.get(id).status}: ${engine.get(id).reason}`);
+  };
+  return { engine, files, asks, dir, until, clean: async () => { await engine.close(); rmSync(dir, { recursive: true, force: true }); } };
+}
+const inFolder = (files: Map<string, string>, folder: string, name: string) => files.get(`${folder}/${name}`);
+
+test("goal: plans, builds every step, extends itself after a review and finishes", async () => {
+  let reviews = 0;
+  const r = rig((ask) => ask.kind === "plan" ? plan("a", "b") : ask.kind === "review" ? (++reviews === 1 ? verdict(false, "c") : verdict(true))
+    : file(`${/THIS STEP: (\w+)/.exec(ask.prompt)![1]}.js`, "let ok = 1;", "remember ok"));
+  try {
+    const run = await r.until(r.engine.start({ goal: "make it" }).id, "completed");
+    assert.deepEqual(run.steps.map((step) => `${step.title}:${step.state}`), ["a:done", "b:done", "Check: follow everything from start to end:done", "c:done"]);
+    for (const name of ["a.js", "b.js", "c.js"]) assert.equal(inFolder(r.files, run.folder, name), "let ok = 1;\n");
+    assert.match(r.asks.at(-1)!.prompt, /remember ok/, "notes reach later calls");
+  } finally { await r.clean(); }
+});
+
+test("goal: work far larger than the window never sends more than the window", async () => {
+  const big = `let x = "${"y".repeat(9_000)}";`;
+  const names = Array.from({ length: 10 }, (_, i) => `part${i}`);
+  let reviews = 0;
+  const r = rig((ask) => ask.kind === "plan" ? plan(...names) : ask.kind === "review" ? verdict(++reviews > 3, "more") : /Shorten these/.test(ask.prompt) ? "short notes"
+    : file(`${/THIS STEP: (\w+)/.exec(ask.prompt)![1]}.js`, big, "n".repeat(700)), { context: 8_192 });
+  try {
+    const run = await r.until(r.engine.start({ goal: "huge", seed: "s".repeat(90_000) }).id, "completed");
+    const total = [...r.files.values()].reduce((sum, text) => sum + text.length, 0);
+    assert.ok(total > 8_192 * 3 * 4, "the work is several windows large");
+    assert.ok(Math.max(...r.asks.map((ask) => ask.tokens)) <= 8_192, `largest call ${Math.max(...r.asks.map((ask) => ask.tokens))}`);
+    assert.ok(run.notes.length <= 6_800);
+  } finally { await r.clean(); }
+});
+
+test("goal: a reply cut off by the model is continued and joined", async () => {
+  const whole = file("a.js", `let start = 1;\n${Array.from({ length: 40 }, (_, i) => `// line of code ${i}\n`).join("")}let end = 2;`);
+  const r = rig((ask) => ask.kind === "plan" ? plan("a") : ask.kind === "review" ? verdict(true) : /was cut off/.test(ask.prompt) ? signalless(`\`\`\`js\n${whole.slice(260)}`) as never : signalless(whole.slice(0, 300), true) as never);
+  try {
+    const run = await r.until(r.engine.start({ goal: "long" }).id, "completed");
+    assert.equal(inFolder(r.files, run.folder, "a.js"), parseOutput(whole).files[0]!.content);
+  } finally { await r.clean(); }
+});
+
+test("goal: broken code goes back for repair and never replaces a working file", async () => {
+  let steps = 0;
+  const r = rig((ask) => {
+    if (ask.kind === "plan") return plan("a", "again");
+    if (ask.kind === "review") return verdict(true);
+    steps++;
+    if (steps === 1) return file("a.js", "const dirLight.position.set(20, 30, 10);");
+    if (steps === 2) { assert.match(ask.prompt, /last attempt has these problems[\s\S]*a\.js/); return file("a.js", "let works = 1;"); }
+    return file("a.js", "let broken = ;");
+  });
+  try {
+    const run = await r.until(r.engine.start({ goal: "fix" }).id, "completed");
+    assert.equal(inFolder(r.files, run.folder, "a.js"), "let works = 1;\n");
+    assert.deepEqual(run.steps.map((step) => step.state), ["done", "problem", "done"]);
+    assert.match(run.steps[1]!.note!, /a\.js/);
+  } finally { await r.clean(); }
+});
+
+test("goal: cannot be finished while a page loads a file that does not exist", async () => {
+  let reviews = 0;
+  const r = rig((ask) => ask.kind === "plan" ? plan("page") : ask.kind === "review" ? (reviews++, verdict(true))
+    : /Fix remaining/.test(ask.prompt.split("THIS STEP:")[1]!) ? file("game.js", "let g = 1;") : file("index.html", '<html><script src="game.js"></script></html>'));
+  try {
+    const run = await r.until(r.engine.start({ goal: "page" }).id, "completed");
+    assert.equal(reviews, 2);
+    assert.ok(inFolder(r.files, run.folder, "game.js"));
+  } finally { await r.clean(); }
+});
+
+test("goal: a file name cannot leave the goal's folder", async () => {
+  const bad = ["../../escape.js", "/../../escape.js", "a/../../escape.js", "..\\..\\escape.js", ".hidden/x.js"];
+  let at = 0;
+  const r = rig((ask) => ask.kind === "plan" ? plan("a", "b") : ask.kind === "review" ? verdict(true) : file(bad[at++ % bad.length]!, "let x = 1;"));
+  try {
+    const run = await r.until(r.engine.start({ goal: "escape" }).id, "completed");
+    assert.deepEqual([...r.files.keys()], []);
+    assert.deepEqual(run.steps.map((step) => step.state), ["problem", "problem"]);
+  } finally { await r.clean(); }
+});
+
+test("goal: a restart continues the interrupted step and keeps finished ones", async () => {
+  const files = new Map<string, string>();
+  const first = rig((ask, _i, signal) => ask.kind === "plan" ? plan("a", "b") : /THIS STEP: a/.test(ask.prompt) ? file("a.js", "let a;")
+    : new Promise((_done, fail) => signal.addEventListener("abort", () => fail(new Error("aborted")))) as never, { files });
+  const id = first.engine.start({ goal: "resume" }).id;
+  while (first.engine.get(id).steps[1]?.state !== "running") await new Promise((done) => setTimeout(done, 5));
+  await first.engine.close();
+  const second = rig((ask) => { assert.notEqual(ask.kind, "plan"); return ask.kind === "review" ? verdict(true) : file("b.js", "let b;"); }, { dir: first.dir, files });
+  try {
+    second.engine.resumeAll();
+    const run = await second.until(id, "completed");
+    assert.deepEqual(second.asks.map((ask) => ask.kind), ["step", "step", "review"]);
+    assert.deepEqual(run.steps.map((step) => step.state), ["done", "done", "done"]);
+  } finally { await second.clean(); }
+});
+
+test("goal: outages and unreadable plans are retried; a lasting one pauses with the reason, and Continue works", async () => {
+  let down = true, calls = 0;
+  const r = rig((ask) => {
+    calls++;
+    if (down) throw new Error("fetch failed");
+    if (ask.kind === "plan") return calls % 2 ? "{not json" : plan("a");
+    return ask.kind === "review" ? verdict(true) : file("a.js", "let a;");
+  });
+  try {
+    const id = r.engine.start({ goal: "outage" }).id;
+    assert.match((await r.until(id, "paused")).reason!, /fetch failed/);
+    assert.equal(calls, 4);
+    down = false;
+    r.engine.resume(id);
+    await r.until(id, "completed");
+  } finally { await r.clean(); }
+});
+
+test("goal: pause, stop, notes and the queue", async () => {
+  let release = () => {}, hold = true;
+  const r = rig((ask, _i, signal) => {
+    if (ask.kind === "plan") return plan("a");
+    if (ask.kind === "review") return verdict(true);
+    if (!hold) return file(/Your note/.test(ask.prompt.split("THIS STEP:")[1]!) ? "note.js" : "a.js", "let a;");
+    return new Promise((done, fail) => { release = () => done(signalless(file("a.js", "let a;"))); signal.addEventListener("abort", () => fail(new Error("aborted"))); }) as never;
+  });
+  try {
+    const one = r.engine.start({ goal: "one" }).id, two = r.engine.start({ goal: "two" }).id;
+    while (r.engine.get(one).steps[0]?.state !== "running") await new Promise((done) => setTimeout(done, 5));
+    assert.equal(r.engine.get(two).status, "queued", "one goal at a time");
+    await r.engine.stop(two);
+    assert.equal((await r.engine.stop(one, "paused")).steps[0]!.state, "pending");
+    hold = false; release();
+    r.engine.steer(one, "make it green");
+    const run = await r.until(one, "completed");
+    assert.ok(r.asks.some((ask) => /THE OWNER ADDED:\n- make it green/.test(ask.prompt)));
+    assert.equal(run.steps.length, 3);
+    assert.equal(r.engine.get(two).status, "stopped");
+    assert.throws(() => r.engine.start({ goal: " " }));
+    assert.throws(() => r.engine.start({ goal: "x", hours: 1000 }));
+  } finally { await r.clean(); }
+});
+
+test("goal: a damaged state file is set aside", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bunny-goal-test-"));
+  writeFileSync(join(dir, "goals.json"), "{broken");
+  const r = rig(() => "", { dir });
+  assert.deepEqual(r.engine.snapshot().runs, []);
+  await r.clean();
+});
+
+test("goal: edits, checks and joining", async () => {
+  const edit = parseOutput("=== EDIT: a.js ===\n<<<<<<< FIND\nold\n=======\nnew\n>>>>>>> REPLACE\n=== END EDIT ===");
+  assert.deepEqual(edit.edits, [{ path: "a.js", find: "old", replace: "new" }]);
+  assert.equal(parseOutput("=== FILE: a.js ===\nlet a").open, true);
+  assert.equal(stitch("const theLongValueName = 12", "const theLongValueName = 1234;"), "const theLongValueName = 1234;");
+  assert.deepEqual(await checkFile("m.js", "import * as T from './t.js';\nexport const a = 1;"), []);
+  assert.equal((await checkFile("m.js", "import x from './t.js';\nlet a = ;")).length, 1);
+  assert.equal((await checkFile("i.html", "<html><script>let a = 1;")).length, 2);
+  assert.deepEqual(await checkFile("i.html", '<html><script type="importmap">{"imports":{}}</script><script>let a = 1;</script></html>'), []);
+  assert.equal((await checkFile("a.js", "let a = 1;\n// ... rest of the code\n")).length, 1);
+  assert.deepEqual(missingReferences(new Map([["index.html", '<script src="https://x.y/a.js"></script><script src="js/a.js"></script>'], ["js/a.js", ""]])), []);
+});
+
+test("chat history: an answer longer than the room keeps its ending, and the newest turns win", () => {
+  const long = `${"a".repeat(30_000)}THE END`;
+  const kept = fitHistory([{ content: "oldest" }, { content: long }, { content: "continue" }], 5_000);
+  assert.equal(kept.length, 2);
+  assert.ok(kept[0]!.content.endsWith("THE END") && kept[0]!.content.length <= 5_000);
+  assert.equal(kept[1]!.content, "continue");
+});
+
+const BROKEN = `const ctx = document.getElementById("c").getContext("2d");
+const player = { x: 1, y: 2, width: 50, height: 50 };
+let bits = [];
+function hit(a, b) { return !(b.x > a.x + a.w || b.y > a.y + a.h); }
+function boom() { bits.push({ x: 1, y: 1, life: 1.0 }); }
+function draw() { for (const p of bits) ctx.fillRect(p.x, p.y, player.width, player.height); if (hit(player, player)) boom(); requestAnimationFrame(draw); }
+draw();`;
+
+test("goal: names that do not add up are found, and working code raises no clue", () => {
+  const page = '<html><canvas id="c"></canvas><script src="g.js"></script></html>';
+  const clues = codeClues(new Map([["index.html", page], ["g.js", BROKEN]]));
+  assert.equal(clues.length, 2, clues.join("\n"));
+  assert.match(clues[0]!, /never set anywhere.*\.w, a?\.?.*h/s);
+  assert.match(clues[1]!, /never used.*life/s);
+  assert.deepEqual(codeClues(new Map([["index.html", page], ["g.js", BROKEN.replace("a.w", "a.width").replace("a.h", "a.height").replace(", life: 1.0", "")]])), []);
+  assert.match(codeClues(new Map([["index.html", page], ["g.js", 'document.getElementById("nope").remove();']]))[0]!, /nope/);
+});
+
+test("goal: signs of a bug become repair steps before the run may finish, each asked once", async () => {
+  const r = rig((ask) => ask.kind === "plan" ? plan("g") : ask.kind === "review" ? verdict(true)
+    : /THIS STEP: Check: These properties/.test(ask.prompt) ? "=== EDIT: g.js ===\n<<<<<<< FIND\na.x + a.w || b.y > a.y + a.h\n=======\na.x + a.width || b.y > a.y + a.height\n>>>>>>> REPLACE\n=== END EDIT ==="
+    : /THIS STEP: Check:/.test(ask.prompt) ? FINE : file("g.js", BROKEN), { checks: true });
+  try {
+    const run = await r.until(r.engine.start({ goal: "game" }).id, "completed");
+    assert.match(inFolder(r.files, run.folder, "g.js")!, /a\.width/);
+    assert.equal(run.steps.filter((step) => step.check).length, 3);
+    assert.ok(run.steps.every((step) => step.state === "done"));
+  } finally { await r.clean(); }
+});
+
+test("goal: an edit still fits when only the spaces differ, but never by guessing between two places", () => {
+  const text = "function a() {\n    let x = 1;\n    return x;\n}\n";
+  const at = looseFind(text, "let x = 1;\n  return x;")!;
+  assert.equal(text.slice(...at), "    let x = 1;\n    return x;");
+  assert.equal(looseFind(text + text, "let x = 1;\n  return x;"), null);
+  assert.equal(looseFind(text, "let y = 1;\n  return y;"), null);
+  assert.equal(looseFind(text, "}"), null, "too little to be sure");
+});

@@ -234,6 +234,7 @@ export function hardExclusions(input: { provider: ProviderLive; record: ModelCap
 
   if (candidateKind === "DISCOVERED_MODEL") {
     if (!record) reasons.push("Model is not a currently discovered model.");
+    if (record?.embedding === true) reasons.push("Verified fact: this is an embedding model; it cannot generate text.");
   }
   const isLocal = candidateKind === "PROVIDER_DEFAULT" ? provider.local_or_cloud === "local" : (record?.local ?? provider.local_or_cloud === "local");
   if (requirements.privacy_requirement === "local_only" && !isLocal) reasons.push("Privacy requirement keeps data on this workstation; this candidate leaves the machine.");
