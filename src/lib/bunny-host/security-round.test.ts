@@ -142,6 +142,19 @@ test("round: a fix that repairs nothing, breaks the code or adds a new weakness 
   } finally { await r.clean(); }
 });
 
+test("round: a fix that writes the whole file anew must keep every function in it", async () => {
+  const more = "function listFiles(root) {\n  return readdirSync(root).sort();\n}\nfunction fileSize(root, name) {\n  return statSync(join(root, name)).size;\n}\n";
+  const fixed = SERVER.replace("  res.sendFile(path.join(root, req.query.name));", SAFE_SERVER);
+  for (const [body, state] of [[fixed + more.split("function fileSize")[0], "open"], [fixed + more, "fixed"]] as const) {
+    const r = rig({ "server.js": SERVER + more }, (ask) => ask.who === "gada" ? change({ file: "server.js", find: "", replace: body }) : nothing);
+    try {
+      const round = await r.until(r.engine.start("p1").id, "completed", "paused", "waiting");
+      assert.deepEqual(states(round), [`server.js:${state}`]);
+      if (state === "open") assert.match(r.asks.filter((ask) => ask.who === "gada")[1]!.prompt, /DID NOT COUNT: server\.js would lose fileSize/);
+    } finally { await r.clean(); }
+  }
+});
+
 test("round: what cannot be repaired here stays open with advice and costs no model call", async () => {
   const r = rig({ "package.json": '{\n "dependencies": { "left": "*" }\n}' }, () => nothing);
   try {

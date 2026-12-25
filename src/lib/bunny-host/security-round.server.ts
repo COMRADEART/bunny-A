@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
-import { CHANGES_SCHEMA, checkFile, fromChanges, mergeOutput, type GoalChat, type GoalDeps, type GoalMessage } from "./goal-run.server.ts";
+import { CHANGES_SCHEMA, checkFile, defined, fromChanges, mergeOutput, type GoalChat, type GoalDeps, type GoalMessage } from "./goal-run.server.ts";
 import { SECURITY_TEAM, type WeaponId } from "./personal-agents.ts";
 import { applyFixes, copyProject, diffLines, readCopy, undoFixes, writeCopy, type DiffLine, type Refused } from "./security-copy.server.ts";
 import type { attackPages, PageAttack, proveAttack } from "./security-probe.server.ts";
@@ -319,7 +319,12 @@ export class SecurityRoundEngine {
         if (!(error instanceof Unreadable)) throw error;
         failed = "The model gave no usable fix."; continue;
       }
-      const { pending, problems } = mergeOutput(files, fromChanges(answer.changes));
+      const output = fromChanges(answer.changes), { pending, problems } = mergeOutput(files, output);
+      // A long file is shown only around the weak line. Written anew from that, it would lose the rest without a word.
+      if (output.files.length) for (const [name, text] of pending) {
+        const now = defined(text), gone = [...defined(files.get(name) ?? "")].filter((item) => !now.has(item));
+        if (gone.length) problems.push(`${name} would lose ${gone.slice(0, 8).join(", ")}. Change only the weak lines.`);
+      }
       const next = new Map([...files, ...pending]);
       failed = problems[0] ?? (pending.size ? await this.whyNot(run, finding, files, next, [...pending.keys()], signal) : "The reply changed nothing.");
       if (failed) { failed = clip(maskSecrets(failed), 300); continue; }

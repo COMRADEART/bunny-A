@@ -120,7 +120,7 @@ export function fitCode(text: string, max: number, about: string): string {
   return out.join("\n");
 }
 /** The functions and classes a script defines. */
-const defined = (text: string) => new Set([...text.matchAll(/^[ \t]*(?:export\s+)?(?:(?:async\s+)?function\*?|class)\s+([\w$]+)|^[ \t]*(?:const|let|var)\s+([\w$]+)\s*=\s*(?:async\s*)?(?:function|\(|[\w$]+\s*=>)/gm)].map((match) => (match[1] ?? match[2])!));
+export const defined = (text: string) => new Set([...text.matchAll(/^[ \t]*(?:export\s+)?(?:(?:async\s+)?function\*?|class)\s+([\w$]+)|^[ \t]*(?:const|let|var)\s+([\w$]+)\s*=\s*(?:async\s*)?(?:function|\(|[\w$]+\s*=>)/gm)].map((match) => (match[1] ?? match[2])!));
 /** The newest chat turns that fit, oldest first. A turn too long for what is left keeps its start and its end. */
 export function fitHistory<T extends { content: string }>(turns: readonly T[], maxChars: number): T[] {
   const kept: T[] = [];
