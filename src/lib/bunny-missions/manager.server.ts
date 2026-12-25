@@ -5474,12 +5474,18 @@ export class MissionManager {
       });
       return;
     }
-    // A trigger can only draft: the mission stops at waiting_for_approval for a person to approve.
+    // A trigger can only draft: the mission stops at waiting_for_approval for a person to approve. While its last draft
+    // still waits, another would ask the same thing again, dozens of times in a night.
+    const origin = `trigger:${trigger.id}`;
+    if (this.store.missionsIn(["draft", "planning", "waiting_for_approval"]).some((mission) => mission.origin === origin)) {
+      this.emit("trigger.suppressed", `${trigger.name}: its last draft still waits for your answer.`, null);
+      return;
+    }
     this.create({
       objective: trigger.action.objective,
       mode: trigger.action.mode,
       projectId: trigger.action.projectId,
-      origin: `trigger:${trigger.id}`,
+      origin,
     });
   }
 

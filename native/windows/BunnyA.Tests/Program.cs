@@ -336,5 +336,46 @@ Eq("ui studio: no selection picks the newest ready version", "b", UiStudioView.P
 Eq("ui studio: nothing ready picks the newest version", "z2", UiStudioView.PickVersion([new("z1", 1, "Failed", ""), new("z2", 2, "Generating", "")], null)?.Id);
 Eq("ui studio: no versions picks nothing", null, UiStudioView.PickVersion([], null)?.Id);
 Eq("ui studio: list rows are one line", "line one line two", new UiVersionRow("r", 1, "Ready", "line one\n  line two").ShortInstruction);
+
+// Security round: the same decisions as the web page. Fixes are applied only after they were shown.
+var security = J("""
+{ "projects": [ { "id": "p1", "name": "Shop" }, { "id": "p2", "name": "Old", "lifecycle": "ARCHIVED" }, { "name": "no id" } ],
+  "security": { "runs": [
+  { "id": "r2", "projectName": "Shop", "status": "completed", "by": null, "activity": "Finished", "activeMs": 185000, "decision": null, "reason": null,
+    "changed": ["server.js"], "refused": [], "notes": ["2 files were left out."], "findings": [
+      { "by": "spear", "file": "server.js", "line": 12, "what": "Text from the address is put into the page", "harm": "Others can run code", "proof": "browser", "state": "fixed", "note": null },
+      { "by": "chakra", "file": "a.js", "line": 3, "what": "A guess", "harm": "Unknown", "proof": "none", "state": "unproven", "note": "Could not be shown" } ] },
+  { "id": "r1", "projectName": "Shop", "status": "running", "by": "sword", "activity": "Looking", "changed": [], "notes": [], "findings": [] } ] } }
+""");
+var rounds = SecurityView.Runs(security);
+Eq("security: rounds are listed", "Shop · Completed|Shop · Running", string.Join("|", SecurityView.RunRows(rounds)));
+Eq("security: archived projects are not offered", "p1", string.Join(",", SecurityView.Projects(security).Select(p => p.Id)));
+Eq("security: a damaged section lists nothing", 0, SecurityView.Runs(J("""{ "security": { "runs": "oops" } }""")).Count);
+Eq("security: the chosen round stays", "r1", SecurityView.Shown(rounds, "r1")?.Json("id"));
+Eq("security: a vanished round falls back to the newest", "r2", SecurityView.Shown(rounds, "gone")?.Json("id"));
+Check("security: no rounds shows none", SecurityView.Shown([], null) == null);
+Eq("security: headline", "Shop · Completed · 3 min of work", SecurityView.Headline(rounds[0]));
+var unseen = SecurityView.Decide(rounds[0], false, []);
+Check("security: fixes cannot be applied before they were shown", unseen is { Show: true, Keep: true, Apply: false, LeaveOut: false, Undo: false, Stop: false });
+Eq("security: nothing was changed yet", "Your project has not been changed.", unseen.Text);
+Check("security: fixes can be applied after they were shown", SecurityView.Decide(rounds[0], true, []) is { Apply: true, LeaveOut: false });
+var held = SecurityView.Decide(rounds[0], true, ["server.js: You changed it."]);
+Check("security: a conflict offers only the other fixes", held is { Apply: false, LeaveOut: true });
+Eq("security: a conflict says nothing was written", "Nothing was written yet. 1 file would stay as it is:", held.Text);
+Check("security: the reason stands in the report", SecurityView.Report(rounds[0], held, ["server.js: You changed it."]).EndsWith("server.js: You changed it."));
+Check("security: a running round can be stopped, not applied", SecurityView.Decide(rounds[1], true, []) is { Stop: true, Continue: false, Show: false, Apply: false, Keep: false });
+Check("security: the agent at work is marked", SecurityView.Report(rounds[1], SecurityView.Decide(rounds[1], false, []), []).Contains("Sword (Access) · At work"));
+var report = SecurityView.Report(rounds[0], unseen, []);
+Check("security: findings are grouped with their proof", report.Contains("Fixed (1)") && report.Contains("server.js, line 12 · Shown in the browser · Spear") && report.Contains("Not proven (1)") && report.Contains("Could not be shown"), report);
+Check("security: notes are shown", report.Contains("2 files were left out."), report);
+var applied = J("""{ "status": "completed", "decision": "applied", "changed": ["a"] }""");
+Check("security: applied fixes can only be undone", SecurityView.Decide(applied, true, []) is { Undo: true, Apply: false, Show: false, Keep: false });
+var undone = J("""{ "status": "completed", "decision": "undone", "changed": ["a"], "refused": [ { "file": "a", "why": "You changed it." } ] }""");
+Check("security: an incomplete undo names its files", SecurityView.Report(undone, SecurityView.Decide(undone, false, []), []).Contains("a: You changed it."));
+var shownChanges = SecurityView.ChangesFrom(J("""{ "ok": true, "data": { "changes": [ { "file": "a.js", "lines": [ { "kind": "-", "text": "old" }, { "kind": "+", "text": "new" } ] }, { "file": "b.js", "lines": [ { "kind": " ", "text": "same" } ] } ] } }"""));
+Check("security: every changed line of every file is shown", shownChanges is { } all && all.Contains("- old") && all.Contains("+ new") && all.Contains("── b.js") && all.Contains("same"), shownChanges ?? "none");
+Eq("security: a reply without changes shows nothing", null, SecurityView.ChangesFrom(J("""{ "ok": true, "data": { "changes": [] } }""")));
+Eq("security: refused files with nothing written are conflicts", "a: x", string.Join("|", SecurityView.ConflictsFrom(J("""{ "data": { "written": [], "refused": [ { "file": "a", "why": "x" } ] } }"""))));
+Eq("security: once something was written there is no conflict", 0, SecurityView.ConflictsFrom(J("""{ "data": { "written": ["b"], "refused": [ { "file": "a", "why": "x" } ] } }""")).Count);
 Console.WriteLine(failures == 0 ? "ALL PASSED" : $"{failures} FAILED");
 return failures;
