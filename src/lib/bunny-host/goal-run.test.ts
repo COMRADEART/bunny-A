@@ -317,6 +317,8 @@ test("goal: changes in labelled sections are read, however the model closes them
   for (const end of ["=== END EDIT ===", "--- END EDIT ===", "--- END EDIT ---", "=== END EDIT ---", `--- END EDIT ${"=".repeat(60)}`, "=== END EDIT ======  ", "--- REPLACE ---\n=== END EDIT ===", "--- END REPLACE ---\n=== END EDIT ==="])
     assert.deepEqual(read(`${part("a\n  b", "c", end)}\n\n${part("d", "", end)}\n=== NOTES ===\nn\n=== END NOTES ===`), [false, [["a.js", "a\n  b", "c"], ["a.js", "d", ""]]], end);
   assert.deepEqual(read("=== EDIT: a.js ===\n--- FIND ---\na\n--- REPLACE ---\nb\n--- FIND ---\nc\n--- REPLACE ---\nd\n=== END EDIT ==="), [false, [["a.js", "a", "b"], ["a.js", "c", "d"]]], "two changes in one block");
+  assert.deepEqual(read(part("a", "b\n---")), [false, [["a.js", "a", "b"]]], "a mark begun and left is no code");
+  assert.deepEqual(read(part("a", "---", "=== END EDIT ===").replace("a.js", "a.md")), [false, [["a.md", "a", "---"]]], "in a text it is a line");
   assert.equal(parseOutput("=== EDIT: a.js ===\n--- FIND ---\na\n--- REPLACE ---\nb").open, true);
   // Closing with a line that looks like the divider is what small models trip over.
   assert.doesNotMatch(GOAL_FORMAT, /^={5,}$/m);
@@ -482,6 +484,17 @@ test("goal: a page is not judged a second time when the repair found nothing to 
       assert.deepEqual(found.map((step) => [step.state, step.note]), [["done", repairs ? null : "Looked for this in the code and changed nothing."]]);
     } finally { await r.clean(); }
   }
+});
+
+test("goal: a version that does not parse is shown to the model where it breaks", async () => {
+  const edit = (replace: string) => `=== EDIT: a.js ===\n--- FIND ---\nlet b = 2;\n--- REPLACE ---\n${replace}\n=== END EDIT ===`;
+  const r = rig((ask, index) => ask.kind === "plan" ? plan("a", "b") : ask.kind === "review" ? verdict(true)
+    : /THIS STEP: a/.test(ask.prompt) ? file("a.js", "let a = 1;\nlet b = 2;\nlet c = 3;") : /last attempt/.test(ask.prompt) ? edit("let b = 4;") : edit("let b = = 4;"));
+  try {
+    const run = await r.until(r.engine.start({ goal: "x" }).id, "completed"), again = r.asks.find((ask) => /last attempt/.test(ask.prompt))!.prompt;
+    assert.match(again, /a\.js: Unexpected token '=' \(line 2\)\nNothing of this change to a\.js was saved, so send all of it again\. There it would read:\n1: let a = 1;\n2: let b = = 4;\n3: let c = 3;/);
+    assert.match(inFolder(r.files, run.folder, "a.js")!, /let b = 4;/);
+  } finally { await r.clean(); }
 });
 
 test("goal: an edit still fits when only the spaces differ, but never by guessing between two places", () => {

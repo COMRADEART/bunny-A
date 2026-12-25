@@ -182,6 +182,8 @@ const unfence = (text: string) => {
   const fenced = /^\s*```[\w-]*\n([\s\S]*?)\n?```\s*$/.exec(text);
   return (fenced ? fenced[1]! : text.replace(/^\n/, "").replace(/\n$/, "")) + "\n";
 };
+/** A closing mark begun and left, before the right one: a line of dashes that broke good code. In a text it may be meant. */
+const LOOSE_MARK = /(?:^|\n)[-=]{3,}[ \t]*$/;
 const BLOCK = /^=== (FILE|EDIT|NOTES)(?:: *(.+?))? *===[ \t]*\n([\s\S]*?)^=== END(?: \1)? *===[ \t]*$/gm;
 /** A line break forgotten after one block would hide the next, and with it a whole good reply. So would an end drawn out to a long line. */
 const separate = (text: string) => text.replace(/^[-=]{3,} END (FILE|EDIT|NOTES) (?:[-=]{3,}(?=[ \t]*$)|[-=]{3})/gm, "=== END $1 ===").replace(/^(>>>>>>> REPLACE)[ \t]*(?==== END)/gm, "$1\n").replace(/^(=== END(?: (?:FILE|EDIT|NOTES))? ===)[ \t]*(?==== (?:FILE|EDIT|NOTES)\b)/gm, "$1\n");
@@ -195,7 +197,7 @@ export function parseOutput(reply: string): GoalOutput {
     // The second style, as git writes conflicts, is no longer asked for: small models confuse its divider with the end of
     // the block and then repeat it for ever. Some still answer that way.
     else if (path) for (const style of [/^--- FIND ---[ \t]*\n([\s\S]*?)\n--- REPLACE ---[ \t]*\n([\s\S]*?)\n?(?=^--- (?:FIND|REPLACE|END\b.*) ---|(?![\s\S]))/gm, /^<<<<<<< FIND[ \t]*\n([\s\S]*?)\n=======[ \t]*\n([\s\S]*?)\n?>>>>>>> REPLACE[ \t]*$/gm])
-      for (const edit of body!.matchAll(style)) out.edits.push({ path: path.trim(), find: edit[1]!, replace: edit[2]! });
+      for (const edit of body!.matchAll(style)) out.edits.push({ path: path.trim(), find: edit[1]!, replace: LOOSE_MARK.test(edit[1]!) || /\.(?:md|markdown|txt|rst|ya?ml)$/i.test(path.trim()) ? edit[2]! : edit[2]!.replace(LOOSE_MARK, "") });
   }
   out.open = /^=== (?:FILE|EDIT)/m.test(text.replace(BLOCK, ""));
   return out;
@@ -219,6 +221,13 @@ async function scriptProblem(code: string, module: boolean): Promise<string | nu
   if (module || /^\s*(?:import\s*[\w{*"']|export\s)/m.test(code)) return moduleProblem(code);
   try { new Script(code, { filename: "check.js" }); return null; } // compiled only, never run
   catch (error) { return `${problemLine(error)}${/check\.js:(\d+)/.exec((error as Error).stack ?? "") ? ` (line ${/check\.js:(\d+)/.exec((error as Error).stack!)![1]})` : ""}`; }
+}
+/** The model only sees the saved file: told a line of the refused one, it wrote all of it anew instead of its few changes. */
+function whereItBreaks(name: string, content: string, problem: string): string {
+  const line = /\.m?js$/i.test(name) ? Number(/\(line (\d+)\)$/.exec(problem)?.[1]) : 0, lines = content.split("\n");
+  if (!line || line > lines.length) return "";
+  const from = Math.max(0, line - 4);
+  return `\nNothing of this change to ${name} was saved, so send all of it again. There it would read:\n${lines.slice(from, line + 2).map((text, i) => `${from + i + 1}: ${clip(text, 160)}`).join("\n").trimEnd()}`;
 }
 /** What is certainly wrong with one file, without running it. */
 export async function checkFile(path: string, content: string): Promise<string[]> {
@@ -908,10 +917,11 @@ export class GoalEngine {
       if (lost.length) { problems.push(`${name} was not saved: these entries would be gone: ${lost.slice(0, 12).join(", ")}. Keep them: this step does not ask to remove them.`); continue; }
       const copied = copiedEntry(files.get(name) ?? "", content);
       if (copied) { problems.push(`${name} was not saved: this entry would be in it twice: ${clip(copied, 120)}`); continue; }
-      problems.push(...found);
       const before = files.get(name);
       // A version that does not parse never replaces one that does.
-      if (found.length && before !== undefined && !(await checkFile(name, before)).length) continue;
+      const refused = found.length > 0 && before !== undefined && !(await checkFile(name, before)).length;
+      problems.push(...(refused ? found.map((problem) => problem + whereItBreaks(name, content, problem)) : found));
+      if (refused) continue;
       this.deps.files.write(`${run.folder}/${name}`, content);
       changed.push(name);
     }
