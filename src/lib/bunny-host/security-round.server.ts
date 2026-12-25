@@ -293,7 +293,7 @@ export class SecurityRoundEngine {
       if (same.some((item) => item.quote === hit.quote)) continue;
       const reworded = same.find((item) => item.state === "found" && !now(item));
       if (reworded) { Object.assign(reworded, { quote: hit.quote, line: hit.line }); continue; }
-      const guard = guardOf(hit.rule, files.get(hit.file)!.split(/\r?\n/)[hit.line - 1]!);
+      const lines = files.get(hit.file)!.split(/\r?\n/), guard = guardOf(hit.rule, lines[hit.line - 1]!, lines.slice(hit.line, hit.line + 2).join("\n"));
       run.findings.push({ id: randomUUID(), by, file: hit.file, line: hit.line, quote: hit.quote, what: hit.what, harm: hit.harm, proof: "code", state: "found", note: null, rule: hit.rule, attack: null, fixable: hit.fixable, guard, test: null });
     }
   }

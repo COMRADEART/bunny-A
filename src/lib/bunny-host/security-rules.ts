@@ -37,11 +37,63 @@ const INPUT = String.raw`\b(?:req|request|ctx)\.(?:query|params|body)\b`;
 const CODE: [RuleId, RegExp][] = [
   ["path-from-input", new RegExp(String.raw`\b(?:path\.(?:join|resolve)|sendFile|(?:readFile|writeFile|appendFile|unlink)(?:Sync)?|create(?:Read|Write)Stream)\s*\((?:(?!basename)[^;]){0,300}?${INPUT}`)],
   ["command-from-input", new RegExp(String.raw`(?<![.\w])(?:(?:child_process|cp)\.)?(?:exec(?:Sync)?\s*\([^;]{0,300}?${INPUT}|spawn(?:Sync)?\s*\([^;]{0,300}?${INPUT}[^;]{0,200}?shell:\s*true)`)],
-  ["sql-from-input", new RegExp(String.raw`\(\s*["'\x60]\s*(?:SELECT|INSERT|UPDATE|DELETE|REPLACE)\b[^;]{0,300}?(?:\+\s*|\$\{\s*)${INPUT}`, "i")],
+  ["sql-from-input", new RegExp(String.raw`[(=]\s*["'\x60]\s*(?:SELECT\b[^;]{0,200}?\bFROM|(?:INSERT|REPLACE)\s+INTO|DELETE\s+FROM|UPDATE\b[^;]{0,100}?\bSET)\b[^;]{0,300}?(?:\+\s*|\$\{\s*)${INPUT}`, "i")],
   ["eval-from-input", new RegExp(String.raw`(?<![.\w])(?:eval|new\s+Function)\s*\([^;]{0,200}?(?:${INPUT}|\blocation\.|searchParams|\.value\b)`)],
   ["tls-off", /\brejectUnauthorized\s*:\s*false\b|\bNODE_TLS_REJECT_UNAUTHORIZED\b["'\]]{0,2}\s*[=:]\s*["']?0/],
   ["open-cors", /\bcors\(\s*\{(?=[^}]{0,300}\borigin\s*:\s*(?:["']\*["']|true\b))(?=[^}]{0,300}\bcredentials\s*:\s*true\b)/],
 ];
+/** Plain texts, which are left alone, or a name that stands for a variable. */
+const NAME = /"(?:[^"\\\n]|\\.){0,500}"|'(?:[^'\\\n$]|\\.|\$(?!\{)){0,500}'|(?<![\w$./-])[A-Za-z_$][\w$]*(?!\s*:)/g;
+const ASSIGNED = /(?:^|[;{}(])\s*(const\s|let\s|var\s)?\s*(\{[^{}]{0,500}\}|[\w$]+)(?:\s*:\s*[\w$<>[\]| ]{1,80})?\s*=(?![=>])\s*([^;]*)/g;
+/** Calls that hand the text on as it is. Any other call may clean it, so what comes out counts as clean. */
+const PASSES_ON = /(?<![\w$.])(?:String|decodeURIComponent)\s*\(|\.(?:trim|toString|toLowerCase|toUpperCase|getElementById|querySelector)\s*\(|\bsearchParams\.get\s*\(|\bnew\s+URL(?:SearchParams)?\s*\(/g;
+type Inputs = ReadonlyMap<string, string>;
+const inPlace = (text: string, inputs: Inputs) => (inputs.size ? text.replace(NAME, (name) => inputs.get(name) ?? name) : text);
+/** What an expression brings in from outside, written the way the patterns know it, or null for nothing or something clean. */
+function broughtIn(expression: string, inputs: Inputs): string | null {
+  const text = inPlace(expression, inputs)
+    .replace(/`(?:[^`\\]|\\.)*`/g, (whole) => (whole.match(/\$\{[^}]*\}/g) ?? []).join(" "))
+    .replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, '""');
+  const token = new RegExp(INPUT).test(text) ? "req.query.x" : /\blocation\.|searchParams|\.value\b/.test(text) ? "location.hash" : null;
+  // Numbers, comparisons and a look-up in a list of the owner's give something the visitor cannot choose freely.
+  const clean = /^\s*[+!]|[=!]==?|[<>*]|(?<!\|)\|(?!\|)/.test(text) || /[\w$\])]\s*\(/.test(text.replace(PASSES_ON, " ")) || new RegExp(String.raw`\[[^\]]*${INPUT}`).test(text);
+  return clean ? null : token;
+}
+/** What stands between the brackets of an `if`. */
+function condition(line: string): string {
+  const start = /\bif\s*\(/.exec(line);
+  if (!start) return "";
+  let depth = 1, at = start.index + start[0].length;
+  const from = at;
+  for (; at < line.length && depth; at++) depth += line[at] === "(" ? 1 : line[at] === ")" ? -1 : 0;
+  return line.slice(from, at)
+    .replace(/typeof\s+[\w$.]+\s*[!=]==?\s*["']\w+["']|[\w$.]+\s*[!=]==?\s*(?:undefined|null|""|'')|\bArray\.isArray\([^)]*\)/g, " "); // whether there is anything says nothing about what
+}
+/** For each line the variables that hold input nobody has checked. It ends with the block, a check, or a new value. */
+function followInput(lines: readonly string[]): Inputs[] {
+  const open = new Map<string, { token: string; indent: number }>();
+  return lines.map((line) => {
+    if (line.trim() && line.length <= 2_000) {
+      const indent = line.search(/\S/);
+      for (const [name, item] of open) if (item.indent > indent) open.delete(name);
+      const asked = condition(line), check = /^\s*(?:await\s+)?[\w$.]*(?:assert|check|valid|ensure|sanit|verify)[\w$]*\s*\(/i.test(line) ? line : /[\w$\]]\s*\(|[=!]==?|\bin\b/.test(asked) ? asked : "";
+      for (const name of check.match(/(?<![\w$.])[A-Za-z_$][\w$]*/g) ?? []) open.delete(name);
+      for (const [, declared, target, value] of line.matchAll(ASSIGNED)) {
+        const several = target!.startsWith("{");
+        if (several && !declared) continue;
+        const names = several ? target!.slice(1, -1).split(",").flatMap((part) => { const found = /^\s*(?:\.\.\.)?([\w$]+)(?:\s*:\s*([\w$]+))?/.exec(part); return found ? [[found[1]!, found[2] ?? found[1]!] as const] : []; }) : [[target!, target!] as const];
+        const token = broughtIn(value!, new Map([...open].map(([name, item]) => [name, item.token]))), whole = several && /^\s*(?:req|request|ctx)\s*$/.test(value!);
+        for (const [key, name] of names) {
+          const own = whole ? (/^(?:query|params|body)$/.test(key) ? "req.query.x" : null) : token;
+          // Inside a line, the block it belongs to cannot be told from the indentation: it counts for this line only.
+          const known = open.get(name);
+          if (own) open.set(name, { token: own, indent: /^\s*(?:const|let|var)\s/.test(line) ? indent : known?.indent ?? Infinity }); else open.delete(name);
+        }
+      }
+    }
+    return new Map([...open].map(([name, item]) => [name, item.token]));
+  });
+}
 const LOGIN = /(?:password|passwd|passcode|pwd)(?:Input|Field|Box)?(?:\.value)?\s*={2,3}\s*(["'`])(?!(?:string|undefined|object|text|password)\1)([^"'`\n]{1,200})\1/i;
 const OUTSIDE = /<script\b(?![^>]{0,600}\bintegrity\s*=)[^>]{0,600}\bsrc\s*=\s*["']https?:\/\//i;
 
@@ -83,8 +135,8 @@ const quoteOf = (line: string, at: number) => {
 };
 
 /** Whether a test can watch over this weakness: the pattern that must not appear, or for a secret the words before it. */
-export function guardOf(rule: RuleId, line: string): { pattern: string; flags: string } | null {
-  if (rule !== "secret") { const found = rule === "login-in-page" ? LOGIN : CODE.find(([id]) => id === rule)?.[1]; return found ? { pattern: found.source, flags: found.flags } : null; }
+export function guardOf(rule: RuleId, line: string, after = ""): { pattern: string; flags: string } | null {
+  if (rule !== "secret") { const found = rule === "login-in-page" ? LOGIN : CODE.find(([id]) => id === rule)?.[1]; return found?.test(`${line}\n${after}`) ? { pattern: found.source, flags: found.flags } : null; }
   const at = secretAt(line, false), named = [...line.matchAll(NAMED)].find((match) => match.index === at && realSecret(match[2]!));
   const before = line.slice(0, named ? at + named[1]!.length : at).trimStart().slice(-80);
   if (at < 0 || !/["'=:]\s*["']?$/.test(before) || maskSecrets(before) !== before) return null;
@@ -100,18 +152,24 @@ export function scanFiles(files: ReadonlyMap<string, string>, alsoThere: readonl
     if (base === "package.json") packages([...files.keys(), ...alsoThere], file, text, lines, add);
     const inTest = TEST_FILE.test(file);
     const inBrowser = code && !new RegExp(INPUT).test(text);
+    const inputs = code && !inTest ? followInput(lines) : [];
     lines.forEach((line, index) => {
       const secret = /(?:^|[-.])lock\b/i.test(base) ? -1 : secretAt(line, inTest);
       if (secret >= 0) add("secret", file, index, line, secret);
       if (!code || inTest || /^\s*(?:\/\/|\*|\/\*|<!--)/.test(line)) return;
-      const near = lines.slice(index, index + 3).join("\n");
-      const check = (rule: RuleId, pattern: RegExp) => { const at = near.search(pattern); if (at >= 0 && at <= line.length) add(rule, file, index, line, at); };
+      const near = inPlace(lines.slice(index, index + 3).join("\n"), inputs[index]!), end = `${near}\n`.indexOf("\n");
+      const check = (rule: RuleId, pattern: RegExp) => { const at = near.search(pattern); if (at >= 0 && at <= end && !(rule === "path-from-input" && staysInside(lines, index))) add(rule, file, index, line, Math.min(at, line.length)); };
       for (const [rule, pattern] of CODE) check(rule, pattern);
       if (inBrowser) check("login-in-page", LOGIN);
       if (html) check("outside-script", OUTSIDE);
     });
   }
   return hits;
+}
+/** A path that is put together first and then checked to be inside its folder: the usual safe way. */
+function staysInside(lines: readonly string[], index: number): boolean {
+  const name = /\b(?:const|let|var)\s+([\w$]+)\s*=/.exec(lines[index]!)?.[1], word = name?.replaceAll("$", "\\$");
+  return !!word && new RegExp(String.raw`(?<![\w$.])${word}\.startsWith\s*\(|\brelative\s*\([^)]*(?<![\w$.])${word}(?![\w$])`).test(lines.slice(index + 1, index + 8).join("\n"));
 }
 function packages(names: string[], file: string, text: string, lines: string[], add: (rule: RuleId, file: string, index: number, line: string, at: number) => void) {
   let parsed: Record<string, unknown>;
