@@ -390,3 +390,18 @@ test("goal: an edit still fits when only the spaces differ, but never by guessin
   assert.equal(looseFind(text, "let y = 1;\n  return y;"), null);
   assert.equal(looseFind(text, "}"), null, "too little to be sure");
 });
+
+test("goal: a prompt full of data still fits the model's window, so nothing of it is dropped unseen", async () => {
+  const heroes = (count: number) => `const heroes = [\n${Array.from({ length: count }, (_, i) => `  { id: ${i}, name: "Hero ${i}", year: ${1960 + (i % 60)}, power: ${(i * 37) % 100} },`).join("\n")}\n];`;
+  const real = (text: string) => Math.ceil(text.length / 2), sizes: number[] = []; // a list takes two characters per token, not three
+  const r = rig((ask) => {
+    sizes.push(real(ask.prompt) + ask.tokens - Math.ceil(ask.prompt.length / 3));
+    const text = ask.kind === "plan" ? plan("a", "b") : ask.kind === "review" ? verdict(true) : /THIS STEP: a/.test(ask.prompt) ? file("a.js", heroes(1_800)) : file("b.js", "let ok = 1;");
+    return Promise.resolve({ ...signalless(text), promptTokens: real(ask.prompt) });
+  }, { context: 16_384, checks: true });
+  try {
+    await r.until(r.engine.start({ goal: "make it" }).id, "completed");
+    assert.ok(r.asks.some((ask) => ask.prompt.includes("Hero 1799")), "the list is shown");
+    assert.ok(Math.max(...sizes) <= 16_384, `${Math.max(...sizes)} tokens`);
+  } finally { await r.clean(); }
+});

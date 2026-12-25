@@ -282,3 +282,13 @@ test("round: a page is really attacked, and only a fix that keeps it working cou
     assert.equal(spawnSync(process.execPath, ["--test", join(r.root, name)], { env }).status, 1);
   } finally { await r.clean(); }
 });
+
+test("round: a project full of data still fits the model's window", async () => {
+  const data = `const rows = [\n${Array.from({ length: 1_700 }, (_, i) => `  { id: ${i}, year: ${1960 + (i % 60)}, power: ${(i * 37) % 100} },`).join("\n")}\n];\n`;
+  const r = rig({ "data.js": data, "server.js": SERVER }, (ask) => ask.who === "gada" ? goodFix(ask.prompt) : nothing);
+  try {
+    await r.until(r.engine.start("p1").id, "completed", "paused");
+    assert.ok(r.asks.length > 2);
+    for (const ask of r.asks) assert.ok(ask.prompt.length / 2 + 4_000 <= 32_768, `${ask.who}: ${ask.prompt.length} characters`);
+  } finally { await r.clean(); }
+});
