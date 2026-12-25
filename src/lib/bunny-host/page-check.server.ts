@@ -109,10 +109,23 @@ const shown = (page: Page) => page.evaluate(() => {
   return document.documentElement.outerHTML + kept(localStorage) + kept(sessionStorage);
 }).catch(() => `left the page ${Math.random()}`);
 
+/** Marks the fields that search what the page already lists, and gives words to look for: from the last heading, row and so on, since not every one can be searched for. */
+const searchWords = (page: Page) => page.evaluate(() => {
+  const fields = [...document.querySelectorAll<HTMLInputElement>("input")].filter((item) => item.checkVisibility() && (item.type === "search" || (item.type === "text" && /search|find|filter|look ?up/i.test([item.id, item.name, item.placeholder, item.ariaLabel, ...[...item.labels ?? []].map((label) => label.innerText)].join(" ")))));
+  document.querySelectorAll("[data-bunny-search]").forEach((item) => item.removeAttribute("data-bunny-search"));
+  const words = ["h2", "h3", "h4", "td:first-child", "li"].flatMap((kind) => {
+    const entries = [...document.querySelectorAll<HTMLElement>(kind)].filter((item) => item.checkVisibility() && !item.closest("nav, header, footer, label"));
+    return entries.length > 1 ? entries.at(-1)!.innerText.match(/[\p{L}\d]{3,}/u)?.[0] ?? [] : [];
+  });
+  if (words.length) fields.forEach((item) => item.setAttribute("data-bunny-search", ""));
+  return fields.length ? [...new Set(words)] : [];
+}).catch(() => [] as string[]);
+
 /** Types something sensible in every visible field and sends the form. Says so when that has no effect at all. */
 async function fillIn(page: Page, turn: number): Promise<{ label: string; typed: string; send: () => Promise<void> } | null> {
-  const fields = page.locator("input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=reset]):not([type=file]):not([type=range]):not([type=color]):not([type=hidden]), textarea");
+  const fields = page.locator("input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=reset]):not([type=file]):not([type=range]):not([type=color]):not([type=hidden]):not([data-bunny-search]), textarea");
   let last = null;
+  await searchWords(page); // anything typed there would hide what the page lists from all that follows
   const typed: string[] = [], numbers = [40, 15, 3], word = ["Milk", "Bread", "Eggs"][turn % 3]!;
   for (const field of (await fields.all()).slice(0, 8)) {
     if (!(await field.isVisible().catch(() => false)) || !(await field.isEditable().catch(() => false))) continue;
@@ -267,6 +280,25 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
   await page.waitForTimeout(300);
   await note("Opened the page again");
   await send(1); await send(2); // two entries, so that one is left after another is deleted
+  const words = await searchWords(page), search = page.locator("[data-bunny-search]").first();
+  const look = async (word: string) => {
+    if (!await search.fill(word, { timeout: 1_000 }).then(() => true, () => false)) return null;
+    await search.press("Enter", { timeout: 1_000 }).catch(() => undefined); // some search only then
+    await page.waitForTimeout(400); // others wait until the typing stops
+    return page.evaluate(() => document.body.innerText).catch(() => "");
+  };
+  const all = words.length ? await look("") : null;
+  if (all !== null) {
+    let found = false;
+    const none = await look("zqxvzqxvzqxv") ?? ""; // headings around the list stay whatever is searched for
+    for (const word of words) {
+      const left = await look(word);
+      found = left !== null && left.length > none.length && left.length < all.length && left.includes(word);
+      if (found) { await note(`Searched for "${word}"`); break; }
+    }
+    if (!found && await look(words[0]!) !== null) await note(`Searched for "${words[0]}"`);
+    if (await look("") !== null) await note("Emptied the search");
+  }
   // Lists outside a form, such as a filter. Back to the first choice after the others: it usually shows everything.
   for (const list of (await page.locator("select:visible").all()).slice(0, 4)) {
     const options = await list.evaluate((item: HTMLSelectElement) => item.form ? [] : [...item.options].filter((option) => !option.disabled).map((option) => option.label), null, { timeout: 1_000 }).catch(() => []);

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { GoalEngine, sameWork, type GoalDeps } from "./goal-run.server.ts";
+import { GoalEngine, sameAim, sameWork, type GoalDeps } from "./goal-run.server.ts";
 import { averageScore, bestModel, BROKEN, BUILD_PROBE, FIX_PROBE, ModelLab, type LabScore } from "./model-lab.server.ts";
 import { tryPage } from "./page-check.server.ts";
 
@@ -97,6 +97,26 @@ const FLIP = `if (open.length === 2 || card.classList.length > 1) return;
   document.getElementById("moves").textContent = "Moves: " + ++moves;
   if (open[0].textContent === open[1].textContent) { open.forEach((c) => { c.className = "card matched"; }); open = []; }
   else setTimeout(() => { open.forEach((c) => { c.className = "card"; }); open = []; }, 600);`;
+const CATALOGUE = (find: string, attributes = 'id="q" placeholder="Search heroes..."') => `<!doctype html><html><body><h1>Heroes</h1><input ${attributes}><select id="t"><option value="">All teams</option><option>Sea</option><option>Sky</option></select><p id="n"></p><div id="g"></div><script>
+const all = [["Namor", "Sea"], ["Triton", "Sea"], ["Falcon", "Sky"]], q = document.querySelector("input"), t = document.getElementById("t");
+const show = () => { const some = all.filter(([name, team]) => (!t.value || team === t.value) && ${find}); document.getElementById("n").textContent = some.length + " of 3"; document.getElementById("g").innerHTML = some.map(([name, team]) => "<div><h2>" + name + "</h2>" + team + "</div>").join(""); };
+q.oninput = t.onchange = show; show();</script></body></html>`;
+test("page check: a search is tried with a word from the page and emptied before the lists are used", { skip }, async () => {
+  const works = "name.toLowerCase().includes(q.value.toLowerCase())";
+  const [good, typed, dead] = await Promise.all([CATALOGUE(works), CATALOGUE(works, 'type="search"'), CATALOGUE("true")].map((body) => tryPage(page(body), live)));
+  for (const seen of [good, typed]) {
+    const log = seen!.log.join("\n");
+    assert.deepEqual(seen!.problems, []);
+    assert.match(log, /Searched for "Falcon" -> Heroes .*1 of 3 Falcon Sky\nEmptied the search -> Heroes .*3 of 3 Namor/);
+    assert.match(log, /Chose "Sea" from a list -> Heroes .*2 of 3 Namor Sea Triton Sea/, "a word left in the search would hide everything");
+  }
+  assert.match(dead!.log.join("\n"), /Searched for "Falcon" -> Heroes .*3 of 3 Namor/);
+  // Not everything listed can be searched for: here the names, not the films below them nor the headings around them.
+  const films = CATALOGUE(works).replace('"</h2>" + team', '"</h2>" + team + "<ul><li>Film of " + team + "</li></ul>"').replace("<h1>Heroes</h1>", "<h1>Heroes</h1><h3>Films</h3><h3>Teams</h3>");
+  assert.match((await tryPage(page(films), live))!.log.join("\n"), /Searched for "Falcon" -> Heroes .*1 of 3 Falcon/);
+  assert.match((await tryPage(page(films.replaceAll("h2>", "h4>")), live))!.log.join("\n"), /Searched for "Falcon" -> Heroes .*1 of 3 Falcon/);
+});
+
 test("page check: cards and squares that are not buttons are clicked as well", { skip, timeout: 60_000 }, async () => {
   const signal = new AbortController().signal, look = (html: string) => tryPage(new Map([["index.html", html]]), signal);
   const [good, settled, dead, squares] = await Promise.all([look(CARDS(FLIP)), look(CARDS(FLIP).replace("</style>", ".matched{cursor:default}</style>")), look(CARDS("")), look(`<!doctype html><html><body><div>${"<button class=cell onclick=\"this.textContent||=(window.n=!window.n)?'X':'O'\"></button>".repeat(9)}</div></body></html>`)]);
@@ -337,6 +357,14 @@ test("goal: an opinion about how the page behaves cannot keep a goal going for e
       : /TASK:\nGo through the lines/.test(prompt) ? answer : html(`v${++builds}`), () => [], "completed", () => ["Opened -> 0 left", "Typed Milk -> 0 left"]);
     assert.equal(run.steps.filter((step) => /^Repair: /.test(step.title)).length, answer === "nonsense" ? 0 : 2);
   }
+});
+test("goal: a review that asks for the same again in new words is heard three times, not for ever", async () => {
+  const wishes = ["Expand hero dataset", "Expand the dataset toward 'every' hero", "Expand dataset toward 'every' Marvel hero", "Expand dataset to a comprehensive Marvel hero list", "Expand the hero dataset once more"];
+  let reviews = 0;
+  const { run } = await goal((prompt) => prompt === "plan" ? JSON.stringify({ steps: steps("Build it") }) : prompt === "review" ? JSON.stringify({ complete: false, summary: "s", steps: steps(wishes[Math.min(reviews++, 4)]!) }) : html(`v${reviews}`), () => [], "completed");
+  assert.deepEqual(run.steps.map((step) => step.title).filter((title) => title.startsWith("Expand")), wishes.slice(0, 3));
+  assert.ok(sameAim("Add missing glyphs for new heroes", "Add glyphs for every new hero"));
+  for (const [a, b] of [["Add hero detail view", "Expand hero dataset"], ["Fix enemies.js: Remove Duplicate Globals", "Fix index.html: Add Missing Game Loop"], ["Add enemies", "Add enemies with animations"], ["Add sorting and movie-year display", "Add team colors for new teams"]]) assert.ok(!sameAim(a!, b!), `${a} / ${b}`);
 });
 test("goal: the same suggestions again and again end the run", async () => {
   let reviews = 0;

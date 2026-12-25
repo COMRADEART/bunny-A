@@ -234,6 +234,13 @@ export function sameWork(a: string, b: string): boolean {
   const left = words(a), right = words(b), shared = [...left].filter((word) => right.has(word)).length;
   return shared > 0 && shared / (left.size + right.size - shared) >= 0.7;
 }
+const FILLER = new Set("the and for with from into toward towards all any each every more most many new other further beyond once again missing remaining additional comprehensive complete full larger".split(" "));
+/** The same thing wanted once more in new words: it starts alike, and all that matters in the shorter title is also in the longer one. */
+export function sameAim(a: string, b: string): boolean {
+  const [left, right] = [a, b].map((title) => [...words(title)].filter((word) => !FILLER.has(word)).map((word) => word.replace(/(?<=[a-z]{3}o)es$|(?<=[a-z]{2}[^s])s$/, "")));
+  const [short, long] = left!.length <= right!.length ? [left!, right!] : [right!, left!];
+  return short.length >= 3 && short[0] === long[0] && short.every((word) => long.includes(word));
+}
 
 const STEP_LIST = { type: "array", items: { type: "object", properties: { title: { type: "string" }, detail: { type: "string" }, files: { type: "array", items: { type: "string" } } }, required: ["title", "detail", "files"] } };
 const PLAN_SCHEMA = { type: "object", properties: { steps: STEP_LIST }, required: ["steps"] };
@@ -706,9 +713,10 @@ export class GoalEngine {
     const task = `TASK:\nCheck the files above strictly against the goal, as the owner would. ${certain.length ? `These problems are certain:\n${certain.slice(0, 12).map((item) => `- ${item}`).join("\n")}\n` : ""}Set complete to true only if everything asked for is there, works together and is finished well. Otherwise list 1 to 6 steps that fix the most important gaps, naming the files. In summary, say in at most 3 sentences what exists now and what is missing.`;
     const answer = await this.askJson<{ complete?: unknown; summary?: unknown; steps?: unknown }>(run, model, `${this.brief(run, chars - task.length - GOAL_SYSTEM.length, [])}\n\n${task}`, signal, Math.min(reply, 3000), REVIEW_SCHEMA, (value) => typeof value.complete === "boolean");
     const summary = clip(typeof answer.summary === "string" ? answer.summary.trim() : "", 800);
-    // Work already done twice under the same name is not worth a third time, and looking again is what this review does.
+    // Work already done twice under the same name is not worth a third time, nor a fourth time in other words ("every hero" is never reached), and looking again is what this review does.
     const proposed = this.toSteps(answer.steps).slice(0, 6);
-    let steps = proposed.filter((step) => !/^(?:final\s+)?(?:verif|test|check|review)/i.test(step.title) && run.steps.filter((old) => old.state === "done" && sameWork(old.title, step.title)).length < 2);
+    const done = (step: GoalStep, same: (a: string, b: string) => boolean) => run.steps.filter((old) => old.state === "done" && same(old.title, step.title)).length;
+    let steps = proposed.filter((step) => !/^(?:final\s+)?(?:verif|test|check|review)/i.test(step.title) && done(step, sameWork) < 2 && done(step, sameAim) < 3);
     const complete = !certain.length && (answer.complete === true || (proposed.length > 0 && !steps.length));
     if (!complete && !steps.length) steps = this.toSteps([{ title: "Fix remaining problems", detail: certain.join("\n") || `Finish what is missing: ${summary}`, files: [...files.keys()].slice(0, 4) }]);
     if (!complete && last) throw new Error(`Paused after ${GOAL_LIMITS.rounds} rounds of improvement. ${certain[0] ?? summary}`);
