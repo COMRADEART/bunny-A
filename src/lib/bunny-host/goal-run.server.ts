@@ -245,6 +245,7 @@ export function sameAim(a: string, b: string): boolean {
 const STEP_LIST = { type: "array", items: { type: "object", properties: { title: { type: "string" }, detail: { type: "string" }, files: { type: "array", items: { type: "string" } } }, required: ["title", "detail", "files"] } };
 const PLAN_SCHEMA = { type: "object", properties: { steps: STEP_LIST }, required: ["steps"] };
 const REVIEW_SCHEMA = { type: "object", properties: { complete: { type: "boolean" }, summary: { type: "string" }, steps: STEP_LIST }, required: ["complete", "summary", "steps"] };
+const CHANGES_SCHEMA = { type: "object", properties: { changes: { type: "array", items: { type: "object", properties: { file: { type: "string" }, find: { type: "string" }, replace: { type: "string" } }, required: ["file", "find", "replace"] } }, notes: { type: "string" } }, required: ["changes", "notes"] };
 const USAGE_SCHEMA = { type: "object", properties: { checks: { type: "array", items: { type: "object", properties: { line: { type: "integer" }, expected: { type: "string" }, happened: { type: "string" }, matches: { type: "boolean" } }, required: ["line", "expected", "happened", "matches"] } } }, required: ["checks"] };
 /** Line by line, and apart from the review: shown this log, a reviewer asks for better looks instead, and one asked only for faults invents them. */
 export const usagePrompt = (goal: string, log: readonly string[]) => `GOAL:
@@ -275,8 +276,44 @@ Always end with what later steps must know (names, functions, decisions), in at 
 ...
 === END NOTES ===`;
 
+/** The same as `GOAL_FORMAT` for an answer in JSON, which leaves a model no room to think in circles first. */
+const CHANGES_FORMAT = `Reply as JSON. "changes": each one replaces text in a file. "find" is one to three whole lines copied exactly from the file, that occur in it only once; "replace" is what stands there afterwards, so repeat the found lines when you only add something. Never add an entry, a function or a line that the file already has. For a new file leave "find" empty and put the complete file in "replace". "notes": what later steps must know (names, functions, decisions), in at most 8 short lines.`;
+/** Entries of a list and names in a table that a change added although they were there: a small model likes to write the whole list once more. */
+export function addedTwice(before: string, after: string): string[] {
+  const repeated = (text: string) => {
+    const twice = new Set<string>(), entries = new Set<string>(), open: Set<string>[] = [];
+    const see = (seen: Set<string>, name: string) => { if (seen.has(name)) twice.add(name); seen.add(name); };
+    for (const name of entryNames(text)) see(entries, name);
+    // Names count within one pair of braces: every entry of a list has a "name" of its own.
+    for (const [token, , name, colon] of text.matchAll(/\/\/.*|\/\*[\s\S]*?\*\/|(["'])((?:\\.|(?!\1)[^\\\n])*)\1(\s*:)?|[{}]/g)) {
+      if (token === "{") open.push(new Set());
+      else if (token === "}") open.pop();
+      else if (colon && open.length) see(open.at(-1)!, name!);
+    }
+    return twice;
+  };
+  const old = repeated(before);
+  return [...repeated(after)].filter((name) => !old.has(name));
+}
+const entryNames = (text: string) => [...text.matchAll(/^\s*\{\s*["']?(?:name|title)["']?\s*:\s*(["'`])(.+?)\1/gm)].map((match) => match[2]!);
+/** Entries of a list that are gone although the step does not ask for that. Renamed ones and a list that moved elsewhere do not count. */
+export function lostEntries(before: string, after: string, step: string): string[] {
+  const old = entryNames(before), now = entryNames(after), have = new Set(now);
+  if (now.length >= old.length || !now.length) return [];
+  if (/\b(?:remove|delete|drop|trim|reduce|shorten|replace|split|move)/i.test(step) && !/duplicate|twice|repeated/i.test(step)) return [];
+  return [...new Set(old)].filter((name) => !have.has(name));
+}
+/** An entry of a list that a change added once more, word for word. */
+export function copiedEntry(before: string, after: string): string | null {
+  const count = (text: string) => { const seen = new Map<string, number>(); for (const [line] of text.matchAll(/^\s*\{.{50,}\}\s*,?\s*$/gm)) { const entry = line.trim(); seen.set(entry, (seen.get(entry) ?? 0) + 1); } return seen; };
+  const old = count(before);
+  return [...count(after)].find(([entry, times]) => times > Math.max(1, old.get(entry) ?? 0))?.[0] ?? null;
+}
+/** Steps a review likes to add that change nothing: looking again is what the next review does. */
+export const onlyLooks = (title: string) => /^(?:(?:final|quick|full|double|sanity)[\s-]+)*(?:verify|verification|test|testing|check|checking|review)\b/i.test(title);
 /** The model thought in circles and gave no answer. Asked the same again, it does the same again. */
 class NoAnswer extends Error {}
+class Unreadable extends Error {}
 
 export class GoalEngine {
   private readonly deps: GoalDeps;
@@ -494,7 +531,16 @@ export class GoalEngine {
         if (value && typeof value === "object" && usable(value)) return value;
       } catch { /* try again */ }
     }
-    throw new Error(`The model did not produce a readable plan after ${tries} tries. Continue to try again, or choose another model.`);
+    throw new Unreadable(`The model did not produce a readable plan after ${tries} tries. Continue to try again, or choose another model.`);
+  }
+
+  /** A step's work as a list of changes in JSON. Good ones took up to 2,400 tokens; the long ones measured were the same entries over and over, up to the limit. */
+  private async askChanges(run: GoalRun, model: string | null, prompt: string, signal: AbortSignal, maxTokens: number): Promise<GoalOutput> {
+    type Change = { file: string; find: string; replace: string };
+    const usable = (value: { changes?: unknown }) => Array.isArray(value.changes) && value.changes.length > 0 && value.changes.every((item: Change | null) => [item?.file, item?.find, item?.replace].every((part) => typeof part === "string"));
+    const answer = await this.askJson<{ changes: Change[]; notes?: unknown }>(run, model, prompt, signal, Math.min(maxTokens, 6_000), CHANGES_SCHEMA, usable, 2).catch((error: unknown) => { throw error instanceof Unreadable ? new NoAnswer("The model gave no usable answer.") : error; });
+    const whole = answer.changes.filter((item) => !item.find.trim()), part = answer.changes.filter((item) => item.find.trim());
+    return { files: whole.map((item) => ({ path: item.file, content: item.replace })), edits: part.map((item) => ({ path: item.file, find: item.find, replace: item.replace })), notes: typeof answer.notes === "string" ? answer.notes.trim() : "", open: false };
   }
 
   private inside(run: GoalRun, path: string): string {
@@ -557,7 +603,7 @@ export class GoalEngine {
     step.state = "running";
     run.activity = step.title;
     this.update(run, "goal.step", step.title);
-    let feedback = "", problems: string[] = [], circles = false;
+    let feedback = "", problems: string[] = [], circles = false, listed = false;
     try {
       const before = this.ownFiles(run), worked = (await this.pageProblems(before, signal))?.length === 0;
       const first = this.modelFor(run, "code");
@@ -565,10 +611,19 @@ export class GoalEngine {
         // A model that failed twice rarely sees its own mistake; the next best one may.
         const model = (attempt < 2 && !circles) || !first ? first : this.modelFor(run, "code", [first]) ?? first;
         const { reply, chars } = await this.window(model, signal);
-        const task = `THIS STEP: ${step.title}\n${step.detail}${step.files.length ? `\nFiles: ${step.files.join(", ")}` : ""}${feedback}\n\n${GOAL_FORMAT}`;
-        let answer: string;
-        try { answer = await this.ask(run, model, `${this.brief(run, chars - task.length - GOAL_SYSTEM.length, step.files)}\n\n${task}`, signal, reply); }
-        catch (error) {
+        const prompt = (format: string) => {
+          const task = `THIS STEP: ${step.title}\n${step.detail}${step.files.length ? `\nFiles: ${step.files.join(", ")}` : ""}${feedback}\n\n${format}`;
+          return `${this.brief(run, chars - task.length - GOAL_SYSTEM.length, step.files)}\n\n${task}`;
+        };
+        let output: GoalOutput | undefined;
+        try {
+          if (!listed || model !== first) {
+            try { output = parseOutput(await this.ask(run, model, prompt(GOAL_FORMAT), signal, reply)); }
+            catch (error) { if (!(error instanceof NoAnswer) || step.check || model !== first) throw error; listed = true; }
+          }
+          // The same model can do it when it has to answer in JSON, and far sooner than a slower one.
+          output ??= await this.askChanges(run, model, prompt(CHANGES_FORMAT), signal, reply);
+        } catch (error) {
           if (!(error instanceof NoAnswer)) throw error;
           if (step.check) break; // looked for a fault and found none it could name: what is there stays
           problems = [error.message];
@@ -576,9 +631,8 @@ export class GoalEngine {
           circles = true;
           continue;
         }
-        const output = parseOutput(answer);
         signal.throwIfAborted();
-        const applied = await this.apply(run, output, step.check);
+        const applied = await this.apply(run, output, step.check, listed && model === first, `${step.title} ${step.detail}`);
         problems = applied.problems;
         for (const name of applied.changed) if (!step.files.includes(name)) step.files.push(name);
         if (output.notes) run.notes += `${run.notes ? "\n" : ""}${step.title}: ${clip(output.notes, 700)}`;
@@ -605,7 +659,7 @@ export class GoalEngine {
     if (run.notes.length > GOAL_LIMITS.notesChars) await this.compact(run, signal);
     this.update(run, "goal.step_done", `${step.state === "done" ? "Done" : "Left with a problem"}: ${step.title}`);
   }
-  private async apply(run: GoalRun, output: GoalOutput, mayBeEmpty = false): Promise<{ changed: string[]; problems: string[] }> {
+  private async apply(run: GoalRun, output: GoalOutput, mayBeEmpty = false, allOrNothing = false, step = ""): Promise<{ changed: string[]; problems: string[] }> {
     const problems: string[] = [], pending = new Map<string, string>(), files = this.contents(run);
     const take = (raw: string, make: (current: string | undefined) => string) => {
       try {
@@ -633,8 +687,14 @@ export class GoalEngine {
     if (output.open) problems.push("The reply ended inside a block. Use smaller files or EDIT blocks.");
     if (!pending.size && !problems.length && !mayBeEmpty) problems.push("The reply contained no FILE or EDIT block, so nothing was saved.");
     const changed: string[] = [];
+    if (allOrNothing && problems.length) return { changed, problems };
     for (const [name, content] of pending) {
-      const found = await checkFile(name, content);
+      const found = await checkFile(name, content), twice = addedTwice(files.get(name) ?? "", content);
+      if (twice.length >= 3) { problems.push(`${name} was not saved: these entries would be in the list twice: ${twice.slice(0, 12).join(", ")}. Add only what is not there yet.`); continue; }
+      const lost = lostEntries(files.get(name) ?? "", content, step);
+      if (lost.length) { problems.push(`${name} was not saved: these entries would be gone: ${lost.slice(0, 12).join(", ")}. Keep them: this step does not ask to remove them.`); continue; }
+      const copied = copiedEntry(files.get(name) ?? "", content);
+      if (copied) { problems.push(`${name} was not saved: this entry would be in it twice: ${clip(copied, 120)}`); continue; }
       problems.push(...found);
       const before = files.get(name);
       // A version that does not parse never replaces one that does.
@@ -716,7 +776,7 @@ export class GoalEngine {
     // Work already done twice under the same name is not worth a third time, nor a fourth time in other words ("every hero" is never reached), and looking again is what this review does.
     const proposed = this.toSteps(answer.steps).slice(0, 6);
     const done = (step: GoalStep, same: (a: string, b: string) => boolean) => run.steps.filter((old) => old.state === "done" && same(old.title, step.title)).length;
-    let steps = proposed.filter((step) => !/^(?:final\s+)?(?:verif|test|check|review)/i.test(step.title) && done(step, sameWork) < 2 && done(step, sameAim) < 3);
+    let steps = proposed.filter((step) => !onlyLooks(step.title) && done(step, sameWork) < 2 && done(step, sameAim) < 3);
     const complete = !certain.length && (answer.complete === true || (proposed.length > 0 && !steps.length));
     if (!complete && !steps.length) steps = this.toSteps([{ title: "Fix remaining problems", detail: certain.join("\n") || `Finish what is missing: ${summary}`, files: [...files.keys()].slice(0, 4) }]);
     if (!complete && last) throw new Error(`Paused after ${GOAL_LIMITS.rounds} rounds of improvement. ${certain[0] ?? summary}`);

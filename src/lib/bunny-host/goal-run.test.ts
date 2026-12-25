@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkFile, codeClues, fitHistory, GoalEngine, GOAL_FORMAT, joinReply, looseFind, missingReferences, parseOutput, stitch, type GoalChat, type GoalDeps } from "./goal-run.server.ts";
+import { addedTwice, checkFile, copiedEntry, lostEntries, onlyLooks, codeClues, fitHistory, GoalEngine, GOAL_FORMAT, joinReply, looseFind, missingReferences, parseOutput, stitch, type GoalChat, type GoalDeps } from "./goal-run.server.ts";
 
 const signalless = (text: string, truncated = false) => ({ text, truncated, outputTokens: 1, model: "fake" });
 const file = (name: string, body: string, notes = "") => `=== FILE: ${name} ===\n${body}\n=== END FILE ===\n${notes ? `=== NOTES ===\n${notes}\n=== END NOTES ===` : ""}`;
@@ -206,6 +206,30 @@ test("goal: a damaged state file is set aside", async () => {
   await r.clean();
 });
 
+test("goal: entries and names that a change adds a second time are found, ordinary repetition is not", () => {
+  const list = (...names: string[]) => `const heroes = [\n${names.map((name) => `  { name: "${name}", "team": "Solo", "size": 1 },\n`).join("")}];\n`;
+  const map = (...names: string[]) => `const ICONS = { // "Loki": here\n  ${names.map((name) => `"${name}": "{"`).join(", ")}\n};\n`;
+  assert.deepEqual(addedTwice(list("Hulk", "Thor"), list("Hulk", "Thor", "Wasp", "Thor")), ["Thor"]);
+  assert.deepEqual(addedTwice(map("Loki", "Blade"), map("Loki", "Blade", "Namor", "Loki", "Blade")), ["Loki", "Blade"]);
+  const long = `  { name: "Thor", powers: "Flight, and control over thunder and lightning." },\n`, rows = (n: number) => `const heroes = [\n${long.repeat(n)}];\n`;
+  assert.deepEqual([copiedEntry(rows(1), rows(2)), copiedEntry(rows(2), rows(2)), copiedEntry("", rows(1)), copiedEntry("", "  { x: 0, y: 0 },\n".repeat(9))], [long.trim(), null, null, null], "one entry copied word for word is a mistake already; short equal rows are not");
+  assert.deepEqual(addedTwice(map("Loki", "Loki"), map("Loki", "Loki", "Namor")), [], "it was so before this change");
+  assert.deepEqual(addedTwice("", list("Hulk", "Thor", "Wasp") + map("Hulk", "Thor") + map("Hulk", "Thor").replace("ICONS", "COLORS")), [], "the same name in different lists");
+});
+test("goal: list entries that vanish without being asked to are found", () => {
+  const list = (...names: string[]) => `const heroes = [\n${names.map((name) => `  { name: "${name}", team: "x" },\n`).join("")}];\n`;
+  const all = list("Hulk", "Thor", "Wasp"), less = list("Hulk", "Wasp");
+  assert.deepEqual(lostEntries(all, less, "Sanity-check the filters"), ["Thor"]);
+  assert.deepEqual(lostEntries(list("Hulk", "Thor", "Thor"), list("Hulk"), "Remove duplicate Thor entry"), ["Thor"], "one of two should stay");
+  assert.deepEqual(lostEntries(list("Hulk", "Thor", "Thor"), list("Hulk", "Thor"), "Clean up"), []);
+  assert.deepEqual(lostEntries(all, less, "Remove Thor from the list"), [], "asked for");
+  assert.deepEqual(lostEntries(all, list("Hulk", "Thor Odinson", "Wasp"), "Improve the names"), [], "renamed, not lost");
+  assert.deepEqual(lostEntries(all, "const heroes = load();", "Move the data to data.js"), [], "the whole list went elsewhere");
+});
+test("goal: a step that only looks again is told from one that changes something", () => {
+  for (const title of ["Final verification", "Verify the filters", "Test everything", "Sanity-check rendering and filters after expansion", "Double check the modal", "Final Check", "Quick review of the code"]) assert.ok(onlyLooks(title), title);
+  for (const title of ["Checkout page", "Add a check for empty names", "Fix the quick filter", "Final polish", "Testimonials section", "Reviews list"]) assert.ok(!onlyLooks(title), title);
+});
 test("goal: edits, checks and joining", async () => {
   const edit = parseOutput("=== EDIT: a.js ===\n<<<<<<< FIND\nold\n=======\nnew\n>>>>>>> REPLACE\n=== END EDIT ===");
   assert.deepEqual(edit.edits, [{ path: "a.js", find: "old", replace: "new" }]);

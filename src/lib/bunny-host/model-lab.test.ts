@@ -267,16 +267,17 @@ test("model lab: measures each model, saves, survives one that fails, and stops"
 /** A goal with one page. `works` says what the browser would find in index.html. */
 const CIRCLES = "thinks and never answers", USED_UP = "thinks until its room for an answer is used up";
 async function goal(replies: (prompt: string, model: string | null) => string, works: (html: string) => string[], until: string, used: (html: string) => string[] = () => []) {
-  const dir = mkdtempSync(join(tmpdir(), "bunny-goal-page-")), files = new Map<string, string>(), models: string[] = [];
+  const dir = mkdtempSync(join(tmpdir(), "bunny-goal-page-")), files = new Map<string, string>(), models: string[] = [], rooms: number[] = [];
   const engine = new GoalEngine({
     stateFile: join(dir, "goals.json"), contextTokens: async () => 32_768, retryDelaysMs: [1],
     files: { list: (folder) => [...files].filter(([path]) => path.startsWith(`${folder}/`)).map(([path, text]) => ({ path, size: text.length, updatedAt: 0 })), read: (path) => files.get(path)!, write: (path, content) => void files.set(path, content) },
     tryPage: async (all) => ({ problems: works(all.get("index.html") ?? ""), log: used(all.get("index.html") ?? "") }),
     pickModel: (role, avoid) => (role === "code" ? ["coder", "second"].find((name) => !avoid.includes(name)) ?? null : role),
-    chat: async ({ model, messages, schema }) => {
-      const prompt = messages.map((item) => item.content).join("\n"), kind = !schema ? "code" : "checks" in (schema as { properties: object }).properties ? "usage" : "complete" in (schema as { properties: object }).properties ? "review" : "plan";
+    chat: async ({ model, messages, schema, maxTokens }) => {
+      const prompt = messages.map((item) => item.content).join("\n"), kind = !schema ? "code" : "changes" in (schema as { properties: object }).properties ? "changes" : "checks" in (schema as { properties: object }).properties ? "usage" : "complete" in (schema as { properties: object }).properties ? "review" : "plan";
       models.push(`${kind}:${model}`);
-      const text = /THIS STEP: Check:/.test(prompt) ? "=== NOTES ===\nfine\n=== END NOTES ===" : replies(kind === "code" || kind === "usage" ? prompt : kind, model);
+      if (kind === "changes") rooms.push(maxTokens);
+      const text = /THIS STEP: Check:/.test(prompt) ? "=== NOTES ===\nfine\n=== END NOTES ===" : replies(["code", "usage", "changes"].includes(kind) ? prompt : kind, model);
       return { text: [CIRCLES, USED_UP].includes(text) ? "" : text, truncated: text === USED_UP, outputTokens: 1, model: model!, looped: text === CIRCLES };
     },
   });
@@ -284,7 +285,7 @@ async function goal(replies: (prompt: string, model: string | null) => string, w
     const run = engine.start({ goal: "a page" });
     for (let i = 0; i < 500 && engine.get(run.id).status !== until; i++) await new Promise((done) => setTimeout(done, 10));
     assert.equal(run.status, until, run.reason ?? run.activity);
-    return { run, models, html: files.get(`${run.folder}/index.html`)! };
+    return { run, models, rooms, html: files.get(`${run.folder}/index.html`)! };
   } finally { await engine.close(); rmSync(dir, { recursive: true, force: true }); }
 }
 const html = (body: string) => `=== FILE: index.html ===\n<html>${body}</html>\n=== END FILE ===`;
@@ -334,6 +335,46 @@ test("goal: a model that only thinks in circles is not asked the same again", as
   const built = await goal((prompt, model) => prompt === "plan" ? JSON.stringify({ steps: steps("Build it") }) : prompt === "review" ? review : model === "coder" ? CIRCLES : html("second"), () => [], "completed");
   assert.match(built.html, /second/);
   assert.equal(built.models.filter((name) => name === "code:coder").length, 2, "once for the step, once for the final check");
+});
+const HEROES = (...names: string[]) => `<script>const heroes = [\n${names.map((name) => `  { name: "${name}", team: "x" },\n`).join("")}];</script>`;
+test("goal: a fast model that thinks in circles is asked for a list of changes before the slow one is called", async () => {
+  const asked: string[] = [], change = (find: string, replace: string) => ({ file: "index.html", find, replace });
+  const answers = [
+    [change('  { name: "Hulk", team: "x" },', '  { name: "Hulk", team: "green" },'), change("not in the file", "x")], // one does not fit: none is saved
+    [change('  { name: "Hulk", team: "x" },', ["Hulk", "Thor", "Loki", "Hela", "Odin"].map((name) => `  { name: "${name}", team: "x" },`).join("\n"))], // there already
+    [change('  { name: "Hulk", team: "x" },', '  { name: "Hulk", team: "x" },\n  { name: "Wasp", team: "x" },')],
+  ];
+  const { run, models, html: result } = await goal((prompt) => prompt === "plan" ? JSON.stringify({ steps: steps("Build it", "Add heroes") }) : prompt === "review" ? JSON.stringify({ complete: true, summary: "s", steps: [] })
+    : /THIS STEP: Build/.test(prompt) ? html(HEROES("Hulk", "Thor", "Loki", "Hela"))
+    : /"changes"/.test(prompt) ? (asked.push(prompt), JSON.stringify({ changes: answers[asked.length - 1], notes: "has Wasp" })) : CIRCLES, () => [], "completed");
+  assert.deepEqual(models.filter((name) => /^(?:code|changes):/.test(name)), ["code:coder", "code:coder", "changes:coder", "changes:coder", "code:second", "code:coder"], "two tries, then another model, as before; the last is the final check");
+  assert.match(asked[1]!, /does not match the file/, "it is told what was wrong");
+  assert.doesNotMatch(result, /green|Odin/, "nothing of an answer that does not fit is saved");
+  assert.equal(run.steps.find((step) => step.title === "Add heroes")!.state, "problem");
+  assert.match(run.steps.find((step) => step.title === "Add heroes")!.note!, /circles/);
+  asked.length = 0; answers.splice(0, 1);
+  const again = await goal((prompt) => prompt === "plan" ? JSON.stringify({ steps: steps("Build it", "Add heroes") }) : prompt === "review" ? JSON.stringify({ complete: true, summary: "s", steps: [] })
+    : /THIS STEP: Build/.test(prompt) ? html(HEROES("Hulk", "Thor", "Loki", "Hela")) : /"changes"/.test(prompt) ? (asked.push(prompt), JSON.stringify({ changes: answers[asked.length - 1], notes: "has Wasp" })) : CIRCLES, () => [], "completed");
+  assert.match(asked[1]!, /in the list twice: Thor, Loki, Hela/);
+  assert.match(again.html, /Wasp/);
+  assert.equal(again.html.match(/Thor/g)!.length, 1);
+  assert.ok(!again.models.includes("code:second"), "the slow model was not needed");
+  assert.match(again.run.notes, /has Wasp/);
+});
+test("goal: a list of changes that runs on without end is cut early and asked for once more", async () => {
+  let asked = 0;
+  const { models, rooms, html: result } = await goal((prompt) => prompt === "plan" ? JSON.stringify({ steps: steps("Build it", "Improve it") }) : prompt === "review" ? JSON.stringify({ complete: true, summary: "s", steps: [] })
+    : /THIS STEP: Build/.test(prompt) ? html("v1") : /"changes"/.test(prompt) ? (++asked === 1 ? '{"changes": [{"file": "index.html", "find": "v1", "replace": "Scout Scout Scout' : JSON.stringify({ changes: [{ file: "index.html", find: "<html>v1</html>", replace: "<html>v2</html>" }], notes: "" })) : CIRCLES, () => [], "completed");
+  assert.match(result, /v2/);
+  assert.ok(!models.includes("code:second"), "the slow model was not needed");
+  assert.deepEqual(rooms, [6_000, 6_000], "a good list is short; the full room only makes a bad one take minutes longer");
+});
+test("goal: a step that loses an entry nobody asked to remove is not saved and is told so", async () => {
+  const seen: string[] = [];
+  const { html: result } = await goal((prompt) => prompt === "plan" ? JSON.stringify({ steps: steps("Build it", "Polish the list") }) : prompt === "review" ? JSON.stringify({ complete: true, summary: "s", steps: [] })
+    : /THIS STEP: Build/.test(prompt) ? html(HEROES("Hulk", "Thor", "Wasp")) : (seen.push(prompt), html(seen.length === 1 ? HEROES("Hulk", "Wasp") : HEROES("Hulk", "Thor", "Wasp", "Loki"))), () => [], "completed");
+  assert.match(seen[1]!, /these entries would be gone: Thor/);
+  assert.match(result, /Thor[\s\S]*Loki/);
 });
 test("goal: a model that used up its answer with thinking is not sent the same again, and the goal goes on", async () => {
   const { run, models, html: result } = await goal((prompt, model) => prompt === "plan" ? JSON.stringify({ steps: steps("Build it", "Improve it", "Finish it") }) : prompt === "review" ? JSON.stringify({ complete: true, summary: "s", steps: [] })
