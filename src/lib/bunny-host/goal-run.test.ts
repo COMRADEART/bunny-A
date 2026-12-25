@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addedTwice, checkFile, copiedEntry, entriesWanted, lostEntries, onlyLooks, withoutRepeats, codeClues, fitHistory, GoalEngine, GOAL_FORMAT, joinReply, looseFind, mergeOutput, missingReferences, parseOutput, stitch, type GoalChat, type GoalDeps } from "./goal-run.server.ts";
+import { addedTwice, checkFile, copiedEntry, entriesWanted, fitCode, fitText, lostEntries, onlyLooks, withoutRepeats, codeClues, fitHistory, GoalEngine, GOAL_FORMAT, joinReply, looseFind, mergeOutput, missingReferences, parseOutput, stitch, type GoalChat, type GoalDeps } from "./goal-run.server.ts";
 
 const signalless = (text: string, truncated = false) => ({ text, truncated, outputTokens: 1, model: "fake" });
 const file = (name: string, body: string, notes = "") => `=== FILE: ${name} ===\n${body}\n=== END FILE ===\n${notes ? `=== NOTES ===\n${notes}\n=== END NOTES ===` : ""}`;
@@ -413,6 +413,41 @@ test("goal: the model gets the closest lines on its next try, the person a short
     assert.match(run.steps[1]!.note!, /does not match the file/);
     assert.doesNotMatch(run.steps[1]!.note!, /closest lines/);
   } finally { await r.clean(); }
+});
+
+const manyHeroes = Array.from({ length: 60 }, (_, i) => `function drawHero${i}(ctx, hero) {\n  ctx.fillStyle = hero.palette.color${i};\n  ctx.fillRect(hero.x - ${i}, hero.y, 20, 30);\n  ctx.strokeRect(hero.x, hero.y, ${i}, 30);\n  ctx.fillText("Hero number ${i} of the long list", hero.x, hero.y);\n}`).join("\n") + "\n";
+test("goal: a file too long to show is cut around what the step is about", () => {
+  const shown = fitCode(manyHeroes, 3_000, "Make drawHero31 bigger\nChange only the size in `drawHero31`.");
+  assert.ok(shown.length <= 3_000, `${shown.length}`);
+  assert.ok(shown.includes('function drawHero31(ctx, hero) {\n  ctx.fillStyle = hero.palette.color31;') && shown.includes("Hero number 31 of"), "the whole function that is meant");
+  assert.ok(shown.startsWith("function drawHero0("), "and the start of the file");
+  assert.match(shown, /left out/);
+  assert.equal(fitCode(manyHeroes, 3_000, "Polish the look"), fitText(manyHeroes, 3_000), "nothing named: start and end, as before");
+  assert.equal(fitCode("let a;", 3_000, "drawHero31"), "let a;");
+});
+
+test("goal: a file the model saw only in part cannot be rewritten without its other functions", async () => {
+  const run = async (context: number) => {
+    const steps: string[] = [];
+    const r = rig((ask) => {
+      if (ask.kind === "plan") return JSON.stringify({ steps: [{ title: "a", detail: "a", files: ["a.js"] }, { title: "b", detail: "make drawHero31 bigger", files: ["a.js"] }] });
+      if (ask.kind === "review") return verdict(true);
+      if (/THIS STEP: a/.test(ask.prompt)) return file("a.js", manyHeroes);
+      steps.push(ask.prompt);
+      return file("a.js", manyHeroes.split("\n").slice(0, 6 * 40).join("\n"));
+    }, { context });
+    try {
+      const done = await r.until(r.engine.start({ goal: "one" }).id, "completed");
+      return { steps, step: done.steps[1]!, text: inFolder(r.files, done.folder, "a.js")! };
+    } finally { await r.clean(); }
+  };
+  const small = await run(8_192);
+  assert.ok(!small.steps[0]!.includes(manyHeroes.trim()) && small.steps[0]!.includes("Hero number 31 of"), "it sees a part, with the function that is meant");
+  assert.ok(small.text.includes("drawHero59"), "nothing is lost");
+  assert.match(small.steps[1]!, /only a part of a\.js.*drawHero40/);
+  const large = await run(65_536);
+  assert.ok(large.steps[0]!.includes(manyHeroes.trim()));
+  assert.ok(!large.text.includes("drawHero59"), "who saw all of it may remove something");
 });
 
 test("goal: spreading a list and the browser's own form names are not signs of a bug", () => {

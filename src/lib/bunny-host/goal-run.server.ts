@@ -86,6 +86,41 @@ export function fitText(text: string, max: number): string {
   const room = Math.max(0, max - marker.length), head = Math.floor(room * 0.3);
   return text.slice(0, head) + marker + (room > head ? text.slice(text.length - (room - head)) : "");
 }
+/**
+ * A file too long to show, cut around the lines a step names. Shown only its start and end, a model asked for the missing
+ * function, or wrote the whole file anew from what it saw.
+ */
+export function fitCode(text: string, max: number, about: string): string {
+  if (text.length <= max) return text;
+  const lines = text.split("\n"), named = new Set(about.match(/[A-Za-z_$][\w$]{3,}/g) ?? []), places = new Map<string, number[]>();
+  lines.forEach((line, at) => { for (const word of new Set(line.match(/[A-Za-z_$][\w$]*/g) ?? [])) if (named.has(word)) places.set(word, [...(places.get(word) ?? []), at]); });
+  // A word on many lines, such as "color", says nothing about the place.
+  const hits = [...new Set([...places.values()].filter((at) => at.length <= 8).flat())].slice(0, 12);
+  const keep = new Set<number>();
+  let left = max - (hits.length + 2) * 40;
+  const add = (at: number, limit = left) => {
+    if (keep.has(at) || at < 0 || at >= lines.length) return true;
+    if (lines[at]!.length + 1 > limit) return false;
+    keep.add(at); left -= lines[at]!.length + 1;
+    return true;
+  };
+  for (const at of hits) add(at);
+  if (!keep.size) return fitText(text, max);
+  for (let at = 0, room = left * 0.2; at < lines.length && room > 0; at++) { room -= lines[at]!.length + 1; if (room < 0 || !add(at)) break; }
+  const open = hits.flatMap((at) => [{ at, by: 1 }, { at, by: -1 }]);
+  // More of what follows than of what stands before: a function's name is on its first line.
+  for (let far = 1; open.length && far < lines.length; far++) for (const side of [...open]) if (!add(side.at + side.by * (side.by > 0 ? far : Math.ceil(far / 4)))) open.splice(open.indexOf(side), 1);
+  const out: string[] = [];
+  for (let at = 0; at < lines.length; at++) {
+    if (keep.has(at)) { out.push(lines[at]!); continue; }
+    const from = at;
+    while (at + 1 < lines.length && !keep.has(at + 1)) at++;
+    out.push(`[… ${at - from + 1} lines left out to fit …]`);
+  }
+  return out.join("\n");
+}
+/** The functions and classes a script defines. */
+const defined = (text: string) => new Set([...text.matchAll(/^[ \t]*(?:export\s+)?(?:(?:async\s+)?function\*?|class)\s+([\w$]+)|^[ \t]*(?:const|let|var)\s+([\w$]+)\s*=\s*(?:async\s*)?(?:function|\(|[\w$]+\s*=>)/gm)].map((match) => (match[1] ?? match[2])!));
 /** The newest chat turns that fit, oldest first. A turn too long for what is left keeps its start and its end. */
 export function fitHistory<T extends { content: string }>(turns: readonly T[], maxChars: number): T[] {
   const kept: T[] = [];
@@ -737,7 +772,7 @@ export class GoalEngine {
     return out;
   }
   /** Goal, plan, notes and as many file contents as the window allows, the ones this step names first. */
-  private brief(run: GoalRun, room: number, first: readonly string[], withSeed = false): string {
+  private brief(run: GoalRun, room: number, first: readonly string[], withSeed = false, about = ""): string {
     const files = this.contents(run);
     const steps = run.steps.slice(-24).map((step) => `[${step.state}] ${step.title}`).join("\n");
     const head = [
@@ -754,7 +789,7 @@ export class GoalEngine {
       if (left < 400) break;
       // A file this step works on is shown even if only in part; others only when they fit.
       if (body.length + 60 > left && !first.includes(name) && name !== SEED) continue;
-      const part = `\n\n--- ${name} ---\n${fitText(body, left - 60)}`;
+      const part = `\n\n--- ${name} ---\n${fitCode(body, left - 60, about)}`;
       text += part; left -= part.length;
     }
     return text;
@@ -798,9 +833,10 @@ export class GoalEngine {
         // A model that failed twice rarely sees its own mistake; the next best one may.
         const model = (attempt < 2 && !circles) || !first ? first : this.modelFor(run, "code", [first]) ?? first;
         const { reply, fit } = await this.window(model, signal);
+        let sent = "";
         const prompt = (format: string) => {
           const task = `THIS STEP: ${step.title}\n${step.detail}${step.files.length ? `\nFiles: ${step.files.join(", ")}` : ""}${feedback}\n\n${format}`;
-          return fit((chars) => `${this.brief(run, chars - task.length, step.files)}\n\n${task}`);
+          return sent = fit((chars) => `${this.brief(run, chars - task.length, step.files, false, `${step.title}\n${step.detail}${feedback}`)}\n\n${task}`);
         };
         let output: GoalOutput | undefined;
         try {
@@ -819,7 +855,7 @@ export class GoalEngine {
           continue;
         }
         signal.throwIfAborted();
-        const applied = await this.apply(run, output, check || grown.length > 0, listed && model === first, `${step.title} ${step.detail}`);
+        const applied = await this.apply(run, output, check || grown.length > 0, listed && model === first, `${step.title} ${step.detail}`, sent);
         problems = applied.problems;
         for (const name of applied.changed) if (!step.files.includes(name)) step.files.push(name);
         if (output.notes) run.notes += `${run.notes ? "\n" : ""}${step.title}: ${clip(output.notes, 700)}`;
@@ -846,13 +882,20 @@ export class GoalEngine {
     if (run.notes.length > GOAL_LIMITS.notesChars) await this.compact(run, signal);
     this.update(run, "goal.step_done", `${step.state === "done" ? "Done" : "Left with a problem"}: ${step.title}`);
   }
-  private async apply(run: GoalRun, output: GoalOutput, mayBeEmpty = false, allOrNothing = false, step = ""): Promise<{ changed: string[]; problems: string[] }> {
+  private async apply(run: GoalRun, output: GoalOutput, mayBeEmpty = false, allOrNothing = false, step = "", shown?: string): Promise<{ changed: string[]; problems: string[] }> {
     const files = this.contents(run), { pending, problems } = mergeOutput(files, output);
     if (output.open) problems.push("The reply ended inside a block. Use smaller files or EDIT blocks.");
     if (!pending.size && !problems.length && !mayBeEmpty) problems.push("The reply contained no FILE or EDIT block, so nothing was saved.");
     const changed: string[] = [];
     if (allOrNothing && problems.length) return { changed, problems };
+    const whole = new Set(output.files.map((item) => item.path.trim().replace(/^\.?\/+/, "")));
     for (const [name, raw] of pending) {
+      const old = files.get(name);
+      // Written anew by a model that did not see all of it: what it did not see would be gone without a word.
+      if (old && shown !== undefined && whole.has(name) && !shown.includes(old.trim())) {
+        const now = defined(raw), gone = [...defined(old)].filter((item) => !now.has(item));
+        if (gone.length || raw.length < old.length * 0.7) { problems.push(`You saw only a part of ${name}, so it was not saved: ${gone.length ? `these would be gone: ${gone.slice(0, 12).join(", ")}` : "much of it would be gone"}. Change it with EDIT blocks.`); continue; }
+      }
       const trimmed = withoutRepeats(files.get(name) ?? "", raw);
       // Only when it leaves a file that works, and something new in it.
       const content = trimmed !== raw && trimmed !== files.get(name) && !(await checkFile(name, trimmed)).length ? trimmed : raw;
