@@ -513,8 +513,9 @@ async function tryQuiz(page: Page, note: (action: string) => Promise<void>, more
     if (!now?.asks || !now.answer) { await page.reload({ waitUntil: "load", timeout: 10_000 }).catch(() => undefined); await page.waitForTimeout(300); return []; }
   }
   const own = new Set<string>(); // the quiz's own buttons: seen enough when it is over
-  let given = 0, right = 0, wrong = 0;
-  while (now?.asks && now.answer && given < 40) {
+  let given = 0, right = 0, wrong = 0, talks = true;
+  /** Answers everything that is asked. False when choosing an answer leads nowhere. */
+  const answerAll = async () => { while (now?.asks && now.answer && given < 40) {
     const before: NonNullable<typeof now> = now;
     own.add(before.kind);
     if (!await click("[data-bunny-answer]")) break;
@@ -526,29 +527,52 @@ async function tryQuiz(page: Page, note: (action: string) => Promise<void>, more
     const old = new Set(before.text.split("\n")), said = (after?.text ?? "").split("\n").filter((line) => !old.has(line)).join(" ");
     if (/\b(wrong|incorrect|not (quite|right|correct)|(correct|right) answer|the answer (is|was))\b|[❌✗✘]/iu.test(said)) wrong++;
     else if (/\b(correct|right|well done)\b|[✅✓✔]/iu.test(said)) right++;
-    if (given <= 2) await note(`Chose the answer "${clip(before.answer, 60)}"`);
+    if (talks && given <= 2) await note(`Chose the answer "${clip(before.answer, 60)}"`);
     if (after?.on) { await click("[data-bunny-on]"); now = await look(given); continue; }
     // No button leads on: the next question comes by itself, often after a moment to read.
     now = after;
     for (let wait = 0; wait < 14 && now && now.asks && (!now.answer || (now.all === before.all && now.text.includes(before.all.split("|")[0]!) && now.text === after?.text)) && !now.on; wait++) { await page.waitForTimeout(250); now = await look(given); }
     if (now?.on) { await click("[data-bunny-on]"); now = await look(given); }
-    if (given === 1 && now?.text === before.text) return []; // not a quiz after all: choosing leads nowhere
-  }
-  if (given < 2) return [];
+    if (given === 1 && now?.text === before.text) return false;
+  } return true; };
+  if (!await answerAll() || given < 2) return []; // not a quiz after all
   // Compared here: a reader of these notes is easily lost between the two numbers.
   const results = [...(now?.text ?? "").matchAll(/(\d+)\s*(\/|of|out of)\s*(\d+)/gi)].filter((one) => Number(one[3]) === given);
   const fits = results.some((one) => Number(one[1]) === right), told = results[0]?.[0].replace(/\s+/g, " ");
   const counted = right + wrong ? `; the page called ${right} right and ${wrong} wrong${told && right + wrong === given ? fits ? `, and its result fits: ${right} of ${given}` : `, BUT its result says ${told}` : ""}` : "";
   await note(given >= 40 ? "Answered 40 questions, and the quiz did not end" : `Answered all ${given} questions, one answer each${counted}`);
   if (given >= 40) return [...own];
+  const text = () => page.evaluate(() => document.body.innerText).catch(() => "");
+  // A name for the list of the best: what a goal asks for at the end is only there now.
+  const form = await fillIn(page, 0), word = /\p{L}{3,}/u.exec(form?.typed ?? "")?.[0] ?? "";
+  if (form) { await form.send(); await page.waitForTimeout(200); await note(`Typed ${form.typed} and pressed "${form.label}"`); }
+  const listed = word !== "" && (await text()).includes(word);
   const again = page.locator("button").filter({ hasText: /wrong|missed|mistakes|incorrect/i }).first();
   if (await again.isVisible().catch(() => false)) {
     const label = clip((await again.innerText().catch(() => "")).trim(), 40);
     if (await again.click({ timeout: 1_000 }).then(() => true, () => false)) { await page.waitForTimeout(200); await note(`Pressed "${label}"`); }
+  } else {
+    const anew = page.locator("button").filter({ hasText: /\b(play|try|start|take)\b.*\b(again|over)\b|\brestart\b|\bnew (quiz|game|round)\b/i }).first(), label = clip((await anew.innerText({ timeout: 300 }).catch(() => "")).trim(), 40);
+    if (label && await anew.click({ timeout: 1_000 }).then(() => true, () => false)) {
+      await page.waitForTimeout(300);
+      const asks = (await look(0))?.asks || await page.locator("button").filter({ hasText: /^\W*(start|begin|play)\b(?!.*\bagain\b)/i }).first().isVisible().catch(() => false);
+      await note(`Pressed "${label}"${asks ? "" : ", BUT no question is asked"}`);
+    }
   }
   await page.reload({ waitUntil: "load", timeout: 10_000 }).catch(() => undefined);
   await page.waitForTimeout(300);
+  if (!listed) { await note("Opened the page again after the quiz"); return [...own]; }
+  // Said outright: shown a list that had come back empty, a model called it kept.
+  const kept = `: "${word}", saved before, is still there`;
+  if ((await text()).includes(word)) { await note(`Opened the page again after the quiz${kept}`); return [...own]; }
   await note("Opened the page again after the quiz");
+  moreTime();
+  const begin = page.locator("button").filter({ hasText: /^\W*(start|begin|play)\b/i }).first();
+  now = await look(0);
+  if (!(now?.asks && now.answer) && await begin.click({ timeout: 1_000 }).then(() => true, () => false)) { await page.waitForTimeout(300); now = await look(0); }
+  const before = given;
+  given = 0; talks = false;
+  if (await answerAll() && given === before) await note(`Opened the page again and answered the quiz once more${(await text()).includes(word) ? kept : `, BUT "${word}", saved before, is gone`}`);
   return [...own];
 }
 
