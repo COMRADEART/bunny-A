@@ -189,14 +189,15 @@ async function fillIn(page: Page, turn: number): Promise<{ label: string; typed:
   const fields = page.locator("input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=reset]):not([type=file]):not([type=range]):not([type=color]):not([type=hidden]):not([data-bunny-search]), textarea");
   let last = null;
   await searchWords(page); // anything typed there would hide what the page lists from all that follows
-  // One form at a time: typed into the box for answers as well, a new word was already answered.
+  // One form at a time: typed into the box for answers as well, a new word was already answered. And typed into the
+  // target of an entry that was there before, the page was blamed for the change and "repaired" twice.
   await page.evaluate(() => {
     document.querySelectorAll("[data-bunny-form], [data-bunny-other]").forEach((item) => { item.removeAttribute("data-bunny-form"); item.removeAttribute("data-bunny-other"); });
     const all = [...document.querySelectorAll<HTMLInputElement>("input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=reset], [type=file], [type=range], [type=color], [type=hidden], [data-bunny-search]), textarea")].filter((item) => item.checkVisibility() && !item.disabled && !item.readOnly);
     const form = all.find((item) => item.form && [...item.form.elements].some((one) => (one as HTMLButtonElement).type === "submit"))?.form;
     if (!form) return;
     form.setAttribute("data-bunny-form", "");
-    for (const item of all) if (item.form && item.form !== form) item.setAttribute("data-bunny-other", "");
+    for (const item of all) if (item.form !== form) item.setAttribute("data-bunny-other", "");
   }).catch(() => undefined);
   const typed: string[] = [], words: string[] = [], numbers = [40, 15, 3];
   // Different words in one entry: with the same one twice, nobody sees which of them the page shows.
@@ -491,6 +492,28 @@ async function tap(page: Page, mark: string, quick = false): Promise<boolean> {
     return true;
   }, null, { timeout: 500 }).catch(() => false);
   return done || (quick && await wait());
+}
+
+/** Changes one number that stands outside the form, such as the target of an entry: alone, so that its effect can be told. */
+async function changeNumber(page: Page, note: (action: string) => Promise<void>) {
+  // Looked for only now: a page that draws its entries anew has lost every earlier mark.
+  await page.evaluate(() => {
+    document.querySelectorAll("[data-bunny-number]").forEach((item) => item.removeAttribute("data-bunny-number"));
+    const form = document.querySelector("[data-bunny-form]");
+    if (form) [...document.querySelectorAll<HTMLInputElement>("input[type=number]")].find((item) => item.form !== form && item.checkVisibility() && !item.disabled && !item.readOnly)?.setAttribute("data-bunny-number", "");
+  }).catch(() => undefined);
+  const field = page.locator("[data-bunny-number]").first();
+  const found = await field.evaluate((item: HTMLInputElement) => {
+    const from = item.value, step = Number(item.step) || 1, low = item.min === "" ? 0 : Number(item.min), high = item.max === "" ? Infinity : Number(item.max);
+    const to = from === "" ? Math.min(Math.max(40, low), high) : Number(from) - step >= low ? Number(from) - step : Number(from) + step;
+    const name = item.ariaLabel || item.labels?.[0]?.innerText || item.title || item.placeholder || "number";
+    return to <= high ? { from, to: String(to), name: name.trim().slice(0, 40) } : null;
+  }, null, { timeout: 500 }).catch(() => null);
+  if (!found || !await field.fill(found.to, { timeout: 1_000 }).then(() => true, () => false)) return;
+  await field.press("Enter", { timeout: 500 }).catch(() => undefined);
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur()).catch(() => undefined); // some save only then
+  await page.waitForTimeout(100);
+  await note(`Changed "${found.name}" ${found.from ? `from ${found.from} ` : ""}to ${found.to}`);
 }
 
 /**
@@ -812,7 +835,7 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
     const picture = await picturesOf(page);
     if (picture !== earlierPicture) change += " [the picture changed]";
     earlierPicture = picture;
-    log.push(`${action} -> ${clip(text, 260) || "(no text)"}${change}${turning ? " (what is on the turning cards cannot be read here, only their state)" : ""}${boxes ? ` [${ticked} of ${boxes} boxes ticked]` : ""}${state ? ` [${state}]` : ""}${said.splice(0).map((item) => ` [${item}]`).join("")}`);
+    log.push(`${action.replace(/\s+/g, " ")} -> ${clip(text, 260) || "(no text)"}${change}${turning ? " (what is on the turning cards cannot be read here, only their state)" : ""}${boxes ? ` [${ticked} of ${boxes} boxes ticked]` : ""}${state ? ` [${state}]` : ""}${said.splice(0).map((item) => ` [${item}]`).join("")}`);
   };
   await note(started ? `Opened and pressed "${started}"` : "Opened");
   let sender = "", sent = false;
@@ -834,6 +857,7 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
   await page.waitForTimeout(300);
   if (sent) await note("Opened the page again"); // otherwise there is nothing yet that it could have kept
   await send(1); await send(2); // two entries, so that one is left after another is deleted
+  if (sent) await changeNumber(page, note);
   const words = await searchWords(page), search = page.locator("[data-bunny-search]").first();
   const look = async (word: string) => {
     if (!await search.fill(word, { timeout: 1_000 }).then(() => true, () => false)) return null;

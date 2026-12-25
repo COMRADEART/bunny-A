@@ -105,6 +105,19 @@ test("page check: a vocabulary trainer is practised with the words that were add
   assert.match(forgets!, /Opened the page again after practising -> .*Known: 0 of 0/);
   assert.match(stuck!, /Asked for, in this order: [\w, ]+, BUT no number on the page has changed since before the first answer -> /);
 });
+test("page check: adding an entry leaves the fields of the others alone, and those are changed on their own", { skip, timeout: 60_000 }, async () => {
+  const habits = (saves: string) => page(`<!doctype html><html><body><form id="f"><input id="n" required><input id="g" type="number" min="1" max="7" value="5"><button>Add</button></form><div id="l"></div><script>
+    const all = []; const show = () => { l.innerHTML = ""; for (const one of all) { const row = document.createElement("div"); row.innerHTML = "<p>" + one.n + ": " + one.done + " of " + one.goal + "</p><button class=day><span style='display:block'>Fri</span><span style='display:block'>25</span></button><input type=number min=1 max=7 aria-label='Weekly target'>";
+      const [day, goal] = [row.querySelector("button"), row.querySelector("input")]; goal.value = one.goal; goal.onchange = () => { ${saves} show(); }; day.onclick = () => { one.done = one.done ? 0 : 1; show(); }; l.append(row); } };
+    f.onsubmit = (e) => { e.preventDefault(); all.push({ n: n.value, goal: +g.value, done: 0 }); n.value = ""; show(); };
+  </script></body></html>`);
+  const [good, dead] = await Promise.all([tryPage(habits("one.goal = +goal.value;"), live), tryPage(habits(""), live)]);
+  assert.match(good!.log.join("\n"), /Typed Bread, 7 and pressed "Add" -> .*\n.*Typed Eggs, 7 and pressed "Add" -> .*Bread: 0 of 7.*Eggs: 0 of 7/);
+  assert.match(good!.log.join("\n"), /Changed "Weekly target" from 7 to 6 -> .*Bread: 0 of 6.*Eggs: 0 of 7/);
+  assert.match(dead!.log.join("\n"), /Changed "Weekly target" from 7 to 6 -> .*Bread: 0 of 7/);
+  assert.match(good!.log.join("\n"), /Pressed "Fri 25"/);
+  for (const line of good!.log) assert.doesNotMatch(line, /\n/, "one line for one action, or the reader counts wrongly");
+});
 test("page check: a page that only has a search is tried with it", { skip, timeout: 60_000 }, async () => {
   const { log } = (await tryPage(page(`<!doctype html><html><body><h1>Shops</h1><form id="f"><input id="q" type="search" placeholder="Search a town"><button>Look</button></form><p id="r"></p><script>f.onsubmit = (event) => { event.preventDefault(); r.textContent = "Shops in " + q.value; };</script></body></html>`), live))!;
   assert.match(log.join("\n"), /Typed Milk and pressed "Look" -> .*Shops in Milk/);
