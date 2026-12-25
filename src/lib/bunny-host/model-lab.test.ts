@@ -347,6 +347,12 @@ test("page check: text that is still fading in is waited for", { skip, timeout: 
   const log = (await tryPage(page(`<!doctype html><html><head><style>@keyframes in{from{opacity:0}to{opacity:1}}@keyframes star{from{opacity:.4}to{opacity:.9}}.new{animation:in .5s steps(1)}#s{animation:star 2s infinite}</style></head><body><i id="s">*</i><button onclick="n.innerHTML = '<p class=new>Hello Ann</p>'">Greet</button><div id="n"></div></body></html>`), live))!.log;
   assert.match(log.join("\n"), /Pressed "Greet" -> .*Hello Ann/);
 });
+test("page check: line breaks shown as \\n are a fault, in code and file names they are not", { skip, timeout: 60_000 }, async () => {
+  const shows = (html: string) => page(`<!doctype html><html><body><h1>Notes</h1><button onclick="n.hidden = false">Open</button><div id="n" hidden>${html}</div></body></html>`);
+  const [broken, code, path] = await Promise.all([shows("Welcome!\\n\\nThis is your notebook.\\n- Milk"), shows("<pre>print('a\\n\\nb')</pre>"), shows("C:\\new\\notes and D:\\New")].map((files) => tryPage(files, live)));
+  assert.match(broken!.problems.join(), /shows \\n as text/);
+  assert.deepEqual([...code!.problems, ...path!.problems], []);
+});
 test("page check: a time of day beside a start button is not taken for a timer", { skip }, async () => {
   const seen = await tryPage(page(`<p id="t">Doors open at 10:30</p><button onclick="document.getElementById('t').textContent='Question 1, doors open at 10:30'">Start quiz</button>`), live);
   assert.deepEqual(seen!.problems, []);

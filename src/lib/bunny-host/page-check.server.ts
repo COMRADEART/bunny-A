@@ -571,19 +571,22 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
       const fading = document.getAnimations().filter((one) => one.effect instanceof KeyframeEffect && one.effect.getComputedTiming().endTime !== Infinity && one.effect.getKeyframes().some((frame) => "opacity" in frame));
       return Promise.race([Promise.all(fading.map((one) => one.finished.catch(() => undefined))), new Promise((done) => setTimeout(done, 700))]).then(() => undefined);
     }).catch(() => undefined);
-    const [words, ticked, boxes, turning] = await page.evaluate(() => {
+    const [words, ticked, boxes, turning, escaped] = await page.evaluate(() => {
       const boxes = [...document.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].filter((box) => box.checkVisibility());
       const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), words: string[] = [];
-      let turning = false;
+      let turning = false, escaped = "";
       // Both sides of a turning card are in the page; which one faces the reader cannot be told from its text.
       const onCard = (item: Element | null): boolean => item !== null && (getComputedStyle(item).backfaceVisibility === "hidden" || onCard(item.parentElement));
       while (walk.nextNode()) {
         const node = walk.currentNode, parent = node.parentElement;
         if (!node.nodeValue?.trim() || !parent || ["SCRIPT", "STYLE"].includes(parent.tagName) || !parent.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+        // Written twice over by a model: the reader sees a backslash and an n where a line should end.
+        if (!parent.closest("pre, code, kbd, samp")) escaped ||= /.{0,30}(\\n\\n|[\w.!?,;)]\\n(?=[-*#\s]|$)).{0,20}/.exec(node.nodeValue)?.[0] ?? "";
         if (onCard(parent)) turning = true; else words.push(node.nodeValue);
       }
-      return [words, boxes.filter((box) => box.checked).length, boxes.length, turning] as const;
-    }).catch(() => [[] as string[], 0, 0, false] as const);
+      return [words, boxes.filter((box) => box.checked).length, boxes.length, turning, escaped] as const;
+    }).catch(() => [[] as string[], 0, 0, false, ""] as const);
+    if (escaped) add(`The page shows \\n as text where a new line should be: "${clip(escaped, 60)}". In the code there is probably \\\\n instead of \\n.`);
     const plain = (list: readonly string[]) => list.join(" ").replace(/\s+/g, " ").trim(), text = plain(words);
     // A long page is cut off above, and what a click brought up often stands at its end.
     let change = "";
