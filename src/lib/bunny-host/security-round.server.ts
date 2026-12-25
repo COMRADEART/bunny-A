@@ -223,7 +223,8 @@ export class SecurityRoundEngine {
       run.activeMs += now - since; since = now;
       if (run.activeMs >= run.limitMs) throw new Error(`The time limit of ${Math.max(1, Math.round(run.limitMs / 60_000))} minutes was reached. Continue to give it more.`);
       Object.assign(run, { activity, by });
-      this.update(run, "working", activity);
+      // Events reach paired phones, so they say who is at work and never what was found.
+      this.update(run, "working", by ? SECURITY_TEAM[by].title : run.projectName);
     };
     const home = this.home(run), copy = join(home, "copy"), before = join(home, "before");
     if (run.phase === "copy") {
@@ -443,7 +444,7 @@ Fix this one weakness with the smallest change that keeps everything working. "f
         signal.throwIfAborted();
         if (down >= delays.length) throw error;
         run.activity = `Model problem (${maskSecrets(problemLine(error))}). Trying again.`;
-        this.update(run, "waiting", run.activity);
+        this.update(run, "waiting");
         await new Promise<void>((resolve) => { const finish = () => { clearTimeout(timer); signal.removeEventListener("abort", finish); resolve(); }, timer = setTimeout(finish, delays[down++]); signal.addEventListener("abort", finish, { once: true }); });
         continue;
       }

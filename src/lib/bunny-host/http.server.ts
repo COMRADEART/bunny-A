@@ -74,7 +74,9 @@ import { ollamaBaseUrl, CHAT_IDLE_MS, idleAbort, selectOllamaModel, usableLocalM
 import { remoteReadiness } from "./remote-readiness.server.ts";
 import { parseSectionTags, stateDelta, STATE_SECTIONS_HEADER } from "./state-delta.ts";
 import { MAX_RUNNING_DIVES, SkyDiveEngine } from "./skydive.server.ts";
-import { fitHistory, GoalEngine, type GoalChat } from "./goal-run.server.ts";
+import { fitHistory, GoalEngine, oneAtATime, type GoalChat } from "./goal-run.server.ts";
+import { SecurityRoundEngine } from "./security-round.server.ts";
+import { attackPages, proveAttack } from "./security-probe.server.ts";
 import { ModelLab } from "./model-lab.server.ts";
 import { tryPage } from "./page-check.server.ts";
 import { LiveSkydiveEngine, type LiveSkydiveMode, type LiveSkydiveTempo } from "./live-skydive.server.ts";
@@ -662,12 +664,20 @@ async function openHost(
     unload: unloadModel,
     onUpdate: (type, detail) => manager.emit(db.event(type, null, detail)),
   });
+  const goalWindow = async (requested: string | null, signal: AbortSignal) => {
+    // An outage here is retried by the model call that follows; a small window is always safe.
+    try { return (await goalModel(requested, signal)).context; } catch { signal.throwIfAborted(); return 8_192; }
+  };
+  const keepAwake = process.platform !== "darwin" ? undefined : () => {
+    const child = spawn("/usr/bin/caffeinate", ["-i", "-w", String(process.pid)], { stdio: "ignore" });
+    child.on("error", () => undefined); // the work still runs; the Mac may just sleep
+    return () => { child.kill(); };
+  };
+  const turn = oneAtATime();
   const goals = new GoalEngine({
     stateFile: join(dataDirectory, "goals.json"),
-    contextTokens: async (requested, signal) => {
-      // An outage here is retried by the model call that follows; a small window is always safe.
-      try { return (await goalModel(requested, signal)).context; } catch { signal.throwIfAborted(); return 8_192; }
-    },
+    turn,
+    contextTokens: goalWindow,
     chat: goalChat,
     tryPage,
     pickModel: (role, avoid) => modelLab.best(role, avoid),
@@ -686,12 +696,21 @@ async function openHost(
       write: (path, content) => { skyDrive.write(path, { content, encoding: "utf8", actor: "goal" }); },
     },
     onUpdate: (type, detail) => manager.emit(db.event(type, null, detail)),
-    keepAwake: process.platform !== "darwin" ? undefined : () => {
-      const child = spawn("/usr/bin/caffeinate", ["-i", "-w", String(process.pid)], { stdio: "ignore" });
-      child.on("error", () => undefined); // the goal still runs; the Mac may just sleep
-      return () => { child.kill(); };
-    },
+    keepAwake,
   });
+  // Three attackers and a defender on a copy of one of the owner's own projects. It takes a project and nothing else.
+  const securityRounds = new SecurityRoundEngine({
+    stateFile: join(dataDirectory, "security-rounds.json"),
+    folder: join(dataDirectory, "security"),
+    project: (id) => { const project = projects.registry.forExecution(id); return { name: project.name, path: project.path }; },
+    chat: goalChat, contextTokens: goalWindow, turn, tryPage, attackPages, proveAttack, keepAwake,
+    pickModel: (role, avoid) => modelLab.best(role, avoid),
+    unload: unloadModel,
+    onUpdate: (type, detail) => manager.emit(db.event(type, null, detail)),
+  });
+  const runSecurity = <T>(fn: () => T): T => {
+    try { return fn(); } catch (error) { throw new CodedRefusal("SECURITY_ROUND_REFUSED", error instanceof Error ? error.message : String(error), 409); }
+  };
   const runGoal = <T>(fn: () => T): T => {
     try { return fn(); } catch (error) { throw new CodedRefusal("GOAL_REFUSED", error instanceof Error ? error.message : String(error), 409); }
   };
@@ -1146,6 +1165,7 @@ async function openHost(
       skydrive: skyDrive.summary(),
       skydive: skyDive.snapshot(),
       goals: goals.snapshot(),
+      security: securityRounds.snapshot(),
       modelLab: modelLab.snapshot(),
       noca: noca.snapshot(),
       personalAgentContext: (() => {
@@ -1919,6 +1939,7 @@ async function openHost(
         "skydive.cancel",
         "goalrun.stop",
         "goalrun.pause",
+        "securityround.stop",
         "modellab.stop",
         "live_skydive.stop",
         "live_skydive.status",
@@ -2598,6 +2619,7 @@ async function openHost(
           }
           case "modellab.start": {
             if (goals.snapshot().runs.some((run) => run.status === "running" || run.status === "queued")) throw new CodedRefusal("MODEL_LAB_REFUSED", "A goal is running. Pause it first, so the test does not slow it down.", 409);
+            if (securityRounds.snapshot().runs.some((run) => run.status === "running" || run.status === "queued")) throw new CodedRefusal("MODEL_LAB_REFUSED", "A security round is running. Wait for it or stop it first.", 409);
             modelLab.start(typeof data.model === "string" && data.model ? data.model : null);
             extra = { data: { modelLab: modelLab.snapshot() } };
             break;
@@ -2632,6 +2654,41 @@ async function openHost(
           }
           case "goalrun.steer": {
             extra = { data: { run: runGoal(() => goals.steer(String(data.id ?? ""), typeof data.text === "string" ? data.text : "")) } };
+            break;
+          }
+          case "securityround.projects": {
+            extra = { data: { projects: projects.registry.list({ filter: "active", limit: 100 }).projects.map((project) => ({ id: project.id, name: project.name, path: project.path })) } };
+            break;
+          }
+          case "securityround.start": {
+            const id = typeof data.projectId === "string" ? data.projectId.slice(0, 200) : "";
+            runSecurity(() => projects.registry.forExecution(id)); // before anything else has to make room for it
+            await modelLab.stop();
+            runSecurity(() => securityRounds.start(id));
+            extra = { data: { run: securityRounds.snapshot().runs[0] } };
+            break;
+          }
+          case "securityround.stop":
+          case "securityround.resume":
+          case "securityround.keep": {
+            const id = String(data.id ?? "");
+            runSecurity(() => securityRounds.get(id));
+            if (action === "securityround.stop") await securityRounds.stop(id);
+            else if (action === "securityround.keep") runSecurity(() => securityRounds.keep(id));
+            else { await modelLab.stop(); runSecurity(() => securityRounds.resume(id)); }
+            extra = { data: { run: securityRounds.snapshot().runs.find((run) => run.id === id) ?? null } };
+            break;
+          }
+          case "securityround.report": {
+            extra = { data: runSecurity(() => securityRounds.report(String(data.id ?? ""))) };
+            break;
+          }
+          case "securityround.apply": {
+            extra = { data: runSecurity(() => securityRounds.apply(String(data.id ?? ""), data.leaveOut === true)) };
+            break;
+          }
+          case "securityround.undo": {
+            extra = { data: runSecurity(() => securityRounds.undo(String(data.id ?? ""))) };
             break;
           }
           case "skydive.list": {
@@ -3534,7 +3591,7 @@ async function openHost(
         await voice.close().catch(() => undefined);
         // MA4-S2-T1: running task steps stop and are handed to recovery with their durable state intact.
         await modelLab.stop().catch(() => undefined);
-        await goals.close().catch(() => undefined); // the step in progress runs again after the restart
+        await Promise.all([goals.close(), securityRounds.close()]).catch(() => undefined); // the step in progress runs again after the restart
         await proactive.close().catch(() => undefined);
         await ptasks.close().catch(error => { taskCleanupErrors.push(error); });
         await connected.close().catch(error => { taskCleanupErrors.push(error); });
@@ -3648,7 +3705,7 @@ async function openHost(
     ),
   );
   // A model removed since the last test must not be chosen. Without Ollama the goal waits for it anyway.
-  void modelLab.refresh(AbortSignal.timeout(5_000)).catch(() => undefined).finally(() => goals.resumeAll());
+  void modelLab.refresh(AbortSignal.timeout(5_000)).catch(() => undefined).finally(() => { goals.resumeAll(); securityRounds.resumeAll(); });
   console.log(`Bunny-A Host ready on loopback (${manager.instanceId}).`);
   return { server, manager, missions, agents, projects, ptasks, proactive, connected, close, token, port, containment };
 }
