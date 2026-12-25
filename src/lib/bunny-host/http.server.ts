@@ -648,9 +648,9 @@ async function openHost(
     if (!model) throw new Error(refusal ?? "No local Ollama model is available.");
     return { base, model, context: (await localContextTokens(base, model, signal)) ?? 8_192 };
   };
-  const goalChat: GoalChat = async ({ model: requested, messages, schema, maxTokens, signal }) => {
+  const goalChat: GoalChat = async ({ model: requested, messages, schema, maxTokens, signal, temperature = 0.4 }) => {
     const { base, model, context } = await goalModel(requested, signal);
-    return streamLocalChat({ base, model, messages, format: schema, signal, options: { num_ctx: context, num_predict: maxTokens, temperature: 0.4, presence_penalty: 0 } });
+    return streamLocalChat({ base, model, messages, format: schema, signal, options: { num_ctx: context, num_predict: maxTokens, temperature, presence_penalty: 0 } });
   };
   const unloadModel = async (model: string) => { await fetch(`${ollamaBaseUrl()}/api/generate`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, keep_alive: 0 }), signal: AbortSignal.timeout(10_000) }); };
   // Measures the installed models on the jobs a goal is made of; goals then use the best one for each job.

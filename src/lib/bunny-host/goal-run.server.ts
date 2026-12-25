@@ -28,7 +28,7 @@ export type GoalRun = {
   createdAt: number; updatedAt: number; finishedAt: number | null;
 };
 export type GoalMessage = { role: "system" | "user" | "assistant"; content: string };
-export type GoalChat = (request: { model: string | null; messages: GoalMessage[]; schema?: object; maxTokens: number; signal: AbortSignal }) => Promise<{ text: string; truncated: boolean; outputTokens: number; /** It got stuck repeating itself and was stopped. */ looped?: boolean; model: string }>;
+export type GoalChat = (request: { model: string | null; messages: GoalMessage[]; schema?: object; maxTokens: number; signal: AbortSignal; temperature?: number }) => Promise<{ text: string; truncated: boolean; outputTokens: number; /** It got stuck repeating itself and was stopped. */ looped?: boolean; model: string }>;
 /** What a call is for. Different models are good at different jobs. */
 export type GoalRole = "plan" | "code" | "review";
 export type GoalFiles = {
@@ -245,6 +245,7 @@ export function sameAim(a: string, b: string): boolean {
 const STEP_LIST = { type: "array", items: { type: "object", properties: { title: { type: "string" }, detail: { type: "string" }, files: { type: "array", items: { type: "string" } } }, required: ["title", "detail", "files"] } };
 const PLAN_SCHEMA = { type: "object", properties: { steps: STEP_LIST }, required: ["steps"] };
 const REVIEW_SCHEMA = { type: "object", properties: { complete: { type: "boolean" }, summary: { type: "string" }, steps: STEP_LIST }, required: ["complete", "summary", "steps"] };
+const CHANGES_SCHEMA = { type: "object", properties: { changes: { type: "array", items: { type: "object", properties: { file: { type: "string" }, find: { type: "string" }, replace: { type: "string" } }, required: ["file", "find", "replace"] } }, notes: { type: "string" } }, required: ["changes", "notes"] };
 const USAGE_SCHEMA = { type: "object", properties: { checks: { type: "array", items: { type: "object", properties: { line: { type: "integer" }, expected: { type: "string" }, happened: { type: "string" }, matches: { type: "boolean" } }, required: ["line", "expected", "happened", "matches"] } } }, required: ["checks"] };
 /** Line by line, and apart from the review: shown this log, a reviewer asks for better looks instead, and one asked only for faults invents them. */
 export const usagePrompt = (goal: string, log: readonly string[]) => `GOAL:
@@ -275,8 +276,85 @@ Always end with what later steps must know (names, functions, decisions), in at 
 ...
 === END NOTES ===`;
 
+const NAMES_SCHEMA = { type: "object", properties: { names: { type: "array", items: { type: "string" }, maxItems: 30 } }, required: ["names"] };
+/** The same as `GOAL_FORMAT` for an answer in JSON, which leaves a model no room to think in circles first. */
+const CHANGES_FORMAT = `Reply as JSON. "changes": each one replaces text in a file. "find" is one to three whole lines copied exactly from the file, that occur in it only once; "replace" is what stands there afterwards, so repeat the found lines when you only add something. Never add an entry, a function or a line that the file already has. For a new file leave "find" empty and put the complete file in "replace". "notes": what later steps must know (names, functions, decisions), in at most 8 short lines.`;
+/** Entries of a list and names in a table that a change added although they were there: a small model likes to write the whole list once more. */
+export function addedTwice(before: string, after: string): string[] {
+  const belongs = inCatalogue(before);
+  const repeated = (text: string) => {
+    const twice = new Set<string>(), entries = new Set<string>(), open: Set<string>[] = [];
+    const see = (seen: Set<string>, name: string) => { if (seen.has(name)) twice.add(name); seen.add(name); };
+    for (const entry of listEntries(text)) if (belongs(entry)) see(entries, entry.name);
+    // Names count within one pair of braces: every entry of a list has a "name" of its own.
+    for (const [token, , name, colon] of text.matchAll(/\/\/.*|\/\*[\s\S]*?\*\/|(["'])((?:\\.|(?!\1)[^\\\n])*)\1(\s*:)?|[{}]/g)) {
+      if (token === "{") open.push(new Set());
+      else if (token === "}") open.pop();
+      else if (colon && open.length) see(open.at(-1)!, name!);
+    }
+    return twice;
+  };
+  const old = repeated(before);
+  return [...repeated(after)].filter((name) => !old.has(name));
+}
+/** Names of a list's entries, also behind an id or another short field. Lists inside the entries stand further in and are not counted. */
+const entryNames = (text: string) => listEntries(text).map((entry) => entry.name);
+/** The entries themselves, with their fields. Those with a place or a moment, such as the enemies of a level, repeat names on purpose and are left out. */
+const listEntries = (text: string): { name: string; fields: string[] }[] => {
+  const found = [...text.matchAll(/^([ \t]*)\{\s*(?:["']?\w+["']?\s*:\s*(?:-?[\d.]+|(["'`])[^"'`\n]{0,40}\2)\s*,\s*){0,3}["']?(?:name|title)["']?\s*:\s*(["'`])(.+?)\3/gm)];
+  const outer = Math.min(...found.map((match) => match[1]!.length));
+  return found.filter((match) => match[1]!.length === outer).flatMap((match) => {
+    const from = match.index + match[1]!.length;
+    let depth = 0, end = from;
+    for (; end < text.length; end++) { if (text[end] === "{" || text[end] === "[") depth++; else if (text[end] === "}" || text[end] === "]") { depth--; if (!depth) break; } }
+    const outside = text.slice(from + 1, end).replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1(?!\s*:)/g, "0").replace(/\[[^\]]*\]|\{[^}]*\}/g, "0");
+    const fields = [...outside.matchAll(/(?:^|,)\s*["']?(\w+)["']?\s*:/g)].map((field) => field[1]!);
+    return fields.some((field) => /^(?:x|y|z|row|col|column|lane|pos|position|time|at|start|delay|wave|spawn\w*|tile\w*|frame|beat|note)$/i.test(field)) ? [] : [{ name: match[4]!, fields }];
+  });
+};
+/** Tells whether an entry belongs to a list that was there and names everything once: only then is a second one a mistake. */
+const inCatalogue = (before: string) => {
+  const old = listEntries(before), unique = old.length >= 3 && new Set(old.map((entry) => entry.name)).size > old.length * 0.9, known = new Set(old.flatMap((entry) => entry.fields));
+  return (entry: { fields: string[] }) => unique && entry.fields.filter((field) => known.has(field)).length >= entry.fields.length * 0.6;
+};
+/** How many entries a step wants added to a list of `have`; 0 when it is about something else. */
+export function entriesWanted(step: string, have: number): number {
+  const to = /\b(?:expand|extend|grow|increase|enlarge)\b[^.]{0,60}\bto\s+(?:at least |about |around )?(\d{2,4})\b/i.exec(step);
+  const add = /\badd\s+(?:at least |about |around )?(?:(\d{2,4})\+?|many|lots of|dozens of)\s+(?!px\b|pixels?\b|ms\b|milli|seconds?\b|minutes?\b|lines?\b)[a-z]/i.exec(step);
+  const grow = /\b(?:expand|extend|grow|enlarge)\b[^.]{0,40}\b(?:data ?set|database|list|collection|catalog(?:ue)?)\b[^.]{0,40}\b(?:many|comprehensive|complete|every|all)\b|\b(?:expand|extend|grow|enlarge)\b[^.]{0,20}\b(?:many|comprehensive|complete)\b[^.]{0,40}\b(?:data ?set|list|collection|catalog(?:ue)?)\b/i.test(step);
+  const wanted = to ? Number(to[1]) - have : add?.[1] ? Number(add[1]) : add || grow ? 40 : 0;
+  return Math.max(0, Math.min(40, wanted));
+}
+/** Entries of a list that are gone although the step does not ask for that. Renamed ones and a list that moved elsewhere do not count. */
+export function lostEntries(before: string, after: string, step: string): string[] {
+  const old = entryNames(before), now = entryNames(after), have = new Set(now);
+  if (now.length >= old.length || !now.length) return [];
+  if (/\b(?:remov|delet|drop|trim|reduc|shorten|replac|split|mov(?:e|ing)\b|merg|combin|simplif|rewrit|redesign|rebalanc|refactor)/i.test(step) && !/duplicate|twice|repeated/i.test(step)) return [];
+  return [...new Set(old)].filter((name) => !have.has(name));
+}
+/** Takes out entries, one to a line, that a change added although they were there. An answer with some new ones among them is still worth having. */
+export function withoutRepeats(before: string, after: string): string {
+  const belongs = inCatalogue(before), nameOf = (line: string) => { const entry = /\}\s*,?\s*$/.test(line) ? listEntries(line)[0] : undefined; return entry && belongs(entry) ? entry.name : undefined; }, count = (lines: string[]) => { const seen = new Map<string, number>(); for (const line of lines) { const name = nameOf(line); if (name) seen.set(name, (seen.get(name) ?? 0) + 1); } return seen; };
+  const lines = after.split("\n"), old = before.split("\n"), had = count(old), has = count(lines), there = new Set(old), drop = new Set<number>();
+  // First those written anew, then exact copies, from the end: the entry that was there stays.
+  for (const copies of [false, true]) for (let i = lines.length - 1; i >= 0; i--) {
+    const name = drop.has(i) ? undefined : nameOf(lines[i]!);
+    if (!name || there.has(lines[i]!) !== copies || has.get(name)! <= Math.max(1, had.get(name) ?? 0)) continue;
+    drop.add(i); has.set(name, has.get(name)! - 1);
+  }
+  return drop.size ? lines.filter((_, i) => !drop.has(i)).join("\n") : after;
+}
+/** An entry of a list that a change added once more, word for word. */
+export function copiedEntry(before: string, after: string): string | null {
+  const count = (text: string) => { const seen = new Map<string, number>(); for (const [line] of text.matchAll(/^\s*\{.{50,}\}\s*,?\s*$/gm)) { const entry = line.trim(); if (listEntries(entry).length) seen.set(entry, (seen.get(entry) ?? 0) + 1); } return seen; };
+  const old = count(before);
+  return [...count(after)].find(([entry, times]) => times > Math.max(1, old.get(entry) ?? 0))?.[0] ?? null;
+}
+/** Steps a review likes to add that change nothing: looking again is what the next review does. */
+export const onlyLooks = (title: string) => /^(?:(?:final|quick|full|double|sanity)[\s-]+)*(?:(?:re-?)?(?:verify|verification|check|checking)|re-(?:test|testing|review)|test|testing|review)\b(?!-in\b|-out\b|\s+(?:in|out|box|boxes|mark|marks|page|section|form|screen|mode|data|button|view|questions?)\b)/i.test(title);
 /** The model thought in circles and gave no answer. Asked the same again, it does the same again. */
 class NoAnswer extends Error {}
+class Unreadable extends Error {}
 
 export class GoalEngine {
   private readonly deps: GoalDeps;
@@ -443,14 +521,14 @@ export class GoalEngine {
     return { reply, chars: (tokens - reply - 300) * CHARS_PER_TOKEN };
   }
   /** One model call, retried through outages. A cut-off reply is continued and joined. */
-  private async ask(run: GoalRun, model: string | null, prompt: string, signal: AbortSignal, maxTokens: number, schema?: object): Promise<string> {
+  private async ask(run: GoalRun, model: string | null, prompt: string, signal: AbortSignal, maxTokens: number, schema?: object, temperature?: number, whole = true): Promise<string> {
     const delays = this.deps.retryDelaysMs ?? [5_000, 30_000, 120_000, 300_000, 600_000];
     const call = async (messages: GoalMessage[]) => {
       let stuck = 0;
       for (let attempt = 0; ; attempt++) {
         const started = Date.now();
         try {
-          const reply = await this.deps.chat({ model, messages, schema, maxTokens, signal });
+          const reply = await this.deps.chat({ model, messages, schema, maxTokens, signal, temperature });
           if (reply.looped && !reply.text.trim()) throw new NoAnswer("The model thought in circles and gave no answer.");
           // Not an outage: the same request would take as long again and end the same way.
           if (!reply.text.trim() && reply.truncated && !schema) throw new NoAnswer("The model used up its whole answer thinking and wrote nothing.");
@@ -474,27 +552,84 @@ export class GoalEngine {
     };
     const base: GoalMessage[] = [{ role: "system", content: GOAL_SYSTEM }, { role: "user", content: prompt }];
     const first = await call(base);
+    if (!whole) return first.truncated && first.text.includes("\n") ? first.text.slice(0, first.text.lastIndexOf("\n")) : first.text;
     let text = first.text, cut = !first.looped && (first.truncated || (!schema && parseOutput(text).open));
     // Ended by the model itself, yet not closed: asking more than twice for the rest brings nothing new.
-    for (let i = 0, whole = !first.truncated; cut && !schema && i < (whole ? 2 : GOAL_LIMITS.continuations); i++) {
+    for (let i = 0, ended = !first.truncated; cut && !schema && i < (ended ? 2 : GOAL_LIMITS.continuations); i++) {
       // Only the end of the partial reply goes back, so a long file never has to fit the window.
       const more = await call([{ role: "system", content: GOAL_SYSTEM }, { role: "user", content: `${fitText(prompt, Math.floor(maxTokens * CHARS_PER_TOKEN * 0.8))}\n\nYour reply was cut off. It has ${text.length} characters so far and ends with:\n${text.slice(-3000)}\n\nContinue from exactly the next character. Do not repeat anything, do not start over, and close every block.` }]);
       text = joinReply(text, more.text);
-      whole = !more.truncated;
+      ended = !more.truncated;
       cut = !more.looped && (more.truncated || parseOutput(text).open);
     }
     return text;
   }
   /** A small model sometimes breaks its own JSON; that is worth another try, not the end of the run. */
-  private async askJson<T>(run: GoalRun, model: string | null, prompt: string, signal: AbortSignal, maxTokens: number, schema: object, usable: (value: T) => boolean, tries = 4): Promise<T> {
+  private async askJson<T>(run: GoalRun, model: string | null, prompt: string, signal: AbortSignal, maxTokens: number, schema: object, usable: (value: T) => boolean, tries = 4, temperature?: number): Promise<T> {
     for (let attempt = 0; attempt < tries; attempt++) {
-      const text = await this.ask(run, model, prompt, signal, maxTokens, schema);
+      const text = await this.ask(run, model, prompt, signal, maxTokens, schema, temperature);
       try {
         const value = JSON.parse(text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, "")) as T;
         if (value && typeof value === "object" && usable(value)) return value;
       } catch { /* try again */ }
     }
-    throw new Error(`The model did not produce a readable plan after ${tries} tries. Continue to try again, or choose another model.`);
+    throw new Unreadable(`The model did not produce a readable plan after ${tries} tries. Continue to try again, or choose another model.`);
+  }
+
+  /** A step's work as a list of changes in JSON. Good ones took up to 2,400 tokens; the long ones measured were the same entries over and over, up to the limit. */
+  private async askChanges(run: GoalRun, model: string | null, prompt: string, signal: AbortSignal, maxTokens: number, mayBeEmpty = false): Promise<GoalOutput> {
+    type Change = { file: string; find: string; replace: string };
+    const usable = (value: { changes?: unknown }) => Array.isArray(value.changes) && (mayBeEmpty || value.changes.length > 0) && value.changes.every((item: Change | null) => [item?.file, item?.find, item?.replace].every((part) => typeof part === "string"));
+    const answer = await this.askJson<{ changes: Change[]; notes?: unknown }>(run, model, prompt, signal, Math.min(maxTokens, 6_000), CHANGES_SCHEMA, usable, 2).catch((error: unknown) => { throw error instanceof Unreadable ? new NoAnswer("The model gave no usable answer.") : error; });
+    const whole = answer.changes.filter((item) => !item.find.trim()), part = answer.changes.filter((item) => item.find.trim());
+    return { files: whole.map((item) => ({ path: item.file, content: item.replace })), edits: part.map((item) => ({ path: item.file, find: item.find, replace: item.replace })), notes: typeof answer.notes === "string" ? answer.notes.trim() : "", open: false };
+  }
+
+  /**
+   * Adds many entries to a list. A small model asked for all of them at once writes the known ones again, without end.
+   * It does well when the names are chosen first, known ones are dropped here, and it then writes ten at a time.
+   */
+  private async growList(run: GoalRun, step: GoalStep, signal: AbortSignal): Promise<string[]> {
+    const text = `${step.title}. ${step.detail}`, lists = [...this.ownFiles(run)].filter(([name]) => !step.files.length || step.files.includes(name)).map(([name, content]) => ({ name, content, entries: entryNames(content) })).sort((a, b) => b.entries.length - a.entries.length);
+    const list = lists[0], wanted = list && list.entries.length >= 8 ? entriesWanted(text, list.entries.length) : 0;
+    if (!list || wanted < 10) return [];
+    const model = this.modelFor(run, "code"), task = `THIS STEP: ${step.title}\n${step.detail}`, known = new Set(list.entries.map((name) => name.toLowerCase())), chosen: string[] = [];
+    // From the whole list: shown only its start, the model chose 25 mammals for a list of all animals.
+    const examples = list.entries.filter((_, i) => i % Math.ceil(list.entries.length / 10) === 0);
+    // What stands in the entries as a value, such as "Mammal", is a group and no entry.
+    for (const [, , value] of list.content.matchAll(/(["'`])([^"'`\n]{1,60})\1/g)) known.add(value!.toLowerCase());
+    for (let tries = 0, empty = 0; tries < 6 && empty < 2 && chosen.length < wanted; tries++) {
+      // Shown the whole list, the model only repeats it.
+      const prompt = `GOAL:\n${run.goal}\n\n${task}\n\nBefore the entries are written, only choose them. The list already has the best known ones, such as ${examples.join(", ")}, so choose less known ones${chosen.length ? `, and none of ${chosen.join(", ")}` : ""}. Spread them evenly over all kinds the list has.\nReply as JSON. "names": up to 30 more real names that belong in this list, each once.`;
+      const answer = await this.askJson<{ names: unknown[] }>(run, model, prompt, signal, 900, NAMES_SCHEMA, (value) => Array.isArray(value.names), 1, 0.9).catch((error: unknown) => { if (error instanceof Unreadable || error instanceof NoAnswer) return { names: [] }; throw error; });
+      const before = chosen.length;
+      for (const raw of answer.names) {
+        const name = typeof raw === "string" ? raw.trim() : "";
+        if (!name || name.length > 60 || /[\n"`,]/.test(name) || chosen.length >= wanted) continue;
+        // "Spider-Man (Miles Morales)" is there already when either of its names is.
+        if ([name, ...name.split(/[()]/)].some((item) => known.has(item.trim().toLowerCase()))) continue;
+        known.add(name.toLowerCase()); chosen.push(name);
+      }
+      empty = chosen.length === before ? empty + 1 : 0;
+    }
+    const added: string[] = [];
+    const parts = Array.from({ length: Math.ceil(chosen.length / 10) }, (_, i) => chosen.slice(i * 10, i * 10 + 10)), again = new Set<string[]>();
+    for (let part = parts.shift(), failed = 0; part && failed < 3; part = parts.shift()) {
+      const { reply, chars } = await this.window(model, signal), before = this.ownFiles(run);
+      run.activity = `${step.title} (${added.length} of ${chosen.length} added)`;
+      this.update(run, "goal.step", run.activity);
+      const ask = `${task}\nFiles: ${list.name}\n\nDo only a part of it now: add an entry for each of these ${part.length} and nothing else: ${part.join(", ")}.\n\n${CHANGES_FORMAT}`;
+      const output = await this.askChanges(run, model, `${this.brief(run, chars - ask.length - GOAL_SYSTEM.length, [list.name])}\n\n${ask}`, signal, reply).catch((error: unknown) => { if (error instanceof NoAnswer) return null; throw error; });
+      signal.throwIfAborted();
+      const problems = output ? (await this.apply(run, output, false, true, text)).problems : ["no answer"];
+      const broken = output && !problems.length && (await this.pageProblems(this.ownFiles(run), signal))?.length && !(await this.pageProblems(before, signal))?.length;
+      if (broken) for (const [name, content] of before) this.deps.files.write(`${run.folder}/${name}`, content);
+      const now = new Set(entryNames(this.ownFiles(run).get(list.name) ?? "")), got = part.filter((name) => now.has(name));
+      failed = got.length ? 0 : failed + 1;
+      if (!got.length && !again.has(part)) { again.add(part); parts.push(part); }
+      added.push(...got);
+    }
+    return added;
   }
 
   private inside(run: GoalRun, path: string): string {
@@ -557,28 +692,43 @@ export class GoalEngine {
     step.state = "running";
     run.activity = step.title;
     this.update(run, "goal.step", step.title);
-    let feedback = "", problems: string[] = [], circles = false;
+    let feedback = "", problems: string[] = [], circles = false, listed = false;
+    // Sent back for changing nothing, such a step went on to the slow model for minutes.
+    const check = step.check || onlyLooks(step.title);
     try {
+      const grown = check ? [] : await this.growList(run, step, signal);
+      if (grown.length) {
+        listed = true;
+        feedback = `\n\nThese entries are already added for this step: ${grown.join(", ")}. Add no more entries. Do only what else this step asks for. If there is nothing else, reply with an empty list of changes.`;
+      }
       const before = this.ownFiles(run), worked = (await this.pageProblems(before, signal))?.length === 0;
       const first = this.modelFor(run, "code");
       for (let attempt = 0; attempt <= GOAL_LIMITS.repairs; attempt++) {
         // A model that failed twice rarely sees its own mistake; the next best one may.
         const model = (attempt < 2 && !circles) || !first ? first : this.modelFor(run, "code", [first]) ?? first;
         const { reply, chars } = await this.window(model, signal);
-        const task = `THIS STEP: ${step.title}\n${step.detail}${step.files.length ? `\nFiles: ${step.files.join(", ")}` : ""}${feedback}\n\n${GOAL_FORMAT}`;
-        let answer: string;
-        try { answer = await this.ask(run, model, `${this.brief(run, chars - task.length - GOAL_SYSTEM.length, step.files)}\n\n${task}`, signal, reply); }
-        catch (error) {
+        const prompt = (format: string) => {
+          const task = `THIS STEP: ${step.title}\n${step.detail}${step.files.length ? `\nFiles: ${step.files.join(", ")}` : ""}${feedback}\n\n${format}`;
+          return `${this.brief(run, chars - task.length - GOAL_SYSTEM.length, step.files)}\n\n${task}`;
+        };
+        let output: GoalOutput | undefined;
+        try {
+          if (!listed || model !== first) {
+            try { output = parseOutput(await this.ask(run, model, prompt(GOAL_FORMAT), signal, reply)); }
+            catch (error) { if (!(error instanceof NoAnswer) || check || model !== first) throw error; listed = true; }
+          }
+          // The same model can do it when it has to answer in JSON, and far sooner than a slower one.
+          output ??= await this.askChanges(run, model, prompt(CHANGES_FORMAT), signal, reply, grown.length > 0);
+        } catch (error) {
           if (!(error instanceof NoAnswer)) throw error;
-          if (step.check) break; // looked for a fault and found none it could name: what is there stays
+          if (check || grown.length) break; // looked for a fault and found none it could name: what is there stays
           problems = [error.message];
           if (circles || model !== first) break; // there is no other model to ask
           circles = true;
           continue;
         }
-        const output = parseOutput(answer);
         signal.throwIfAborted();
-        const applied = await this.apply(run, output, step.check);
+        const applied = await this.apply(run, output, check || grown.length > 0, listed && model === first, `${step.title} ${step.detail}`);
         problems = applied.problems;
         for (const name of applied.changed) if (!step.files.includes(name)) step.files.push(name);
         if (output.notes) run.notes += `${run.notes ? "\n" : ""}${step.title}: ${clip(output.notes, 700)}`;
@@ -605,7 +755,7 @@ export class GoalEngine {
     if (run.notes.length > GOAL_LIMITS.notesChars) await this.compact(run, signal);
     this.update(run, "goal.step_done", `${step.state === "done" ? "Done" : "Left with a problem"}: ${step.title}`);
   }
-  private async apply(run: GoalRun, output: GoalOutput, mayBeEmpty = false): Promise<{ changed: string[]; problems: string[] }> {
+  private async apply(run: GoalRun, output: GoalOutput, mayBeEmpty = false, allOrNothing = false, step = ""): Promise<{ changed: string[]; problems: string[] }> {
     const problems: string[] = [], pending = new Map<string, string>(), files = this.contents(run);
     const take = (raw: string, make: (current: string | undefined) => string) => {
       try {
@@ -633,8 +783,17 @@ export class GoalEngine {
     if (output.open) problems.push("The reply ended inside a block. Use smaller files or EDIT blocks.");
     if (!pending.size && !problems.length && !mayBeEmpty) problems.push("The reply contained no FILE or EDIT block, so nothing was saved.");
     const changed: string[] = [];
-    for (const [name, content] of pending) {
-      const found = await checkFile(name, content);
+    if (allOrNothing && problems.length) return { changed, problems };
+    for (const [name, raw] of pending) {
+      const trimmed = withoutRepeats(files.get(name) ?? "", raw);
+      // Only when it leaves a file that works, and something new in it.
+      const content = trimmed !== raw && trimmed !== files.get(name) && !(await checkFile(name, trimmed)).length ? trimmed : raw;
+      const found = await checkFile(name, content), twice = addedTwice(files.get(name) ?? "", content);
+      if (twice.length >= 3) { problems.push(`${name} was not saved: these entries would be in the list twice: ${twice.slice(0, 12).join(", ")}. Add only what is not there yet.`); continue; }
+      const lost = lostEntries(files.get(name) ?? "", content, step);
+      if (lost.length) { problems.push(`${name} was not saved: these entries would be gone: ${lost.slice(0, 12).join(", ")}. Keep them: this step does not ask to remove them.`); continue; }
+      const copied = copiedEntry(files.get(name) ?? "", content);
+      if (copied) { problems.push(`${name} was not saved: this entry would be in it twice: ${clip(copied, 120)}`); continue; }
       problems.push(...found);
       const before = files.get(name);
       // A version that does not parse never replaces one that does.
@@ -649,7 +808,7 @@ export class GoalEngine {
     run.activity = "Tidying notes";
     const model = this.modelFor(run, "code"); // the one already loaded
     const { chars } = await this.window(model, signal);
-    const shorten = this.ask(run, model, `Shorten these working notes to at most 2,000 characters. Keep names of files, functions, data and decisions that later work depends on; drop what is outdated. Reply with the notes only.\n\n${fitText(run.notes, chars - 1000)}`, signal, 1200, undefined);
+    const shorten = this.ask(run, model, `Shorten these working notes to at most 2,000 characters. Keep names of files, functions, data and decisions that later work depends on; drop what is outdated. Reply with the notes only.\n\n${fitText(run.notes, chars - 1000)}`, signal, 1200, undefined, undefined, false); // too long is cut: asked for the rest, it wrote nine times as much
     const text = await shorten.catch((error: unknown) => { if (error instanceof NoAnswer) return run.notes; throw error; });
     run.notes = fitText(text.trim(), 3000);
   }
@@ -716,7 +875,7 @@ export class GoalEngine {
     // Work already done twice under the same name is not worth a third time, nor a fourth time in other words ("every hero" is never reached), and looking again is what this review does.
     const proposed = this.toSteps(answer.steps).slice(0, 6);
     const done = (step: GoalStep, same: (a: string, b: string) => boolean) => run.steps.filter((old) => old.state === "done" && same(old.title, step.title)).length;
-    let steps = proposed.filter((step) => !/^(?:final\s+)?(?:verif|test|check|review)/i.test(step.title) && done(step, sameWork) < 2 && done(step, sameAim) < 3);
+    let steps = proposed.filter((step) => !onlyLooks(step.title) && done(step, sameWork) < 2 && done(step, sameAim) < 3);
     const complete = !certain.length && (answer.complete === true || (proposed.length > 0 && !steps.length));
     if (!complete && !steps.length) steps = this.toSteps([{ title: "Fix remaining problems", detail: certain.join("\n") || `Finish what is missing: ${summary}`, files: [...files.keys()].slice(0, 4) }]);
     if (!complete && last) throw new Error(`Paused after ${GOAL_LIMITS.rounds} rounds of improvement. ${certain[0] ?? summary}`);
