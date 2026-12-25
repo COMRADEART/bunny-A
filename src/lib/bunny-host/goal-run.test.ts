@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkFile, codeClues, fitHistory, GoalEngine, looseFind, missingReferences, parseOutput, stitch, type GoalChat, type GoalDeps } from "./goal-run.server.ts";
+import { checkFile, codeClues, fitHistory, GoalEngine, GOAL_FORMAT, joinReply, looseFind, missingReferences, parseOutput, stitch, type GoalChat, type GoalDeps } from "./goal-run.server.ts";
 
 const signalless = (text: string, truncated = false) => ({ text, truncated, outputTokens: 1, model: "fake" });
 const file = (name: string, body: string, notes = "") => `=== FILE: ${name} ===\n${body}\n=== END FILE ===\n${notes ? `=== NOTES ===\n${notes}\n=== END NOTES ===` : ""}`;
@@ -35,12 +35,14 @@ function rig(answer: (ask: Ask, index: number, signal: AbortSignal) => ReturnTyp
       return typeof reply === "string" ? signalless(reply) : reply;
     },
   };
+  const freed: string[] = [];
+  deps.unload = async (model) => { freed.push(model); throw new Error("Ollama is gone"); };
   const engine = new GoalEngine(deps);
   const until = async (id: string, status: string) => {
     for (let i = 0; i < 600; i++) { if (engine.get(id).status === status) return engine.get(id); await new Promise((done) => setTimeout(done, 10)); }
     assert.fail(`still ${engine.get(id).status}: ${engine.get(id).reason}`);
   };
-  return { engine, files, asks, dir, until, clean: async () => { await engine.close(); rmSync(dir, { recursive: true, force: true }); } };
+  return { engine, files, asks, freed, dir, until, clean: async () => { await engine.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
 const inFolder = (files: Map<string, string>, folder: string, name: string) => files.get(`${folder}/${name}`);
 
@@ -54,6 +56,23 @@ test("goal: plans, builds every step, extends itself after a review and finishes
     for (const name of ["a.js", "b.js", "c.js"]) assert.equal(inFolder(r.files, run.folder, name), "let ok = 1;\n");
     assert.match(r.asks.at(-1)!.prompt, /remember ok/, "notes reach later calls");
   } finally { await r.clean(); }
+});
+
+test("goal: the model's memory is given back when no goal is left, not between goals", async () => {
+  let go = () => {}, plans = 0;
+  const held = new Promise<void>((done) => { go = done; });
+  const r = rig(async (ask) => ask.kind === "plan" ? (++plans === 2 && await held, signalless(plan("a"))) : ask.kind === "review" ? signalless(verdict(true)) : signalless(file("a.js", "let ok = 1;")));
+  try {
+    const first = r.engine.start({ goal: "one" }), second = r.engine.start({ goal: "two" });
+    await r.until(first.id, "completed");
+    await r.until(second.id, "running");
+    assert.deepEqual(r.freed, [], "the next goal needs the same model");
+    go();
+    await r.until(second.id, "completed");
+    await new Promise((done) => setTimeout(done, 20));
+    assert.deepEqual(r.freed, ["fake"], "once, and a failure to unload harms nothing");
+    assert.equal(r.engine.get(second.id).status, "completed");
+  } finally { go(); await r.clean(); }
 });
 
 test("goal: work far larger than the window never sends more than the window", async () => {
@@ -224,6 +243,70 @@ test("goal: names that do not add up are found, and working code raises no clue"
   assert.match(clues[1]!, /never used.*life/s);
   assert.deepEqual(codeClues(new Map([["index.html", page], ["g.js", BROKEN.replace("a.w", "a.width").replace("a.h", "a.height").replace(", life: 1.0", "")]])), []);
   assert.match(codeClues(new Map([["index.html", page], ["g.js", 'document.getElementById("nope").remove();']]))[0]!, /nope/);
+});
+
+const change = (find: string, replace: string, path = "a.js") => `=== EDIT: ${path} ===\n<<<<<<< FIND\n${find}\n=======\n${replace}\n>>>>>>> REPLACE\n=== END EDIT ===`;
+test("goal: changes in labelled sections are read, however the model closes them", () => {
+  const part = (find: string, replace: string, end = "=== END EDIT ===") => `=== EDIT: a.js ===\n--- FIND ---\n${find}\n--- REPLACE ---\n${replace}${replace && "\n"}${end}`;
+  const read = (text: string) => { const out = parseOutput(text); return [out.open, out.edits.map((item) => [item.path, item.find, item.replace])]; };
+  for (const end of ["=== END EDIT ===", "--- END EDIT ===", "--- END EDIT ---", "=== END EDIT ---", "--- REPLACE ---\n=== END EDIT ===", "--- END REPLACE ---\n=== END EDIT ==="])
+    assert.deepEqual(read(`${part("a\n  b", "c", end)}\n\n${part("d", "", end)}\n=== NOTES ===\nn\n=== END NOTES ===`), [false, [["a.js", "a\n  b", "c"], ["a.js", "d", ""]]], end);
+  assert.deepEqual(read("=== EDIT: a.js ===\n--- FIND ---\na\n--- REPLACE ---\nb\n--- FIND ---\nc\n--- REPLACE ---\nd\n=== END EDIT ==="), [false, [["a.js", "a", "b"], ["a.js", "c", "d"]]], "two changes in one block");
+  assert.equal(parseOutput("=== EDIT: a.js ===\n--- FIND ---\na\n--- REPLACE ---\nb").open, true);
+  // Closing with a line that looks like the divider is what small models trip over.
+  assert.doesNotMatch(GOAL_FORMAT, /^={5,}$/m);
+  assert.equal(parseOutput(GOAL_FORMAT.slice(GOAL_FORMAT.indexOf("=== FILE"))).edits.length, 1, "the format shown to the model is one that is read");
+});
+test("goal: a line break the model forgot between two blocks loses nothing", () => {
+  const out = parseOutput(`${change("a", "b")}${change("c", "d")}=== NOTES ===\nn\n=== END NOTES ===`);
+  assert.deepEqual([out.open, out.edits.map((item) => item.find + item.replace), out.notes], [false, ["ab", "cd"], "n"]);
+  assert.equal(parseOutput(change("a", "b").replace("REPLACE\n", "REPLACE")).edits.length, 1);
+  const text = "const line = '=== END EDIT ===';\nconst eq = a === b;";
+  assert.equal(parseOutput(file("a.js", text)).files[0]!.content, `${text}\n`, "ordinary code is left as it is");
+});
+test("goal: a continuation that starts over replaces the unfinished part, and keeps what was finished", () => {
+  const before = `${file("done.js", "let d = 1;")}\n=== FILE: a.js ===\nlet half = `;
+  const joined = parseOutput(joinReply(before, file("a.js", "let whole = 1;", "n")));
+  assert.deepEqual([joined.open, joined.files.map((item) => `${item.path}:${item.content.trim()}`)], [false, ["done.js:let d = 1;", "a.js:let whole = 1;"]]);
+  assert.equal(parseOutput(joinReply(`${change("a", "b")}\n=== EDIT: a.js ===\n<<<<<<< FIND`, change("a", "c"))).edits.length, 1, "the same file is not changed twice");
+  assert.equal(parseOutput(joinReply(before, "1;\n=== END FILE ===")).files[1]!.content, "let half = 1;\n", "a real continuation is still joined");
+});
+test("goal: a cut-off reply whose continuation starts over still gives one whole file", async () => {
+  let builds = 0;
+  const r = rig(async (ask) => ask.kind === "plan" ? signalless(plan("a")) : ask.kind === "review" ? signalless(verdict(true))
+    : ++builds === 1 ? { ...signalless("=== FILE: a.js ===\nlet half = "), truncated: true } : signalless(file("a.js", "let whole = 1;")));
+  try {
+    const run = await r.until(r.engine.start({ goal: "one" }).id, "completed");
+    assert.equal(inFolder(r.files, run.folder, "a.js"), "let whole = 1;\n");
+    assert.equal(builds, 2);
+  } finally { await r.clean(); }
+});
+test("goal: a reply the model ended by itself without closing it is not continued again and again", async () => {
+  let builds = 0;
+  const r = rig((ask) => ask.kind === "plan" ? plan("a") : ask.kind === "review" ? verdict(true) : (builds++, "=== FILE: a.js ===\nlet x = 1;\n"));
+  try {
+    await r.until(r.engine.start({ goal: "one" }).id, "completed");
+    assert.ok(builds <= 12, `${builds} calls for one step`);
+  } finally { await r.clean(); }
+});
+
+test("goal: a reply that got stuck repeating itself is asked for again, never continued", async () => {
+  for (const stuckTimes of [1, 99]) {
+    let builds = 0;
+    const good = file("a.js", "let ok = 1;");
+    const r = rig(async (ask) => ask.kind === "plan" ? signalless(plan("a")) : ask.kind === "review" ? signalless(verdict(true))
+      : (assert.ok(!/Your reply was cut off/.test(ask.prompt)), ++builds <= stuckTimes ? { ...signalless(`=== EDIT: a.js ===\n${"=======\n".repeat(300)}`), looped: true } : signalless(good)));
+    try {
+      const run = await r.until(r.engine.start({ goal: "one" }).id, "completed");
+      assert.equal(run.steps[0]!.state, stuckTimes === 1 ? "done" : "problem", "it is not asked for ever");
+      if (stuckTimes === 1) assert.equal(builds, 2);
+    } finally { await r.clean(); }
+  }
+});
+
+test("goal: spreading a list and the browser's own form names are not signs of a bug", () => {
+  const code = 'const all = [...new Set(items.map((i) => i.kind))].sort(); const f = document.querySelector("form"); f.onsubmit = () => items.push({ kind: f.elements["kind"].value }); const items = []; draw(all, f.kind.selectedIndex); function draw(a) { return a; }';
+  assert.deepEqual(codeClues(new Map([["index.html", "<form></form>"], ["g.js", code]])), []);
 });
 
 test("goal: signs of a bug become repair steps before the run may finish, each asked once", async () => {

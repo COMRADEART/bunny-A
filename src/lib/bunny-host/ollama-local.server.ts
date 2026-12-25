@@ -74,7 +74,9 @@ const quietest = new Map<string, boolean | string>();
 /**
  * The least thinking a model can really do. Asking for none is not always safe: Inkling then thinks in the middle of its
  * answer, Ollama drops that text without a word, and the answer stays empty until the limit is used up. "Minimal" keeps
- * it apart from the answer. Some models can only think. `thinks` says that room for it is needed.
+ * it apart from the answer. Some models can only think, and put their thoughts in the answer when told not to.
+ * `thinks` says that room for it is needed. Not for JSON answers (`format`): the format already keeps thoughts out, and
+ * thinking first can use up the whole limit, so those ask for none.
  */
 export async function leastThinking(base: string, model: string, signal: AbortSignal): Promise<{ think: boolean | string; thinks: boolean }> {
   const key = `${base} ${model}`;
@@ -91,9 +93,27 @@ export async function leastThinking(base: string, model: string, signal: AbortSi
   return { think, thinks: think !== false };
 }
 
+const STUCK = 2_000;
+/** Asked to think as little as it can, a model needs at most about 6,000 characters. Past this it goes in circles and never answers. */
+const CIRCLES = 10_000;
+/** Whether a text ends in the same characters or the same block over and over: a small model that is stuck, and will go on to its limit. */
+export function repeats(text: string): boolean {
+  if (text.length < STUCK) return false;
+  const end = text.slice(-STUCK);
+  for (let period = 1; period <= 60; period++) if (end.startsWith(end.slice(period))) return true;
+  // Whole blocks: longer, so that a few equal rows of a map or table are not taken for it.
+  for (let period = 61; period <= 1_500; period++) {
+    const size = Math.max(2 * STUCK, 4 * period);
+    if (text.length < size) break;
+    const long = text.slice(-size);
+    if (long.startsWith(long.slice(period))) return true;
+  }
+  return false;
+}
+
 /** One streamed local answer. It may take as long as it needs, but not go silent. */
 export async function streamLocalChat(input: { base: string; model: string; messages: object[]; options: Record<string, number>; format?: object; signal: AbortSignal; idleMs?: number }) {
-  const { think } = await leastThinking(input.base, input.model, input.signal);
+  const think = input.format ? false : (await leastThinking(input.base, input.model, input.signal)).think;
   const idle = idleAbort(input.idleMs ?? CHAT_IDLE_MS);
   try {
     const response = await fetch(`${input.base}/api/chat`, {
@@ -104,12 +124,13 @@ export async function streamLocalChat(input: { base: string; model: string; mess
     });
     if (!response.ok || !response.body) throw new Error(`Ollama returned HTTP ${response.status}.`);
     const decoder = new TextDecoder();
-    let text = "", buffer = "", truncated = false, outputTokens = 0, finished = false;
+    let text = "", buffer = "", truncated = false, outputTokens = 0, finished = false, looked = 0, thought = 0;
     const take = (line: string) => {
       if (!line.trim()) return;
-      const part = JSON.parse(line) as { message?: { content?: string }; done?: boolean; done_reason?: string; eval_count?: number; error?: string };
+      const part = JSON.parse(line) as { message?: { content?: string; thinking?: string }; done?: boolean; done_reason?: string; eval_count?: number; error?: string };
       if (part.error) throw new Error(part.error);
       text += part.message?.content ?? "";
+      thought += part.message?.thinking?.length ?? 0;
       if (part.done) { finished = true; truncated = part.done_reason === "length"; outputTokens = part.eval_count ?? 0; }
     };
     for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
@@ -118,10 +139,14 @@ export async function streamLocalChat(input: { base: string; model: string; mess
       const lines = buffer.split("\n");
       buffer = lines.pop()!;
       for (const line of lines) take(line);
+      if (think === "minimal" && !text && thought > CIRCLES) return { text, truncated: false, outputTokens: Math.ceil(thought / 3), model: input.model, looped: true };
+      if (text.length - looked < 400) continue;
+      looked = text.length;
+      if (repeats(text)) return { text, truncated: false, outputTokens: Math.ceil(text.length / 3), model: input.model, looped: true }; // leaving closes the connection, which stops the model
     }
     take(buffer);
     if (!finished) throw new Error("Ollama stopped in the middle of an answer.");
-    return { text, truncated, outputTokens, model: input.model };
+    return { text, truncated, outputTokens, model: input.model, looped: false };
   } finally { idle.clear(); }
 }
 
