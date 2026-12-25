@@ -788,6 +788,8 @@ test("MA1: mission children are routed on the step objective, not on Bunny's age
     assert.equal(env.launched[1].task.constraints?.requiresFilesystem, false);
     const reader = env.missions.store.steps(local.id).find((s) => s.role === "Reader")!;
     assert.equal(reader.failure?.category, "provider_unavailable", "file work stays impossible without a local filesystem-capable agent (fails closed)");
+    const asks = env.db.missionEvents(local.id, []).filter((event) => event.type === "mission.waiting_for_user").at(-1)?.detail ?? "";
+    assert.match(asks, /No ready executor can satisfy/, "the person asked for help is told what is missing");
     env.launched[1].finish({ ok: true, output: "two sentences" });
     const direct = env.tasks.submit({ prompt: "Write two sentences about unit tests", mode: "fast" });
     assert.equal(direct.routingPrompt, undefined, "direct tasks are unchanged");
