@@ -149,7 +149,7 @@ struct InlineSecurityCard: View {
                 command("Undo", "securityround.undo")
             }
         }
-        if decided == "undone" { Text("Undone. Your project is as it was before.").font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted) }
+        if decided == "undone" { Text(refused.isEmpty ? "Undone. Your project is as it was before." : "Undone, except for these files:").font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted) }
         if decided == "kept" { Text("Your project was left as it is.").font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted) }
         if !decided.isEmpty {
             ForEach(Array(refused.enumerated()), id: \.offset) { _, item in

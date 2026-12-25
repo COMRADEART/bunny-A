@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, posix } from "node:path";
+import { dirname, join, posix, relative, sep } from "node:path";
 
 /**
  * The closed-off copy a security round works on, and the only way back into the owner's project. Nothing is written
  * back over a file that changed since the copy was made, and nothing outside the project folder is ever touched.
  */
-export const COPY_LIMITS = { files: 300, chars: 200_000 } as const;
+export const COPY_LIMITS = { files: 300, chars: 200_000, /** Names kept of what was left out. */ named: 2_000 } as const;
 const SKIPPED = new Set(["node_modules", "dist", "build"]);
 export type Refused = { file: string; why: string };
 
@@ -26,21 +26,30 @@ export function copyProject(root: string, to: string): { left: string[]; hashes:
   const left: string[] = [], hashes: Record<string, string> = {};
   let count = 0;
   mkdirSync(to, { recursive: true, mode: 0o700 });
-  const walk = (folder: string) => {
-    for (const entry of readdirSync(join(root, folder), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+  const leave = (name: string) => { if (left.length < COPY_LIMITS.named) left.push(name); };
+  const list = (folder: string) => readdirSync(join(root, folder), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
+  const walk = (entries: ReturnType<typeof list>, folder: string) => {
+    for (const entry of entries) {
       const name = posix.join(folder, entry.name), full = count >= COPY_LIMITS.files;
-      if (full || entry.name.startsWith(".") || SKIPPED.has(entry.name) || (!entry.isFile() && !entry.isDirectory())) { left.push(name); continue; }
-      if (entry.isDirectory()) { walk(name); continue; }
+      if (full || entry.name.startsWith(".") || SKIPPED.has(entry.name) || (!entry.isFile() && !entry.isDirectory())) { leave(name); continue; }
+      if (entry.isDirectory()) {
+        let inside: ReturnType<typeof list>;
+        try { inside = list(name); } catch { leave(name); continue; } // may not be opened, or is gone by now
+        walk(inside, name);
+        continue;
+      }
       const path = join(root, name);
+      let bytes: Buffer | null = null;
       // One character is at most four bytes, so a larger file need not even be read.
-      const bytes = lstatSync(path).size > COPY_LIMITS.chars * 4 ? null : readFileSync(path), text = bytes && textOf(bytes);
-      if (!bytes || text === null || text.length > COPY_LIMITS.chars) { left.push(name); continue; }
+      try { if (lstatSync(path).size <= COPY_LIMITS.chars * 4) bytes = readFileSync(path); } catch { /* left out below */ }
+      const text = bytes && textOf(bytes);
+      if (!bytes || text === null || text.length > COPY_LIMITS.chars) { leave(name); continue; }
       put(join(to, name), bytes);
       hashes[name] = sha(bytes);
       count++;
     }
   };
-  walk("");
+  walk(list(""), "");
   return { left, hashes };
 }
 
@@ -49,7 +58,7 @@ export function readCopy(folder: string): Map<string, string> {
   for (const entry of readdirSync(folder, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile()) continue;
     const path = join(entry.parentPath, entry.name), text = textOf(readFileSync(path));
-    if (text !== null) files.set(path.slice(folder.length + 1), text);
+    if (text !== null) files.set(relative(folder, path).split(sep).join("/"), text);
   }
   return new Map([...files].sort(([a], [b]) => (a < b ? -1 : 1)));
 }

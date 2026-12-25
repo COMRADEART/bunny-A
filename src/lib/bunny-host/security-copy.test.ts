@@ -1,32 +1,33 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { applyFixes, copyProject, diffLines, readCopy, undoFixes } from "./security-copy.server.ts";
 
+const windows = process.platform === "win32";
 function rig(files: Record<string, string | Buffer>) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "bunny-security-copy-"))), root = join(base, "project"), copy = join(base, "copy"), backup = join(base, "backup");
   const put = (folder: string, name: string, body: string | Buffer) => { mkdirSync(dirname(join(folder, name)), { recursive: true }); writeFileSync(join(folder, name), body); };
   mkdirSync(root);
   for (const [name, body] of Object.entries(files)) put(root, name, body);
-  const all = () => (readdirSync(root, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => { const path = join(entry.parentPath, entry.name); return [path.slice(root.length + 1), readFileSync(path, "utf8")]; }) as [string, string][]).sort();
+  const all = () => (readdirSync(root, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => { const path = join(entry.parentPath, entry.name); return [path.slice(root.length + 1).replaceAll("\\", "/"), readFileSync(path, "utf8")]; }) as [string, string][]).sort();
   return { root, copy, backup, put, all, read: (name: string) => readFileSync(join(root, name), "utf8"), clean: () => rmSync(base, { recursive: true, force: true }) };
 }
 
 test("copy: takes the text files, changes nothing in the project and names what it left out", () => {
   const r = rig({ "index.html": "<p>é</p>", "src/a.js": "let a;", ".git/config": "x", "node_modules/m/i.js": "x", "dist/o.js": "x", ".env": "KEY=1", "pic.png": Buffer.from([0x89, 0x50, 0, 1, 2]), "latin.txt": Buffer.from([0x63, 0xe9]), "big.js": "x".repeat(200_001), "edge.js": "x".repeat(200_000) });
   try {
-    symlinkSync("/etc/hosts", join(r.root, "hosts.txt"));
-    symlinkSync(r.root, join(r.root, "loop"));
+    if (windows) writeFileSync(join(r.root, "hosts.txt"), Buffer.from([0])); // links to files need special rights there
+    else symlinkSync("/etc/hosts", join(r.root, "hosts.txt"));
+    symlinkSync(r.root, join(r.root, "loop"), "junction");
     const before = r.all(), { left, hashes } = copyProject(r.root, r.copy);
     assert.deepEqual([...readCopy(r.copy).keys()].sort(), ["edge.js", "index.html", "src/a.js"]);
     assert.equal(readCopy(r.copy).get("index.html"), "<p>é</p>");
     assert.deepEqual(Object.keys(hashes).sort(), ["edge.js", "index.html", "src/a.js"]);
     assert.deepEqual([...left].sort(), [".env", ".git", "big.js", "dist", "hosts.txt", "latin.txt", "loop", "node_modules", "pic.png"]);
     assert.deepEqual(r.all(), before);
-    assert.equal(statSync(r.copy).mode & 0o777, 0o700);
-    assert.equal(statSync(join(r.copy, "src/a.js")).mode & 0o777, 0o600);
+    if (!windows) assert.deepEqual([r.copy, join(r.copy, "src/a.js")].map((path) => statSync(path).mode & 0o777), [0o700, 0o600]);
   } finally { r.clean(); }
 });
 
@@ -78,7 +79,7 @@ test("apply: never writes outside the project, not even through a link", () => {
     const { hashes } = copyProject(r.root, r.copy), outside = join(dirname(r.root), "outside");
     mkdirSync(outside); writeFileSync(join(outside, "a.js"), "old");
     r.put(r.copy, "sub/a.js", "new"); r.put(r.copy, "sub/n.js", "new");
-    renameSync(join(r.root, "sub"), join(r.root, "was")); symlinkSync(outside, join(r.root, "sub"));
+    renameSync(join(r.root, "sub"), join(r.root, "was")); symlinkSync(outside, join(r.root, "sub"), "junction");
     const files = ["sub/a.js", "sub/n.js", "../x.js", "/tmp/x.js", "sub/../../x.js", ".git/hooks/pre-commit"];
     const result = applyFixes({ root: r.root, copy: r.copy, hashes, files, backup: r.backup });
     assert.deepEqual(result.written, []);
@@ -96,4 +97,13 @@ test("diff: shows what changed with three lines around it", () => {
   assert.deepEqual(show("a\nb\nc", "a\nc"), [" a", "-b", " c"]);
   assert.deepEqual(show(old, old), []);
   assert.deepEqual(show("a\nk\nb", "x\nk\ny"), ["-a", "+x", " k", "-b", "+y"]);
+});
+
+test("copy: a file or folder that may not be read is left out, not the end of it", { skip: windows || process.getuid?.() === 0 ? "needs file rights" : false }, () => {
+  const r = rig({ "a.js": "1", "locked.js": "2", "closed/b.js": "3" });
+  try {
+    chmodSync(join(r.root, "locked.js"), 0); chmodSync(join(r.root, "closed"), 0);
+    assert.deepEqual(copyProject(r.root, r.copy).left, ["closed", "locked.js"]);
+    assert.deepEqual([...readCopy(r.copy).keys()], ["a.js"]);
+  } finally { chmodSync(join(r.root, "closed"), 0o700); r.clean(); }
 });
