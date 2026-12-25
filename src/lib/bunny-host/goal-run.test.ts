@@ -368,6 +368,25 @@ test("goal: a reply that got stuck repeating itself is asked for again, never co
   }
 });
 
+test("goal: a model that ends without writing anything is asked once more, then in another way", async () => {
+  for (const emptyTimes of [1, 99]) {
+    let written = 0, listed = 0;
+    const r = rig((ask) => {
+      if (ask.kind === "review") return verdict(true);
+      if (ask.kind === "plan" && !/THIS STEP/.test(ask.prompt)) return plan("a");
+      if (ask.kind === "plan") { listed++; return JSON.stringify({ changes: [{ file: "a.js", find: "", replace: "let ok = 1;" }], notes: "" }); }
+      return ++written <= emptyTimes ? "" : file("a.js", "let ok = 1;");
+    });
+    try {
+      const run = await r.until(r.engine.start({ goal: "one" }).id, "completed");
+      assert.equal(run.steps[0]!.state, "done");
+      assert.equal(inFolder(r.files, run.folder, "a.js")!.trim(), "let ok = 1;");
+      assert.equal(written, 2, "the same request is not sent again and again");
+      assert.equal(listed, emptyTimes === 1 ? 0 : 1, "JSON is the other way, and only when needed");
+    } finally { await r.clean(); }
+  }
+});
+
 test("goal: spreading a list and the browser's own form names are not signs of a bug", () => {
   const code = 'const all = [...new Set(items.map((i) => i.kind))].sort(); const f = document.querySelector("form"); f.onsubmit = () => items.push({ kind: f.elements["kind"].value }); const items = []; draw(all, f.kind.selectedIndex); function draw(a) { return a; }';
   assert.deepEqual(codeClues(new Map([["index.html", "<form></form>"], ["g.js", code]])), []);

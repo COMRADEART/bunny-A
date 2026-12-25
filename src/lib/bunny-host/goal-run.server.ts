@@ -593,7 +593,7 @@ export class GoalEngine {
     // Memory comes back and Ollama is started again, perhaps only after hours: a night's work should not wait for a click.
     const patient = [...quick, ...(this.deps.outageDelaysMs ?? Array<number>(32).fill(900_000))];
     const call = async (messages: GoalMessage[]) => {
-      let stuck = 0;
+      let stuck = 0, empty = 0;
       for (let attempt = 0; ; attempt++) {
         const started = Date.now();
         try {
@@ -601,6 +601,11 @@ export class GoalEngine {
           if (reply.looped && !reply.text.trim()) throw new NoAnswer("The model thought in circles and gave no answer.");
           // Not an outage: the same request would take as long again and end the same way.
           if (!reply.text.trim() && reply.truncated && !schema) throw new NoAnswer("The model used up its whole answer thinking and wrote nothing.");
+          // It ended by itself with nothing written. That took minutes each time, so ask once more at once, then another way.
+          if (!reply.text.trim() && !schema) {
+            if (++empty > 1) throw new NoAnswer("The model gave an empty answer twice.");
+            attempt--; continue;
+          }
           if (!reply.text.trim()) throw new Error("The model gave an empty answer.");
           this.gauge.learn(model ?? "", messages.map((message) => message.content).join("\n"), reply.promptTokens);
           run.modelCalls++; run.outputTokens += reply.outputTokens; run.modelUsed = reply.model; this.loaded.add(reply.model);
