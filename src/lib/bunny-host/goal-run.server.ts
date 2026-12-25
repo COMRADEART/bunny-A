@@ -28,6 +28,8 @@ export type GoalRun = {
   modelCalls: number; outputTokens: number; activeMs: number; limitMs: number;
   createdAt: number; updatedAt: number; finishedAt: number | null;
 };
+/** Trouble that passes by itself, unlike a model that is not installed. */
+const isOutage = (error: unknown) => /fetch failed|ECONN|socket|terminated|HTTP 5\d\d|system memory|sent nothing|stopped in the middle/i.test(error instanceof Error ? `${error.message} ${String((error as { cause?: unknown }).cause ?? "")}` : String(error));
 export type GoalMessage = { role: "system" | "user" | "assistant"; content: string };
 export type GoalChat = (request: { model: string | null; messages: GoalMessage[]; schema?: object; maxTokens: number; signal: AbortSignal; temperature?: number }) => Promise<{ text: string; truncated: boolean; outputTokens: number; /** What the model counted for the prompt, when it says so. */ promptTokens?: number; /** It got stuck repeating itself and was stopped. */ looped?: boolean; model: string }>;
 /** What a call is for. Different models are good at different jobs. */
@@ -54,7 +56,7 @@ export type GoalDeps = {
   turn?: (signal: AbortSignal) => Promise<() => void>;
   /** Gives a model's memory back. Other agents pause themselves while memory is low. */
   unload?: (model: string) => Promise<void>;
-  retryDelaysMs?: readonly number[];
+  retryDelaysMs?: readonly number[]; /** Further waits when the trouble will pass by itself. */ outageDelaysMs?: number[];
 };
 
 const SEED = "from-chat.md";
@@ -587,7 +589,9 @@ export class GoalEngine {
   }
   /** One model call, retried through outages. A cut-off reply is continued and joined. */
   private async ask(run: GoalRun, model: string | null, prompt: string, signal: AbortSignal, maxTokens: number, schema?: object, temperature?: number, whole = true): Promise<string> {
-    const delays = this.deps.retryDelaysMs ?? [5_000, 30_000, 120_000, 300_000, 600_000];
+    const quick = this.deps.retryDelaysMs ?? [5_000, 30_000, 120_000, 300_000, 600_000];
+    // Memory comes back and Ollama is started again, perhaps only after hours: a night's work should not wait for a click.
+    const patient = [...quick, ...(this.deps.outageDelaysMs ?? Array<number>(32).fill(900_000))];
     const call = async (messages: GoalMessage[]) => {
       let stuck = 0;
       for (let attempt = 0; ; attempt++) {
@@ -604,6 +608,7 @@ export class GoalEngine {
           return reply;
         } catch (error) {
           signal.throwIfAborted();
+          const delays = isOutage(error) ? patient : quick;
           if (error instanceof NoAnswer || attempt >= delays.length) throw error;
           run.activity = `Model problem (${problemLine(error)}). Trying again.`;
           this.update(run, "goal.waiting", run.activity);

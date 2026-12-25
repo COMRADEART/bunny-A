@@ -122,7 +122,11 @@ export async function streamLocalChat(input: { base: string; model: string; mess
       body: JSON.stringify({ model: input.model, stream: true, think, options: input.options, messages: input.messages, ...(input.format ? { format: input.format } : {}) }),
       signal: AbortSignal.any([input.signal, idle.signal]),
     });
-    if (!response.ok || !response.body) throw new Error(`Ollama returned HTTP ${response.status}.`);
+    if (!response.ok || !response.body) {
+      // Ollama says what is wrong, such as too little memory; the number alone helps nobody.
+      const said = await response.json().then((value: { error?: unknown }) => value?.error, () => null);
+      throw new Error(`Ollama returned HTTP ${response.status}${typeof said === "string" && said ? `: ${said.slice(0, 300)}` : "."}`);
+    }
     const decoder = new TextDecoder();
     let text = "", buffer = "", truncated = false, outputTokens = 0, promptTokens: number | undefined, finished = false, looked = 0, thought = 0;
     const take = (line: string) => {

@@ -72,3 +72,10 @@ test("local chat: a model that asked to think little goes in circles unseen is s
     } finally { server.closeAllConnections(); server.close(); }
   }
 });
+
+test("local chat: when Ollama cannot answer, its own reason is passed on", async () => {
+  const server = createServer((req, res) => { req.resume(); if (req.url === "/api/show") return void res.end("{}"); res.statusCode = 500; res.end(JSON.stringify({ error: "model requires more system memory (20.1 GiB) than is available (9.4 GiB)" })); });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try { await assert.rejects(streamLocalChat({ base, model: "a", messages: [], options: {}, signal: new AbortController().signal }), /HTTP 500: model requires more system memory/); } finally { server.close(); }
+});
