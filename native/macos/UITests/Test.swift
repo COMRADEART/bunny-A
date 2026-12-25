@@ -242,6 +242,35 @@ import SwiftUI
       precondition(card.fittingSize.height > 120)
       capture(card, "goal-" + status)
     }
+    // A security round: choosing a project, at work, finished with every kind of result, applied, and nothing found.
+    s.securityProjects = [["id": "p1", "name": "My website", "path": "/Users/me/website"], ["id": "p2", "name": "Shop", "path": "/Users/me/shop"]]
+    let finding: (String, String, String, String) -> [String: Any] = { by, state, proof, what in
+      ["id": what, "by": by, "file": "index.html", "line": 12, "what": what, "harm": "Someone else could make the page do what they want.", "state": state, "proof": proof, "quote": "li.innerHTML = text;", "note": state == "open" ? "Name an exact version." : ""]
+    }
+    let results = [finding("spear", "fixed", "browser", "Text typed into the field \"note\" runs as code."), finding("sword", "fixed", "code", "A password or key is written in the code."),
+      finding("chakra", "open", "code", "A package may change by itself."), finding("sword", "unproven", "none", "The login may be tried without end.")]
+    let nothing = "Nothing found. That is not proof that the project is safe."
+    let rounds: [(String, [String: Any])] = [
+      ("running", ["status": "running", "by": "sword", "phase": "attack", "activity": "Attacker: access: looking for weak spots", "findings": [results[0]]]),
+      ("finished", ["status": "completed", "activity": "Fixed: 2. Still open: 1. Not proven: 1.", "findings": results, "changed": ["index.html", "config.js"], "notes": ["Known weaknesses of packages were not looked up, because a round has no internet."]]),
+      ("applied", ["status": "completed", "activity": "Fixed: 2. Still open: 1. Not proven: 1.", "decision": "applied", "findings": results, "changed": ["index.html", "config.js"], "refused": [["file": "config.js", "why": "It changed since the copy was made, so your version stays."]]]),
+      ("nothing", ["status": "completed", "activity": nothing, "findings": [[String: Any]](), "changed": [String]()]),
+      ("paused", ["status": "paused", "activity": "Paused", "reason": "The model could not be reached.", "findings": [[String: Any]]()]),
+    ]
+    s.snapshot = ["security": ["runs": rounds.map { name, run in run.merging(["id": name, "projectName": "My website", "activeMs": 300_000]) { old, _ in old } }]]
+    s.securityChanges["finished"] = [["file": "index.html", "lines": [["kind": " ", "text": "  const text = note.value;"], ["kind": "-", "text": "  li.innerHTML = text;"], ["kind": "+", "text": "  li.textContent = text;"]]]]
+    for (name, id) in [("choose", nil)] + rounds.map({ ($0.0, Optional($0.0)) }) {
+      let card = NSHostingView(rootView: InlineSecurityCard(messageId: UUID(), roundId: id, store: s).frame(width: 720).background(BunnyPalette.field))
+      card.setFrameSize(card.fittingSize)
+      precondition(card.fittingSize.height > 60)
+      capture(card, "security-" + name)
+    }
+    // Fixes can only be applied after they were shown.
+    precondition(!InlineSecurityCard.mayApply(changes: nil) && InlineSecurityCard.mayApply(changes: s.securityChanges["finished"]))
+    let before = s.chatMessages.count
+    wait { await s.sendChat(prompt: "/secure") }
+    precondition(s.chatMessages.count == before + 1 && s.chatMessages.last?.showsSecurity == true)
+    s.chatMessages.removeLast()
     // The measured models: one chosen, one that failed.
     s.snapshot = ["modelLab": ["running": false, "best": ["code": "a:9b", "plan": "a:9b", "review": "a:9b"], "scores": [
       ["model": "a:9b", "code": 85, "plan": 90, "review": 100, "tokensPerSecond": 51.2, "detail": ["x"]], ["model": "b:30b", "error": "does not load"]]]]

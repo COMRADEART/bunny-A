@@ -396,6 +396,9 @@ struct ChatMessage: Identifiable, Codable {
     var linkedGoalId: String? = nil
     /// Shows the measured local models.
     var showsModels: Bool? = nil
+    /// Shows a security round, or the projects to choose from while none is linked.
+    var showsSecurity: Bool? = nil
+    var linkedSecurityId: String? = nil
     var isStreaming: Bool = false
     var canPromoteToMission: Bool = false
     var timestamp = Date()
