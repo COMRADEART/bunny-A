@@ -112,12 +112,22 @@ export async function tryPage(files: ReadonlyMap<string, string>, signal: AbortS
       // Without this, the outline around a focused button would count as a change.
       const picture = async () => { await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur()); return page.screenshot(); };
       const before = biggest ? await picture() : null;
+      // So would a long page that Space and the arrows scroll. The page hears the keys all the same, and hears them first.
+      const holdStill = (on: boolean) => page.evaluate((on) => {
+        const own = window as unknown as { bunnyStill?: (event: Event) => void };
+        own.bunnyStill ??= (event) => event.preventDefault();
+        if (on) addEventListener("keydown", own.bunnyStill); else removeEventListener("keydown", own.bunnyStill);
+      }, on).catch(() => undefined);
+      await holdStill(true);
       let changed = false; // looked at after every key: right and then left can end where it began
       for (const key of ["w", "ArrowUp", "d", "ArrowRight", " ", "a", "ArrowLeft"]) {
         await page.keyboard.down(key); await page.waitForTimeout(220); await page.keyboard.up(key);
-        if (before && !changed) changed = !before.equals(await picture());
+        if (before && !changed) changed = await looksDifferent(page, before, await picture());
       }
+      await holdStill(false);
       const hears = (types: string[]) => page.evaluate((all) => (window as unknown as { bunnyHeard: (types: string[]) => boolean }).bunnyHeard(all), types).catch(() => false);
+      // A chart that moves by itself, on a page that hears no keys, did not answer them.
+      if (tool && changed && !(await hears(["keydown", "keyup", "keypress"]))) changed = false;
       let still = !biggest; // a page to use rather than a game to play
       if (before && !changed && !seen.size) {
         const drawn = await tryDrawing(page, log, () => { stuck?.refresh(); });
@@ -318,6 +328,22 @@ async function tryClock(page: Page, note: (action: string) => Promise<void>, add
   await page.evaluate((names) => document.querySelectorAll<HTMLElement>("button, [role=button]").forEach((item) => { if (names.includes(item.innerText.trim())) item.setAttribute("data-bunny-watched", ""); }), watched).catch(() => undefined);
   await note("Opened the page again, after 3 seconds had been set");
 }
+
+/**
+ * Whether two screenshots differ so that one could see it. The same page drawn twice may differ by a few levels at some rounded corner:
+ * compared byte by byte, that passed for a game that answers, and a page with a chart was then not tried at all.
+ */
+const looksDifferent = async (page: Page, before: Buffer, after: Buffer): Promise<boolean> => before.equals(after) ? false : page.evaluate(async (shots) => {
+  const [a, b] = await Promise.all(shots.map(async (shot) => {
+    const image = await createImageBitmap(new Blob([Uint8Array.from(atob(shot), (letter) => letter.charCodeAt(0))])), brush = new OffscreenCanvas(image.width, image.height).getContext("2d")!;
+    brush.drawImage(image, 0, 0);
+    return brush.getImageData(0, 0, image.width, image.height).data;
+  }));
+  if (a!.length !== b!.length) return true;
+  let seen = 0;
+  for (let i = 0; i < a!.length && seen < 4; i += 4) if (Math.max(Math.abs(a![i]! - b![i]!), Math.abs(a![i + 1]! - b![i + 1]!), Math.abs(a![i + 2]! - b![i + 2]!)) > 16) seen++;
+  return seen >= 4;
+}, [before.toString("base64"), after.toString("base64")]).catch(() => true);
 
 /** What the largest canvas shows, or what it would show if nothing had been drawn on it. */
 const picturesOf = (page: Page, blank = false) => page.evaluate((empty) => {
