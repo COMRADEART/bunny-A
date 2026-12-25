@@ -137,7 +137,7 @@ test("page check: a greyed-out start button is not a fault, and a moment without
     tryPage(page(`<button>New Game</button><div style="position:fixed;inset:0;background:red"></div>`), live), tryPage(page(CARDS("card.classList.add('taken');")), live)]);
   assert.deepEqual(grey!.problems, []);
   assert.match(covered!.problems.join(), /did not answer a click/);
-  assert.match(cards!.log.join("\n"), /Nobody clicked for a moment, and nothing changed: card 1 is now "card taken"/);
+  assert.match(cards!.log.join("\n"), /Nobody clicked for a moment, and nothing changed: card 1 is still "card taken"/);
 });
 
 const BOARD = (answers: boolean) => `<!doctype html><html><head><style>.cell{width:60px;height:60px}</style></head><body><p id="s">Your turn</p><p id="w"></p><div>${"<button class=cell></button>".repeat(9)}</div><button id="n">New round</button><script>
@@ -167,7 +167,7 @@ cells.forEach((c, i) => c.onclick = () => { for (let r = 5; r >= 0; r--) { const
 test("page check: what a click does elsewhere on the board is told too", { skip }, async () => {
   const log = (await tryPage(page(DROP), live))!.log.join("\n");
   assert.match(log, /Clicked cell 1 of 42 \(row 1 of 6, column 1\): cell 36 \(row 6 of 6, column 1\) went from "cell" to "cell red" -> yellow's turn/);
-  assert.match(log, /Nobody clicked for a moment, and nothing changed: cell 42 is now "cell yellow" -> /, "a square nobody took is not news");
+  assert.match(log, /Nobody clicked for a moment, and nothing changed: cell 42 is still "cell yellow" -> /, "a square nobody took is not news");
   assert.match(log, /Clicked cell 42 of 42 \(row 6 of 6, column 7\): it was "cell", now it is "cell yellow" -> red's turn/);
   assert.match(log, /Kept clicking the ones still free, 9 more, and stopped there with the game still going -> /);
 });
@@ -191,7 +191,161 @@ test("page check: a timer is watched while it runs, is paused, goes on and ends"
   assert.doesNotMatch(log, /Pressed "(Start|Pause)" -> /, "pressed without waiting, a timer looks as if it stood still");
   assert.match(still!.problems.join(), /After pressing "Start" the time stays at 42:17/);
   assert.match(runaway!.log.join("\n"), /Pressed "Pause" and waited 2 seconds: the time went from 42:1[345] to 42:1[0-3] -> /);
-  assert.match(silent!.log.join("\n"), /waited until it ran out: the time went from 00:03 to 00:00 -> (?!.*Time is up)/);
+  assert.match(silent!.log.join("\n"), /waited until it ran out: the time went from 00:03 to 00:00\. Apart from the time, nothing on the page changed -> (?!.*Time is up)/);
+});
+test("page check: what a reader would miss about a timer is said outright", { skip, timeout: 60_000 }, async () => {
+  const keeps = TIMER.replace("let left = 30, timer = null;", 'let left = 30, timer = null; el("s").value = localStorage.s ?? 30;').replace("const set = () => {", "const set = () => { localStorage.s = el(\"s\").value;").replace("</script>", "set();</script>");
+  const [good, silent, hasty, kept] = await Promise.all([page(TIMER), without('el("say").textContent = "Time is up!";'), without("left--;", "left = Math.max(0, left - 2);"), page(keeps)].map(async (files) => (await tryPage(files, live))!.log.join("\n")));
+  assert.match(good!, /^Opened and pressed "Start" -> 00:2\d/, "or the running time looks like a setting");
+  assert.doesNotMatch(good!, /^Opened the page again -> 00:30/m, "nothing was entered yet that could have been kept");
+  assert.match(silent!, /from 00:03 to 00:00\. Apart from the time, nothing on the page changed -> /);
+  assert.match(hasty!, /from 42:17 to 42:13, which is too fast: 4 seconds went by in 2 -> /);
+  assert.doesNotMatch(good!, /Apart from the time|too fast/);
+  assert.match(good!, /Opened the page again, after 3 seconds had been set -> 00:30/);
+  assert.match(kept!, /Opened the page again, after 3 seconds had been set -> 00:03/);
+});
+test("page check: on a long page the log says what a click brought up", { skip, timeout: 60_000 }, async () => {
+  const cards = Array.from({ length: 40 }, (_, i) => `<article role="button" class="card" onclick="document.getElementById('d').hidden=false">Animal ${i} lives somewhere</article>`).join("");
+  const log = (await tryPage(page(`<!doctype html><html><body><h1>Animals</h1>${cards}<button onclick="1">Idle</button><div id="d" hidden><p>Eats leaves all day</p></div></body></html>`), live))!.log;
+  const card = log.find((line) => /Pressed "Animal/.test(line)), idle = log.find((line) => /Pressed "Idle"/.test(line));
+  assert.match(card!, /\[new on the page: Eats leaves all day\]/);
+  assert.match(idle!, /\[the page shows the same as before\]/);
+  assert.doesNotMatch(log[0]!, /new on the page|same as before/);
+});
+test("page check: a stopwatch that shows hundredths is not called too fast", { skip, timeout: 60_000 }, async () => {
+  const { log } = (await tryPage(page(`<!doctype html><html><body><p id="d">00:01</p><button id="g">Start</button><script>g.onclick = () => { const from = Date.now(); setInterval(() => { const past = Date.now() - from; d.textContent = [past / 1000, past % 1000 / 10].map((part) => String(Math.floor(part)).padStart(2, "0")).join(":"); }, 30); };</script></body></html>`), live))!;
+  assert.match(log.join("\n"), /waited 2 seconds: the time went from/);
+  assert.doesNotMatch(log.join("\n"), /too fast/);
+});
+test("page check: a question a page asks is answered yes and written down", { skip, timeout: 60_000 }, async () => {
+  const log = (await tryPage(page(`<!doctype html><html><body><p id="a">Milk</p><button onclick="if (confirm('Delete Milk?')) a.remove()">Delete</button><p id="n">no name</p><button onclick="n.textContent = prompt('New name?') || 'cancelled'">Rename</button><button onclick="alert('Saved!')">Save</button></body></html>`), live))!.log;
+  const line = (name: string) => log.find((item) => item.startsWith(`Pressed "${name}"`))!;
+  assert.match(line("Delete"), /\[the page asked "Delete Milk\?" and was answered yes\]/);
+  assert.doesNotMatch(line("Delete"), /-> .*Milk .*\[/, "it is gone from the page");
+  assert.match(line("Rename"), /\[the page asked "New name\?" and was answered "Sample"\]/);
+  assert.match(line("Rename"), /-> .*Sample.*\[/);
+  assert.match(line("Save"), /\[a message box said "Saved!"\]/);
+});
+const DRAWING = `<!doctype html><html><body><button id="u" aria-label="Undo">↶</button><button id="r" title="Redo">↷</button><button id="e">Eraser</button><button id="x">Clear</button><canvas id="c" width="600" height="400"></canvas><script>
+const g = c.getContext("2d"), past = [], next = []; let on = false, rub = false; const keep = () => { localStorage.d = c.toDataURL(); }, copy = () => g.getImageData(0, 0, 600, 400);
+c.onpointerdown = (e) => { past.push(copy()); on = true; g.globalCompositeOperation = rub ? "destination-out" : "source-over"; g.lineWidth = rub ? 30 : 8; g.beginPath(); g.moveTo(e.offsetX, e.offsetY); };
+c.onpointermove = (e) => { if (!on) return; g.lineTo(e.offsetX, e.offsetY); g.stroke(); }; onpointerup = () => { on = false; keep(); };
+u.onclick = () => { if (past.length) { next.push(copy()); g.putImageData(past.pop(), 0, 0); keep(); } }; r.onclick = () => { if (next.length) { past.push(copy()); g.putImageData(next.pop(), 0, 0); keep(); } };
+e.onclick = () => { rub = !rub; }; x.onclick = () => { g.clearRect(0, 0, 600, 400); keep(); };
+if (localStorage.d) { const i = new Image(); i.onload = () => g.drawImage(i, 0, 0); i.src = localStorage.d; }</script></body></html>`;
+test("page check: a drawing page is drawn on, not judged as a game that stands still", { skip, timeout: 60_000 }, async () => {
+  const broken = (code: string, instead = "") => { assert.ok(DRAWING.includes(code)); return page(DRAWING.replace(code, instead)); };
+  const [good, dead, noUndo, forgets] = await Promise.all([page(DRAWING), broken("g.stroke();"), broken("g.putImageData(past.pop(), 0, 0);"), broken("i.src = localStorage.d;")].map((files) => tryPage(files, live)));
+  const log = good!.log.join("\n");
+  assert.deepEqual(good!.problems, []);
+  assert.match(log, /Dragged the mouse across the picture: something was drawn/);
+  assert.match(log, /Pressed "Undo": the picture is as it was before the last stroke/);
+  assert.match(log, /Pressed "Redo": the stroke is back/);
+  assert.match(log, /Opened the page again: the drawing is still there/);
+  assert.match(log, /Pressed "Eraser" and dragged along the same line: the picture changed/);
+  assert.match(log, /Pressed "Clear": the picture is empty again/);
+  assert.match(dead!.problems.join(), /Dragging the mouse across the picture draws nothing/);
+  assert.match(noUndo!.log.join("\n"), /Pressed "Undo": the picture stayed the same/);
+  assert.match(forgets!.log.join("\n"), /Opened the page again: the picture is empty again/);
+});
+test("page check: a picture that only stands there is fine, and one that stays empty is written down", { skip, timeout: 60_000 }, async () => {
+  const chart = (draw: string) => page(`<!doctype html><html><body><h1>Rain per month</h1><canvas id="c" width="600" height="300"></canvas><script>const g = c.getContext("2d"); ${draw}</script></body></html>`);
+  const [bars, empty] = await Promise.all([chart("g.fillRect(20, 50, 40, 200);"), chart("")].map((files) => tryPage(files, live)));
+  assert.deepEqual(bars!.problems, []);
+  assert.match(bars!.log.join("\n"), /Rain per month/);
+  assert.deepEqual(empty!.problems, [], "the first step of a goal may leave it for a later one");
+  assert.match(empty!.log.join("\n"), /The picture stays empty: nothing is ever drawn on it/);
+});
+test("page check: cards that can be dragged are dragged to another list and within their own", { skip, timeout: 60_000 }, async () => {
+  const board = (drop: string, load = "JSON.parse(localStorage.b || 'null') ||") => page(`<!doctype html><html><head><style>.list{float:left;width:200px;min-height:200px;margin:10px;background:#eee}.card{margin:6px;padding:14px;background:#fff}</style></head><body><h1>Board</h1><div class="list"></div><div class="list"></div><script>
+let b = ${load} [["Milk", "Bread", "Eggs"], []], held = null; const lists = [...document.querySelectorAll(".list")];
+const draw = () => lists.forEach((list, i) => { list.innerHTML = ""; b[i].forEach((name) => { const card = document.createElement("div"); card.className = "card"; card.draggable = true; card.textContent = name; card.ondragstart = (e) => { held = name; e.dataTransfer.setData("text/plain", name); }; list.append(card); }); });
+lists.forEach((list, i) => { list.ondragover = (e) => e.preventDefault(); list.ondrop = (e) => { e.preventDefault(); const over = e.target.closest(".card")?.textContent; if (over === held) return; ${drop} localStorage.b = JSON.stringify(b); draw(); }; }); draw();</script></body></html>`);
+  const move = "b = b.map((all) => all.filter((name) => name !== held)); const at = b[i].indexOf(over); b[i].splice(at < 0 ? b[i].length : at + 1, 0, held);";
+  const [good, dead, ends, forgets] = await Promise.all([board(move), board("return;"), board("if (b[i].includes(held)) return; " + move), board(move, "")].map((files) => tryPage(files, live)));
+  const log = good!.log.join("\n");
+  assert.deepEqual(good!.problems, []);
+  assert.match(log, /Dragged "Milk" onto the last one of its own list: the order is now Bread, Eggs, Milk/);
+  assert.match(log, /Dragged "Bread" to list 2 of 2: it is there now/);
+  assert.match(log, /Opened the page again after dragging: everything is where it was put/);
+  assert.match(dead!.log.join("\n"), /Dragged "Milk" to list 2 of 2: it did not move/);
+  assert.match(ends!.log.join("\n"), /Dragged "Milk" onto the last one of its own list: the order stayed the same/);
+  assert.match(forgets!.log.join("\n"), /Opened the page again after dragging: things are no longer where they were put/);
+  assert.doesNotMatch((await tryPage(page(`<!doctype html><html><body><ul><li>Milk</li><li>Bread</li></ul><img alt="x"><a href="#a">Top</a></body></html>`), live))!.log.join(), /Dragged/, "nothing there is made to be dragged");
+});
+test("page check: a chart next to a form is not judged as a game, not even while it is hidden or small", { skip, timeout: 60_000 }, async () => {
+  const chart = (style: string, code = "") => page(`<!doctype html><html><body><h1>Spending</h1><form id="f"><input id="n" type="number" placeholder="Amount" required><button>Add</button></form><p id="t"></p><canvas id="c" width="300" height="200" style="${style}"></canvas><script>
+const all = []; ${code} f.onsubmit = (e) => { e.preventDefault(); all.push(+n.value); f.reset(); c.style.display = "block"; const g = c.getContext("2d"); g.clearRect(0, 0, 300, 200); all.forEach((one, i) => g.fillRect(i * 40, 0, 30, one)); t.textContent = all.length + " entries"; };</script></body></html>`);
+  const checked = await Promise.all([chart("display:none"), chart("width:200px;height:60px"), chart("", 'addEventListener("keydown", (e) => { if (e.key === "Escape") f.reset(); }); c.addEventListener("pointerdown", () => {});')].map((files) => tryPage(files, live)));
+  for (const one of checked) {
+    assert.deepEqual(one!.problems, []);
+    assert.match(one!.log.join("\n"), /pressed "Add" -> .*1 entries.*\[the picture changed\]/);
+  }
+  const game = await tryPage(page(`<button onclick="this.remove()">Start</button><canvas id="c" width="600" height="400" style="display:none"></canvas>`), live);
+  assert.match(game!.problems.join(), /picture is only 0 by 0/, "a game must show its picture once it has started");
+});
+test("page check: a date that is filled in stays, and an empty one gets a day of this month", { skip, timeout: 60_000 }, async () => {
+  const dated = (extra: string) => page(`<!doctype html><html><body><form id="f"><input id="n" placeholder="Name"><input id="d" type="date" ${extra}><button>Add</button></form><ul id="l"></ul><script>
+const today = new Date(), month = today.getFullYear() + "-" + String(today.getMonth() + 1).padStart(2, "0"); if (d.dataset.filled) d.value = month + "-07";
+f.onsubmit = (e) => { e.preventDefault(); if (d.value.startsWith(month) || d.min) l.insertAdjacentHTML("beforeend", "<li>" + n.value + " on day " + d.value.slice(8) + "</li>"); n.value = ""; };</script></body></html>`);
+  const [filled, empty, later] = await Promise.all([dated('data-filled="1"'), dated(""), dated('min="2031-05-09"')].map((files) => tryPage(files, live)));
+  assert.match(filled!.log.join("\n"), /Typed Milk and pressed "Add" -> .*Milk on day 07/);
+  assert.match(empty!.log.join("\n"), /pressed "Add" -> .*Milk on day \d\d/);
+  assert.match(later!.log.join("\n"), /Typed Milk, 2031-05-09 and pressed "Add" -> .*Milk on day 09/);
+});
+test("page check: something edited is changed and saved, not only opened", { skip, timeout: 60_000 }, async () => {
+  const list = (save: string, inPlace: boolean) => page(`<!doctype html><html><body><form id="f"><input id="n" placeholder="Name" required><button id="s">Add</button></form><ul id="l"></ul><script>
+let all = ["Milk", "Bread"], at = -1; const draw = () => { l.innerHTML = all.map((name, i) => "<li><span>" + name + "</span> <button type='button' title='Edit' onclick='edit(" + i + ")'>✎</button></li>").join(""); };
+const change = (value) => { ${save} at = -1; draw(); };
+function edit(i) { at = i; ${inPlace ? `const li = l.children[i]; li.innerHTML = "<input value='" + all[i] + "'><button type='button'>Save</button><button type='button'>Cancel</button>"; li.children[1].onclick = () => change(li.children[0].value); li.children[2].onclick = draw;` : `n.value = all[i]; s.textContent = "Save";`} }
+f.onsubmit = (e) => { e.preventDefault(); if (at >= 0) change(n.value); else { all.push(n.value); draw(); } n.value = ""; s.textContent = "Add"; }; draw();</script></body></html>`);
+  const [place, above, broken] = await Promise.all([list("all[at] = value;", true), list("all[at] = value;", false), list("", true)].map((files) => tryPage(files, live)));
+  assert.match(place!.log.join("\n"), /Pressed "✎" next to "Eggs", changed "Eggs" to "Cheese" and pressed "Save" -> .*Cheese/);
+  assert.match(above!.log.join("\n"), /Pressed "✎" next to "Eggs", changed "Eggs" to "Cheese" and pressed "Save" -> .*Cheese/);
+  assert.match(broken!.log.join("\n"), /changed "Eggs" to "Cheese" and pressed "Save" -> (?!.*Cheese)/);
+});
+test("page check: the choices of a form are tried one after another", { skip, timeout: 60_000 }, async () => {
+  const log = (await tryPage(page(`<!doctype html><html><body><form id="f"><input id="n" type="number" placeholder="Amount" required><label><input type="radio" name="kind" value="in" checked> Income</label><label><input type="radio" name="kind" value="out"> Expense</label><button>Add</button></form><ul id="l"></ul><script>
+f.onsubmit = (e) => { e.preventDefault(); l.insertAdjacentHTML("beforeend", "<li>" + (f.kind.value === "in" ? "+" : "-") + n.value + "</li>"); f.reset(); };</script></body></html>`), live))!.log.join("\n");
+  assert.match(log, /Typed 40, Income and pressed "Add" -> .*\+40/);
+  assert.match(log, /Typed 41, Expense and pressed "Add" -> .*-41/);
+  assert.match(log, /Typed 42, Income and pressed "Add" -> .*\+42/);
+});
+test("page check: a quiz is played to its end, its wrong answers again, and opened once more", { skip, timeout: 90_000 }, async () => {
+  const quiz = (next: boolean, end: string, first = "ask();") => page(`<!doctype html><html><body><h1>Quiz</h1><div id="a"></div><script>
+const all = [1, 2, 3, 4, 5].map((n) => ({ q: n + " + " + n + "?", a: [2 * n, 2 * n + 1, 2 * n + 2], ok: 0 })); let list = all, at = 0, score = 0, wrong = [];
+function ask() { const one = list[at]; a.innerHTML = "<p>Best: " + (localStorage.best || 0) + "</p><p>Question " + (at + 1) + " of " + list.length + "</p><h2>" + one.q + "</h2>" + one.a.map((text, i) => "<button class='choice' onclick='say(" + i + ")'>" + text + "</button>").join("") + "<p id='v'></p>"; }
+function say(i) { const good = i === list[at].ok; if (good) score++; else wrong.push(list[at]); v.textContent = good ? "Correct!" : "Wrong!"; document.querySelectorAll(".choice").forEach((b) => { b.disabled = true; }); ${next ? 'a.insertAdjacentHTML("beforeend", "<button onclick=go()>Next question</button>");' : "setTimeout(go, 600);"} }
+function go() { at++; if (at < list.length) ask(); else { ${end} } }
+function done() { localStorage.best = Math.max(localStorage.best || 0, score); a.innerHTML = "<h2>Your score: " + score + " of " + list.length + "</h2><button onclick='again(all)'>New quiz</button><button onclick='again(wrong)'>Try the wrong ones again</button>"; }
+function again(some) { list = some; at = score = 0; wrong = []; ask(); }
+${first}</script></body></html>`);
+  const start = 'a.innerHTML = "<button onclick=ask()>Start quiz</button>";';
+  const [withNext, alone, endless, miscounts] = await Promise.all([quiz(true, "done();"), quiz(false, "done();", start), quiz(true, "at = list.length - 1; ask();"), quiz(true, "score++; done();")].map((files) => tryPage(files, live)));
+  for (const one of [withNext, alone]) {
+    const log = one!.log.join("\n");
+    assert.deepEqual(one!.problems, []);
+    assert.match(log, /Chose the answer "2" -> .*Correct!/);
+    assert.match(log, /Chose the answer "5" -> .*Wrong!/);
+    // The first answer is right: chosen at questions 1 and 4 of 5.
+    assert.match(log, /Answered all 5 questions, one answer each; the page called 2 right and 3 wrong, and its result fits: 2 of 5 -> .*Your score: 2 of 5/);
+    assert.match(log, /Pressed "Try the wrong ones again" -> .*Question 1 of 3/);
+    assert.match(log, /Opened the page again after the quiz -> /);
+    assert.doesNotMatch(log.split("after the quiz")[1]!, /Pressed "(\d+|Next question)"/, "single answers after a finished quiz say nothing new and confuse the reviewer");
+  }
+  assert.match(miscounts!.log.join("\n"), /the page called 2 right and 3 wrong, BUT its result says 3 of 5 -> /);
+  assert.match(endless!.log.join("\n"), /Answered 40 questions, and the quiz did not end/);
+});
+test("page check: a button that never stands still is pressed too, a covered one is not", { skip, timeout: 60_000 }, async () => {
+  const moving = (extra = "", css = "") => page(`<!doctype html><html><head><style>${css}@keyframes sway{from{margin-left:0}to{margin-left:60px}}#b{animation:sway .4s infinite alternate}#o{position:fixed;inset:0;background:#0003}</style></head><body><button id="b" onclick="n.textContent = 'Hello Ann'">Greet</button><p id="n"></p>${extra}</body></html>`);
+  const [free, covered, below] = await Promise.all([moving(), moving('<div id="o"></div>'), moving("", "html{scroll-behavior:smooth}body{padding:900px 0}")].map((files) => tryPage(files, live)));
+  assert.match(free!.log.join("\n"), /Pressed "Greet" -> .*Hello Ann/);
+  assert.match(below!.log.join("\n"), /Pressed "Greet" -> .*Hello Ann/, "a page that scrolls smoothly is not there yet at once");
+  assert.doesNotMatch(covered!.log.join("\n"), /Hello Ann/);
+});
+test("page check: text that is still fading in is waited for", { skip, timeout: 60_000 }, async () => {
+  const log = (await tryPage(page(`<!doctype html><html><head><style>@keyframes in{from{opacity:0}to{opacity:1}}@keyframes star{from{opacity:.4}to{opacity:.9}}.new{animation:in .5s steps(1)}#s{animation:star 2s infinite}</style></head><body><i id="s">*</i><button onclick="n.innerHTML = '<p class=new>Hello Ann</p>'">Greet</button><div id="n"></div></body></html>`), live))!.log;
+  assert.match(log.join("\n"), /Pressed "Greet" -> .*Hello Ann/);
 });
 test("page check: a time of day beside a start button is not taken for a timer", { skip }, async () => {
   const seen = await tryPage(page(`<p id="t">Doors open at 10:30</p><button onclick="document.getElementById('t').textContent='Question 1, doors open at 10:30'">Start quiz</button>`), live);
@@ -274,11 +428,11 @@ async function goal(replies: (prompt: string, model: string | null) => string, w
     tryPage: async (all) => ({ problems: works(all.get("index.html") ?? ""), log: used(all.get("index.html") ?? "") }),
     pickModel: (role, avoid) => (role === "code" ? ["coder", "second"].find((name) => !avoid.includes(name)) ?? null : role),
     chat: async ({ model, messages, schema, maxTokens }) => {
-      const prompt = messages.map((item) => item.content).join("\n"), kind = !schema ? "code" : "changes" in (schema as { properties: object }).properties ? "changes" : "checks" in (schema as { properties: object }).properties ? "usage" : "complete" in (schema as { properties: object }).properties ? "review" : "plan";
+      const prompt = messages.map((item) => item.content).join("\n"), kind = !schema ? "code" : "names" in (schema as { properties: object }).properties ? "names" : "changes" in (schema as { properties: object }).properties ? "changes" : "checks" in (schema as { properties: object }).properties ? "usage" : "complete" in (schema as { properties: object }).properties ? "review" : "plan";
       models.push(`${kind}:${model}`);
       if (kind === "changes") rooms.push(maxTokens);
-      const text = /THIS STEP: Check:/.test(prompt) ? "=== NOTES ===\nfine\n=== END NOTES ===" : replies(["code", "usage", "changes"].includes(kind) ? prompt : kind, model);
-      return { text: [CIRCLES, USED_UP].includes(text) ? "" : text, truncated: text === USED_UP, outputTokens: 1, model: model!, looped: text === CIRCLES };
+      const text = /THIS STEP: Check:/.test(prompt) ? "=== NOTES ===\nfine\n=== END NOTES ===" : replies(["code", "usage", "changes", "names"].includes(kind) ? prompt : kind, model);
+      return { text: [CIRCLES, USED_UP].includes(text) ? "" : text, truncated: text === USED_UP || text.endsWith("cut off he"), outputTokens: 1, model: model!, looped: text === CIRCLES };
     },
   });
   try {
@@ -341,7 +495,7 @@ test("goal: a fast model that thinks in circles is asked for a list of changes b
   const asked: string[] = [], change = (find: string, replace: string) => ({ file: "index.html", find, replace });
   const answers = [
     [change('  { name: "Hulk", team: "x" },', '  { name: "Hulk", team: "green" },'), change("not in the file", "x")], // one does not fit: none is saved
-    [change('  { name: "Hulk", team: "x" },', ["Hulk", "Thor", "Loki", "Hela", "Odin"].map((name) => `  { name: "${name}", team: "x" },`).join("\n"))], // there already
+    [change('  { name: "Hulk", team: "x" },', ["Hulk", "Thor", "Loki", "Hela"].map((name) => `  { name: "${name}", team: "x" },`).join("\n"))], // all there already
     [change('  { name: "Hulk", team: "x" },', '  { name: "Hulk", team: "x" },\n  { name: "Wasp", team: "x" },')],
   ];
   const { run, models, html: result } = await goal((prompt) => prompt === "plan" ? JSON.stringify({ steps: steps("Build it", "Add heroes") }) : prompt === "review" ? JSON.stringify({ complete: true, summary: "s", steps: [] })
@@ -368,6 +522,62 @@ test("goal: a list of changes that runs on without end is cut early and asked fo
   assert.match(result, /v2/);
   assert.ok(!models.includes("code:second"), "the slow model was not needed");
   assert.deepEqual(rooms, [6_000, 6_000], "a good list is short; the full room only makes a bad one take minutes longer");
+});
+test("goal: many entries are added in small parts, with names chosen first", async () => {
+  const old = Array.from({ length: 10 }, (_, i) => `Old${i}`), fresh = Array.from({ length: 14 }, (_, i) => `New${i}`), asked: string[] = [];
+  let rest = "", choices = 0;
+  const { run, models, html: result } = await goal((prompt) => {
+    if (prompt === "plan") return JSON.stringify({ steps: steps("Build it", "Add 14 more heroes") });
+    if (prompt === "review") return JSON.stringify({ complete: true, summary: "s", steps: [] });
+    if (/THIS STEP: Build/.test(prompt)) return html(HEROES(...old));
+    if (/"names": up to/.test(prompt)) assert.match(prompt, /such as Old0, .*Old9, so/, "examples from the whole list, or all new ones are like its first");
+    if (/"names": up to/.test(prompt)) return JSON.stringify({ names: choices++ ? fresh : ["Old1", "old2", "Old3 (from the film)", "The Hero (Old4)", "X", ...fresh.slice(0, 5)] });
+    const want = /an entry for each of these \d+ and nothing else: (.+)\./.exec(prompt)?.[1]!.split(", ");
+    if (!want) { rest = prompt; return JSON.stringify({ changes: [], notes: "" }); }
+    asked.push(want.join());
+    if (asked.length === 1) return "no JSON"; // read twice, then put back
+    if (asked.length === 2) return "no JSON";
+    return JSON.stringify({ changes: [{ file: "index.html", find: "];</script>", replace: `${want.map((name) => `  { name: "${name}", team: "x" },\n`).join("")}];</script>` }], notes: "" });
+  }, () => [], "completed");
+  assert.deepEqual(asked, [fresh.slice(0, 10).join(), fresh.slice(0, 10).join(), fresh.slice(10).join(), fresh.slice(0, 10).join()], "known names and names of a group are left out, whatever their case, and a part that failed is tried once more");
+  for (const name of [...old, ...fresh]) assert.equal(result.split(`"${name}"`).length, 2, name);
+  assert.match(rest, /already added for this step: New10, .*New13, New0, .*New9\. /);
+  assert.equal(run.steps[1]!.state, "done");
+  assert.ok(!models.includes("code:second"));
+});
+test("goal: a part of a list that breaks the page is taken back, and the others stay", async () => {
+  const fresh = Array.from({ length: 20 }, (_, i) => `New${i}`);
+  const { run, html: result } = await goal((prompt) => {
+    if (prompt === "plan") return JSON.stringify({ steps: steps("Build it", "Add 20 more heroes") });
+    if (prompt === "review") return JSON.stringify({ complete: true, summary: "s", steps: [] });
+    if (/THIS STEP: Build/.test(prompt)) return html(HEROES(...Array.from({ length: 10 }, (_, i) => `Old${i}`)));
+    if (/"names": up to/.test(prompt)) return JSON.stringify({ names: fresh });
+    const want = /nothing else: (.+)\./.exec(prompt)?.[1]!.split(", ") ?? [];
+    return JSON.stringify({ changes: want.length ? [{ file: "index.html", find: "];</script>", replace: `${want.map((name) => `  { name: "${name}", team: "x" },\n`).join("")}];</script>` }] : [], notes: "" });
+  }, (text) => (text.includes('"New3"') ? ["boom"] : []), "completed");
+  assert.match(result, /New19/); assert.doesNotMatch(result, /New3"/); assert.match(result, /Old9/);
+  assert.equal(run.steps[1]!.state, "done");
+});
+test("goal: a planned step that only looks again may find nothing to change", async () => {
+  const { run, models } = await goal((prompt) => prompt === "plan" ? JSON.stringify({ steps: steps("Build it", "Verify the page shows everything") }) : prompt === "review" ? JSON.stringify({ complete: true, summary: "s", steps: [] })
+    : /THIS STEP: Build/.test(prompt) ? html("v1") : "=== NOTES ===\nall is there\n=== END NOTES ===", () => [], "completed");
+  assert.equal(run.steps[1]!.state, "done");
+  assert.equal(models.filter((item) => item === "code:coder").length, 3, "build, look and the check before the end: nothing is asked twice");
+  assert.ok(!models.includes("code:second"));
+});
+test("goal: from an answer that repeats entries the new ones are kept", async () => {
+  const { models, html: result } = await goal((prompt) => prompt === "plan" ? JSON.stringify({ steps: steps("Build it", "Add heroes") }) : prompt === "review" ? JSON.stringify({ complete: true, summary: "s", steps: [] })
+    : /THIS STEP: Build/.test(prompt) ? html(HEROES("Hulk", "Thor", "Loki", "Hela")) : /THIS STEP: Add/.test(prompt) ? html(HEROES("Hulk", "Thor", "Loki", "Hela", "Odin", "Thor", "Loki", "Hela", "Wasp")) : "=== NOTES ===\nfine\n=== END NOTES ===", () => [], "completed");
+  assert.deepEqual([...result.matchAll(/name: "(\w+)"/g)].map((match) => match[1]), ["Hulk", "Thor", "Loki", "Hela", "Odin", "Wasp"]);
+  assert.equal(models.filter((name) => /^(?:code|changes):/.test(name)).length, 3, "nothing is asked twice");
+});
+test("goal: notes that are shortened too long are cut, not continued", async () => {
+  let asked = 0;
+  const names = Array.from({ length: 12 }, (_, i) => `Part ${i}`);
+  const { run } = await goal((prompt) => prompt === "plan" ? JSON.stringify({ steps: steps(...names) }) : prompt === "review" ? JSON.stringify({ complete: true, summary: "s", steps: [] })
+    : /Shorten these working notes/.test(prompt) ? (asked++, "game.js: the loop\nplayer.js: the hero\ncut off he") : `${html(String(prompt.length))}\n=== NOTES ===\n${"long note ".repeat(68)}\n=== END NOTES ===`, () => [], "completed");
+  assert.equal(asked, 1);
+  assert.match(run.notes, /^game\.js: the loop\nplayer\.js: the hero(?!\ncut off)/);
 });
 test("goal: a step that loses an entry nobody asked to remove is not saved and is told so", async () => {
   const seen: string[] = [];

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addedTwice, checkFile, copiedEntry, lostEntries, onlyLooks, codeClues, fitHistory, GoalEngine, GOAL_FORMAT, joinReply, looseFind, missingReferences, parseOutput, stitch, type GoalChat, type GoalDeps } from "./goal-run.server.ts";
+import { addedTwice, checkFile, copiedEntry, entriesWanted, lostEntries, onlyLooks, withoutRepeats, codeClues, fitHistory, GoalEngine, GOAL_FORMAT, joinReply, looseFind, missingReferences, parseOutput, stitch, type GoalChat, type GoalDeps } from "./goal-run.server.ts";
 
 const signalless = (text: string, truncated = false) => ({ text, truncated, outputTokens: 1, model: "fake" });
 const file = (name: string, body: string, notes = "") => `=== FILE: ${name} ===\n${body}\n=== END FILE ===\n${notes ? `=== NOTES ===\n${notes}\n=== END NOTES ===` : ""}`;
@@ -209,12 +209,49 @@ test("goal: a damaged state file is set aside", async () => {
 test("goal: entries and names that a change adds a second time are found, ordinary repetition is not", () => {
   const list = (...names: string[]) => `const heroes = [\n${names.map((name) => `  { name: "${name}", "team": "Solo", "size": 1 },\n`).join("")}];\n`;
   const map = (...names: string[]) => `const ICONS = { // "Loki": here\n  ${names.map((name) => `"${name}": "{"`).join(", ")}\n};\n`;
-  assert.deepEqual(addedTwice(list("Hulk", "Thor"), list("Hulk", "Thor", "Wasp", "Thor")), ["Thor"]);
+  assert.deepEqual(addedTwice(list("Hulk", "Thor", "Loki"), list("Hulk", "Thor", "Loki", "Wasp", "Thor")), ["Thor"]);
   assert.deepEqual(addedTwice(map("Loki", "Blade"), map("Loki", "Blade", "Namor", "Loki", "Blade")), ["Loki", "Blade"]);
   const long = `  { name: "Thor", powers: "Flight, and control over thunder and lightning." },\n`, rows = (n: number) => `const heroes = [\n${long.repeat(n)}];\n`;
   assert.deepEqual([copiedEntry(rows(1), rows(2)), copiedEntry(rows(2), rows(2)), copiedEntry("", rows(1)), copiedEntry("", "  { x: 0, y: 0 },\n".repeat(9))], [long.trim(), null, null, null], "one entry copied word for word is a mistake already; short equal rows are not");
   assert.deepEqual(addedTwice(map("Loki", "Loki"), map("Loki", "Loki", "Namor")), [], "it was so before this change");
   assert.deepEqual(addedTwice("", list("Hulk", "Thor", "Wasp") + map("Hulk", "Thor") + map("Hulk", "Thor").replace("ICONS", "COLORS")), [], "the same name in different lists");
+});
+test("goal: a step that wants many more entries in a list is told from other steps", () => {
+  assert.equal(entriesWanted("Expand dataset to a comprehensive Marvel hero list. Add many more heroes across more teams", 50), 40);
+  assert.equal(entriesWanted("Expand the dataset. Add many more heroes (100+) across more teams", 50), 40, "never more than that in one step");
+  assert.equal(entriesWanted("Add 20 more recipes", 12), 20);
+  assert.equal(entriesWanted("Extend the list to 60 heroes", 45), 15);
+  assert.equal(entriesWanted("Extend the list to 60 heroes", 60), 0);
+  for (const other of ["Extend the list with sorting", "Add 20 px of padding to the cards", "Add 3 more heroes", "Extend HERO_GLYPHS with a unique emoji per new hero", "Remove 20 duplicate heroes from the list", "Add a list view"]) assert.equal(entriesWanted(other, 50), 0, other);
+});
+test("goal: list entries are known whatever stands before their name, and lists inside them are not", () => {
+  const list = (...names: string[]) => `const all = [\n${names.map((name, i) => `  { id: ${i + 1}, "class": 'Bird', name: "${name}" },\n`).join("")}];\n`;
+  assert.deepEqual(lostEntries(list("Owl", "Emu", "Kiwi"), list("Owl", "Kiwi"), "Check the filter"), ["Emu"]);
+  assert.deepEqual(addedTwice(list("Owl", "Emu", "Kiwi"), list("Owl", "Emu", "Kiwi", "Owl", "Emu", "Kiwi")), ["Owl", "Emu", "Kiwi"]);
+  const films = (...heroes: string[]) => `const all = [\n${heroes.map((name) => `  {\n    name: "${name}",\n    films: [\n      { title: "One" },\n      { title: "Two" },\n      { title: "Three" },\n    ],\n  },\n`).join("")}];\n`;
+  assert.deepEqual(addedTwice(films("Hulk"), films("Hulk", "Thor")), [], "two heroes may be in the same films");
+});
+test("goal: lists that repeat names on purpose are left alone", () => {
+  const types = `const TYPES = [\n${["slime", "bat", "ghost", "boss"].map((name) => `  { name: "${name}", hp: 3, speed: 2 },\n`).join("")}];\n`;
+  const at = (...places: [string, number][]) => `const LEVEL = [\n${places.map(([name, x]) => `  { name: "${name}", x: ${x}, y: 20 },\n`).join("")}];\n`;
+  const level = at(["slime", 10], ["slime", 50], ["bat", 90], ["bat", 120], ["ghost", 150], ["ghost", 180]);
+  for (const [before, after] of [["", level], [types, types + level], [at(["slime", 10], ["bat", 90], ["ghost", 150]), level]] as const) {
+    assert.equal(withoutRepeats(before, after), after);
+    assert.deepEqual(addedTwice(before, after), []);
+  }
+  assert.deepEqual(lostEntries(level, at(["slime", 10], ["bat", 90]), "Make the level easier"), []);
+  const note = `  { freq: 440, duration: 0.25, type: "square", volume: 0.5 },\n`;
+  assert.equal(copiedEntry("", `const song = [\n${note}${note}];`), null);
+});
+test("goal: entries added once more are taken out and the new ones stay", () => {
+  const line = (name: string, more = "") => `  { id: 1, name: "${name}", team: "x"${more} },\n`, list = (...lines: string[]) => `const all = [\n${lines.join("")}];\n`;
+  const old = list(line("Owl"), line("Emu"), line("Rhea"));
+  assert.equal(withoutRepeats(old, list(line("Owl"), line("Emu"), line("Rhea"), line("Kiwi"), line("Owl", ", big: 1"), line("Emu"))), list(line("Owl"), line("Emu"), line("Rhea"), line("Kiwi")));
+  assert.equal(withoutRepeats(old, list(line("Owl", ", big: 1"), line("Kiwi"), line("Owl"), line("Emu"))), list(line("Kiwi"), line("Owl"), line("Emu")), "the one that was there stays, wherever the new one stands");
+  assert.equal(withoutRepeats(old, list(line("Owl"), line("Emu"), line("Kiwi"), line("Kiwi"))), list(line("Owl"), line("Emu"), line("Kiwi")), "new ones count too");
+  for (const kept of [list(line("Owl", ", big: 1"), line("Emu")), list(line("Emu"))]) assert.equal(withoutRepeats(old, kept), kept, "changed or removed is not repeated");
+  const twice = list(line("Owl"), line("Owl"));
+  assert.equal(withoutRepeats(twice, twice), twice, "what was there twice before is not this change's doing");
 });
 test("goal: list entries that vanish without being asked to are found", () => {
   const list = (...names: string[]) => `const heroes = [\n${names.map((name) => `  { name: "${name}", team: "x" },\n`).join("")}];\n`;
@@ -222,13 +259,13 @@ test("goal: list entries that vanish without being asked to are found", () => {
   assert.deepEqual(lostEntries(all, less, "Sanity-check the filters"), ["Thor"]);
   assert.deepEqual(lostEntries(list("Hulk", "Thor", "Thor"), list("Hulk"), "Remove duplicate Thor entry"), ["Thor"], "one of two should stay");
   assert.deepEqual(lostEntries(list("Hulk", "Thor", "Thor"), list("Hulk", "Thor"), "Clean up"), []);
-  assert.deepEqual(lostEntries(all, less, "Remove Thor from the list"), [], "asked for");
+  for (const step of ["Remove Thor from the list", "Merge similar heroes", "Simplify the list", "Rewrite the heroes with better balance"]) assert.deepEqual(lostEntries(all, less, step), [], "asked for");
   assert.deepEqual(lostEntries(all, list("Hulk", "Thor Odinson", "Wasp"), "Improve the names"), [], "renamed, not lost");
   assert.deepEqual(lostEntries(all, "const heroes = load();", "Move the data to data.js"), [], "the whole list went elsewhere");
 });
 test("goal: a step that only looks again is told from one that changes something", () => {
-  for (const title of ["Final verification", "Verify the filters", "Test everything", "Sanity-check rendering and filters after expansion", "Double check the modal", "Final Check", "Quick review of the code"]) assert.ok(onlyLooks(title), title);
-  for (const title of ["Checkout page", "Add a check for empty names", "Fix the quick filter", "Final polish", "Testimonials section", "Reviews list"]) assert.ok(!onlyLooks(title), title);
+  for (const title of ["Final verification", "Verify the filters", "Test everything", "Sanity-check rendering and filters after expansion", "Double check the modal", "Final Check", "Quick review of the code", "Re-verify counts and rendering after rebalancing", "Recheck the filter"]) assert.ok(onlyLooks(title), title);
+  for (const title of ["Checkout page", "Add a check for empty names", "Fix the quick filter", "Final polish", "Testimonials section", "Reviews list", "Retest button for the quiz", "Reviewer names", "Check-in page", "Review section for products", "Test mode for the quiz", "Check boxes for each task", "Test data"]) assert.ok(!onlyLooks(title), title);
 });
 test("goal: edits, checks and joining", async () => {
   const edit = parseOutput("=== EDIT: a.js ===\n<<<<<<< FIND\nold\n=======\nnew\n>>>>>>> REPLACE\n=== END EDIT ===");

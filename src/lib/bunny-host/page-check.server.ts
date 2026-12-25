@@ -53,8 +53,22 @@ export async function tryPage(files: ReadonlyMap<string, string>, signal: AbortS
       if (!library) { add(`The page needs ${clip(url.origin, 80)}, which it may not use. Make it in code instead.`); return route.abort(); }
       return route.continue();
     });
+    // What a page listens for tells a game from a page to draw on and from a picture that only stands there.
+    // Only calls from a file count: the test browser listens for clicks of its own.
+    await context.addInitScript(() => {
+      const heard = new Set<string>(), add = EventTarget.prototype.addEventListener;
+      EventTarget.prototype.addEventListener = function (this: EventTarget, type: string, ...rest: unknown[]) { if (/https?:/.test(new Error().stack ?? "")) heard.add(type); return (add as (...all: unknown[]) => void).call(this, type, ...rest); };
+      Object.defineProperty(window, "bunnyHeard", { value: (types: string[]) => types.some((type) => heard.has(type) || [window, document, document.body, ...document.querySelectorAll("canvas")].some((item) => (item as unknown as Record<string, unknown>)[`on${type}`])) });
+    });
     const page = await context.newPage();
-    page.on("dialog", (dialog) => { events++; void dialog.dismiss().catch(() => undefined); });
+    const said: string[] = [];
+    // Answered as by someone who wants what they clicked: told no, a button that asks first looked broken.
+    page.on("dialog", (dialog) => {
+      events++;
+      const text = `"${clip(dialog.message().replace(/\s+/g, " ").trim(), 100)}"`, kind = dialog.type();
+      if (kind !== "beforeunload" && said.length < 5) said.push(kind === "alert" ? `a message box said ${text}` : `the page asked ${text} and was answered ${kind === "prompt" ? '"Sample"' : "yes"}`);
+      void dialog.accept(kind === "prompt" ? "Sample" : undefined).catch(() => undefined);
+    });
     page.on("response", (response) => { if (response.status() >= 400 && !response.url().startsWith(ORIGIN)) add(`This library address does not work: ${clip(response.url(), 160)}`); });
     page.on("framenavigated", () => { events++; });
     const cdp = await context.newCDPSession(page);
@@ -69,15 +83,19 @@ export async function tryPage(files: ReadonlyMap<string, string>, signal: AbortS
     await page.goto(`${ORIGIN}/${start}`, { waitUntil: "load", timeout: 25_000 }).catch((error: Error) => add(`The page did not load: ${clip(error.message.split("\n")[0]!, 160)}`));
     await page.waitForTimeout(800);
     if (options.play !== false) {
+      let started = "";
       const button = page.locator("button, [role=button], input[type=button], a").filter({ hasText: /start|play|begin|new game|go!?$/i }).first();
       if (await button.isVisible().catch(() => false) && await button.isEnabled().catch(() => false)) {
         const label = clip((await button.innerText().catch(() => "")).trim(), 30);
-        await button.click({ timeout: 2_000 }).catch(() => add(`The "${label}" button did not answer a click: something covers it, or its code never ends.`));
+        await button.click({ timeout: 2_000 }).then(() => { started = label; }, () => add(`The "${label}" button did not answer a click: something covers it, or its code never ends.`));
         await page.waitForTimeout(500);
       }
-      const canvas = await page.evaluate(() => [...document.querySelectorAll("canvas")].map((item) => { const box = item.getBoundingClientRect(); return [Math.round(box.width), Math.round(box.height)]; }));
+      // A chart is often hidden until there is something to show; a game that has started has no such reason.
+      const canvas = await page.evaluate((pressed) => [...document.querySelectorAll("canvas")].filter((item) => pressed || item.checkVisibility()).map((item) => { const box = item.getBoundingClientRect(); return [Math.round(box.width), Math.round(box.height)]; }), started !== "");
+      // Fields to write in belong to a tool; there the picture is a chart, not a game or something to draw on.
+      const tool = !started && await page.evaluate(() => [...document.querySelectorAll("input, textarea")].some((item) => item.checkVisibility() && !["range", "color", "checkbox", "radio", "button", "submit", "reset", "file"].includes((item as HTMLInputElement).type))).catch(() => false);
       const biggest = canvas.sort((a, b) => b[0]! * b[1]! - a[0]! * a[1]!)[0];
-      if (biggest && (biggest[0]! < 100 || biggest[1]! < 100)) add(`The picture is only ${biggest[0]} by ${biggest[1]} pixels on a 1000 by 640 screen, so nothing can be seen.`);
+      if (biggest && !tool && (biggest[0]! < 100 || biggest[1]! < 100)) add(`The picture is only ${biggest[0]} by ${biggest[1]} pixels on a 1000 by 640 screen, so nothing can be seen.`);
       // Without this, the outline around a focused button would count as a change.
       const picture = async () => { await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur()); return page.screenshot(); };
       const before = biggest ? await picture() : null;
@@ -86,8 +104,20 @@ export async function tryPage(files: ReadonlyMap<string, string>, signal: AbortS
         await page.keyboard.down(key); await page.waitForTimeout(220); await page.keyboard.up(key);
         if (before && !changed) changed = !before.equals(await picture());
       }
-      if (before && !changed && !seen.size) add("After starting, the picture never changes, even while W, A, D, the arrow keys and Space are pressed.");
-      if (!biggest) await tryControls(page, (problem) => { if (!seen.size) add(problem); }, () => events, log, () => { stuck?.refresh(); });
+      const hears = (types: string[]) => page.evaluate((all) => (window as unknown as { bunnyHeard: (types: string[]) => boolean }).bunnyHeard(all), types).catch(() => false);
+      let still = !biggest; // a page to use rather than a game to play
+      if (before && !changed && !seen.size) {
+        const drawn = await tryDrawing(page, log, () => { stuck?.refresh(); });
+        if (drawn || tool) still = true;
+        else if (started || await hears(["keydown", "keyup", "keypress"])) add("After starting, the picture never changes, even while W, A, D, the arrow keys and Space are pressed, or when the mouse is dragged across it.");
+        else if (await hears(["pointerdown", "mousedown", "touchstart"])) add("Dragging the mouse across the picture draws nothing.");
+        else {
+          still = true;
+          // Not a fault yet: the first step of a goal often leaves the drawing for a later one.
+          if (await picturesOf(page) === await picturesOf(page, true)) log.push("The picture stays empty: nothing is ever drawn on it");
+        }
+      }
+      if (still) await tryControls(page, (problem) => { if (!seen.size) add(problem); }, () => events, log, () => { stuck?.refresh(); }, started, said);
     }
     if (options.probe) probe = await page.evaluate(options.probe).catch((error: Error) => ({ error: clip(error.message, 200) }));
   };
@@ -129,10 +159,15 @@ async function fillIn(page: Page, turn: number): Promise<{ label: string; typed:
   const typed: string[] = [], numbers = [40, 15, 3], word = ["Milk", "Bread", "Eggs"][turn % 3]!;
   for (const field of (await fields.all()).slice(0, 8)) {
     if (!(await field.isVisible().catch(() => false)) || !(await field.isEditable().catch(() => false))) continue;
-    const [type, min, max] = await field.evaluate((item: HTMLInputElement) => [item.type, item.min, item.max] as const);
+    const [type, min, max, filled] = await field.evaluate((item: HTMLInputElement) => [item.type, item.min, item.max, item.value] as const);
+    // A page that fills in today wants it left: entries of another month may rightly not be shown.
+    if (filled && ["date", "month", "week", "time", "datetime-local"].includes(type)) { last ??= field; continue; }
+    const now = new Date(), next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1), near = next.getMonth() === now.getMonth() ? next : now;
+    const two = (part: number) => String(part).padStart(2, "0"), month = `${near.getFullYear()}-${two(near.getMonth() + 1)}`, plain = `${month}-${two(near.getDate())}`;
+    const day = min > plain ? min.slice(0, 10) : max && max < plain ? max.slice(0, 10) : plain;
     // Different numbers, so that a sum of them can be seen to be right or wrong.
     const number = Math.min(Math.max(numbers[typed.length % 3]! + turn, Number(min || -Infinity)), Number(max || Infinity));
-    const value = ({ number: String(number), email: "ann@example.com", url: "https://example.com", date: min || "2030-01-15", time: "10:30", month: "2030-01", week: "2030-W03", "datetime-local": "2030-01-15T10:30", tel: "5550100" } as Record<string, string>)[type] ?? word;
+    const value = ({ number: String(number), email: "ann@example.com", url: "https://example.com", date: day, time: "10:30", month: day.slice(0, 7), week: "2030-W03", "datetime-local": `${day}T23:30`, tel: "5550100" } as Record<string, string>)[type] ?? word;
     if (await field.fill(value, { timeout: 1_000 }).then(() => true, () => false)) { last = field; typed.push(value); }
   }
   if (!last) return null;
@@ -141,6 +176,19 @@ async function fillIn(page: Page, turn: number): Promise<{ label: string; typed:
     const label = options[turn % options.length];
     if (label && await list.selectOption({ label }, { timeout: 1_000 }).then(() => true, () => false)) typed.push(label);
   }
+  // Another choice every time: with the first one only, a page of income and expenses never showed an expense.
+  typed.push(...await page.evaluate((turn) => {
+    const groups = new Map<string, HTMLInputElement[]>();
+    for (const item of document.querySelectorAll<HTMLInputElement>("form input[type=radio]")) {
+      // The button itself is often hidden behind a label drawn in its place.
+      if (!item.disabled && (item.checkVisibility() || [...item.labels ?? []].some((label) => label.checkVisibility()))) groups.set(item.name, [...(groups.get(item.name) ?? []), item]);
+    }
+    return [...groups.values()].slice(0, 4).map((all) => {
+      const one = all[turn % all.length]!;
+      one.click();
+      return (one.labels?.[0]?.innerText.trim() || one.ariaLabel || one.value).slice(0, 30);
+    });
+  }, turn).catch(() => [] as string[]));
   // A field the browser itself refuses says nothing about the page's own code.
   const valid = await last.evaluate((item: HTMLInputElement) => item.form ? item.form.checkValidity() : true).catch(() => false);
   const inForm = await last.evaluate((item: HTMLInputElement) => Boolean(item.form)).catch(() => false);
@@ -191,11 +239,12 @@ async function tryClock(page: Page, note: (action: string) => Promise<void>, add
   const read = () => page.evaluate(() => document.body.innerText).catch(() => "");
   const times = (text: string): string[] => text.match(/\b\d{1,3}(?::\d{2}){1,2}\b/g) ?? [];
   const seconds = (time: string) => time.split(":").reduce((sum, part) => sum * 60 + Number(part), 0);
+  const watched: string[] = [];
   const press = async (name: RegExp) => {
     const button = page.locator("button:visible:enabled, [role=button]:visible, input[type=button]:visible:enabled").filter({ hasText: name }).first();
-    const label = clip((await button.innerText({ timeout: 300 }).catch(() => "")).trim(), 30);
+    const text = (await button.innerText({ timeout: 300 }).catch(() => "")).trim(), label = clip(text, 30);
     if (!label || !await button.click({ timeout: 1_000 }).then(() => true, () => false)) return null;
-    return { label, mark: () => button.evaluate((item) => item.setAttribute("data-bunny-watched", ""), null, { timeout: 300 }).catch(() => undefined) };
+    return { label, mark: () => { watched.push(text); return button.evaluate((item) => item.setAttribute("data-bunny-watched", ""), null, { timeout: 300 }).catch(() => undefined); } };
   };
   const START = /^\W*(start|resume|continue|begin|go)\b/i, WAIT = 2_200; // a little over two seconds, so that two whole ones are seen
   const before = await read();
@@ -211,7 +260,12 @@ async function tryClock(page: Page, note: (action: string) => Promise<void>, add
   }
   await start.mark();
   const clock = async () => times(await read())[at];
-  const told = (from?: string, to?: string) => (from === to ? `the time stayed at ${from ?? "nothing"}` : `the time went from ${from ?? "nothing"} to ${to ?? "nothing"}`);
+  const told = (from?: string, to?: string, waited = 2) => {
+    if (from === to) return `the time stayed at ${from ?? "nothing"}`;
+    // Two or three seconds can pass in one look. Far more is no fast timer but one that shows hundredths.
+    const passed = [from, to].every((time) => time?.split(":").length === 2) ? Math.abs(seconds(from!) - seconds(to!)) : 0;
+    return `the time went from ${from ?? "nothing"} to ${to ?? "nothing"}${passed > waited + 1 && passed <= waited * 10 ? `, which is too fast: ${passed} seconds went by in ${waited}` : ""}`;
+  };
   await note(`Pressed "${start.label}" and waited 2 seconds: ${told(times(before)[at], times(after)[at])}`);
   const pause = await press(/^\W*(pause|stop|hold)\b/i);
   if (pause) {
@@ -237,18 +291,287 @@ async function tryClock(page: Page, note: (action: string) => Promise<void>, add
   for (const [i, field] of fields.entries()) await field.fill(i === short ? "3" : "0", { timeout: 1_000 }).catch(() => undefined);
   const last = await press(START);
   if (!last) return;
-  const from = await clock();
+  const from = await clock(), wordsOnly = (text: string) => text.replace(/[\d:.,\s]+/g, " ").trim(), words = wordsOnly(await read());
   if (from === undefined || seconds(from) > 3) return note(`Set the time to 3 seconds and pressed "${last.label}"`);
   let to: string | undefined = from;
   for (let i = 0; i < 25 && to !== undefined && seconds(to) > 0; i++) { await page.waitForTimeout(200); to = await clock(); }
   await page.waitForTimeout(300);
-  await note(`Set the time to 3 seconds, pressed "${last.label}" and waited ${to === undefined || seconds(to) === 0 ? "until it ran out" : "5 seconds"}: ${told(from, to)}`);
+  await note(`Set the time to 3 seconds, pressed "${last.label}" and waited ${to === undefined || seconds(to) === 0 ? "until it ran out" : "5 seconds"}: ${told(from, to, 5)}${wordsOnly(await read()) === words ? ". Apart from the time, nothing on the page changed" : ""}`);
+  await page.reload({ waitUntil: "load", timeout: 10_000 }).catch(() => undefined);
+  await page.waitForTimeout(300);
+  // The marks went with the old page.
+  await page.evaluate((names) => document.querySelectorAll<HTMLElement>("button, [role=button]").forEach((item) => { if (names.includes(item.innerText.trim())) item.setAttribute("data-bunny-watched", ""); }), watched).catch(() => undefined);
+  await note("Opened the page again, after 3 seconds had been set");
+}
+
+/** What the largest canvas shows, or what it would show if nothing had been drawn on it. */
+const picturesOf = (page: Page, blank = false) => page.evaluate((empty) => {
+  const size = (item: HTMLCanvasElement) => item.clientWidth * item.clientHeight, all = [...document.querySelectorAll("canvas")].sort((a, b) => size(b) - size(a));
+  if (!all[0]) return "";
+  const other = document.createElement("canvas"); other.width = all[0].width; other.height = all[0].height;
+  // With several canvases on top of each other, the drawing may be on any of them.
+  try { return empty ? all.map((item) => { other.width = item.width; other.height = item.height; return other.toDataURL(); }).join() : all.map((item) => item.toDataURL()).join(); } catch { return "unreadable"; }
+}, blank).catch(() => "");
+/** Draws on a picture and tries what belongs to that. Its buttons are marked: undoing with nothing drawn looks like a fault. */
+async function tryDrawing(page: Page, log: string[], moreTime: () => void): Promise<boolean> {
+  const canvases = await page.locator("canvas:visible").all(), boxes = await Promise.all(canvases.map((item) => item.boundingBox().catch(() => null)));
+  const box = boxes.filter((item) => item !== null).sort((a, b) => b.width * b.height - a.width * a.height)[0];
+  if (!box) return false;
+  const height = Math.min(box.height, 640 - Math.max(0, box.y)), at = (x: number, y: number) => [box.x + box.width * x, Math.max(0, box.y) + height * y] as const;
+  const drag = async (y: number) => {
+    await page.mouse.move(...at(0.25, y)); await page.mouse.down();
+    await page.mouse.move(...at(0.5, y + 0.1), { steps: 6 }); await page.mouse.move(...at(0.7, y), { steps: 6 });
+    await page.mouse.up(); await page.waitForTimeout(250);
+  };
+  const start = await picturesOf(page);
+  await drag(0.4);
+  const first = await picturesOf(page);
+  if (first === start) return false;
+  moreTime();
+  log.push("Dragged the mouse across the picture: something was drawn");
+  await drag(0.6);
+  const second = await picturesOf(page), watched: string[] = [];
+  const press = async (name: RegExp) => {
+    const names = await page.locator("button, [role=button], input[type=button]").evaluateAll((items) => items.map((item, i) => { item.setAttribute("data-bunny-tool", String(i)); const button = item as HTMLButtonElement; return button.checkVisibility() && !button.disabled ? [button.innerText || button.value, button.ariaLabel, button.title, button.id].filter(Boolean) as string[] : []; })).catch(() => [] as string[][]);
+    const index = names.findIndex((all) => all.some((item) => name.test(item)));
+    if (index < 0 || !await page.locator(`[data-bunny-tool="${index}"]`).click({ timeout: 1_000 }).then(() => true, () => false)) return null;
+    await page.waitForTimeout(250);
+    watched.push(name.source);
+    return clip(names[index]!.find((item) => name.test(item))!.trim(), 30);
+  };
+  const told = (now: string, before: string) => (now === before ? "the picture stayed the same" : now === start ? "the picture is empty again" : "the picture changed");
+  const undo = await press(/undo/i);
+  if (undo) {
+    const now = await picturesOf(page);
+    log.push(`Drew a second stroke. Pressed "${undo}": ${now === first ? "the picture is as it was before the last stroke" : told(now, second)}`);
+    const redo = await press(/redo/i), after = await picturesOf(page);
+    if (redo) log.push(`Pressed "${redo}": ${after === second && now !== second ? "the stroke is back" : told(after, now)}`);
+  }
+  const left = await picturesOf(page);
+  await page.reload({ waitUntil: "load", timeout: 10_000 }).catch(() => undefined);
+  await page.waitForTimeout(600);
+  const reopened = await picturesOf(page);
+  log.push(`Opened the page again: ${reopened === start ? "the picture is empty again" : `the drawing is still there${reopened === left ? "" : ", though not exactly as it was"}`}`);
+  if (reopened === start) await drag(0.4);
+  const eraser = await press(/eras|rubber/i);
+  if (eraser) {
+    const before = await picturesOf(page);
+    await drag(0.4);
+    log.push(`Pressed "${eraser}" and dragged along the same line: ${told(await picturesOf(page), before)}`);
+  }
+  const before = await picturesOf(page), clear = await press(/clear|erase all|delete all|new (?:drawing|picture|page)|trash/i);
+  if (clear) {
+    // Painted over in one colour is empty too: undo and clear need not leave the very same picture.
+    const now = await picturesOf(page), plain = await page.evaluate(() => [...document.querySelectorAll("canvas")].every((item) => { const data = item.getContext("2d")?.getImageData(0, 0, item.width, item.height).data; if (!data) return false; const all = new Uint32Array(data.buffer); return all.every((one) => one === all[0]); })).catch(() => false);
+    log.push(`Pressed "${clear}": ${plain ? "the picture is empty again" : told(now, before)}`);
+  }
+  await page.locator("button, [role=button], input[type=button]").evaluateAll((items, names) => items.forEach((item) => { const button = item as HTMLButtonElement; if ([button.innerText || button.value, button.ariaLabel, button.title, button.id].some((text) => text && names.some((name) => new RegExp(name, "i").test(text)))) button.setAttribute("data-bunny-watched", ""); }), watched).catch(() => undefined);
+  return true;
+}
+
+/** After "Edit" was pressed: changes the value that it brought up and saves that. Says what it did. */
+async function saveChange(page: Page): Promise<string> {
+  const old = await page.evaluate(() => {
+    document.querySelectorAll("[data-bunny-edit], [data-bunny-save]").forEach((item) => { item.removeAttribute("data-bunny-edit"); item.removeAttribute("data-bunny-save"); });
+    const fields = [...document.querySelectorAll<HTMLInputElement>("input, textarea")].filter((item) => item.checkVisibility() && !item.disabled && !item.readOnly && item.value && item.getAttribute("data-bunny-was") !== item.value && ["text", "textarea", "number"].includes(item.type));
+    const field = fields.find((item) => item.type !== "number") ?? fields[0];
+    if (!field) return null;
+    field.setAttribute("data-bunny-edit", "");
+    // The nearest button around the field that saves; without one, Enter does.
+    for (let around = field.parentElement; around && around !== document.documentElement; around = around.parentElement) {
+      const save = [...around.querySelectorAll<HTMLButtonElement>("button, [role=button], input[type=submit]")].find((item) => item.checkVisibility() && !item.disabled && [item.innerText || item.value, item.ariaLabel, item.title].some((name) => name && /^\W*(save|update|ok|done|apply|confirm|change)\b|[✓✔💾]/iu.test(name.trim())));
+      if (save) { save.setAttribute("data-bunny-save", ""); return { value: field.value, number: field.type === "number", save: (save.innerText || save.value || save.ariaLabel || save.title).trim() }; }
+      if (around.tagName === "FORM") break;
+    }
+    return { value: field.value, number: field.type === "number", save: "" };
+  }).catch(() => null);
+  if (!old) return "";
+  const field = page.locator("[data-bunny-edit]").first(), value = old.number ? "23" : "Cheese";
+  if (!await field.fill(value, { timeout: 1_000 }).then(() => true, () => false)) return "";
+  const done = old.save ? page.locator("[data-bunny-save]").first().click({ timeout: 1_000 }) : field.press("Enter", { timeout: 1_000 });
+  if (!await done.then(() => true, () => false)) return "";
+  await page.waitForTimeout(200);
+  return `, changed "${clip(old.value, 40)}" to "${value}" and pressed ${old.save ? `"${clip(old.save, 30)}"` : "Enter"}`;
+}
+
+/** Clicks as a person would. An animated page may never let a button stand still long enough for the browser's own click. */
+async function tap(page: Page, mark: string, quick = false): Promise<boolean> {
+  const button = page.locator(mark).first(), wait = () => button.click({ timeout: 1_000 }).then(() => true, () => false);
+  if (!quick && await wait()) return true;
+  const done = await button.evaluate((item: HTMLElement) => {
+    item.scrollIntoView({ block: "center", behavior: "instant" });
+    const { x, y, width, height } = item.getBoundingClientRect(), hit = document.elementFromPoint(x + width / 2, y + height / 2);
+    if (!hit || !(item.contains(hit) || hit.contains(item)) || hit === document.body || hit === document.documentElement || (item as HTMLButtonElement).disabled) return false;
+    item.click();
+    return true;
+  }, null, { timeout: 500 }).catch(() => false);
+  return done || (quick && await wait());
+}
+
+/** Answers the questions of a quiz to the end: the score and what follows it are seen nowhere else. */
+async function tryQuiz(page: Page, note: (action: string) => Promise<void>, moreTime: () => void): Promise<string[]> {
+  // Marks the answer to choose, and the button that leads on.
+  const look = (turn: number) => page.evaluate((turn) => {
+    document.querySelectorAll("[data-bunny-answer], [data-bunny-on]").forEach((item) => { item.removeAttribute("data-bunny-answer"); item.removeAttribute("data-bunny-on"); });
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>("button, [role=button], input[type=button]")].filter((item) => item.checkVisibility() && !item.disabled && !item.closest("nav, header, footer"));
+    const name = (item: HTMLElement) => (item.innerText || (item as HTMLInputElement).value || "").replace(/\s+/g, " ").trim();
+    const leads = /^\W*(next|continue|finish|(see|show|view)( \w+)? (results?|score))\b/i, on = buttons.find((item) => leads.test(name(item)));
+    on?.setAttribute("data-bunny-on", "");
+    const groups = new Map<Element, HTMLButtonElement[]>();
+    for (const item of buttons) if (item.className && name(item) && !leads.test(name(item))) {
+      // Answers may each stand in a list item of their own.
+      const parent = item.parentElement!, around = parent.tagName === "LI" ? parent.parentElement! : parent;
+      groups.set(around, [...(groups.get(around) ?? []), item]);
+    }
+    const answers = [...groups.values()].filter((all) => all.length >= 2 && all.length <= 6 && all.every((item) => item.classList[0] === all[0]!.classList[0])).sort((a, b) => b.length - a.length)[0] ?? [];
+    const answer = answers[turn % (answers.length || 1)], text = document.body.innerText;
+    answer?.setAttribute("data-bunny-answer", "");
+    const asks = /\bquestions?\W*\d+/i.test(text) || (/\b\d+\s*(\/|of)\s*\d+\b/i.test(text) && /\?/.test(text));
+    const kind = (item: Element | undefined) => (item ? `${item.tagName}.${item.classList[0]}` : "");
+    return { text, asks, kind: kind(answer), next: on ? name(on) : "", answer: answer ? name(answer) : "", all: answers.map(name).join("|"), on: Boolean(on) };
+  }, turn).catch(() => null);
+  const click = async (mark: string) => { const done = await tap(page, mark, true); await page.waitForTimeout(100); return done; };
+  let now = await look(0);
+  if (now && !(now.asks && now.answer)) {
+    const begin = page.locator("button").filter({ hasText: /^\W*(start|begin|play)\b/i }).first();
+    if (!await begin.isVisible().catch(() => false) || !/quiz|question/i.test(now.text) || !await begin.click({ timeout: 1_000 }).then(() => true, () => false)) return [];
+    await page.waitForTimeout(300);
+    now = await look(0);
+    // Not a quiz: the checks that follow want to press that button themselves.
+    if (!now?.asks || !now.answer) { await page.reload({ waitUntil: "load", timeout: 10_000 }).catch(() => undefined); await page.waitForTimeout(300); return []; }
+  }
+  const own = new Set<string>(); // the quiz's own buttons: seen enough when it is over
+  let given = 0, right = 0, wrong = 0;
+  while (now?.asks && now.answer && given < 40) {
+    const before: NonNullable<typeof now> = now;
+    own.add(before.kind);
+    if (!await click("[data-bunny-answer]")) break;
+    given++;
+    if (given % 3 === 1) moreTime();
+    const after = await look(given);
+    if (after?.next) own.add(after.next);
+    // Only what the click brought up: the question itself may ask what is right.
+    const old = new Set(before.text.split("\n")), said = (after?.text ?? "").split("\n").filter((line) => !old.has(line)).join(" ");
+    if (/\b(wrong|incorrect|not (quite|right|correct)|(correct|right) answer|the answer (is|was))\b|[❌✗✘]/iu.test(said)) wrong++;
+    else if (/\b(correct|right|well done)\b|[✅✓✔]/iu.test(said)) right++;
+    if (given <= 2) await note(`Chose the answer "${clip(before.answer, 60)}"`);
+    if (after?.on) { await click("[data-bunny-on]"); now = await look(given); continue; }
+    // No button leads on: the next question comes by itself, often after a moment to read.
+    now = after;
+    for (let wait = 0; wait < 14 && now && now.asks && (!now.answer || (now.all === before.all && now.text.includes(before.all.split("|")[0]!) && now.text === after?.text)) && !now.on; wait++) { await page.waitForTimeout(250); now = await look(given); }
+    if (now?.on) { await click("[data-bunny-on]"); now = await look(given); }
+    if (given === 1 && now?.text === before.text) return []; // not a quiz after all: choosing leads nowhere
+  }
+  if (given < 2) return [];
+  // Compared here: a reader of these notes is easily lost between the two numbers.
+  const results = [...(now?.text ?? "").matchAll(/(\d+)\s*(\/|of|out of)\s*(\d+)/gi)].filter((one) => Number(one[3]) === given);
+  const fits = results.some((one) => Number(one[1]) === right), told = results[0]?.[0].replace(/\s+/g, " ");
+  const counted = right + wrong ? `; the page called ${right} right and ${wrong} wrong${told && right + wrong === given ? fits ? `, and its result fits: ${right} of ${given}` : `, BUT its result says ${told}` : ""}` : "";
+  await note(given >= 40 ? "Answered 40 questions, and the quiz did not end" : `Answered all ${given} questions, one answer each${counted}`);
+  if (given >= 40) return [...own];
+  const again = page.locator("button").filter({ hasText: /wrong|missed|mistakes|incorrect/i }).first();
+  if (await again.isVisible().catch(() => false)) {
+    const label = clip((await again.innerText().catch(() => "")).trim(), 40);
+    if (await again.click({ timeout: 1_000 }).then(() => true, () => false)) { await page.waitForTimeout(200); await note(`Pressed "${label}"`); }
+  }
+  await page.reload({ waitUntil: "load", timeout: 10_000 }).catch(() => undefined);
+  await page.waitForTimeout(300);
+  await note("Opened the page again after the quiz");
+  return [...own];
+}
+
+/** Drags what is made to be dragged, such as cards on a board: within its own list and to another one. */
+async function tryDragging(page: Page, log: string[]) {
+  // Pages often draw everything anew after a drop, so lists are found again by their kind and items by their words.
+  const look = (kind: string) => page.evaluate((known) => {
+    const all = [...document.querySelectorAll<HTMLElement>("body *")].filter((item) => item.checkVisibility());
+    const grab = (item: Element | null) => item !== null && ["grab", "move"].includes(getComputedStyle(item).cursor);
+    const items = all.filter((item) => item.innerText?.trim() && (item.getAttribute("draggable") === "true" || (grab(item) && !grab(item.parentElement) && [...item.parentElement!.children].filter(grab).length > 1)));
+    const kindOf = (item: Element) => item.tagName.toLowerCase() + [...item.classList].slice(0, 1).map((name) => `.${CSS.escape(name)}`).join("");
+    let selector = known;
+    if (!selector && items[0]?.parentElement) {
+      const parent = items[0].parentElement;
+      selector = kindOf(parent);
+      for (let list: Element | null = parent, up = 0; list && list !== document.body && up < 3; list = list.parentElement, up++) {
+        const alike = [...document.querySelectorAll(kindOf(list))].filter((other) => !other.contains(items[0]!) && !items.some((item) => item.contains(other)));
+        if (alike.length) { selector = kindOf(list); break; }
+      }
+    }
+    if (!selector) return null;
+    const name = (item: HTMLElement) => item.innerText.trim().split("\n")[0]!.trim().slice(0, 30);
+    const lists = [...document.querySelectorAll<HTMLElement>(selector)].filter((list) => list.checkVisibility() && !items.some((item) => item.contains(list)));
+    return { selector, lists: lists.map((list) => ({ names: items.filter((item) => list.contains(item)).map(name) })) };
+  }, kind).catch(() => null);
+  type Point = { x: number; y: number };
+  // A spot that is not a button or a field; on a list, one below its last item if there is room.
+  const spot = (kind: string, list: number, item: number | null, low = false) => page.evaluate(([selector, at, wanted, end]) => {
+    const box = [...document.querySelectorAll<HTMLElement>(selector)].filter((one) => one.checkVisibility())[at];
+    const items = box ? [...box.querySelectorAll<HTMLElement>("*")].filter((one) => one.checkVisibility() && one.innerText?.trim() && (one.getAttribute("draggable") === "true" || (["grab", "move"].includes(getComputedStyle(one).cursor) && !["grab", "move"].includes(getComputedStyle(one.parentElement!).cursor)))) : [];
+    const target = wanted === null ? box : items[wanted];
+    if (!target) return null;
+    target.scrollIntoView({ block: "nearest", behavior: "instant" });
+    const { x, y, width, height } = target.getBoundingClientRect();
+    const rows = wanted === null ? [0.5, 0.8, 0.3] : end ? [0.8, 0.9] : [0.5, 0.25, 0.75, 0.1];
+    for (const row of rows) for (const column of [0.5, 0.2, 0.8, 0.05]) {
+      const point = { x: x + width * column, y: y + height * row }, hit = document.elementFromPoint(point.x, point.y);
+      if (hit && target.contains(hit) && !hit.closest("button, input, select, textarea, a")) return point;
+    }
+    return null;
+  }, [kind, list, item, low] as const).catch(() => null) as Promise<Point | null>;
+  const drag = async (from: Point | null, to: Point | null) => {
+    if (!from || !to) return false;
+    await page.mouse.move(from.x, from.y); await page.mouse.down();
+    await page.mouse.move(from.x + 6, from.y + 6, { steps: 3 }); // a drag starts only after a few pixels
+    await page.mouse.move(to.x, to.y, { steps: 8 }); await page.mouse.move(to.x + 1, to.y + 1);
+    await page.mouse.up(); await page.waitForTimeout(400);
+    return true;
+  };
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  let now = await look("");
+  if (!now) return;
+  const kind = now.selector;
+  let moved = false;
+  const own = now.lists.findIndex((list) => list.names.length > 1);
+  if (own >= 0) {
+    const names = now.lists[own]!.names, last = names.length - 1;
+    // The place dragged to is looked up first: scrolling to it would move where the drag starts.
+    const to = await spot(kind, own, last, true), from = await spot(kind, own, 0);
+    if (await drag(from, to)) {
+      const after = await look(kind), order = after?.lists[own]?.names ?? [];
+      const changed = !same(order, names);
+      moved ||= changed;
+      log.push(`Dragged "${names[0]}" onto the last one of its own list: ${changed ? `the order is now ${order.slice(0, 6).join(", ")}` : "the order stayed the same"}`);
+      now = after ?? now;
+    }
+  }
+  const source = now.lists.findIndex((list) => list.names.length > 0), other = now.lists.findIndex((_, i) => i > source);
+  if (source >= 0 && other >= 0) {
+    const name = now.lists[source]!.names[0]!, count = (lists: Awaited<ReturnType<typeof look>>, at: number) => lists?.lists[at]?.names.filter((one) => one === name).length ?? 0;
+    const to = await spot(kind, other, null) ?? await spot(kind, other, 0), from = await spot(kind, source, 0);
+    if (await drag(from, to)) {
+      const after = await look(kind), there = count(after, other) > count(now, other);
+      moved ||= !same(after?.lists, now.lists);
+      log.push(`Dragged "${name}" to list ${other + 1} of ${now.lists.length}: ${there ? "it is there now" : same(after?.lists, now.lists) ? "it did not move" : "it is not there, but something else changed"}`);
+    }
+  }
+  // A page that keeps nothing at all has been found out already, and what was added is still needed here.
+  if (!moved || !await page.evaluate(() => localStorage.length > 0).catch(() => false)) return;
+  const left = await look(kind);
+  await page.reload({ waitUntil: "load", timeout: 10_000 }).catch(() => undefined);
+  await page.waitForTimeout(400);
+  log.push(`Opened the page again after dragging: ${same((await look(kind))?.lists, left?.lists) ? "everything is where it was put" : "things are no longer where they were put"}`);
 }
 
 /** An ordinary page: fill in its form, open it again with what it saved, then press one of each kind of button. */
-async function tryControls(page: Page, add: (problem: string) => void, events: () => number, log: string[], moreTime: () => void) {
+async function tryControls(page: Page, add: (problem: string) => void, events: () => number, log: string[], moreTime: () => void, started: string, said: string[]) {
+  let earlierWords: readonly string[] | null = null, earlierPicture = await picturesOf(page);
   const note = async (action: string, state = "") => {
-    const [text, ticked, boxes, turning] = await page.evaluate(() => {
+    // Nobody reads a page before it has appeared; text that is still fading in counted as missing.
+    await page.evaluate(() => {
+      const fading = document.getAnimations().filter((one) => one.effect instanceof KeyframeEffect && one.effect.getComputedTiming().endTime !== Infinity && one.effect.getKeyframes().some((frame) => "opacity" in frame));
+      return Promise.race([Promise.all(fading.map((one) => one.finished.catch(() => undefined))), new Promise((done) => setTimeout(done, 700))]).then(() => undefined);
+    }).catch(() => undefined);
+    const [words, ticked, boxes, turning] = await page.evaluate(() => {
       const boxes = [...document.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].filter((box) => box.checkVisibility());
       const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), words: string[] = [];
       let turning = false;
@@ -259,15 +582,28 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
         if (!node.nodeValue?.trim() || !parent || ["SCRIPT", "STYLE"].includes(parent.tagName) || !parent.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
         if (onCard(parent)) turning = true; else words.push(node.nodeValue);
       }
-      return [words.join(" "), boxes.filter((box) => box.checked).length, boxes.length, turning] as const;
-    }).catch(() => ["", 0, 0, false] as const);
-    log.push(`${action} -> ${clip(text.replace(/\s+/g, " ").trim(), 260) || "(no text)"}${turning ? " (what is on the turning cards cannot be read here, only their state)" : ""}${boxes ? ` [${ticked} of ${boxes} boxes ticked]` : ""}${state ? ` [${state}]` : ""}`);
+      return [words, boxes.filter((box) => box.checked).length, boxes.length, turning] as const;
+    }).catch(() => [[] as string[], 0, 0, false] as const);
+    const plain = (list: readonly string[]) => list.join(" ").replace(/\s+/g, " ").trim(), text = plain(words);
+    // A long page is cut off above, and what a click brought up often stands at its end.
+    let change = "";
+    if (earlierWords && text.length > 260) {
+      const without = (list: readonly string[], other: readonly string[]) => { const left = new Map<string, number>(); for (const word of other) left.set(word, (left.get(word) ?? 0) + 1); return list.filter((word) => { const n = left.get(word) ?? 0; left.set(word, n - 1); return n <= 0; }); };
+      const fresh = plain(without(words, earlierWords)), gone = plain(without(earlierWords, words));
+      change = `${fresh ? ` [new on the page: ${clip(fresh, 200)}]` : ""}${gone ? ` [no longer on it: ${clip(gone, 120)}]` : ""}` || " [the page shows the same as before]";
+    }
+    earlierWords = words;
+    const picture = await picturesOf(page);
+    if (picture !== earlierPicture) change += " [the picture changed]";
+    earlierPicture = picture;
+    log.push(`${action} -> ${clip(text, 260) || "(no text)"}${change}${turning ? " (what is on the turning cards cannot be read here, only their state)" : ""}${boxes ? ` [${ticked} of ${boxes} boxes ticked]` : ""}${state ? ` [${state}]` : ""}${said.splice(0).map((item) => ` [${item}]`).join("")}`);
   };
-  await note("Opened");
-  let sender = "";
+  await note(started ? `Opened and pressed "${started}"` : "Opened");
+  let sender = "", sent = false;
   const send = async (turn: number, judge = false) => {
     const before = await shown(page), earlier = events(), form = await fillIn(page, turn);
     if (!form) return;
+    sent = true;
     sender = form.label;
     // Filling in may itself have changed the page, as in a search that answers while typing.
     const reacted = await shown(page) !== before;
@@ -278,7 +614,7 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
   await send(0, true); // judged once: saving the same thing again rightly changes nothing
   await page.reload({ waitUntil: "load", timeout: 10_000 }).catch(() => undefined);
   await page.waitForTimeout(300);
-  await note("Opened the page again");
+  if (sent) await note("Opened the page again"); // otherwise there is nothing yet that it could have kept
   await send(1); await send(2); // two entries, so that one is left after another is deleted
   const words = await searchWords(page), search = page.locator("[data-bunny-search]").first();
   const look = async (word: string) => {
@@ -299,6 +635,7 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
     if (!found && await look(words[0]!) !== null) await note(`Searched for "${words[0]}"`);
     if (await look("") !== null) await note("Emptied the search");
   }
+  await tryDragging(page, log);
   // Lists outside a form, such as a filter. Back to the first choice after the others: it usually shows everything.
   for (const list of (await page.locator("select:visible").all()).slice(0, 4)) {
     const options = await list.evaluate((item: HTMLSelectElement) => item.form ? [] : [...item.options].filter((option) => !option.disabled).map((option) => option.label), null, { timeout: 1_000 }).catch(() => []);
@@ -309,6 +646,7 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
     }
   }
   const press = async (index: number) => { const done = await page.locator(`[data-bunny-tile="${index}"]`).click({ timeout: 1_000 }).then(() => true, () => false); await page.waitForTimeout(80); return done; };
+  const quiz = await tryQuiz(page, note, moreTime);
   let board = ""; // found once: near the end of a game it may no longer look like one
   const find = (pick: number | "alike" | null, opened: readonly number[] = []) => tiles(page, pick, opened, board);
   // Said outright: a reader of the log rarely counts for itself.
@@ -377,7 +715,7 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
     await page.waitForTimeout(1_500);
     const same = await shown(page) === still;
     const later = await now();
-    const told = clicked.filter((index) => !same || later?.each[index] !== untouched).map((index) => `${later?.name ?? "part"} ${index + 1} is now ${as(later?.each[index])}`).join(", ");
+    const told = clicked.filter((index) => !same || later?.each[index] !== untouched).map((index) => `${later?.name ?? "part"} ${index + 1} is ${same && later?.each[index] === earlier?.each[index] ? "still" : "now"} ${as(later?.each[index])}`).join(", ");
     const details = [told, elsewhere(earlier?.each ?? [], later, clicked)].filter(Boolean).join("; ");
     await note(`Nobody clicked for a moment${same ? ", and nothing changed" : ""}${details && `: ${details}`}${oneSided(later?.signs)}`, later?.states);
     if (kind && clicked.length === 3 && !reacted) add(`Clicking the ${kind.count} "${kind.name}" parts changes nothing on the page.`);
@@ -392,28 +730,31 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
   const used = new Set<string>();
   for (let i = 0; i < 16; i++) {
     // From the end: buttons inside a list come after the ones that filter it away.
-    const next = await page.evaluate(([done, board]) => {
+    const next = await page.evaluate(([done, board, quiz]) => {
       for (const item of [...document.querySelectorAll<HTMLElement>("button, [role=button], input[type=button], input[type=submit], input[type=checkbox], input[type=radio]")].reverse()) {
         const kind = [item.tagName, item.getAttribute("type"), (item.innerText || item.getAttribute("value") || item.getAttribute("aria-label") || item.title || "").trim().slice(0, 40)].join("|");
-        if (done.includes(kind) || `${item.tagName}.${item.classList[0]}` === board || item.hasAttribute("data-bunny-watched") || !item.checkVisibility() || (item as HTMLButtonElement).disabled) continue;
+        if (done.includes(kind) || quiz.includes(`${item.tagName}.${item.classList[0]}`) || quiz.includes((item.innerText ?? "").replace(/\s+/g, " ").trim()) || `${item.tagName}.${item.classList[0]}` === board || item.hasAttribute("data-bunny-watched") || !item.checkVisibility() || (item as HTMLButtonElement).disabled) continue;
         document.querySelector("[data-bunny-next]")?.removeAttribute("data-bunny-next");
         item.setAttribute("data-bunny-next", "");
         // Which of several: the rest of the text in its row.
         const own = item.innerText ?? "", twins = [...document.querySelectorAll<HTMLElement>(item.tagName)].filter((other) => other.innerText === own && other.getAttribute("type") === item.getAttribute("type")).length;
         const row = item.closest("li, tr") ?? (twins > 1 && item.parentElement !== document.body ? item.parentElement : null);
         const beside = ((row as HTMLElement | null)?.innerText ?? "").replace(own, "").replace(/\s+/g, " ").trim();
-        return [kind, beside.length <= 80 ? beside : ""] as const;
+        document.querySelectorAll<HTMLInputElement>("input, textarea").forEach((field) => { if (field.checkVisibility()) field.setAttribute("data-bunny-was", field.value); });
+        const edits = [own, item.getAttribute("aria-label"), item.title, item.id, item.className].some((name) => name && /\b(edit|rename|change|modify)|[✎✏🖊📝]/iu.test(name));
+        return [kind, beside.length <= 80 ? beside : "", edits] as const;
       }
       return null;
-    }, [[...used], board] as const).catch(() => null);
+    }, [[...used], board, quiz] as const).catch(() => null);
     if (next === null) break;
-    const [kind, beside] = next;
+    const [kind, beside, edits] = next;
     used.add(kind);
-    const pressed = await page.locator("[data-bunny-next]").first().click({ timeout: 1_000 }).then(() => true, () => false);
+    const pressed = await tap(page, "[data-bunny-next]");
     await page.waitForTimeout(80);
     const [tag, type, label] = kind.split("|");
+    const saved = pressed && edits ? await saveChange(page) : "";
     // Sending the form empty rightly does nothing, which reads like a fault; it is pressed only to see errors.
-    if (pressed && label !== sender) await note(`Pressed ${label ? `"${label}"` : `the ${type || tag!.toLowerCase()}`}${beside ? ` next to "${beside}"` : ""}`);
+    if (pressed && label !== sender) await note(`Pressed ${label ? `"${label}"` : `the ${type || tag!.toLowerCase()}`}${beside ? ` next to "${beside}"` : ""}${saved}`);
   }
   if (board) { // what a game remembers, such as the best result
     await page.reload({ waitUntil: "load", timeout: 10_000 }).catch(() => undefined);
