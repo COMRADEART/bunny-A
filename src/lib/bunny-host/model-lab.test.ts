@@ -109,7 +109,7 @@ test("page check: cards and squares that are not buttons are clicked as well", {
   assert.match(settled!.log.join("\n"), /they were "card", now they are "card matched" and "card matched" -> .*\[2 "card matched", 6 "card"\]/, "a finished card that no longer asks to be clicked still counts");
   assert.match(dead!.problems.join(), /Clicking the 8 "card" parts changes nothing/);
   assert.deepEqual(squares!.problems, []);
-  assert.match(squares!.log.join("\n"), /Clicked cell 9 of 9: it was "cell", now it is "cell" -> X O/);
+  assert.match(squares!.log.join("\n"), /Clicked cell 9 of 9( \(row 3 of 3, column 3\))?: it stayed "cell" -> X O/);
 });
 
 test("page check: a greyed-out start button is not a fault, and a moment without clicks is called that", { skip }, async () => {
@@ -118,6 +118,38 @@ test("page check: a greyed-out start button is not a fault, and a moment without
   assert.deepEqual(grey!.problems, []);
   assert.match(covered!.problems.join(), /did not answer a click/);
   assert.match(cards!.log.join("\n"), /Nobody clicked for a moment, and nothing changed: card 1 is now "card taken"/);
+});
+
+const BOARD = (answers: boolean) => `<!doctype html><html><head><style>.cell{width:60px;height:60px}</style></head><body><p id="s">Your turn</p><p id="w"></p><div>${"<button class=cell></button>".repeat(9)}</div><button id="n">New round</button><script>
+const cells = [...document.querySelectorAll(".cell")], L = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]], say = (t) => { document.getElementById("s").textContent = t; };
+let over = false, wins = +(localStorage.wins || 0); const show = () => { document.getElementById("w").textContent = "Wins: " + wins; }; show();
+const put = (c, v) => { c.textContent = v; c.className = "cell " + v; if (L.some((l) => l.every((i) => cells[i].textContent === v))) { over = true; if (v === "x") localStorage.wins = ++wins; show(); say(v + " wins!"); } else if (cells.every((c) => c.textContent)) { over = true; say("Draw!"); } };
+cells.forEach((c) => c.onclick = () => { if (over || c.textContent) return; put(c, "x"); if (!over && ${answers}) put([4, 0, 2, 6, 8, 1, 3, 5, 7].map((i) => cells[i]).find((c) => !c.textContent), "o"); });
+document.getElementById("n").onclick = () => { over = false; cells.forEach((c) => { c.textContent = ""; c.className = "cell"; }); say("Your turn"); };</script></body></html>`;
+test("page check: a game is played to its end, started again and opened again", { skip, timeout: 60_000 }, async () => {
+  const win = FLIP.replace('open = []; }', 'open = []; if (!document.querySelector(".card:not(.matched)")) { document.getElementById("moves").textContent = "You won!"; localStorage.best = moves; } }');
+  assert.notEqual(win, FLIP);
+  const [cards, board, alone] = await Promise.all([tryPage(page(CARDS(win)), live), tryPage(page(BOARD(true)), live), tryPage(page(BOARD(false)), live)]);
+  for (const seen of [cards, board, alone]) assert.deepEqual(seen!.problems, []);
+  assert.match(cards!.log.join("\n"), /Opened all the other pairs as well, so all 8 are open and the game is finished -> You won! .*\[8 "card matched"\]/);
+  assert.match(board!.log.join("\n"), /Kept clicking the ones still free, \d more, until the game was over or nothing was free -> (x wins!|o wins!|Draw!)/);
+  assert.match(alone!.log.join("\n"), /Nobody clicked for a moment, and nothing changed: .*\. Every sign on the board is the same: 3 times "x" -> /);
+  assert.doesNotMatch(board!.log.join("\n") + cards!.log.join("\n"), /Every sign/);
+  assert.match(board!.log.join("\n"), /Pressed "New round" -> Your turn .*\nOpened the page again -> Your turn/);
+  assert.match(alone!.log.join("\n"), /Clicked cell 5 of 9.*: .* -> x wins! Wins: 1 x x x New round \[3 "cell x", 6 "cell"\]/);
+  assert.doesNotMatch(board!.log.join("\n"), /that are alike|Pressed "[xo]"/, "squares are not cards, nor separate buttons");
+  assert.match(alone!.log.at(-1)!, /^Opened the page again -> Your turn Wins: 1/);
+});
+
+const DROP = `<!doctype html><html><head><style>.cell{display:inline-block;width:40px;height:40px;cursor:pointer}.cell:hover{transform:translateY(-6px)}</style></head><body><p id="s">red's turn</p><div id="b" style="width:300px">${"<div class=cell></div>".repeat(42)}</div><script>
+const cells = [...document.querySelectorAll(".cell")]; let turn = "red";
+cells.forEach((c, i) => c.onclick = () => { for (let r = 5; r >= 0; r--) { const at = cells[r * 7 + i % 7]; if (at.className !== "cell") continue; at.className = "cell " + turn; turn = turn === "red" ? "yellow" : "red"; document.getElementById("s").textContent = turn + "'s turn"; return; } });</script></body></html>`;
+test("page check: what a click does elsewhere on the board is told too", { skip }, async () => {
+  const log = (await tryPage(page(DROP), live))!.log.join("\n");
+  assert.match(log, /Clicked cell 1 of 42 \(row 1 of 6, column 1\): cell 36 \(row 6 of 6, column 1\) went from "cell" to "cell red" -> yellow's turn/);
+  assert.match(log, /Nobody clicked for a moment, and nothing changed: cell 42 is now "cell yellow" -> /, "a square nobody took is not news");
+  assert.match(log, /Clicked cell 42 of 42 \(row 6 of 6, column 7\): it was "cell", now it is "cell yellow" -> red's turn/);
+  assert.match(log, /Kept clicking the ones still free, 9 more, and stopped there with the game still going -> /);
 });
 
 test("page check: the log tells only what a person could see", { skip }, async () => {
