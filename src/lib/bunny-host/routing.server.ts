@@ -150,7 +150,7 @@ export function writePause(taxonomy: RoutingFailureTaxonomy): string {
 
 import type { RoutingPriority } from "./fairness.ts";
 export { ROUTING_PRIORITIES, type RoutingPriority } from "./fairness.ts";
-/** Points the owner's priority may add (doubled for lightweight work under minimize_cost); eligibility is decided before scoring. */
+/** Points the owner's priority may add (doubled for lightweight work under minimize_cost and fastest); eligibility is decided before scoring. */
 export const PRIORITY_WEIGHT = 8;
 
 function priorityComponent(candidate: RoutingCandidate, requirements: TaskRequirements, priority: RoutingPriority | undefined): ScoreComponent | null {
@@ -161,7 +161,7 @@ function priorityComponent(candidate: RoutingCandidate, requirements: TaskRequir
   if (priority === "prioritize_quality")
     return { name: "priority", points: round(rankFor(candidate.routing_profile, requirements.task_class) / 100 * PRIORITY_WEIGHT), detail: "Owner priority: quality (policy rank for this task class)." };
   if (priority === "fastest")
-    return { name: "priority", points: round((candidate.routing_profile?.latency_rank ?? 50) / 100 * (PRIORITY_WEIGHT / 2) + (local ? PRIORITY_WEIGHT / 2 : 0)), detail: "Owner priority: fastest eligible (latency prior plus local advantage)." };
+    return { name: "priority", points: round(((candidate.routing_profile?.latency_rank ?? 50) / 100 * (PRIORITY_WEIGHT / 2) + (local ? PRIORITY_WEIGHT / 2 : 0)) * (lightweight ? 2 : 1)), detail: `Owner priority: fastest eligible${lightweight ? " (lightweight work)" : ""} (latency prior plus local advantage).` };
   return null;
 }
 

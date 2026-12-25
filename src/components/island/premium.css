@@ -1750,6 +1750,11 @@
 .t8-app .box-line { display: block; }
 .t8-app .box-line-add { background: color-mix(in srgb, #2da44e 18%, transparent); }
 .t8-app .box-line-del { background: color-mix(in srgb, #cf222e 18%, transparent); }
+.t8-app .sec-team { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+.t8-app .sec-team li { padding: 8px 12px; }
+.t8-app .sec-team li[data-working="true"] { outline: 2px solid currentColor; }
+.t8-app .sec-findings { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 10px; }
+.t8-app .sec-findings li { display: grid; gap: 2px; overflow-wrap: anywhere; }
 .t8-app .box-tone { font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; }
 .t8-app .box-tone-ok { color: #2da44e; }
 .t8-app .box-tone-busy { color: #bf8700; }

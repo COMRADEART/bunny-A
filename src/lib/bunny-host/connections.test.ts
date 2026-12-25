@@ -764,3 +764,47 @@ test(
     }
   },
 );
+test("T13.2 R02 [SIMULATED] a Google key is checked at Google only, and never makes Tasks possible", async () => {
+  const db = new HostDatabase(":memory:"),
+    key = "FIXTURE_GOOGLE_KEY_123456789",
+    id = "gemini:api_key:default";
+  const asked: { url: string; key: string | null; method?: string }[] = [];
+  let status = 200;
+  const registry = new ConnectionRegistry({
+    db,
+    emit: () => {},
+    protector: new TestProtector(),
+    fetch: async (url, init) => {
+      asked.push({
+        url: String(url),
+        key: new Headers(init?.headers).get("x-goog-api-key"),
+        method: init?.method,
+      });
+      return new Response("{}", { status });
+    },
+  });
+  const view = () => registry.views().find((row) => row.id === id)!;
+  try {
+    await registry.command("connections.credential.save", { id, apiKey: key }, "workstation");
+    for (const [answer, wanted] of [
+      [200, "connected"],
+      [403, "sign_in_required"],
+      [429, "rate_limited"],
+      [503, "offline"],
+    ] as const) {
+      status = answer;
+      await registry.command("connections.check", { id }, "workstation");
+      assert.equal(view().status, wanted);
+      assert.equal(connectionDeviceView(view()).usableForTasks, false);
+    }
+    assert.deepEqual(asked[0], {
+      url: "https://generativelanguage.googleapis.com/v1beta/models",
+      key,
+      method: "GET",
+    });
+    assert.ok(!JSON.stringify(registry.snapshot()).includes(key));
+  } finally {
+    registry.close();
+    db.close();
+  }
+});

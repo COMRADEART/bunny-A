@@ -86,7 +86,9 @@ export function applyFixes(input: { root: string; copy: string; hashes: Readonly
     try {
       const path = place(input.root, file), now = hashAt(path);
       if (now !== (input.hashes[file] ?? null)) throw new Error("It changed since the copy was made, so your version stays.");
-      const content = readFileSync(place(input.copy, file)), folders: string[] = [];
+      const fixed = place(input.copy, file);
+      if (!existsSync(fixed)) throw new Error("Bunny's repaired version of it is no longer there.");
+      const content = readFileSync(fixed), folders: string[] = [];
       for (let folder = posix.dirname(file); folder !== "." && !existsSync(join(input.root, folder)); folder = posix.dirname(folder)) folders.push(folder);
       ready.push({ file, path, content, before: now, after: sha(content), mode: now === null ? 0o644 : lstatSync(path).mode & 0o777, folders });
     } catch (error) { refused.push({ file, why: why(error) }); }

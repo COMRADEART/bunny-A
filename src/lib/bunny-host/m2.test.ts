@@ -219,6 +219,7 @@ test("event normalization: only evidence-backed activity, plans give determinate
   assert.ok(!JSON.stringify(tools).includes("secret contents"));
   const denied = claude.normalize({ type: "result", subtype: "success", is_error: false, num_turns: 2, permission_denials: [{ tool_name: "PowerShell" }], usage: { input_tokens: 5, cache_creation_input_tokens: 1, cache_read_input_tokens: 7, output_tokens: 2 } });
   assert.deepEqual(denied.map((item) => item.type), ["agent.warning", "agent.completed"]);
+  assert.deepEqual(denied[1].usage, { inputTokens: 6, outputTokens: 2, cachedInputTokens: 7, source: "claude result" }, "tokens put in the cache are paid input, tokens read from it are counted apart");
   assert.ok(!denied.some((item) => item.type === "agent.waiting_for_approval"), "print mode denies immediately; nothing waits");
   // Exact shape Codex 0.153 emitted on this workstation: a POSIX-quoted PowerShell script with '"' splices.
   const real = `"C:\\\\WINDOWS\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe" -Command '$taskPath = Join-Path (Get-Location).Path '"'bunny_codex_test.txt'\n[System.IO.File]::WriteAllText("'$taskPath, '"'BUNNY_A_CODEX_OK', [System.Text.UTF8Encoding]::new("'$false))\n$taskContent = [System.IO.File]::ReadAllText($taskPath)'`;

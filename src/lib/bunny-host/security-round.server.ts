@@ -5,6 +5,7 @@ import { CHANGES_SCHEMA, checkFile, fromChanges, mergeOutput, type GoalChat, typ
 import { SECURITY_TEAM, type WeaponId } from "./personal-agents.ts";
 import { applyFixes, copyProject, diffLines, readCopy, undoFixes, writeCopy, type DiffLine, type Refused } from "./security-copy.server.ts";
 import type { attackPages, PageAttack, proveAttack } from "./security-probe.server.ts";
+import { TokenGauge } from "./token-count.ts";
 import { guardOf, maskSecrets, scanFiles, secretsIn, stillThere, type RuleHit, type RuleId } from "./security-rules.ts";
 import type { tryPage } from "./page-check.server.ts";
 
@@ -272,7 +273,7 @@ export class SecurityRoundEngine {
     }
     // A second look by a model is only worth it when there is something new to look at.
     if (run.phase === "again" && !run.changed.length) return;
-    const { findings } = await this.askJson<{ findings: Suspicion[] }>(run, "review", this.attackPrompt(run, by, files, await this.room(signal)), SUSPECT_SCHEMA, (value) => Array.isArray(value.findings) && value.findings.every((item: Suspicion | null) => [item?.file, item?.quote, item?.what, item?.harm].every((part) => typeof part === "string")), signal);
+    const { findings } = await this.askJson<{ findings: Suspicion[] }>(run, "review", await this.fitting("review", signal, (room) => this.attackPrompt(run, by, files, room)), SUSPECT_SCHEMA, (value) => Array.isArray(value.findings) && value.findings.every((item: Suspicion | null) => [item?.file, item?.quote, item?.what, item?.harm].every((part) => typeof part === "string")), signal);
     for (const item of findings.slice(0, SECURITY_LIMITS.perAttacker)) {
       if (item.danger === false) continue;
       const text = files.get(item.file), quote = item.quote.trim().split("\n")[0]!.trim();
@@ -313,7 +314,7 @@ export class SecurityRoundEngine {
       const files = readCopy(copy);
       let answer: { changes: { file: string; find: string; replace: string }[] };
       try {
-        answer = await this.askJson(run, "code", this.defendPrompt(finding, files, failed, await this.room(signal)), CHANGES_SCHEMA, (value) => Array.isArray(value.changes) && value.changes.every((item: { file: string; find: string; replace: string } | null) => [item?.file, item?.find, item?.replace].every((part) => typeof part === "string")), signal);
+        answer = await this.askJson(run, "code", await this.fitting("code", signal, (room) => this.defendPrompt(finding, files, failed, room)), CHANGES_SCHEMA, (value) => Array.isArray(value.changes) && value.changes.every((item: { file: string; find: string; replace: string } | null) => [item?.file, item?.find, item?.replace].every((part) => typeof part === "string")), signal);
       } catch (error) {
         if (!(error instanceof Unreadable)) throw error;
         failed = "The model gave no usable fix."; continue;
@@ -394,8 +395,12 @@ export class SecurityRoundEngine {
     run.summary = run.findings.length > unproven ? [`Fixed: ${count("fixed")}.`, `Still open: ${count("open")}.`, ...(unproven ? [`Not proven: ${unproven}.`] : [])].join(" ") : `${NOTHING}${unproven ? ` ${many(unproven, "suspicion")} could not be proven.` : ""}`;
   }
 
-  /** Characters of files that fit beside the instructions and the answer. */
-  private async room(signal: AbortSignal) { return Math.max(4_096, await this.deps.contextTokens(null, signal)) * 3 - 16_000; }
+  /** The prompt with as many files as fit beside the instructions and the answer. */
+  private readonly gauge = new TokenGauge();
+  private async fitting(role: "review" | "code", signal: AbortSignal, build: (room: number) => string): Promise<string> {
+    const model = this.deps.pickModel?.(role, []) ?? null, tokens = Math.max(4_096, await this.deps.contextTokens(model, signal));
+    return this.gauge.fit(model ?? "", tokens - ANSWER - 300 - this.gauge.count(model ?? "", SYSTEM), (chars) => build(chars - 4_000));
+  }
   private attackPrompt(run: SecurityRound, by: Attacker, files: ReadonlyMap<string, string>, room: number): string {
     const known = run.findings.filter((item) => item.state !== "unproven").map((item) => `- ${item.file}, line ${item.line}: ${item.what}`);
     const order = [...files].map(([name, text]) => ({ name, text, weight: (run.phase === "again" && run.changed.includes(name) ? 1_000 : 0) + (text.match(INTEREST[by])?.length ?? 0) / (1 + text.length / 20_000) })).sort((a, b) => b.weight - a.weight);
@@ -446,7 +451,8 @@ Fix this one weakness with the smallest change that keeps everything working. "f
       signal.throwIfAborted();
       let text: string, model: string;
       try {
-        const reply = await this.deps.chat({ model: this.deps.pickModel?.(role, avoid) ?? null, messages, schema, maxTokens: 4_000, signal, temperature: 0.2 + odd * 0.2 });
+        const asked = this.deps.pickModel?.(role, avoid) ?? null, reply = await this.deps.chat({ model: asked, messages, schema, maxTokens: ANSWER, signal, temperature: 0.2 + odd * 0.2 });
+        this.gauge.learn(asked ?? "", `${SYSTEM}\n${prompt}`, reply.promptTokens);
         text = reply.text; model = reply.model; this.loaded.add(model);
       } catch (error) {
         signal.throwIfAborted();
@@ -466,6 +472,8 @@ Fix this one weakness with the smallest change that keeps everything working. "f
   }
 }
 class Unreadable extends Error {}
+/** Tokens an answer may take. */
+const ANSWER = 4_000;
 /** Takes every secret of the project out of words that a model wrote. */
 function hider(files: ReadonlyMap<string, string>) {
   const secrets = [...files.values()].flatMap(secretsIn);

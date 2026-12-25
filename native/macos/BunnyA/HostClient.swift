@@ -579,7 +579,7 @@ final class AppStore: ObservableObject {
     @Published var securityProjects: [[String: Any]] = []
     /// What each finished round would change, once the owner asked to see it.
     @Published var securityChanges: [String: [[String: Any]]] = [:]
-    @Published var securityConflicts: [String: [String]] = [:]
+    @Published var securityConflicts: [String: [[String: Any]]] = [:]
     var modelLab: [String: Any] { jsonDict(snapshot, "modelLab") ?? [:] }
     var goalRuns: [[String: Any]] { jsonArray(jsonDict(snapshot, "goals") ?? [:], "runs") }
     var nocaRuns: [[String: Any]] { jsonArray(jsonDict(snapshot, "noca") ?? [:], "runs") }

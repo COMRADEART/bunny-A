@@ -1,3 +1,4 @@
+import { TokenGauge } from "./token-count.ts";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -27,8 +28,10 @@ export type GoalRun = {
   modelCalls: number; outputTokens: number; activeMs: number; limitMs: number;
   createdAt: number; updatedAt: number; finishedAt: number | null;
 };
+/** Trouble that passes by itself, unlike a model that is not installed. */
+const isOutage = (error: unknown) => /fetch failed|ECONN|socket|terminated|HTTP 5\d\d|system memory|sent nothing|stopped in the middle/i.test(error instanceof Error ? `${error.message} ${String((error as { cause?: unknown }).cause ?? "")}` : String(error));
 export type GoalMessage = { role: "system" | "user" | "assistant"; content: string };
-export type GoalChat = (request: { model: string | null; messages: GoalMessage[]; schema?: object; maxTokens: number; signal: AbortSignal; temperature?: number }) => Promise<{ text: string; truncated: boolean; outputTokens: number; /** It got stuck repeating itself and was stopped. */ looped?: boolean; model: string }>;
+export type GoalChat = (request: { model: string | null; messages: GoalMessage[]; schema?: object; maxTokens: number; signal: AbortSignal; temperature?: number }) => Promise<{ text: string; truncated: boolean; outputTokens: number; /** What the model counted for the prompt, when it says so. */ promptTokens?: number; /** It got stuck repeating itself and was stopped. */ looped?: boolean; model: string }>;
 /** What a call is for. Different models are good at different jobs. */
 export type GoalRole = "plan" | "code" | "review";
 export type GoalFiles = {
@@ -53,10 +56,9 @@ export type GoalDeps = {
   turn?: (signal: AbortSignal) => Promise<() => void>;
   /** Gives a model's memory back. Other agents pause themselves while memory is low. */
   unload?: (model: string) => Promise<void>;
-  retryDelaysMs?: readonly number[];
+  retryDelaysMs?: readonly number[]; /** Further waits when the trouble will pass by itself. */ outageDelaysMs?: number[];
 };
 
-const CHARS_PER_TOKEN = 3; // conservative for code
 const SEED = "from-chat.md";
 const USAGE = "how the page behaves"; // counted with the browser errors
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
@@ -578,14 +580,18 @@ export class GoalEngine {
   }
   private ownFiles(run: GoalRun) { const files = this.contents(run); files.delete(SEED); return files; }
 
+  private readonly gauge = new TokenGauge();
   private async window(model: string | null, signal: AbortSignal) {
     const tokens = Math.max(4096, await this.deps.contextTokens(model, signal));
     const reply = Math.min(12_000, Math.floor(tokens * 0.4));
-    return { reply, chars: (tokens - reply - 300) * CHARS_PER_TOKEN };
+    const name = model ?? "", room = tokens - reply - 300 - this.gauge.count(name, GOAL_SYSTEM);
+    return { reply, fit: (build: (chars: number) => string) => this.gauge.fit(name, room, build) };
   }
   /** One model call, retried through outages. A cut-off reply is continued and joined. */
   private async ask(run: GoalRun, model: string | null, prompt: string, signal: AbortSignal, maxTokens: number, schema?: object, temperature?: number, whole = true): Promise<string> {
-    const delays = this.deps.retryDelaysMs ?? [5_000, 30_000, 120_000, 300_000, 600_000];
+    const quick = this.deps.retryDelaysMs ?? [5_000, 30_000, 120_000, 300_000, 600_000];
+    // Memory comes back and Ollama is started again, perhaps only after hours: a night's work should not wait for a click.
+    const patient = [...quick, ...(this.deps.outageDelaysMs ?? Array<number>(32).fill(900_000))];
     const call = async (messages: GoalMessage[]) => {
       let stuck = 0;
       for (let attempt = 0; ; attempt++) {
@@ -596,11 +602,13 @@ export class GoalEngine {
           // Not an outage: the same request would take as long again and end the same way.
           if (!reply.text.trim() && reply.truncated && !schema) throw new NoAnswer("The model used up its whole answer thinking and wrote nothing.");
           if (!reply.text.trim()) throw new Error("The model gave an empty answer.");
+          this.gauge.learn(model ?? "", messages.map((message) => message.content).join("\n"), reply.promptTokens);
           run.modelCalls++; run.outputTokens += reply.outputTokens; run.modelUsed = reply.model; this.loaded.add(reply.model);
           if (reply.looped && ++stuck < 3) { attempt--; continue; } // another try usually goes well; more of the same never does
           return reply;
         } catch (error) {
           signal.throwIfAborted();
+          const delays = isOutage(error) ? patient : quick;
           if (error instanceof NoAnswer || attempt >= delays.length) throw error;
           run.activity = `Model problem (${problemLine(error)}). Trying again.`;
           this.update(run, "goal.waiting", run.activity);
@@ -620,7 +628,7 @@ export class GoalEngine {
     // Ended by the model itself, yet not closed: asking more than twice for the rest brings nothing new.
     for (let i = 0, ended = !first.truncated; cut && !schema && i < (ended ? 2 : GOAL_LIMITS.continuations); i++) {
       // Only the end of the partial reply goes back, so a long file never has to fit the window.
-      const more = await call([{ role: "system", content: GOAL_SYSTEM }, { role: "user", content: `${fitText(prompt, Math.floor(maxTokens * CHARS_PER_TOKEN * 0.8))}\n\nYour reply was cut off. It has ${text.length} characters so far and ends with:\n${text.slice(-3000)}\n\nContinue from exactly the next character. Do not repeat anything, do not start over, and close every block.` }]);
+      const more = await call([{ role: "system", content: GOAL_SYSTEM }, { role: "user", content: `${this.gauge.fit(model ?? "", Math.floor(maxTokens * 0.8), (chars) => fitText(prompt, chars))}\n\nYour reply was cut off. It has ${text.length} characters so far and ends with:\n${text.slice(-3000)}\n\nContinue from exactly the next character. Do not repeat anything, do not start over, and close every block.` }]);
       text = joinReply(text, more.text);
       ended = !more.truncated;
       cut = !more.looped && (more.truncated || parseOutput(text).open);
@@ -677,11 +685,11 @@ export class GoalEngine {
     const added: string[] = [];
     const parts = Array.from({ length: Math.ceil(chosen.length / 10) }, (_, i) => chosen.slice(i * 10, i * 10 + 10)), again = new Set<string[]>();
     for (let part = parts.shift(), failed = 0; part && failed < 3; part = parts.shift()) {
-      const { reply, chars } = await this.window(model, signal), before = this.ownFiles(run);
+      const { reply, fit } = await this.window(model, signal), before = this.ownFiles(run);
       run.activity = `${step.title} (${added.length} of ${chosen.length} added)`;
       this.update(run, "goal.step", run.activity);
       const ask = `${task}\nFiles: ${list.name}\n\nDo only a part of it now: add an entry for each of these ${part.length} and nothing else: ${part.join(", ")}.\n\n${CHANGES_FORMAT}`;
-      const output = await this.askChanges(run, model, `${this.brief(run, chars - ask.length - GOAL_SYSTEM.length, [list.name])}\n\n${ask}`, signal, reply).catch((error: unknown) => { if (error instanceof NoAnswer) return null; throw error; });
+      const output = await this.askChanges(run, model, fit((chars) => `${this.brief(run, chars - ask.length, [list.name])}\n\n${ask}`), signal, reply).catch((error: unknown) => { if (error instanceof NoAnswer) return null; throw error; });
       signal.throwIfAborted();
       const problems = output ? (await this.apply(run, output, false, true, text)).problems : ["no answer"];
       const broken = output && !problems.length && (await this.pageProblems(this.ownFiles(run), signal))?.length && !(await this.pageProblems(before, signal))?.length;
@@ -737,9 +745,9 @@ export class GoalEngine {
     run.activity = "Planning";
     this.update(run, "goal.planning", `Planning: ${clip(run.goal, 80)}`);
     const model = this.modelFor(run, "plan");
-    const { reply, chars } = await this.window(model, signal);
+    const { reply, fit } = await this.window(model, signal);
     const task = `Plan the work as 3 to ${GOAL_LIMITS.stepsPerPlan} steps that each produce something complete. The first steps make a small version that works; later steps extend it. Split the work into several files of at most about 300 lines each, because one step can only see and write a limited amount. Name the files each step creates or changes.`;
-    const answer = await this.askJson<{ steps?: unknown }>(run, model, `${this.brief(run, chars - task.length - GOAL_SYSTEM.length, [], true)}\n\nTASK:\n${task}`, signal, Math.min(reply, 4000), PLAN_SCHEMA, (value) => this.toSteps(value.steps).length > 0);
+    const answer = await this.askJson<{ steps?: unknown }>(run, model, fit((chars) => `${this.brief(run, chars - task.length, [], true)}\n\nTASK:\n${task}`), signal, Math.min(reply, 4000), PLAN_SCHEMA, (value) => this.toSteps(value.steps).length > 0);
     const steps = this.toSteps(answer.steps);
     run.steps = [...steps, ...run.steps];
     this.update(run, "goal.planned", `${steps.length} steps planned for: ${clip(run.goal, 80)}`);
@@ -763,10 +771,10 @@ export class GoalEngine {
       for (let attempt = 0; attempt <= GOAL_LIMITS.repairs; attempt++) {
         // A model that failed twice rarely sees its own mistake; the next best one may.
         const model = (attempt < 2 && !circles) || !first ? first : this.modelFor(run, "code", [first]) ?? first;
-        const { reply, chars } = await this.window(model, signal);
+        const { reply, fit } = await this.window(model, signal);
         const prompt = (format: string) => {
           const task = `THIS STEP: ${step.title}\n${step.detail}${step.files.length ? `\nFiles: ${step.files.join(", ")}` : ""}${feedback}\n\n${format}`;
-          return `${this.brief(run, chars - task.length - GOAL_SYSTEM.length, step.files)}\n\n${task}`;
+          return fit((chars) => `${this.brief(run, chars - task.length, step.files)}\n\n${task}`);
         };
         let output: GoalOutput | undefined;
         try {
@@ -841,8 +849,8 @@ export class GoalEngine {
   private async compact(run: GoalRun, signal: AbortSignal) {
     run.activity = "Tidying notes";
     const model = this.modelFor(run, "code"); // the one already loaded
-    const { chars } = await this.window(model, signal);
-    const shorten = this.ask(run, model, `Shorten these working notes to at most 2,000 characters. Keep names of files, functions, data and decisions that later work depends on; drop what is outdated. Reply with the notes only.\n\n${fitText(run.notes, chars - 1000)}`, signal, 1200, undefined, undefined, false); // too long is cut: asked for the rest, it wrote nine times as much
+    const { fit } = await this.window(model, signal);
+    const shorten = this.ask(run, model, fit((chars) => `Shorten these working notes to at most 2,000 characters. Keep names of files, functions, data and decisions that later work depends on; drop what is outdated. Reply with the notes only.\n\n${fitText(run.notes, chars - 1000)}`), signal, 1200, undefined, undefined, false); // too long is cut: asked for the rest, it wrote nine times as much
     const text = await shorten.catch((error: unknown) => { if (error instanceof NoAnswer) return run.notes; throw error; });
     run.notes = fitText(text.trim(), 3000);
   }
@@ -902,9 +910,9 @@ export class GoalEngine {
     const certain = missingReferences(files);
     for (const [name, content] of files) certain.push(...(await checkFile(name, content)));
     const model = this.modelFor(run, "review");
-    const { reply, chars } = await this.window(model, signal);
+    const { reply, fit } = await this.window(model, signal);
     const task = `TASK:\nCheck the files above strictly against the goal, as the owner would. ${certain.length ? `These problems are certain:\n${certain.slice(0, 12).map((item) => `- ${item}`).join("\n")}\n` : ""}Set complete to true only if everything asked for is there, works together and is finished well. Otherwise list 1 to 6 steps that fix the most important gaps, naming the files. In summary, say in at most 3 sentences what exists now and what is missing.`;
-    const answer = await this.askJson<{ complete?: unknown; summary?: unknown; steps?: unknown }>(run, model, `${this.brief(run, chars - task.length - GOAL_SYSTEM.length, [])}\n\n${task}`, signal, Math.min(reply, 3000), REVIEW_SCHEMA, (value) => typeof value.complete === "boolean");
+    const answer = await this.askJson<{ complete?: unknown; summary?: unknown; steps?: unknown }>(run, model, fit((chars) => `${this.brief(run, chars - task.length, [])}\n\n${task}`), signal, Math.min(reply, 3000), REVIEW_SCHEMA, (value) => typeof value.complete === "boolean");
     const summary = clip(typeof answer.summary === "string" ? answer.summary.trim() : "", 800);
     // Work already done twice under the same name is not worth a third time, nor a fourth time in other words ("every hero" is never reached), and looking again is what this review does.
     const proposed = this.toSteps(answer.steps).slice(0, 6);

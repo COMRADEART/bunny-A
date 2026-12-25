@@ -107,3 +107,13 @@ test("copy: a file or folder that may not be read is left out, not the end of it
     assert.deepEqual([...readCopy(r.copy).keys()], ["a.js"]);
   } finally { chmodSync(join(r.root, "closed"), 0o700); r.clean(); }
 });
+
+test("applying: a repaired version that is gone is said in plain words, without where Bunny keeps it", () => {
+  const base = mkdtempSync(join(tmpdir(), "bunny-gone-"));
+  try {
+    mkdirSync(join(base, "root"));
+    const { written, refused } = applyFixes({ root: join(base, "root"), copy: join(base, "copy"), hashes: {}, files: ["a.js"], backup: join(base, "backup") });
+    assert.deepEqual([written, refused], [[], [{ file: "a.js", why: "Bunny's repaired version of it is no longer there." }]]);
+    assert.equal(existsSync(join(base, "root", "a.js")), false);
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});

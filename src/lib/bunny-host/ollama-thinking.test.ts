@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { leastThinking, repeats, streamLocalChat } from "./ollama-local.server.ts";
+import { totalmem } from "node:os";
+import { leastThinking, localContextTokens, repeats, streamLocalChat } from "./ollama-local.server.ts";
 
 test("local chat: a model is asked for the least thinking it really supports, and its thoughts stay out of the answer", async () => {
   const levels: Record<string, unknown> = { levels: [false, "none", "minimal", "low", "high"], onoff: [false, true], always: [true] };
@@ -71,4 +72,32 @@ test("local chat: a model that asked to think little goes in circles unseen is s
       if (looped) assert.ok(sent < 30_000, `stopped after ${sent}`);
     } finally { server.closeAllConnections(); server.close(); }
   }
+});
+
+test("local chat: when Ollama cannot answer, its own reason is passed on", async () => {
+  const server = createServer((req, res) => { req.resume(); if (req.url === "/api/show") return void res.end("{}"); res.statusCode = 500; res.end(JSON.stringify({ error: "model requires more system memory (20.1 GiB) than is available (9.4 GiB)" })); });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try { await assert.rejects(streamLocalChat({ base, model: "a", messages: [], options: {}, signal: new AbortController().signal }), /HTTP 500: model requires more system memory/); } finally { server.close(); }
+});
+
+test("local chat: a loaded model keeps its window, and another gets what this computer and the model can hold", async () => {
+  const server = createServer((req, res) => {
+    let text = "";
+    req.on("data", (chunk) => { text += chunk; }).on("end", () => {
+      if (req.url === "/api/ps") return void res.end(JSON.stringify({ models: [{ name: "loaded:latest", context_length: 12_345 }] }));
+      const most: Record<string, number> = { small: 4_096, huge: 1_000_000, loaded: 1_000_000 };
+      const { model } = JSON.parse(text) as { model: string };
+      res.end(JSON.stringify(most[model] ? { model_info: { "arch.context_length": most[model] } } : {}));
+    });
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`, signal = new AbortController().signal;
+  try {
+    assert.equal(await localContextTokens(base, "loaded", signal), 12_345, "another size would load it again");
+    assert.equal(await localContextTokens(base, "small", signal), 4_096);
+    assert.equal(await localContextTokens(base, "huge", signal), totalmem() < 24 * 2 ** 30 ? 8_192 : 32_768);
+    assert.equal(await localContextTokens(base, "unknown", signal), null);
+    assert.equal(await localContextTokens("http://127.0.0.1:1", "huge", signal), null);
+  } finally { server.close(); }
 });

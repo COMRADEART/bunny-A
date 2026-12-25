@@ -29,6 +29,7 @@ import {
   Shield,
   ShieldCheck,
   Smartphone,
+  Swords,
   Sparkles,
   Sun,
   Users,
@@ -92,6 +93,7 @@ import { CommandPalette } from "./palette";
 import { WidgetSurface, type WidgetOpeners } from "./widgets";
 import { UiStudio } from "./ui-studio";
 import { AgentBoxes } from "./boxes";
+import { SecurityRounds } from "./security";
 import {
   AgentsHome,
   CharactersHome,
@@ -138,6 +140,7 @@ const NAV_ICONS: Record<NavView, LucideIcon> = {
   studio: PenLine,
   "ui-studio": LayoutTemplate,
   boxes: Box,
+  security: Swords,
   widgets: LayoutGrid,
   characters: Sparkles,
   projects: Folder,
@@ -440,6 +443,8 @@ export function Island() {
               <UiStudio />
             ) : page === "boxes" ? (
               <AgentBoxes />
+            ) : page === "security" ? (
+              <SecurityRounds />
             ) : page === "characters" ? (
               <CharactersHome now={now} />
             ) : page === "widgets" ? (

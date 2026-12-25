@@ -138,8 +138,10 @@ struct InlineSecurityCard: View {
             Text("Your project has not been changed.").font(.system(size: 11)).foregroundColor(BunnyPalette.muted)
         }
         if decided.isEmpty, !conflicts.isEmpty {
-            Text("Nothing was written yet. You changed these files since the copy was made: \(conflicts.joined(separator: ", ")). Your versions stay.")
-                .font(.system(size: 11.5)).foregroundColor(BunnyPalette.warning).fixedSize(horizontal: false, vertical: true)
+            Text("Nothing was written yet. \(conflicts.count == 1 ? "1 file would stay as it is" : "\(conflicts.count) files would stay as they are"):").font(.system(size: 11.5)).foregroundColor(BunnyPalette.warning)
+            ForEach(Array(conflicts.enumerated()), id: \.offset) { _, item in
+                Text("\(jsonStr(item, "file")): \(jsonStr(item, "why"))").font(.system(size: 11)).foregroundColor(BunnyPalette.warning).fixedSize(horizontal: false, vertical: true)
+            }
             Button("Apply the other fixes") { Task { await store.applySecurityFixes(id, leaveOut: true) } }.buttonStyle(GlassPrimaryButtonStyle()).controlSize(.small)
         }
         if decided == "applied" {
@@ -216,7 +218,7 @@ extension AppStore {
         let res = await sendCommand("securityround.apply", data: ["id": id, "leaveOut": leaveOut])
         guard res.ok else { showToast(res.error ?? "The fixes were not applied."); return }
         let data = jsonDict(res.data, "data") ?? res.data, written = data["written"] as? [String] ?? []
-        securityConflicts[id] = written.isEmpty ? jsonArray(data, "refused").map { jsonStr($0, "file") } : nil
+        securityConflicts[id] = written.isEmpty ? jsonArray(data, "refused") : nil
         await refreshState()
     }
 }

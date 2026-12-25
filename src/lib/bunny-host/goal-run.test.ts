@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addedTwice, checkFile, copiedEntry, entriesWanted, lostEntries, onlyLooks, withoutRepeats, codeClues, fitHistory, GoalEngine, GOAL_FORMAT, joinReply, looseFind, missingReferences, parseOutput, stitch, type GoalChat, type GoalDeps } from "./goal-run.server.ts";
@@ -13,15 +13,18 @@ type Ask = { kind: "plan" | "review" | "step"; prompt: string; tokens: number };
 
 /** Final checks answer "nothing to change" unless a test says otherwise. */
 const FINE = "=== NOTES ===\nfine\n=== END NOTES ===";
-function rig(answer: (ask: Ask, index: number, signal: AbortSignal) => ReturnType<GoalChat> | string, options: { context?: number; dir?: string; files?: Map<string, string>; checks?: boolean } = {}) {
+function rig(answer: (ask: Ask, index: number, signal: AbortSignal) => ReturnType<GoalChat> | string, options: { context?: number; dir?: string; files?: Map<string, string>; checks?: boolean; outageDelaysMs?: number[] } = {}) {
   const dir = options.dir ?? mkdtempSync(join(tmpdir(), "bunny-goal-test-"));
   const files = options.files ?? new Map<string, string>(), asks: Ask[] = [];
   let clock = 0;
+  const awake = { now: 0, times: 0 };
   const times = new Map<string, number>();
   const deps: GoalDeps = {
     stateFile: join(dir, "goals.json"),
     contextTokens: async () => options.context ?? 32_768,
     retryDelaysMs: [1, 1, 1],
+    outageDelaysMs: options.outageDelaysMs ?? [],
+    keepAwake: () => { awake.now++; awake.times++; return () => { awake.now--; }; },
     files: {
       list: (folder) => [...files].filter(([path]) => path.startsWith(`${folder}/`)).map(([path, text]) => ({ path, size: text.length, updatedAt: times.get(path) ?? 0 })),
       read: (path) => files.get(path)!,
@@ -42,7 +45,7 @@ function rig(answer: (ask: Ask, index: number, signal: AbortSignal) => ReturnTyp
     for (let i = 0; i < 600; i++) { if (engine.get(id).status === status) return engine.get(id); await new Promise((done) => setTimeout(done, 10)); }
     assert.fail(`still ${engine.get(id).status}: ${engine.get(id).reason}`);
   };
-  return { engine, files, asks, freed, dir, until, clean: async () => { await engine.close(); rmSync(dir, { recursive: true, force: true }); } };
+  return { engine, files, asks, freed, awake, dir, until, clean: async () => { await engine.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
 const inFolder = (files: Map<string, string>, folder: string, name: string) => files.get(`${folder}/${name}`);
 
@@ -378,7 +381,7 @@ test("goal: signs of a bug become repair steps before the run may finish, each a
     const run = await r.until(r.engine.start({ goal: "game" }).id, "completed");
     assert.match(inFolder(r.files, run.folder, "g.js")!, /a\.width/);
     assert.equal(run.steps.filter((step) => step.check).length, 3);
-    assert.ok(run.steps.every((step) => step.state === "done"));
+    assert.ok(run.steps.every((step) => step.state === "done" || /too many files/.test(step.note!)), "every step is done, or says which limit it met");
   } finally { await r.clean(); }
 });
 
@@ -389,4 +392,63 @@ test("goal: an edit still fits when only the spaces differ, but never by guessin
   assert.equal(looseFind(text + text, "let x = 1;\n  return x;"), null);
   assert.equal(looseFind(text, "let y = 1;\n  return y;"), null);
   assert.equal(looseFind(text, "}"), null, "too little to be sure");
+});
+
+test("goal: a prompt full of data still fits the model's window, so nothing of it is dropped unseen", async () => {
+  const heroes = (count: number) => `const heroes = [\n${Array.from({ length: count }, (_, i) => `  { id: ${i}, name: "Hero ${i}", year: ${1960 + (i % 60)}, power: ${(i * 37) % 100} },`).join("\n")}\n];`;
+  const real = (text: string) => Math.ceil(text.length / 2), sizes: number[] = []; // a list takes two characters per token, not three
+  const r = rig((ask) => {
+    sizes.push(real(ask.prompt) + ask.tokens - Math.ceil(ask.prompt.length / 3));
+    const text = ask.kind === "plan" ? plan("a", "b") : ask.kind === "review" ? verdict(true) : /THIS STEP: a/.test(ask.prompt) ? file("a.js", heroes(1_800)) : file("b.js", "let ok = 1;");
+    return Promise.resolve({ ...signalless(text), promptTokens: real(ask.prompt) });
+  }, { context: 16_384, checks: true });
+  try {
+    await r.until(r.engine.start({ goal: "make it" }).id, "completed");
+    assert.ok(r.asks.some((ask) => ask.prompt.includes("Hero 1799")), "the list is shown");
+    assert.ok(Math.max(...sizes) <= 16_384, `${Math.max(...sizes)} tokens`);
+  } finally { await r.clean(); }
+});
+
+test("goal: it waits for hours until there is memory or Ollama is back, but not for what will never change", async () => {
+  let down = 0;
+  const r = rig((ask) => { if (ask.kind === "plan" && ++down <= 9) throw new Error("Ollama returned HTTP 500: model requires more system memory (20.1 GiB) than is available (9.4 GiB)"); return ask.kind === "plan" ? plan("a") : ask.kind === "review" ? verdict(true) : file("a.js", "let ok = 1;"); }, { outageDelaysMs: Array<number>(8).fill(1) });
+  try { await r.until(r.engine.start({ goal: "make it" }).id, "completed"); assert.equal(down, 10); } finally { await r.clean(); }
+  let asked = 0;
+  const never = rig(() => { asked++; throw new Error("No local Ollama model is available."); }, { outageDelaysMs: Array<number>(8).fill(1) });
+  try { const run = await never.until(never.engine.start({ goal: "make it" }).id, "paused"); assert.match(run.reason!, /No local Ollama model/); assert.equal(asked, 4); } finally { await never.clean(); }
+});
+
+test("goal: the computer is kept awake while a goal works, and only then", async () => {
+  const seen: number[] = [];
+  const r = rig((ask) => { seen.push(r.awake.now); return ask.kind === "plan" ? plan("a") : ask.kind === "review" ? verdict(true) : file("a.js", "let ok = 1;"); });
+  try {
+    await r.until(r.engine.start({ goal: "make it" }).id, "completed");
+    assert.ok(seen.length > 2 && seen.every((count) => count === 1), String(seen));
+    assert.deepEqual(r.awake, { now: 0, times: 1 });
+  } finally { await r.clean(); }
+});
+
+test("goal: a very long goal stays within its window, its limits and its state file", { timeout: 60_000 }, async () => {
+  let reviews = 0, written = 0, shortened = 0;
+  const r = rig((ask) => {
+    if (ask.kind === "plan") return plan(...Array.from({ length: 12 }, (_, i) => `part${i}`));
+    // Never satisfied, always with something really new.
+    if (ask.kind === "review") { reviews++; return verdict(false, ...["wolf", "tower", "harbour", "garden", "engine", "violin"].map((word) => `${word}${reviews}`)); }
+    if (ask.prompt.includes("Shorten these working notes")) { shortened++; return "all parts are finished"; }
+    const name = /THIS STEP: (\w+)/.exec(ask.prompt)![1]!;
+    return file(`${name}.js`, `// ${name}\nconst v${++written} = [${"1234567, ".repeat(900)}];`, `${name} is finished and holds numbers. `.repeat(12));
+  }, { context: 16_384 });
+  try {
+    const run = await r.until(r.engine.start({ goal: "make it big", hours: 72 }).id, "paused");
+    assert.match(run.reason!, /Paused after 12 rounds/);
+    assert.ok(run.steps.length > 60, `${run.steps.length} steps were worked on`);
+    assert.ok(run.steps.every((step) => step.state === "done" || /too many files/.test(step.note!)), "every step is done, or says which limit it met");
+    assert.ok(Math.max(...r.asks.map((ask) => ask.tokens)) <= 16_384, "no prompt grows with the work");
+    const late = r.asks.slice(-10).map((ask) => ask.prompt.length), early = r.asks.slice(20, 30).map((ask) => ask.prompt.length);
+    assert.ok(Math.max(...late) < Math.max(...early) * 1.5, `${Math.max(...early)} at first, ${Math.max(...late)} at the end`);
+    assert.ok(shortened > 2, "its memory is tidied again and again");
+    assert.ok(run.notes.length <= 6_000 + 700, `${run.notes.length} characters of notes`);
+    assert.ok(statSync(join(r.dir, "goals.json")).size < 200_000);
+    assert.equal(r.awake.now, 0);
+  } finally { await r.clean(); }
 });

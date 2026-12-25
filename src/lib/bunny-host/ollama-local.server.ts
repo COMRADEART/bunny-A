@@ -122,16 +122,20 @@ export async function streamLocalChat(input: { base: string; model: string; mess
       body: JSON.stringify({ model: input.model, stream: true, think, options: input.options, messages: input.messages, ...(input.format ? { format: input.format } : {}) }),
       signal: AbortSignal.any([input.signal, idle.signal]),
     });
-    if (!response.ok || !response.body) throw new Error(`Ollama returned HTTP ${response.status}.`);
+    if (!response.ok || !response.body) {
+      // Ollama says what is wrong, such as too little memory; the number alone helps nobody.
+      const said = await response.json().then((value: { error?: unknown }) => value?.error, () => null);
+      throw new Error(`Ollama returned HTTP ${response.status}${typeof said === "string" && said ? `: ${said.slice(0, 300)}` : "."}`);
+    }
     const decoder = new TextDecoder();
-    let text = "", buffer = "", truncated = false, outputTokens = 0, finished = false, looked = 0, thought = 0;
+    let text = "", buffer = "", truncated = false, outputTokens = 0, promptTokens: number | undefined, finished = false, looked = 0, thought = 0;
     const take = (line: string) => {
       if (!line.trim()) return;
-      const part = JSON.parse(line) as { message?: { content?: string; thinking?: string }; done?: boolean; done_reason?: string; eval_count?: number; error?: string };
+      const part = JSON.parse(line) as { message?: { content?: string; thinking?: string }; done?: boolean; done_reason?: string; eval_count?: number; prompt_eval_count?: number; error?: string };
       if (part.error) throw new Error(part.error);
       text += part.message?.content ?? "";
       thought += part.message?.thinking?.length ?? 0;
-      if (part.done) { finished = true; truncated = part.done_reason === "length"; outputTokens = part.eval_count ?? 0; }
+      if (part.done) { finished = true; truncated = part.done_reason === "length"; outputTokens = part.eval_count ?? 0; promptTokens = part.prompt_eval_count; }
     };
     for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
       idle.touch();
@@ -146,7 +150,7 @@ export async function streamLocalChat(input: { base: string; model: string; mess
     }
     take(buffer);
     if (!finished) throw new Error("Ollama stopped in the middle of an answer.");
-    return { text, truncated, outputTokens, model: input.model, looped: false };
+    return { text, truncated, outputTokens, promptTokens, model: input.model, looped: false };
   } finally { idle.clear(); }
 }
 
