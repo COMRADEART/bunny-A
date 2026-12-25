@@ -479,6 +479,8 @@ export class GoalEngine {
   private closing = false;
   /** The last page tried, so unchanged files are not tried twice. */
   private tried: { key: string; result: { problems: string[]; log: string[] } | null } | null = null;
+  /** The page a repair was last ordered for, by what it did in use. */
+  private judged: string | null = null;
 
   constructor(deps: GoalDeps) {
     this.deps = deps;
@@ -818,7 +820,7 @@ export class GoalEngine {
     step.state = "running";
     run.activity = step.title;
     this.update(run, "goal.step", step.title);
-    let feedback = "", problems: string[] = [], circles = false, listed = false;
+    let feedback = "", problems: string[] = [], circles = false, listed = false, changed = false;
     // Sent back for changing nothing, such a step went on to the slow model for minutes.
     const check = step.check || onlyLooks(step.title);
     try {
@@ -857,6 +859,7 @@ export class GoalEngine {
         signal.throwIfAborted();
         const applied = await this.apply(run, output, check || grown.length > 0, listed && model === first, `${step.title} ${step.detail}`, sent);
         problems = applied.problems;
+        changed ||= applied.changed.length > 0;
         for (const name of applied.changed) if (!step.files.includes(name)) step.files.push(name);
         if (output.notes) run.notes += `${run.notes ? "\n" : ""}${step.title}: ${clip(output.notes, 700)}`;
         if (!problems.length) {
@@ -878,7 +881,7 @@ export class GoalEngine {
       }
     } catch (error) { step.state = "pending"; throw error; }
     step.state = problems.length ? "problem" : "done";
-    step.note = problems.length ? clip(problems.map((problem) => problem.split("\n")[0]).join(" "), 400) : null;
+    step.note = problems.length ? clip(problems.map((problem) => problem.split("\n")[0]).join(" "), 400) : step.check && !changed && step.title.startsWith("Repair:") ? "Looked for this in the code and changed nothing." : null;
     if (run.notes.length > GOAL_LIMITS.notesChars) await this.compact(run, signal);
     this.update(run, "goal.step_done", `${step.state === "done" ? "Done" : "Left with a problem"}: ${step.title}`);
   }
@@ -948,6 +951,9 @@ export class GoalEngine {
   private async misbehaves(run: GoalRun, model: string | null, signal: AbortSignal): Promise<GoalStep | null> {
     const log = this.tried?.result?.log ?? [], repairs = (run.fixes ??= {})[USAGE] ?? 0;
     if (!log.length || repairs >= 2) return null;
+    // The repair looked for the fault and left the page as it is. A real one is found at once; asked again, the same doubt only comes back.
+    const page = `${run.id} ${this.tried!.key}`;
+    if (this.judged === page) return null;
     type Check = { line: number; expected: string; happened: string; matches: boolean };
     let checks: Check[];
     try {
@@ -957,6 +963,7 @@ export class GoalEngine {
     const wrong = checks.filter((check) => check?.matches === false && log[check.line - 1]).slice(0, 4);
     if (!wrong.length) return null;
     run.fixes[USAGE] = repairs + 1;
+    this.judged = page;
     return { id: randomUUID(), title: clip(`Repair: ${wrong[0]!.expected}`, 120), detail: `The page was used in a real browser and did not do what the goal asks:\n${wrong.map((check) => `- ${log[check.line - 1]}\n  expected: ${clip(String(check.expected), 300)}\n  happened: ${clip(String(check.happened), 300)}`).join("\n")}\nFind the cause in the code and correct it. If the code already does this correctly, reply with the NOTES block only.`, files: [...this.ownFiles(run).keys()].slice(0, 8), state: "pending", note: null, check: true };
   }
   /** True when the goal is met. Otherwise the missing work has become new steps. */

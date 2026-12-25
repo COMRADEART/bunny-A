@@ -13,7 +13,7 @@ type Ask = { kind: "plan" | "review" | "step"; prompt: string; tokens: number };
 
 /** Final checks answer "nothing to change" unless a test says otherwise. */
 const FINE = "=== NOTES ===\nfine\n=== END NOTES ===";
-function rig(answer: (ask: Ask, index: number, signal: AbortSignal) => ReturnType<GoalChat> | string, options: { context?: number; dir?: string; files?: Map<string, string>; checks?: boolean; outageDelaysMs?: number[] } = {}) {
+function rig(answer: (ask: Ask, index: number, signal: AbortSignal) => ReturnType<GoalChat> | string, options: { context?: number; dir?: string; files?: Map<string, string>; checks?: boolean; outageDelaysMs?: number[]; /** What using the page showed. */ page?: string[] } = {}) {
   const dir = options.dir ?? mkdtempSync(join(tmpdir(), "bunny-goal-test-"));
   const files = options.files ?? new Map<string, string>(), asks: Ask[] = [];
   let clock = 0;
@@ -38,6 +38,7 @@ function rig(answer: (ask: Ask, index: number, signal: AbortSignal) => ReturnTyp
       return typeof reply === "string" ? signalless(reply) : reply;
     },
   };
+  if (options.page) deps.tryPage = async () => ({ problems: [], log: options.page! });
   const freed: string[] = [];
   deps.unload = async (model) => { freed.push(model); throw new Error("Ollama is gone"); };
   const engine = new GoalEngine(deps);
@@ -465,6 +466,22 @@ test("goal: signs of a bug become repair steps before the run may finish, each a
     assert.equal(run.steps.filter((step) => step.check).length, 3);
     assert.ok(run.steps.every((step) => step.state === "done" || /too many files/.test(step.note!)), "every step is done, or says which limit it met");
   } finally { await r.clean(); }
+});
+
+test("goal: a page is not judged a second time when the repair found nothing to change", async () => {
+  for (const repairs of [false, true]) {
+    let judged = 0;
+    const r = rig((ask) => /was used in a real browser\. Each line/.test(ask.prompt) ? (judged++, JSON.stringify({ checks: [{ line: 1, expected: "all entries come back", happened: "one is missing", matches: judged > (repairs ? 1 : 9) }] }))
+      : ask.kind === "plan" ? plan("index") : ask.kind === "review" ? verdict(true)
+      : /THIS STEP: Repair:/.test(ask.prompt) ? (repairs ? file("index.html", "<p>all of them</p>") : Promise.resolve({ ...signalless(""), looped: true }))
+      : file("index.html", "<p>some of them</p>"), { page: ["Emptied the search -> some of them"] });
+    try {
+      const run = await r.until(r.engine.start({ goal: "a list" }).id, "completed"), found = run.steps.filter((step) => step.title.startsWith("Repair:"));
+      assert.equal(found.length, 1, "asked about the same page again, it says the same again");
+      assert.equal(judged, repairs ? 2 : 1, "a page that changed is judged again");
+      assert.deepEqual(found.map((step) => [step.state, step.note]), [["done", repairs ? null : "Looked for this in the code and changed nothing."]]);
+    } finally { await r.clean(); }
+  }
 });
 
 test("goal: an edit still fits when only the spaces differ, but never by guessing between two places", () => {
