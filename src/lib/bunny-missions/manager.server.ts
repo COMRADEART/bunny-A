@@ -4244,7 +4244,7 @@ export class MissionManager {
           current,
           { state: "waiting_for_user" },
           "mission.waiting_for_user",
-          `Mission ${mission.id}: ${failed.role} needs you — ${verdict.reason}`,
+          `Mission ${mission.id}: ${failed.role} needs you — ${detail.slice(0, 500)} ${verdict.reason}`,
         );
       return;
     }
