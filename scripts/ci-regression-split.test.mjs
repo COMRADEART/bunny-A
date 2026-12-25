@@ -32,5 +32,16 @@ test("CI regression: the required check passes only when every part passed", () 
   assert.match(gate.steps[0].run, /\[ "\$RESULT" = success \]/);
   assert.equal(gate.steps[0].env.RESULT, "${{ needs.regression-part.result }}");
   assert.equal(jobs["regression-part"]["continue-on-error"], undefined);
-  assert.ok(jobs["regression-part"].steps.every((step) => step["continue-on-error"] === undefined));
+  assert.ok(jobs["regression-part"].steps.every((step) => step["continue-on-error"] === undefined || step.id === "code"));
+});
+
+test("CI: fetching the code may hang once, but a job never goes on without it", () => {
+  for (const [name, job] of Object.entries(jobs).filter(([name]) => name !== "regression")) {
+    const [first, second] = job.steps;
+    assert.match(first.uses, /^actions\/checkout@/, name);
+    assert.deepEqual([first.id, first["continue-on-error"], first["timeout-minutes"] <= 5], ["code", true, true], name);
+    assert.deepEqual([second.uses, second.if, second["continue-on-error"], second["timeout-minutes"] <= 5], [first.uses, "steps.code.outcome != 'success'", undefined, true], name);
+    assert.deepEqual(second.with, first.with, "the second try fetches the same");
+    assert.equal(job.steps.filter((step) => step["continue-on-error"]).length, 1, name);
+  }
 });

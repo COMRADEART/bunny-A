@@ -16,6 +16,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Every job fetches the code with a time limit and a second try: twice in one day GitHub hung there until the job limit.
 jobs:
   checks:
     name: typecheck, MA4/routing/sandbox-contract tests, UI tests, builds
@@ -23,6 +24,13 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+        id: code
+        continue-on-error: true
+        timeout-minutes: 4
+      - name: Fetch the code again, when that failed or hung
+        if: steps.code.outcome != 'success'
+        uses: actions/checkout@v7
+        timeout-minutes: 4
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -64,6 +72,15 @@ jobs:
           - { part: agents and host-extra, stages: "2 3" }
     steps:
       - uses: actions/checkout@v7
+        id: code
+        continue-on-error: true
+        timeout-minutes: 4
+        with:
+          fetch-depth: 0 # release-pin tests resolve historical commits
+      - name: Fetch the code again, when that failed or hung
+        if: steps.code.outcome != 'success'
+        uses: actions/checkout@v7
+        timeout-minutes: 4
         with:
           fetch-depth: 0 # release-pin tests resolve historical commits
       - uses: actions/setup-node@v7
@@ -134,6 +151,13 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        id: code
+        continue-on-error: true
+        timeout-minutes: 4
+      - name: Fetch the code again, when that failed or hung
+        if: steps.code.outcome != 'success'
+        uses: actions/checkout@v7
+        timeout-minutes: 4
       - uses: actions/setup-node@v7
         with:
           node-version: 24
