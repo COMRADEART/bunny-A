@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import type { Page } from "playwright";
+import type { BrowserContext, Page } from "playwright";
 
 /**
  * Opens a page a model wrote and uses it as a person would: load, press the start button, press keys.
@@ -73,6 +73,12 @@ export async function tryPage(files: ReadonlyMap<string, string>, signal: AbortS
       EventTarget.prototype.addEventListener = function (this: EventTarget, type: string, ...rest: unknown[]) { if (/https?:/.test(new Error().stack ?? "")) heard.add(type); return (add as (...all: unknown[]) => void).call(this, type, ...rest); };
       Object.defineProperty(window, "bunnyHeard", { value: (types: string[]) => types.some((type) => heard.has(type) || [window, document, document.body, ...document.querySelectorAll("canvas")].some((item) => (item as unknown as Record<string, unknown>)[`on${type}`])) });
     });
+    // Many games write on their picture, where no text can be read afterwards.
+    await context.addInitScript(() => {
+      const drawn: string[] = [], pen = CanvasRenderingContext2D.prototype, write = pen.fillText;
+      pen.fillText = function (this: CanvasRenderingContext2D, ...rest: Parameters<typeof write>) { drawn.push(String(rest[0])); if (drawn.length > 300) drawn.shift(); return write.apply(this, rest); };
+      Object.defineProperty(window, "bunnyDrawn", { value: drawn });
+    });
     const page = await context.newPage();
     const said: string[] = [];
     // Answered as by someone who wants what they clicked: told no, a button that asks first looked broken.
@@ -140,6 +146,7 @@ export async function tryPage(files: ReadonlyMap<string, string>, signal: AbortS
           if (await picturesOf(page) === await picturesOf(page, true)) log.push("The picture stays empty: nothing is ever drawn on it");
         }
       }
+      if (!still && changed && !seen.size) await tryFirstKeys(context, `${ORIGIN}/${start}`, started, add);
       if (still) await tryControls(page, (problem) => { if (!seen.size) add(problem); }, () => events, log, () => { stuck?.refresh(); }, started, said);
     }
     if (options.probe) probe = await page.evaluate(options.probe).catch((error: Error) => ({ error: clip(error.message, 200) }));
@@ -344,6 +351,30 @@ const looksDifferent = async (page: Page, before: Buffer, after: Buffer): Promis
   for (let i = 0; i < a!.length && seen < 4; i += 4) if (Math.max(Math.abs(a![i]! - b![i]!), Math.abs(a![i + 1]! - b![i + 1]!), Math.abs(a![i + 2]! - b![i + 2]!)) > 16) seen++;
   return seen >= 4;
 }, [before.toString("base64"), after.toString("base64")]).catch(() => true);
+
+const ARROWS = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"] as const;
+/**
+ * Starts a game four times, each time with another arrow first. A snake that turns back into itself is lost before it began.
+ * Stated here and not left to a model: shown "Game Over" half a second after one of the keys, it found nothing wrong three times of three.
+ */
+async function tryFirstKeys(context: BrowserContext, address: string, started: string, add: (problem: string) => void) {
+  const lost = await Promise.all(ARROWS.map(async (key) => {
+    const page = await context.newPage();
+    try {
+      await page.goto(address, { waitUntil: "load", timeout: 8_000 });
+      if (started) await page.locator("button, [role=button], input[type=button], a").filter({ hasText: started }).first().click({ timeout: 2_000 });
+      await page.waitForTimeout(250);
+      const over = () => page.evaluate(() => /\bgame\s*over\b|\byou\s+(?:lost|lose|died|crashed)\b/i.test(`${document.body.innerText}\n${(window as unknown as { bunnyDrawn: string[] }).bunnyDrawn.join("\n")}`));
+      if (await over()) return null; // it says so from the start, as in its rules
+      await page.keyboard.press(key);
+      await page.waitForTimeout(450);
+      return await over();
+    } catch { return null; } finally { await page.close().catch(() => undefined); }
+  }));
+  const at = (state: boolean) => ARROWS.filter((_, i) => lost[i] === state), list = (keys: readonly string[]) => keys.join(", ").replace(/, ([^,]*)$/, " and $1");
+  // Lost after every key, a game may just be a quick one.
+  if (at(true).length && at(false).length >= 2) add(`Pressing ${list(at(true))} as the first key ends the game at once. After ${list(at(false))} it goes on.`);
+}
 
 /** What the largest canvas shows, or what it would show if nothing had been drawn on it. */
 const picturesOf = (page: Page, blank = false) => page.evaluate((empty) => {

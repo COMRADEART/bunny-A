@@ -243,6 +243,20 @@ test("page check: a difference nobody can see is no answer to a key, and neither
   assert.match(still!.problems.join("\n"), /After starting, the picture never changes/);
   assert.match(tool!.log.join("\n"), /Typed Milk and pressed "Add" -> .*Milk/);
 });
+test("page check: a game that is over right after its first key is a fault, and one that is lost later is not", { skip, timeout: 60_000 }, async () => {
+  const snake = (allowed: string, options: { button?: boolean; drawn?: boolean } = {}) => page(`<!doctype html><html><body>${options.button ? '<button id="go">Start</button>' : ""}<canvas id="c" width="400" height="400"></canvas><p id="m">Arrow keys steer</p><script>
+    const g = c.getContext("2d"), ways = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
+    let body = [[10, 10], [9, 10], [8, 10]], way = null, over = false, ready = ${!options.button};
+    const draw = () => { g.fillStyle = "#fff"; g.fillRect(0, 0, 400, 400); g.fillStyle = "#070"; for (const [x, y] of body) g.fillRect(x * 20, y * 20, 18, 18); if (over) { ${options.drawn ? 'g.fillText("GAME OVER", 150, 200);' : 'm.textContent = "Game over";'} } };
+    addEventListener("keydown", (event) => { const next = ways[event.key]; if (!next || over || !ready) return; if (${allowed}) way = next; });
+    ${options.button ? "go.onclick = () => { ready = true; };" : ""}
+    setInterval(() => { if (!way || over) return; const head = [body[0][0] + way[0], body[0][1] + way[1]]; if (head.some((n) => n < 0 || n > 19) || body.some(([x, y]) => x === head[0] && y === head[1])) over = true; else { body.unshift(head); body.pop(); } draw(); }, 100); draw();
+  </script></body></html>`);
+  const turns = "!(way ? way[0] === -next[0] && way[1] === -next[1] : next[0] === -1)";
+  const [bad, started, drawn, good] = await Promise.all([snake("true"), snake("true", { button: true }), snake("true", { drawn: true }), snake(turns)].map((files) => tryPage(files, live)));
+  for (const found of [bad!, started!, drawn!]) assert.deepEqual(found.problems, ["Pressing ArrowLeft as the first key ends the game at once. After ArrowUp, ArrowDown and ArrowRight it goes on."]);
+  assert.deepEqual(good!.problems, []);
+});
 test("page check: a page that only has a search is tried with it", { skip, timeout: 60_000 }, async () => {
   const { log } = (await tryPage(page(`<!doctype html><html><body><h1>Shops</h1><form id="f"><input id="q" type="search" placeholder="Search a town"><button>Look</button></form><p id="r"></p><script>f.onsubmit = (event) => { event.preventDefault(); r.textContent = "Shops in " + q.value; };</script></body></html>`), live))!;
   assert.match(log.join("\n"), /Typed Milk and pressed "Look" -> .*Shops in Milk/);
