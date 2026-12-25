@@ -645,9 +645,14 @@ test("T13.3 F §17: owner priority reorders eligible candidates only; balanced l
   assert.ok(pointsFor(quality.find((c) => c.provider_id === "claude")!, "priority") > pointsFor(quality.find((c) => c.provider_id === "ollama")!, "priority"));
   // A priority never makes an ineligible candidate eligible.
   const heavy: TaskRequirements = { ...withComplexity("Refactor the repository and run the full test suite", "MAX"), needs_tools: true };
+  assert.equal(pick("fastest"), "ollama", "lightweight work goes to the model that answers first");
+  const fast = buildCandidates(input("fastest"));
+  assert.ok(pointsFor(fast.find((c) => c.provider_id === "claude")!, "priority") > 0, "a cloud model keeps its own speed prior");
   const toolsNeeded = buildCandidates({ ...input("minimize_cost"), requirements: heavy });
   assert.ok(toolsNeeded.filter((c) => c.provider_id === "ollama").every((c) => c.eligibility !== "eligible"), "cost preference cannot route tool work to a tool-less model");
   assert.equal(selectRoutingCandidate({ candidates: toolsNeeded, requirements: heavy }).selected?.provider_id, "claude", "heavy tool work still selects the stronger authorized provider");
+  const thinking = withComplexity("Prove this theorem step by step", "MAX");
+  assert.equal(selectRoutingCandidate({ candidates: buildCandidates({ ...input("fastest"), requirements: thinking }), requirements: thinking }).selected?.provider_id, "claude", "fast is no reason to give hard thinking to a small model");
 });
 
 // ── APEX RTR-03 privacy instructions ─────────────────────────────────────────
