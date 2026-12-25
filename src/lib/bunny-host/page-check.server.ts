@@ -87,7 +87,7 @@ export async function tryPage(files: ReadonlyMap<string, string>, signal: AbortS
         if (before && !changed) changed = !before.equals(await picture());
       }
       if (before && !changed && !seen.size) add("After starting, the picture never changes, even while W, A, D, the arrow keys and Space are pressed.");
-      if (!biggest) await tryControls(page, (problem) => { if (!seen.size) add(problem); }, () => events, log);
+      if (!biggest) await tryControls(page, (problem) => { if (!seen.size) add(problem); }, () => events, log, () => { stuck?.refresh(); });
     }
     if (options.probe) probe = await page.evaluate(options.probe).catch((error: Error) => ({ error: clip(error.message, 200) }));
   };
@@ -109,10 +109,23 @@ const shown = (page: Page) => page.evaluate(() => {
   return document.documentElement.outerHTML + kept(localStorage) + kept(sessionStorage);
 }).catch(() => `left the page ${Math.random()}`);
 
+/** Marks the fields that search what the page already lists, and gives words to look for: from the last heading, row and so on, since not every one can be searched for. */
+const searchWords = (page: Page) => page.evaluate(() => {
+  const fields = [...document.querySelectorAll<HTMLInputElement>("input")].filter((item) => item.checkVisibility() && (item.type === "search" || (item.type === "text" && /search|find|filter|look ?up/i.test([item.id, item.name, item.placeholder, item.ariaLabel, ...[...item.labels ?? []].map((label) => label.innerText)].join(" ")))));
+  document.querySelectorAll("[data-bunny-search]").forEach((item) => item.removeAttribute("data-bunny-search"));
+  const words = ["h2", "h3", "h4", "td:first-child", "li"].flatMap((kind) => {
+    const entries = [...document.querySelectorAll<HTMLElement>(kind)].filter((item) => item.checkVisibility() && !item.closest("nav, header, footer, label"));
+    return entries.length > 1 ? entries.at(-1)!.innerText.match(/[\p{L}\d]{3,}/u)?.[0] ?? [] : [];
+  });
+  if (words.length) fields.forEach((item) => item.setAttribute("data-bunny-search", ""));
+  return fields.length ? [...new Set(words)] : [];
+}).catch(() => [] as string[]);
+
 /** Types something sensible in every visible field and sends the form. Says so when that has no effect at all. */
 async function fillIn(page: Page, turn: number): Promise<{ label: string; typed: string; send: () => Promise<void> } | null> {
-  const fields = page.locator("input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=reset]):not([type=file]):not([type=range]):not([type=color]):not([type=hidden]), textarea");
+  const fields = page.locator("input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=reset]):not([type=file]):not([type=range]):not([type=color]):not([type=hidden]):not([data-bunny-search]), textarea");
   let last = null;
+  await searchWords(page); // anything typed there would hide what the page lists from all that follows
   const typed: string[] = [], numbers = [40, 15, 3], word = ["Milk", "Bread", "Eggs"][turn % 3]!;
   for (const field of (await fields.all()).slice(0, 8)) {
     if (!(await field.isVisible().catch(() => false)) || !(await field.isEditable().catch(() => false))) continue;
@@ -170,8 +183,70 @@ const tiles = (page: Page, pick: number | "alike" | null, used: readonly number[
   return { key, columns: across > 1 && across < all.length && all.length % across === 0 ? across : 0, name: all[0]!.classList[0]!, count: all.length, at, signs: all.map(text).filter((sign) => sign && sign.length <= 2), each: all.map((item) => item.className.slice(0, 40)), states: [...states].sort((a, b) => a[1] - b[1]).slice(0, 5).map(([state, n]) => `${n} "${state.slice(0, 40)}"`).join(", ") };
 }, [pick, used, known] as const).catch(() => null);
 
+/**
+ * A timer shows its faults only while time passes: started, paused, started again, and left to run out.
+ * Its buttons are marked, because pressing them later without waiting would look as if the time stood still.
+ */
+async function tryClock(page: Page, note: (action: string) => Promise<void>, add: (problem: string) => void, moreTime: () => void) {
+  const read = () => page.evaluate(() => document.body.innerText).catch(() => "");
+  const times = (text: string): string[] => text.match(/\b\d{1,3}(?::\d{2}){1,2}\b/g) ?? [];
+  const seconds = (time: string) => time.split(":").reduce((sum, part) => sum * 60 + Number(part), 0);
+  const press = async (name: RegExp) => {
+    const button = page.locator("button:visible:enabled, [role=button]:visible, input[type=button]:visible:enabled").filter({ hasText: name }).first();
+    const label = clip((await button.innerText({ timeout: 300 }).catch(() => "")).trim(), 30);
+    if (!label || !await button.click({ timeout: 1_000 }).then(() => true, () => false)) return null;
+    return { label, mark: () => button.evaluate((item) => item.setAttribute("data-bunny-watched", ""), null, { timeout: 300 }).catch(() => undefined) };
+  };
+  const START = /^\W*(start|resume|continue|begin|go)\b/i, WAIT = 2_200; // a little over two seconds, so that two whole ones are seen
+  const before = await read();
+  if (!times(before).some((time) => seconds(time) > 0)) return;
+  const start = await press(START);
+  if (!start) return;
+  moreTime();
+  await page.waitForTimeout(WAIT);
+  const after = await read(), at = times(before).findIndex((time, i) => time !== times(after)[i]);
+  if (at < 0) {
+    if (after === before) add(`After pressing "${start.label}" the time stays at ${times(before).find((time) => seconds(time) > 0)}, and nothing else on the page changes.`);
+    return;
+  }
+  await start.mark();
+  const clock = async () => times(await read())[at];
+  const told = (from?: string, to?: string) => (from === to ? `the time stayed at ${from ?? "nothing"}` : `the time went from ${from ?? "nothing"} to ${to ?? "nothing"}`);
+  await note(`Pressed "${start.label}" and waited 2 seconds: ${told(times(before)[at], times(after)[at])}`);
+  const pause = await press(/^\W*(pause|stop|hold)\b/i);
+  if (pause) {
+    await page.waitForTimeout(100);
+    const held = await clock();
+    await page.waitForTimeout(WAIT);
+    await note(`Pressed "${pause.label}" and waited 2 seconds: ${told(held, await clock())}`);
+    await pause.mark();
+    const from = await clock(), again = await press(START);
+    if (again) {
+      await page.waitForTimeout(WAIT);
+      await note(`Pressed "${again.label}" again and waited 2 seconds: ${told(from, await clock())}`);
+      await again.mark();
+    }
+  }
+  // To its end, when it counts down and can be set to a few seconds.
+  if (seconds(times(after)[at] ?? "0") > seconds(times(before)[at]!)) return;
+  await press(/^\W*(reset|clear|cancel)\b/i);
+  const fields = await page.locator("input[type=number]:visible:enabled").all();
+  const names = await Promise.all(fields.map((field) => field.evaluate((item: HTMLInputElement) => [item.id, item.name, item.placeholder, item.ariaLabel, ...[...item.labels ?? []].map((label) => label.innerText)].join(" "), null, { timeout: 300 }).catch(() => "")));
+  const short = names.findIndex((name) => /sec/i.test(name));
+  if (short < 0) return;
+  for (const [i, field] of fields.entries()) await field.fill(i === short ? "3" : "0", { timeout: 1_000 }).catch(() => undefined);
+  const last = await press(START);
+  if (!last) return;
+  const from = await clock();
+  if (from === undefined || seconds(from) > 3) return note(`Set the time to 3 seconds and pressed "${last.label}"`);
+  let to: string | undefined = from;
+  for (let i = 0; i < 25 && to !== undefined && seconds(to) > 0; i++) { await page.waitForTimeout(200); to = await clock(); }
+  await page.waitForTimeout(300);
+  await note(`Set the time to 3 seconds, pressed "${last.label}" and waited ${to === undefined || seconds(to) === 0 ? "until it ran out" : "5 seconds"}: ${told(from, to)}`);
+}
+
 /** An ordinary page: fill in its form, open it again with what it saved, then press one of each kind of button. */
-async function tryControls(page: Page, add: (problem: string) => void, events: () => number, log: string[]) {
+async function tryControls(page: Page, add: (problem: string) => void, events: () => number, log: string[], moreTime: () => void) {
   const note = async (action: string, state = "") => {
     const [text, ticked, boxes, turning] = await page.evaluate(() => {
       const boxes = [...document.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].filter((box) => box.checkVisibility());
@@ -205,6 +280,25 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
   await page.waitForTimeout(300);
   await note("Opened the page again");
   await send(1); await send(2); // two entries, so that one is left after another is deleted
+  const words = await searchWords(page), search = page.locator("[data-bunny-search]").first();
+  const look = async (word: string) => {
+    if (!await search.fill(word, { timeout: 1_000 }).then(() => true, () => false)) return null;
+    await search.press("Enter", { timeout: 1_000 }).catch(() => undefined); // some search only then
+    await page.waitForTimeout(400); // others wait until the typing stops
+    return page.evaluate(() => document.body.innerText).catch(() => "");
+  };
+  const all = words.length ? await look("") : null;
+  if (all !== null) {
+    let found = false;
+    const none = await look("zqxvzqxvzqxv") ?? ""; // headings around the list stay whatever is searched for
+    for (const word of words) {
+      const left = await look(word);
+      found = left !== null && left.length > none.length && left.length < all.length && left.includes(word);
+      if (found) { await note(`Searched for "${word}"`); break; }
+    }
+    if (!found && await look(words[0]!) !== null) await note(`Searched for "${words[0]}"`);
+    if (await look("") !== null) await note("Emptied the search");
+  }
   // Lists outside a form, such as a filter. Back to the first choice after the others: it usually shows everything.
   for (const list of (await page.locator("select:visible").all()).slice(0, 4)) {
     const options = await list.evaluate((item: HTMLSelectElement) => item.form ? [] : [...item.options].filter((option) => !option.disabled).map((option) => option.label), null, { timeout: 1_000 }).catch(() => []);
@@ -294,13 +388,14 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
       await finishPairs(alike.at);
     } else if (untouched !== undefined) await playOn(untouched);
   }
+  if (!board) await tryClock(page, note, add, moreTime);
   const used = new Set<string>();
   for (let i = 0; i < 16; i++) {
     // From the end: buttons inside a list come after the ones that filter it away.
     const next = await page.evaluate(([done, board]) => {
       for (const item of [...document.querySelectorAll<HTMLElement>("button, [role=button], input[type=button], input[type=submit], input[type=checkbox], input[type=radio]")].reverse()) {
         const kind = [item.tagName, item.getAttribute("type"), (item.innerText || item.getAttribute("value") || item.getAttribute("aria-label") || item.title || "").trim().slice(0, 40)].join("|");
-        if (done.includes(kind) || `${item.tagName}.${item.classList[0]}` === board || !item.checkVisibility() || (item as HTMLButtonElement).disabled) continue;
+        if (done.includes(kind) || `${item.tagName}.${item.classList[0]}` === board || item.hasAttribute("data-bunny-watched") || !item.checkVisibility() || (item as HTMLButtonElement).disabled) continue;
         document.querySelector("[data-bunny-next]")?.removeAttribute("data-bunny-next");
         item.setAttribute("data-bunny-next", "");
         // Which of several: the rest of the text in its row.

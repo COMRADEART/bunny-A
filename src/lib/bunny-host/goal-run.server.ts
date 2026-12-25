@@ -234,6 +234,13 @@ export function sameWork(a: string, b: string): boolean {
   const left = words(a), right = words(b), shared = [...left].filter((word) => right.has(word)).length;
   return shared > 0 && shared / (left.size + right.size - shared) >= 0.7;
 }
+const FILLER = new Set("the and for with from into toward towards all any each every more most many new other further beyond once again missing remaining additional comprehensive complete full larger".split(" "));
+/** The same thing wanted once more in new words: it starts alike, and all that matters in the shorter title is also in the longer one. */
+export function sameAim(a: string, b: string): boolean {
+  const [left, right] = [a, b].map((title) => [...words(title)].filter((word) => !FILLER.has(word)).map((word) => word.replace(/(?<=[a-z]{3}o)es$|(?<=[a-z]{2}[^s])s$/, "")));
+  const [short, long] = left!.length <= right!.length ? [left!, right!] : [right!, left!];
+  return short.length >= 3 && short[0] === long[0] && short.every((word) => long.includes(word));
+}
 
 const STEP_LIST = { type: "array", items: { type: "object", properties: { title: { type: "string" }, detail: { type: "string" }, files: { type: "array", items: { type: "string" } } }, required: ["title", "detail", "files"] } };
 const PLAN_SCHEMA = { type: "object", properties: { steps: STEP_LIST }, required: ["steps"] };
@@ -445,6 +452,8 @@ export class GoalEngine {
         try {
           const reply = await this.deps.chat({ model, messages, schema, maxTokens, signal });
           if (reply.looped && !reply.text.trim()) throw new NoAnswer("The model thought in circles and gave no answer.");
+          // Not an outage: the same request would take as long again and end the same way.
+          if (!reply.text.trim() && reply.truncated && !schema) throw new NoAnswer("The model used up its whole answer thinking and wrote nothing.");
           if (!reply.text.trim()) throw new Error("The model gave an empty answer.");
           run.modelCalls++; run.outputTokens += reply.outputTokens; run.modelUsed = reply.model; this.loaded.add(reply.model);
           if (reply.looped && ++stuck < 3) { attempt--; continue; } // another try usually goes well; more of the same never does
@@ -563,7 +572,7 @@ export class GoalEngine {
           if (!(error instanceof NoAnswer)) throw error;
           if (step.check) break; // looked for a fault and found none it could name: what is there stays
           problems = [error.message];
-          if (circles && model === first) break; // there is no other model to ask
+          if (circles || model !== first) break; // there is no other model to ask
           circles = true;
           continue;
         }
@@ -640,7 +649,8 @@ export class GoalEngine {
     run.activity = "Tidying notes";
     const model = this.modelFor(run, "code"); // the one already loaded
     const { chars } = await this.window(model, signal);
-    const text = await this.ask(run, model, `Shorten these working notes to at most 2,000 characters. Keep names of files, functions, data and decisions that later work depends on; drop what is outdated. Reply with the notes only.\n\n${fitText(run.notes, chars - 1000)}`, signal, 1200, undefined);
+    const shorten = this.ask(run, model, `Shorten these working notes to at most 2,000 characters. Keep names of files, functions, data and decisions that later work depends on; drop what is outdated. Reply with the notes only.\n\n${fitText(run.notes, chars - 1000)}`, signal, 1200, undefined);
+    const text = await shorten.catch((error: unknown) => { if (error instanceof NoAnswer) return run.notes; throw error; });
     run.notes = fitText(text.trim(), 3000);
   }
 
@@ -703,9 +713,10 @@ export class GoalEngine {
     const task = `TASK:\nCheck the files above strictly against the goal, as the owner would. ${certain.length ? `These problems are certain:\n${certain.slice(0, 12).map((item) => `- ${item}`).join("\n")}\n` : ""}Set complete to true only if everything asked for is there, works together and is finished well. Otherwise list 1 to 6 steps that fix the most important gaps, naming the files. In summary, say in at most 3 sentences what exists now and what is missing.`;
     const answer = await this.askJson<{ complete?: unknown; summary?: unknown; steps?: unknown }>(run, model, `${this.brief(run, chars - task.length - GOAL_SYSTEM.length, [])}\n\n${task}`, signal, Math.min(reply, 3000), REVIEW_SCHEMA, (value) => typeof value.complete === "boolean");
     const summary = clip(typeof answer.summary === "string" ? answer.summary.trim() : "", 800);
-    // Work already done twice under the same name is not worth a third time, and looking again is what this review does.
+    // Work already done twice under the same name is not worth a third time, nor a fourth time in other words ("every hero" is never reached), and looking again is what this review does.
     const proposed = this.toSteps(answer.steps).slice(0, 6);
-    let steps = proposed.filter((step) => !/^(?:final\s+)?(?:verif|test|check|review)/i.test(step.title) && run.steps.filter((old) => old.state === "done" && sameWork(old.title, step.title)).length < 2);
+    const done = (step: GoalStep, same: (a: string, b: string) => boolean) => run.steps.filter((old) => old.state === "done" && same(old.title, step.title)).length;
+    let steps = proposed.filter((step) => !/^(?:final\s+)?(?:verif|test|check|review)/i.test(step.title) && done(step, sameWork) < 2 && done(step, sameAim) < 3);
     const complete = !certain.length && (answer.complete === true || (proposed.length > 0 && !steps.length));
     if (!complete && !steps.length) steps = this.toSteps([{ title: "Fix remaining problems", detail: certain.join("\n") || `Finish what is missing: ${summary}`, files: [...files.keys()].slice(0, 4) }]);
     if (!complete && last) throw new Error(`Paused after ${GOAL_LIMITS.rounds} rounds of improvement. ${certain[0] ?? summary}`);

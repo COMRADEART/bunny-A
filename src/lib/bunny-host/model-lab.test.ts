@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { GoalEngine, sameWork, type GoalDeps } from "./goal-run.server.ts";
+import { GoalEngine, sameAim, sameWork, type GoalDeps } from "./goal-run.server.ts";
 import { averageScore, bestModel, BROKEN, BUILD_PROBE, FIX_PROBE, ModelLab, type LabScore } from "./model-lab.server.ts";
 import { tryPage } from "./page-check.server.ts";
 
@@ -97,6 +97,26 @@ const FLIP = `if (open.length === 2 || card.classList.length > 1) return;
   document.getElementById("moves").textContent = "Moves: " + ++moves;
   if (open[0].textContent === open[1].textContent) { open.forEach((c) => { c.className = "card matched"; }); open = []; }
   else setTimeout(() => { open.forEach((c) => { c.className = "card"; }); open = []; }, 600);`;
+const CATALOGUE = (find: string, attributes = 'id="q" placeholder="Search heroes..."') => `<!doctype html><html><body><h1>Heroes</h1><input ${attributes}><select id="t"><option value="">All teams</option><option>Sea</option><option>Sky</option></select><p id="n"></p><div id="g"></div><script>
+const all = [["Namor", "Sea"], ["Triton", "Sea"], ["Falcon", "Sky"]], q = document.querySelector("input"), t = document.getElementById("t");
+const show = () => { const some = all.filter(([name, team]) => (!t.value || team === t.value) && ${find}); document.getElementById("n").textContent = some.length + " of 3"; document.getElementById("g").innerHTML = some.map(([name, team]) => "<div><h2>" + name + "</h2>" + team + "</div>").join(""); };
+q.oninput = t.onchange = show; show();</script></body></html>`;
+test("page check: a search is tried with a word from the page and emptied before the lists are used", { skip }, async () => {
+  const works = "name.toLowerCase().includes(q.value.toLowerCase())";
+  const [good, typed, dead] = await Promise.all([CATALOGUE(works), CATALOGUE(works, 'type="search"'), CATALOGUE("true")].map((body) => tryPage(page(body), live)));
+  for (const seen of [good, typed]) {
+    const log = seen!.log.join("\n");
+    assert.deepEqual(seen!.problems, []);
+    assert.match(log, /Searched for "Falcon" -> Heroes .*1 of 3 Falcon Sky\nEmptied the search -> Heroes .*3 of 3 Namor/);
+    assert.match(log, /Chose "Sea" from a list -> Heroes .*2 of 3 Namor Sea Triton Sea/, "a word left in the search would hide everything");
+  }
+  assert.match(dead!.log.join("\n"), /Searched for "Falcon" -> Heroes .*3 of 3 Namor/);
+  // Not everything listed can be searched for: here the names, not the films below them nor the headings around them.
+  const films = CATALOGUE(works).replace('"</h2>" + team', '"</h2>" + team + "<ul><li>Film of " + team + "</li></ul>"').replace("<h1>Heroes</h1>", "<h1>Heroes</h1><h3>Films</h3><h3>Teams</h3>");
+  assert.match((await tryPage(page(films), live))!.log.join("\n"), /Searched for "Falcon" -> Heroes .*1 of 3 Falcon/);
+  assert.match((await tryPage(page(films.replaceAll("h2>", "h4>")), live))!.log.join("\n"), /Searched for "Falcon" -> Heroes .*1 of 3 Falcon/);
+});
+
 test("page check: cards and squares that are not buttons are clicked as well", { skip, timeout: 60_000 }, async () => {
   const signal = new AbortController().signal, look = (html: string) => tryPage(new Map([["index.html", html]]), signal);
   const [good, settled, dead, squares] = await Promise.all([look(CARDS(FLIP)), look(CARDS(FLIP).replace("</style>", ".matched{cursor:default}</style>")), look(CARDS("")), look(`<!doctype html><html><body><div>${"<button class=cell onclick=\"this.textContent||=(window.n=!window.n)?'X':'O'\"></button>".repeat(9)}</div></body></html>`)]);
@@ -150,6 +170,33 @@ test("page check: what a click does elsewhere on the board is told too", { skip 
   assert.match(log, /Nobody clicked for a moment, and nothing changed: cell 42 is now "cell yellow" -> /, "a square nobody took is not news");
   assert.match(log, /Clicked cell 42 of 42 \(row 6 of 6, column 7\): it was "cell", now it is "cell yellow" -> red's turn/);
   assert.match(log, /Kept clicking the ones still free, 9 more, and stopped there with the game still going -> /);
+});
+
+const TIMER = `<!doctype html><html><body><p id="d">00:30</p><label>Minutes <input type="number" id="m" min="0" max="99" value="0"></label><label>Seconds <input type="number" id="s" min="0" max="59" value="30"></label>
+<button id="go">Start</button><button id="hold">Pause</button><button id="back">Reset</button><p id="say"></p><script>
+const el = (id) => document.getElementById(id), show = () => { el("d").textContent = String(Math.floor(left / 60)).padStart(2, "0") + ":" + String(left % 60).padStart(2, "0"); };
+let left = 30, timer = null; const set = () => { left = el("m").value * 60 + +el("s").value; show(); }, stop = () => { clearInterval(timer); timer = null; };
+el("m").oninput = el("s").oninput = () => { stop(); set(); };
+el("go").onclick = () => { el("say").textContent = ""; if (timer || !left) return; timer = setInterval(() => { left--; show(); if (!left) { stop(); el("say").textContent = "Time is up!"; } }, 1000); };
+el("hold").onclick = () => stop(); el("back").onclick = () => { stop(); el("say").textContent = ""; set(); };</script></body></html>`;
+const without = (code: string, instead = "") => { assert.ok(TIMER.includes(code)); return page(TIMER.replace(code, instead)); };
+test("page check: a timer is watched while it runs, is paused, goes on and ends", { skip, timeout: 60_000 }, async () => {
+  const [good, still, runaway, silent] = await Promise.all([page(TIMER), without("left--;"), without('el("hold").onclick = () => stop();'), without('el("say").textContent = "Time is up!";')].map((files) => tryPage(files, live)));
+  const log = good!.log.join("\n");
+  assert.deepEqual(good!.problems, []);
+  assert.match(log, /Pressed "Start" and waited 2 seconds: the time went from 42:17 to 42:1[45] -> /);
+  assert.match(log, /Pressed "Pause" and waited 2 seconds: the time stayed at 42:1[345] -> /);
+  assert.match(log, /Pressed "Start" again and waited 2 seconds: the time went from 42:1[345] to 42:1[0-3] -> /);
+  assert.match(log, /Set the time to 3 seconds, pressed "Start" and waited until it ran out: the time went from 00:03 to 00:00 -> 00:00 .*Time is up!/);
+  assert.doesNotMatch(log, /Pressed "(Start|Pause)" -> /, "pressed without waiting, a timer looks as if it stood still");
+  assert.match(still!.problems.join(), /After pressing "Start" the time stays at 42:17/);
+  assert.match(runaway!.log.join("\n"), /Pressed "Pause" and waited 2 seconds: the time went from 42:1[345] to 42:1[0-3] -> /);
+  assert.match(silent!.log.join("\n"), /waited until it ran out: the time went from 00:03 to 00:00 -> (?!.*Time is up)/);
+});
+test("page check: a time of day beside a start button is not taken for a timer", { skip }, async () => {
+  const seen = await tryPage(page(`<p id="t">Doors open at 10:30</p><button onclick="document.getElementById('t').textContent='Question 1, doors open at 10:30'">Start quiz</button>`), live);
+  assert.deepEqual(seen!.problems, []);
+  assert.doesNotMatch(seen!.log.join("\n"), /the time/);
 });
 
 test("page check: the log tells only what a person could see", { skip }, async () => {
@@ -218,7 +265,7 @@ test("model lab: measures each model, saves, survives one that fails, and stops"
 });
 
 /** A goal with one page. `works` says what the browser would find in index.html. */
-const CIRCLES = "thinks and never answers";
+const CIRCLES = "thinks and never answers", USED_UP = "thinks until its room for an answer is used up";
 async function goal(replies: (prompt: string, model: string | null) => string, works: (html: string) => string[], until: string, used: (html: string) => string[] = () => []) {
   const dir = mkdtempSync(join(tmpdir(), "bunny-goal-page-")), files = new Map<string, string>(), models: string[] = [];
   const engine = new GoalEngine({
@@ -230,7 +277,7 @@ async function goal(replies: (prompt: string, model: string | null) => string, w
       const prompt = messages.map((item) => item.content).join("\n"), kind = !schema ? "code" : "checks" in (schema as { properties: object }).properties ? "usage" : "complete" in (schema as { properties: object }).properties ? "review" : "plan";
       models.push(`${kind}:${model}`);
       const text = /THIS STEP: Check:/.test(prompt) ? "=== NOTES ===\nfine\n=== END NOTES ===" : replies(kind === "code" || kind === "usage" ? prompt : kind, model);
-      return { text: text === CIRCLES ? "" : text, truncated: false, outputTokens: 1, model: model!, looped: text === CIRCLES };
+      return { text: [CIRCLES, USED_UP].includes(text) ? "" : text, truncated: text === USED_UP, outputTokens: 1, model: model!, looped: text === CIRCLES };
     },
   });
   try {
@@ -288,6 +335,21 @@ test("goal: a model that only thinks in circles is not asked the same again", as
   assert.match(built.html, /second/);
   assert.equal(built.models.filter((name) => name === "code:coder").length, 2, "once for the step, once for the final check");
 });
+test("goal: a model that used up its answer with thinking is not sent the same again, and the goal goes on", async () => {
+  const { run, models, html: result } = await goal((prompt, model) => prompt === "plan" ? JSON.stringify({ steps: steps("Build it", "Improve it", "Finish it") }) : prompt === "review" ? JSON.stringify({ complete: true, summary: "s", steps: [] })
+    : /THIS STEP: Improve/.test(prompt) ? (model === "coder" ? CIRCLES : USED_UP) : html(/THIS STEP: Finish/.test(prompt) ? "finished" : "v1"), () => [], "completed");
+  assert.equal(models.filter((name) => name === "code:second").length, 1, "the same request to the same model ends the same way");
+  assert.equal(run.steps.find((step) => step.title === "Improve it")!.state, "problem");
+  assert.match(run.steps.find((step) => step.title === "Improve it")!.note!, /used up its whole answer thinking/);
+  assert.match(result, /finished/);
+});
+test("goal: notes that no model shortens are cut, which does not stop the goal", async () => {
+  const names = Array.from({ length: 10 }, (_, i) => `Part ${i}`);
+  const { run } = await goal((prompt) => prompt === "plan" ? JSON.stringify({ steps: steps(...names) }) : prompt === "review" ? JSON.stringify({ complete: true, summary: "s", steps: [] })
+    : /Shorten these/.test(prompt) ? USED_UP : `${html("v1")}\n=== NOTES ===\n${"remember this. ".repeat(60)}\n=== END NOTES ===`, () => [], "completed");
+  assert.ok(run.notes.length <= 6_000, `${run.notes.length}`);
+  assert.ok(run.steps.every((step) => step.state === "done"));
+});
 test("goal: an opinion about how the page behaves cannot keep a goal going for ever, nor can an unreadable one stop it", async () => {
   for (const answer of [usage(false), "nonsense"]) {
     let builds = 0;
@@ -295,6 +357,14 @@ test("goal: an opinion about how the page behaves cannot keep a goal going for e
       : /TASK:\nGo through the lines/.test(prompt) ? answer : html(`v${++builds}`), () => [], "completed", () => ["Opened -> 0 left", "Typed Milk -> 0 left"]);
     assert.equal(run.steps.filter((step) => /^Repair: /.test(step.title)).length, answer === "nonsense" ? 0 : 2);
   }
+});
+test("goal: a review that asks for the same again in new words is heard three times, not for ever", async () => {
+  const wishes = ["Expand hero dataset", "Expand the dataset toward 'every' hero", "Expand dataset toward 'every' Marvel hero", "Expand dataset to a comprehensive Marvel hero list", "Expand the hero dataset once more"];
+  let reviews = 0;
+  const { run } = await goal((prompt) => prompt === "plan" ? JSON.stringify({ steps: steps("Build it") }) : prompt === "review" ? JSON.stringify({ complete: false, summary: "s", steps: steps(wishes[Math.min(reviews++, 4)]!) }) : html(`v${reviews}`), () => [], "completed");
+  assert.deepEqual(run.steps.map((step) => step.title).filter((title) => title.startsWith("Expand")), wishes.slice(0, 3));
+  assert.ok(sameAim("Add missing glyphs for new heroes", "Add glyphs for every new hero"));
+  for (const [a, b] of [["Add hero detail view", "Expand hero dataset"], ["Fix enemies.js: Remove Duplicate Globals", "Fix index.html: Add Missing Game Loop"], ["Add enemies", "Add enemies with animations"], ["Add sorting and movie-year display", "Add team colors for new teams"]]) assert.ok(!sameAim(a!, b!), `${a} / ${b}`);
 });
 test("goal: the same suggestions again and again end the run", async () => {
   let reviews = 0;
