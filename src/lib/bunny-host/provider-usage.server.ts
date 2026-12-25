@@ -228,10 +228,13 @@ const describeWindow = (window: ProviderUsageWindow, now: number): string => {
   return `${window.label}: ${used}${reset}`;
 };
 
+/** A provider names the same reset a little differently in each report; a new window is hours away. */
+const SAME_RESET_MS = 5 * 60_000;
 const windowDiff = (before: ProviderUsageWindow, after: ProviderUsageWindow, now: number): string | null => {
   const parts: string[] = [];
-  if (before.percentUsed !== after.percentUsed && (before.percentUsed ?? null) !== (after.percentUsed ?? null)) parts.push(`${before.percentUsed == null ? "unknown" : `${Math.round(before.percentUsed)}%`} → ${after.percentUsed == null ? "unknown" : `${Math.round(after.percentUsed)}%`} used`);
-  if ((before.resetAt ?? null) !== (after.resetAt ?? null)) parts.push(`reset ${relative((before.resetAt ?? 0) - now)} → ${relative((after.resetAt ?? 0) - now)}`);
+  const shown = (value: number | null | undefined) => (value == null ? null : Math.round(value));
+  if (shown(before.percentUsed) !== shown(after.percentUsed)) parts.push(`${before.percentUsed == null ? "unknown" : `${Math.round(before.percentUsed)}%`} → ${after.percentUsed == null ? "unknown" : `${Math.round(after.percentUsed)}%`} used`);
+  if ((before.resetAt == null) !== (after.resetAt == null) || Math.abs((before.resetAt ?? 0) - (after.resetAt ?? 0)) > SAME_RESET_MS) parts.push(`reset ${relative((before.resetAt ?? 0) - now)} → ${relative((after.resetAt ?? 0) - now)}`);
   if ((before.usedValue ?? null) !== (after.usedValue ?? null) || (before.remainingValue ?? null) !== (after.remainingValue ?? null)) parts.push("provider-reported values changed");
   return parts.length ? `${after.label}: ${parts.join(", ")}` : null;
 };
@@ -273,7 +276,8 @@ export function usageEventDiff(providerId: ProviderId, before: ProviderUsageSnap
       const was = before.windows.find((w) => w.kind === window.kind || w.label === window.label);
       return was ? [windowDiff(was, window, now)].filter(Boolean) : [];
     }).filter(Boolean) as string[];
-    return empty("provider.usage_changed", `${name} usage changed: ${diffs.join("; ")}. Source: ${after.windows[0]?.sourceSurface ?? "provider report"}.`);
+    if (!diffs.length && before.status === after.status && before.windows.length === windows.length) return [];
+    return empty("provider.usage_changed", `${name} usage changed: ${diffs.join("; ") || describeWindowJoin(windows, now)}. Source: ${after.windows[0]?.sourceSurface ?? "provider report"}.`);
   }
   return [];
 }

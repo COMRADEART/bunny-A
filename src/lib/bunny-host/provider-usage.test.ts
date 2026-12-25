@@ -313,6 +313,13 @@ test("value-only changes emit usage_changed; timestamp-only refreshes emit nothi
   assert.match(changed[0].detail, /41% → 63% used/);
   const sameValues = usageEventDiff("codex", before, derive(codex({ usageWindows: windows(), usageObservedAt: later }), { now: later }), later);
   assert.deepEqual(sameValues, [], "identical values at a newer observation time are not a change event");
+  // Codex names the same reset a few seconds apart in every report, and a share can move by less than what is shown.
+  const near = (usedPercent: number, resetsAt: number) => derive(codex({ usageWindows: windows({ usedPercent, resetsAt }), usageObservedAt: NOW }));
+  const diff = (after: ReturnType<typeof near>) => usageEventDiff("codex", near(15.1, NOW + 2 * HOUR), after, NOW);
+  assert.deepEqual(diff(near(15.1, NOW + 2 * HOUR + 40_000)), [], "a reset that moved by seconds is the same reset");
+  assert.deepEqual(diff(near(15.3, NOW + 2 * HOUR)), [], "15% to 15% is no news");
+  assert.match(diff(near(15.6, NOW + 2 * HOUR + 40_000))[0]!.detail, /15% → 16% used\. Source/, "only what changed is named");
+  assert.match(diff(near(15.1, NOW + 5 * HOUR))[0]!.detail, /reset 2h.* → 5h/, "a new window is news");
   const unavailable = usageEventDiff("codex", before, derive(codex({ usageWindows: [], usageObservedAt: null, usage_error: "read refused" })), NOW);
   assert.equal(unavailable[0].type, "provider.usage_unavailable");
   const aged = usageEventDiff("codex", before, derive(codex({ usageWindows: windows(), usageObservedAt: NOW - 11 * 60_000 })), NOW);

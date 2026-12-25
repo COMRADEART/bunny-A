@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addedTwice, checkFile, copiedEntry, entriesWanted, lostEntries, onlyLooks, withoutRepeats, codeClues, fitHistory, GoalEngine, GOAL_FORMAT, joinReply, looseFind, missingReferences, parseOutput, stitch, type GoalChat, type GoalDeps } from "./goal-run.server.ts";
+import { addedTwice, checkFile, copiedEntry, entriesWanted, lostEntries, onlyLooks, withoutRepeats, codeClues, fitHistory, GoalEngine, GOAL_FORMAT, joinReply, looseFind, mergeOutput, missingReferences, parseOutput, stitch, type GoalChat, type GoalDeps } from "./goal-run.server.ts";
 
 const signalless = (text: string, truncated = false) => ({ text, truncated, outputTokens: 1, model: "fake" });
 const file = (name: string, body: string, notes = "") => `=== FILE: ${name} ===\n${body}\n=== END FILE ===\n${notes ? `=== NOTES ===\n${notes}\n=== END NOTES ===` : ""}`;
@@ -385,6 +385,34 @@ test("goal: a model that ends without writing anything is asked once more, then 
       assert.equal(listed, emptyTimes === 1 ? 0 : 1, "JSON is the other way, and only when needed");
     } finally { await r.clean(); }
   }
+});
+
+test("goal: a change that quotes the file wrongly is answered with the lines that are really there", () => {
+  const code = "const speed = 4;\nfunction drawHero(ctx, hero) {\n  ctx.fillStyle = hero.color;\n  ctx.fillRect(hero.x, hero.y, 20, 30);\n}\nfunction drawCar(ctx, car) {\n  ctx.fillStyle = car.color;\n  ctx.fillRect(car.x, car.y, 40, 20);\n}\n";
+  const say = (find: string) => mergeOutput(new Map([["game.js", code]]), { files: [], edits: [{ path: "game.js", find, replace: "x" }] }).problems[0]!;
+  const said = say("function drawHero(ctx, hero) {\n  ctx.fillStyle = 'green';\n  ctx.fillRect(hero.x, hero.y, 20, 30);");
+  assert.match(said.split("\n")[0]!, /does not match the file/);
+  assert.ok(said.includes("function drawHero(ctx, hero) {\n  ctx.fillStyle = hero.color;\n  ctx.fillRect(hero.x, hero.y, 20, 30);"), said);
+  assert.ok(!said.includes("drawCar"), "only the place that was meant");
+  assert.equal(say("import { nothing } from 'elsewhere';\nstartEverything();").includes("\n"), false, "no guess when nothing is close");
+});
+
+test("goal: the model gets the closest lines on its next try, the person a short sentence", async () => {
+  const steps: string[] = [];
+  const r = rig((ask) => {
+    if (ask.kind === "plan") return plan("a", "b");
+    if (ask.kind === "review") return verdict(true);
+    if (/THIS STEP: a/.test(ask.prompt)) return file("a.js", "let speed = 4;\nlet lives = 3;");
+    steps.push(ask.prompt);
+    return "=== EDIT: a.js ===\n--- FIND ---\nlet speed = 5;\nlet lives = 3;\n--- REPLACE ---\nlet speed = 6;\nlet lives = 3;\n=== END EDIT ===";
+  });
+  try {
+    const run = await r.until(r.engine.start({ goal: "one" }).id, "completed");
+    assert.match(steps[1]!, /closest lines in it are:\nlet speed = 4;\nlet lives = 3;/);
+    assert.equal(run.steps[1]!.state, "problem");
+    assert.match(run.steps[1]!.note!, /does not match the file/);
+    assert.doesNotMatch(run.steps[1]!.note!, /closest lines/);
+  } finally { await r.clean(); }
 });
 
 test("goal: spreading a list and the browser's own form names are not signs of a bug", () => {
