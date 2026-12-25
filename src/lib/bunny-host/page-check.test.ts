@@ -118,6 +118,28 @@ test("page check: adding an entry leaves the fields of the others alone, and tho
   assert.match(good!.log.join("\n"), /Pressed "Fri 25"/);
   for (const line of good!.log) assert.doesNotMatch(line, /\n/, "one line for one action, or the reader counts wrongly");
 });
+test("page check: in a row of days three are ticked and the middle one is taken back", { skip, timeout: 60_000 }, async () => {
+  const days = (kind: "box" | "button", streak: string) => page(`<!doctype html><html><body><h1>Habits</h1><div id="l"></div><p id="s"></p><p id="b"></p><button onclick="m.textContent = 'A whole month'">Month</button><p id="m"></p><script>
+    const on = [0, 0, 0, 0, 0, 0, 0], names = ["Sat 19", "Sun 20", "Mon 21", "Tue 22", "Wed 23", "Thu 24", "Fri 25"];
+    const run = () => { let n = 0; for (let i = 6; i >= 0 && on[i]; i--) n++; return n; };
+    const show = () => { l.innerHTML = ""; names.forEach((name, i) => { const flip = () => { on[i] = on[i] ? 0 : 1; show(); };
+      if (${kind === "box"}) { const label = document.createElement("label"), box = document.createElement("input"); box.type = "checkbox"; box.checked = !!on[i]; box.onchange = flip; label.append(name, box); l.append(label); }
+      else { const button = document.createElement("button"); button.className = "day" + (on[i] ? " on" : ""); button.textContent = name; button.onclick = flip; l.append(button); } });
+      s.textContent = "Streak: " + (${streak}) + " days"; best = Math.max(best, run()); b.textContent = "Longest streak: " + best + " days"; }; let best = 0; show();
+  </script></body></html>`);
+  const tabs = page(`<!doctype html><html><body><div>${["Mon", "Tue", "Wed", "Thu", "Fri"].map((day) => `<button class="tab" onclick="document.querySelectorAll('.tab').forEach((one) => one.classList.toggle('on', one === this)); p.textContent = 'Lessons on ${day}'">${day}</button>`).join("")}</div><p id="p"></p></body></html>`);
+  const [boxes, buttons, wrong, other] = (await Promise.all([days("box", "run()"), days("button", "run()"), days("button", "on.filter(Boolean).length"), tabs].map((files) => tryPage(files, live)))).map((result) => result!.log.join("\n"));
+  for (const log of [boxes!, buttons!]) {
+    assert.match(log, /Ticked the last 3 of 7 in a row: "Fri 25", "Thu 24" and "Wed 23" -> .*Streak: 3 days/);
+    assert.match(log, /Took back "Thu 24", so that there is a gap between "Fri 25" and "Wed 23" -> .*Streak: 1 days/);
+  }
+  assert.match(wrong!, /Took back "Thu 24", .*, BUT the page still says a streak of 2, though no two ticked days follow each other -> .*Streak: 2 days/);
+  for (const log of [boxes!, buttons!]) assert.match(log, /Pressed "Month"/, "no weekday, though it begins like one");
+  for (const log of [boxes!, buttons!]) assert.doesNotMatch(log, /BUT|Pressed "?(Sat|Sun|Mon|Tue|Wed|Thu|Fri)\b|Pressed the checkbox/, "the longest streak may stay, and the days have been seen enough");
+  const alone = await tryPage(page(`<!doctype html><html><body><label><input type="checkbox" onchange="p.textContent = 'Dark'"> Dark page</label><p id="p">Light</p></body></html>`), live);
+  assert.match(alone!.log.join("\n"), /Pressed the checkbox.* -> .*Dark/, "a box is told about on a page without a form as well");
+  assert.doesNotMatch(other!, /Ticked the last|Took back/, "tabs are not ticked: only one of them is on");
+});
 test("page check: a page that only has a search is tried with it", { skip, timeout: 60_000 }, async () => {
   const { log } = (await tryPage(page(`<!doctype html><html><body><h1>Shops</h1><form id="f"><input id="q" type="search" placeholder="Search a town"><button>Look</button></form><p id="r"></p><script>f.onsubmit = (event) => { event.preventDefault(); r.textContent = "Shops in " + q.value; };</script></body></html>`), live))!;
   assert.match(log.join("\n"), /Typed Milk and pressed "Look" -> .*Shops in Milk/);

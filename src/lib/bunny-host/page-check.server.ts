@@ -494,6 +494,49 @@ async function tap(page: Page, mark: string, quick = false): Promise<boolean> {
   return done || (quick && await wait());
 }
 
+/**
+ * A row of days, as in a habit tracker: the last three are ticked, then the middle one is taken back.
+ * Ticked one after another only, a streak grows whether or not the page knows what a missed day is.
+ */
+async function tryDays(page: Page, note: (action: string) => Promise<void>): Promise<boolean> {
+  // Found anew before every click, because most pages draw the row again after each.
+  const row = (mark: number | null) => page.evaluate((mark) => {
+    document.querySelector("[data-bunny-day]")?.removeAttribute("data-bunny-day");
+    const day = /\b(mon|tues?|wed(nes)?|thu(rs?)?|fri|sat(ur)?|sun)(day)?\b|\b\d{4}-\d\d-\d\d\b/i;
+    const name = (item: HTMLElement) => (item.innerText?.trim() || (item as HTMLInputElement).labels?.[0]?.innerText || item.ariaLabel || item.title || "").replace(/\s+/g, " ").trim().slice(0, 40);
+    const all = [...document.querySelectorAll<HTMLElement>("input[type=checkbox], button, [role=checkbox]")].filter((item) => !(item as HTMLButtonElement).disabled && (item.checkVisibility() || [...(item as HTMLInputElement).labels ?? []].some((label) => label.checkVisibility())) && day.test([name(item), item.title, item.ariaLabel, item.dataset.date].join(" ")));
+    const groups = new Map<Element, HTMLElement[]>();
+    for (const item of all) { const own = item.closest("label, td") ?? item, around = own.parentElement!; groups.set(around, [...(groups.get(around) ?? []), item]); }
+    const found = [...groups.values()].filter((items) => items.length >= 5 && items.length <= 14).at(-1);
+    if (!found) return null;
+    if (mark !== null) found[mark]?.setAttribute("data-bunny-day", "");
+    // The streak of this row, from the nearest text that names one. The longest so far is another number.
+    let streak: number | null = null;
+    for (let around = found[0]!.parentElement; around && streak === null; around = around.parentElement) {
+      for (const one of around.innerText.matchAll(/((?:best|longest|record|max\w*)[ :]+)?(?:streak\W{0,3}(\d+)|(\d+)[ -]*days?[ -]+streak)/gi)) if (!one[1]) streak ??= Number(one[2] ?? one[3]);
+    }
+    return found.map((item) => ({ name: name(item), state: [(item as HTMLInputElement).checked, item.ariaPressed, item.ariaChecked, item.className].join("|"), streak }));
+  }, mark).catch(() => null);
+  const press = async (index: number) => { await row(index); const done = await tap(page, "[data-bunny-day]"); await page.waitForTimeout(80); return done; };
+  const before = await row(null);
+  if (!before || new Set(before.map((one) => one.state)).size !== 1) return false; // some are ticked already
+  const last = before.length - 1, picked = [last, last - 1, last - 2], names = picked.map((index) => `"${before[index]!.name}"`);
+  for (const [i, index] of picked.entries()) {
+    if (!await press(index)) return false;
+    const now = await row(null);
+    // Of tabs only one is on: what was pressed before goes off again.
+    if (now?.length !== before.length || picked.slice(0, i + 1).some((one) => now[one]!.state === before[one]!.state)) return false;
+  }
+  await note(`Ticked the last 3 of ${before.length} in a row: ${names[0]}, ${names[1]} and ${names[2]}`);
+  const three = (await row(null))?.[0]?.streak;
+  if (await press(last - 1)) {
+    const left = (await row(null))?.[0]?.streak ?? 0;
+    // Said outright: a model read over it two times of three.
+    await note(`Took back ${names[1]}, so that there is a gap between ${names[0]} and ${names[2]}${three === 3 && left > 1 ? `, BUT the page still says a streak of ${left}, though no two ticked days follow each other` : ""}`);
+  }
+  return true;
+}
+
 /** Changes one number that stands outside the form, such as the target of an entry: alone, so that its effect can be told. */
 async function changeNumber(page: Page, note: (action: string) => Promise<void>) {
   // Looked for only now: a page that draws its entries anew has lost every earlier mark.
@@ -858,6 +901,7 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
   if (sent) await note("Opened the page again"); // otherwise there is nothing yet that it could have kept
   await send(1); await send(2); // two entries, so that one is left after another is deleted
   if (sent) await changeNumber(page, note);
+  const days = await tryDays(page, note);
   const words = await searchWords(page), search = page.locator("[data-bunny-search]").first();
   const look = async (word: string) => {
     if (!await search.fill(word, { timeout: 1_000 }).then(() => true, () => false)) return null;
@@ -973,10 +1017,11 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
   const used = new Set<string>();
   for (let i = 0; i < 16; i++) {
     // From the end: buttons inside a list come after the ones that filter it away.
-    const next = await page.evaluate(([done, board, quiz]) => {
+    const next = await page.evaluate(([done, board, quiz, days]) => {
+      const day = /\b(mon|tues?|wed(nes)?|thu(rs?)?|fri|sat(ur)?|sun)(day)?\b|\b\d{4}-\d\d-\d\d\b/i;
       for (const item of [...document.querySelectorAll<HTMLElement>("button, [role=button], input[type=button], input[type=submit], input[type=checkbox], input[type=radio]")].reverse()) {
         const kind = [item.tagName, item.getAttribute("type"), (item.innerText || item.getAttribute("value") || item.getAttribute("aria-label") || item.title || "").trim().slice(0, 40)].join("|");
-        if (done.includes(kind) || quiz.includes(`${item.tagName}.${item.classList[0]}`) || quiz.includes((item.innerText ?? "").replace(/\s+/g, " ").trim()) || `${item.tagName}.${item.classList[0]}` === board || item.hasAttribute("data-bunny-watched") || !item.checkVisibility() || (item as HTMLButtonElement).disabled) continue;
+        if (done.includes(kind) || quiz.includes(`${item.tagName}.${item.classList[0]}`) || quiz.includes((item.innerText ?? "").replace(/\s+/g, " ").trim()) || `${item.tagName}.${item.classList[0]}` === board || item.hasAttribute("data-bunny-watched") || (days && day.test([item.innerText, (item as HTMLInputElement).labels?.[0]?.innerText, item.ariaLabel, item.title, item.dataset.date].join(" "))) || !item.checkVisibility() || (item as HTMLButtonElement).disabled) continue;
         document.querySelector("[data-bunny-next]")?.removeAttribute("data-bunny-next");
         item.setAttribute("data-bunny-next", "");
         // Which of several: the rest of the text in its row.
@@ -988,7 +1033,7 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
         return [kind, beside.length <= 80 ? beside : "", edits] as const;
       }
       return null;
-    }, [[...used], board, quiz] as const).catch(() => null);
+    }, [[...used], board, quiz, days] as const).catch(() => null);
     if (next === null) break;
     const [kind, beside, edits] = next;
     used.add(kind);
@@ -997,7 +1042,7 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
     const [tag, type, label] = kind.split("|");
     const saved = pressed && edits ? await saveChange(page) : "";
     // Sending the form empty rightly does nothing, which reads like a fault; it is pressed only to see errors.
-    if (pressed && label !== sender) await note(`Pressed ${label ? `"${label}"` : `the ${type || tag!.toLowerCase()}`}${beside ? ` next to "${beside}"` : ""}${saved}`);
+    if (pressed && (!label || label !== sender)) await note(`Pressed ${label ? `"${label}"` : `the ${type || tag!.toLowerCase()}`}${beside ? ` next to "${beside}"` : ""}${saved}`);
   }
   if (board) { // what a game remembers, such as the best result
     await page.reload({ waitUntil: "load", timeout: 10_000 }).catch(() => undefined);
