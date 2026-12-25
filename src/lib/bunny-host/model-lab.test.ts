@@ -257,6 +257,24 @@ test("page check: a game that is over right after its first key is a fault, and 
   for (const found of [bad!, started!, drawn!]) assert.deepEqual(found.problems, ["Pressing ArrowLeft as the first key ends the game at once. After ArrowUp, ArrowDown and ArrowRight it goes on."]);
   assert.deepEqual(good!.problems, []);
 });
+test("page check: after a quiz the name is saved, looked for again, and the quiz started anew", { skip, timeout: 90_000 }, async () => {
+  const quiz = (options: { keeps?: boolean; shown?: boolean; again?: string }) => page(`<!doctype html><html><body><h1>Quiz</h1><div id="a"></div><script>
+    const all = [["Two and two?", "4", "5"], ["Three and three?", "6", "7"], ["Four and four?", "8", "9"]]; let at = 0, points = 0, best = ${options.keeps ? 'JSON.parse(localStorage.best || "[]")' : "[]"};
+    const list = () => "<ol>" + best.map((one) => "<li>" + one + "</li>").join("") + "</ol>";
+    const ask = () => { const [q, ...say] = all[at]; a.innerHTML = "<p>Question " + (at + 1) + " of 3</p><h2>" + q + "</h2>" + say.map((one) => "<button class=x>" + one + "</button>").join("") + "<p id=f></p>" + ${options.shown ? "list()" : '""'};
+      a.querySelectorAll(".x").forEach((item) => item.onclick = () => { const right = item.textContent === say[0]; points += right; f.innerHTML = (right ? "Correct!" : "Wrong.") + "<button id=n>Next</button>"; n.onclick = () => { at++; at < 3 ? ask() : done(); }; }); };
+    const done = () => { a.innerHTML = "<h2>You scored " + points + " of 3</h2><input id=who placeholder='Your name'><button id=s>Save score</button><button id=p>Play again</button>" + list();
+      s.onclick = () => { best.push(who.value + " " + points); localStorage.best = JSON.stringify(best); a.querySelector("ol").outerHTML = list(); }; p.onclick = () => { ${options.again ?? "at = 0; points = 0; ask();"} }; }; ask();
+  </script></body></html>`);
+  const [good, shown, forgets, stuck] = (await Promise.all([quiz({ keeps: true }), quiz({ keeps: true, shown: true }), quiz({}), quiz({ keeps: true, again: "" })].map((files) => tryPage(files, live)))).map((result) => result!.log.join("\n"));
+  assert.match(good!, /Typed Milk and pressed "Save score" -> .*Milk 2/);
+  assert.match(good!, /Pressed "Play again" -> .*Question 1 of 3/);
+  assert.match(good!, /Opened the page again and answered the quiz once more: "Milk", saved before, is still there -> .*You scored/);
+  assert.match(shown!, /Opened the page again after the quiz: "Milk", saved before, is still there -> /);
+  assert.doesNotMatch(shown!, /once more/, "seen at once, it need not be looked for");
+  assert.match(forgets!, /answered the quiz once more, BUT "Milk", saved before, is gone -> /);
+  assert.match(stuck!, /Pressed "Play again", BUT no question is asked -> /);
+});
 test("page check: a page that only has a search is tried with it", { skip, timeout: 60_000 }, async () => {
   const { log } = (await tryPage(page(`<!doctype html><html><body><h1>Shops</h1><form id="f"><input id="q" type="search" placeholder="Search a town"><button>Look</button></form><p id="r"></p><script>f.onsubmit = (event) => { event.preventDefault(); r.textContent = "Shops in " + q.value; };</script></body></html>`), live))!;
   assert.match(log.join("\n"), /Typed Milk and pressed "Look" -> .*Shops in Milk/);
