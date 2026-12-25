@@ -71,7 +71,7 @@ const why = (error: unknown) => (error instanceof Error ? error.message : String
 
 type Saved = { file: string; before: string | null; after: string; mode: number; /** Folders that did not exist before, deepest first. */ folders: string[] };
 
-export function applyFixes(input: { root: string; copy: string; hashes: Readonly<Record<string, string>>; files: readonly string[]; backup: string }): { written: string[]; refused: Refused[] } {
+export function applyFixes(input: { root: string; copy: string; hashes: Readonly<Record<string, string>>; files: readonly string[]; backup: string; /** Only says what would be refused. */ dryRun?: boolean }): { written: string[]; refused: Refused[] } {
   const written: string[] = [], refused: Refused[] = [], ready: (Saved & { path: string; content: Buffer })[] = [];
   for (const file of input.files) {
     try {
@@ -82,6 +82,7 @@ export function applyFixes(input: { root: string; copy: string; hashes: Readonly
       ready.push({ file, path, content, before: now, after: sha(content), mode: now === null ? 0o644 : lstatSync(path).mode & 0o777, folders });
     } catch (error) { refused.push({ file, why: why(error) }); }
   }
+  if (input.dryRun) return { written, refused };
   // Everything needed to go back is on disk before the first file of the project changes.
   for (const item of ready) if (item.before !== null) put(join(input.backup, "files", item.file), readFileSync(item.path));
   put(join(input.backup, "saved.json"), JSON.stringify(ready.map(({ file, before, after, mode, folders }): Saved => ({ file, before, after, mode, folders }))));
@@ -110,4 +111,29 @@ export function undoFixes(input: { root: string; backup: string }): { restored: 
     } catch (error) { refused.push({ file: item.file, why: why(error) }); }
   }
   return { restored, refused };
+}
+
+export type DiffLine = { kind: " " | "-" | "+" | "…"; text: string };
+/** What changed, with three lines around it. */
+export function diffLines(before: string, after: string): DiffLine[] {
+  const a = before ? before.split("\n") : [], b = after.split("\n"), all: DiffLine[] = [];
+  let start = 0, end = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  while (end < a.length - start && end < b.length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+  const x = a.slice(start, a.length - end), y = b.slice(start, b.length - end);
+  for (const text of a.slice(0, start)) all.push({ kind: " ", text });
+  if (x.length * y.length > 4_000_000) all.push(...x.map((text): DiffLine => ({ kind: "-", text })), ...y.map((text): DiffLine => ({ kind: "+", text })));
+  else {
+    const width = y.length + 1, same = new Uint32Array((x.length + 1) * width);
+    for (let i = x.length - 1; i >= 0; i--) for (let j = y.length - 1; j >= 0; j--) same[i * width + j] = x[i] === y[j] ? same[(i + 1) * width + j + 1]! + 1 : Math.max(same[(i + 1) * width + j]!, same[i * width + j + 1]!);
+    for (let i = 0, j = 0; i < x.length || j < y.length;) {
+      if (i < x.length && j < y.length && x[i] === y[j]) { all.push({ kind: " ", text: x[i]! }); i++; j++; }
+      else if (i < x.length && (j >= y.length || same[(i + 1) * width + j]! >= same[i * width + j + 1]!)) all.push({ kind: "-", text: x[i++]! });
+      else all.push({ kind: "+", text: y[j++]! });
+    }
+  }
+  for (const text of a.slice(a.length - end)) all.push({ kind: " ", text });
+  if (all.every((line) => line.kind === " ")) return [];
+  const near = all.map((_, index) => all.slice(Math.max(0, index - 3), index + 4).some((line) => line.kind !== " "));
+  return all.flatMap((line, index): DiffLine[] => (near[index] ? [line] : index === 0 || near[index - 1] ? [{ kind: "…", text: "" }] : []));
 }

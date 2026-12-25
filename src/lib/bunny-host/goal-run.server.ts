@@ -49,6 +49,8 @@ export type GoalDeps = {
   onUpdate?: (type: string, detail: string) => void;
   /** Keeps the computer awake until the returned function is called. */
   keepAwake?: () => () => void;
+  /** Waits until this work may use the models, and returns how to let the next one go. */
+  turn?: (signal: AbortSignal) => Promise<() => void>;
   /** Gives a model's memory back. Other agents pause themselves while memory is low. */
   unload?: (model: string) => Promise<void>;
   retryDelaysMs?: readonly number[];
@@ -58,6 +60,22 @@ const CHARS_PER_TOKEN = 3; // conservative for code
 const SEED = "from-chat.md";
 const USAGE = "how the page behaves"; // counted with the browser errors
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+/** A queue for work that would only fight over the same graphics memory: goals and security rounds. */
+export function oneAtATime(): (signal: AbortSignal) => Promise<() => void> {
+  let last: Promise<void> = Promise.resolve();
+  return async (signal) => {
+    let done = () => {};
+    const before = last, mine = new Promise<void>((resolve) => { done = resolve; });
+    last = before.then(() => mine);
+    let stop = () => {};
+    try {
+      signal.throwIfAborted();
+      await Promise.race([before, new Promise<never>((_, reject) => { stop = () => reject(signal.reason as Error); signal.addEventListener("abort", stop, { once: true }); })]);
+    } catch (error) { done(); throw error; } finally { signal.removeEventListener("abort", stop); }
+    return done;
+  };
+}
 
 /** Keeps the start and, mostly, the end: how something ended is what a continuation needs. */
 export function fitText(text: string, max: number): string {
@@ -245,7 +263,7 @@ export function sameAim(a: string, b: string): boolean {
 const STEP_LIST = { type: "array", items: { type: "object", properties: { title: { type: "string" }, detail: { type: "string" }, files: { type: "array", items: { type: "string" } } }, required: ["title", "detail", "files"] } };
 const PLAN_SCHEMA = { type: "object", properties: { steps: STEP_LIST }, required: ["steps"] };
 const REVIEW_SCHEMA = { type: "object", properties: { complete: { type: "boolean" }, summary: { type: "string" }, steps: STEP_LIST }, required: ["complete", "summary", "steps"] };
-const CHANGES_SCHEMA = { type: "object", properties: { changes: { type: "array", items: { type: "object", properties: { file: { type: "string" }, find: { type: "string" }, replace: { type: "string" } }, required: ["file", "find", "replace"] } }, notes: { type: "string" } }, required: ["changes", "notes"] };
+export const CHANGES_SCHEMA = { type: "object", properties: { changes: { type: "array", items: { type: "object", properties: { file: { type: "string" }, find: { type: "string" }, replace: { type: "string" } }, required: ["file", "find", "replace"] } }, notes: { type: "string" } }, required: ["changes", "notes"] };
 const USAGE_SCHEMA = { type: "object", properties: { checks: { type: "array", items: { type: "object", properties: { line: { type: "integer" }, expected: { type: "string" }, happened: { type: "string" }, matches: { type: "boolean" } }, required: ["line", "expected", "happened", "matches"] } } }, required: ["checks"] };
 /** Line by line, and apart from the review: shown this log, a reviewer asks for better looks instead, and one asked only for faults invents them. */
 export const usagePrompt = (goal: string, log: readonly string[]) => `GOAL:
@@ -355,6 +373,46 @@ export const onlyLooks = (title: string) => /^(?:(?:final|quick|full|double|sani
 /** The model thought in circles and gave no answer. Asked the same again, it does the same again. */
 class NoAnswer extends Error {}
 class Unreadable extends Error {}
+
+/** A plain file name inside the folder being worked on. Throws for anything that leads out of it. */
+function fileName(path: string): string {
+  const clean = posix.normalize(path.trim().replace(/\\/g, "/").replace(/^\.?\/+/, ""));
+  if (!clean || clean === "." || clean.startsWith("..") || clean.includes("\0") || clean.split("/").some((part) => part.startsWith("."))) throw new Error(`${clip(path, 80)} is not a usable file name.`);
+  return clean;
+}
+/** The files as they would be after a reply, without saving anything. */
+export function mergeOutput(files: ReadonlyMap<string, string>, output: Pick<GoalOutput, "files" | "edits">): { pending: Map<string, string>; problems: string[] } {
+  const problems: string[] = [], pending = new Map<string, string>();
+  const take = (raw: string, make: (current: string | undefined) => string) => {
+    try {
+      const name = fileName(raw);
+      const current = pending.get(name) ?? files.get(name);
+      const next = make(current);
+      if (next.length > GOAL_LIMITS.fileChars) throw new Error(`${name} is too large; split it.`);
+      if (current === undefined && files.size + pending.size >= GOAL_LIMITS.files) throw new Error("There are too many files; combine some.");
+      pending.set(name, next);
+    } catch (error) { problems.push(problemLine(error)); }
+  };
+  for (const file of output.files) take(file.path, (current) => {
+    if (current && current.length > 3000 && file.content.length < current.length * 0.3) throw new Error(`${file.path} would lose most of its content. Write the complete file, or use EDIT blocks.`);
+    return file.content;
+  });
+  for (const edit of output.edits) take(edit.path, (current) => {
+    if (current === undefined) throw new Error(`${edit.path} does not exist, so it cannot be edited. Write it as a FILE.`);
+    const at = current.indexOf(edit.find);
+    const loose = at < 0 ? looseFind(current, edit.find) : null;
+    if (loose) return current.slice(0, loose[0]) + edit.replace + current.slice(loose[1]);
+    if (!edit.find.trim() || at < 0) throw new Error(`A FIND block for ${edit.path} does not match the file. Copy the lines exactly, or write the complete file.`);
+    if (current.indexOf(edit.find, at + 1) >= 0) throw new Error(`A FIND block for ${edit.path} matches more than once. Include more lines.`);
+    return current.slice(0, at) + edit.replace + current.slice(at + edit.find.length);
+  });
+  return { pending, problems };
+}
+/** Changes given in JSON, in the form of a written reply. An empty `find` means the whole file. */
+export function fromChanges(changes: readonly { file: string; find: string; replace: string }[], notes = ""): GoalOutput {
+  const whole = changes.filter((item) => !item.find.trim()), part = changes.filter((item) => item.find.trim());
+  return { files: whole.map((item) => ({ path: item.file, content: item.replace })), edits: part.map((item) => ({ path: item.file, find: item.find, replace: item.replace })), notes, open: false };
+}
 
 export class GoalEngine {
   private readonly deps: GoalDeps;
@@ -474,7 +532,12 @@ export class GoalEngine {
     const controller = new AbortController();
     run.status = "running";
     const release = this.deps.keepAwake?.();
-    const done = this.work(run, controller.signal).catch((error: unknown) => {
+    const work = async () => {
+      if (this.deps.turn) run.activity = "Waiting until Bunny's other work is done";
+      const next = await this.deps.turn?.(controller.signal);
+      try { await this.work(run, controller.signal); } finally { next?.(); }
+    };
+    const done = work().catch((error: unknown) => {
       if (controller.signal.aborted) return; // stop, pause or Host shutdown already said why
       run.status = "paused";
       run.reason = problemLine(error);
@@ -581,8 +644,7 @@ export class GoalEngine {
     type Change = { file: string; find: string; replace: string };
     const usable = (value: { changes?: unknown }) => Array.isArray(value.changes) && (mayBeEmpty || value.changes.length > 0) && value.changes.every((item: Change | null) => [item?.file, item?.find, item?.replace].every((part) => typeof part === "string"));
     const answer = await this.askJson<{ changes: Change[]; notes?: unknown }>(run, model, prompt, signal, Math.min(maxTokens, 6_000), CHANGES_SCHEMA, usable, 2).catch((error: unknown) => { throw error instanceof Unreadable ? new NoAnswer("The model gave no usable answer.") : error; });
-    const whole = answer.changes.filter((item) => !item.find.trim()), part = answer.changes.filter((item) => item.find.trim());
-    return { files: whole.map((item) => ({ path: item.file, content: item.replace })), edits: part.map((item) => ({ path: item.file, find: item.find, replace: item.replace })), notes: typeof answer.notes === "string" ? answer.notes.trim() : "", open: false };
+    return fromChanges(answer.changes, typeof answer.notes === "string" ? answer.notes.trim() : "");
   }
 
   /**
@@ -632,11 +694,6 @@ export class GoalEngine {
     return added;
   }
 
-  private inside(run: GoalRun, path: string): string {
-    const clean = posix.normalize(path.trim().replace(/\\/g, "/").replace(/^\.?\/+/, ""));
-    if (!clean || clean === "." || clean.startsWith("..") || clean.includes("\0") || clean.split("/").some((part) => part.startsWith("."))) throw new Error(`${clip(path, 80)} is not a usable file name.`);
-    return `${run.folder}/${clean}`;
-  }
   private contents(run: GoalRun): Map<string, string> {
     const out = new Map<string, string>();
     for (const file of this.deps.files.list(run.folder).sort((a, b) => b.updatedAt - a.updatedAt)) {
@@ -756,30 +813,7 @@ export class GoalEngine {
     this.update(run, "goal.step_done", `${step.state === "done" ? "Done" : "Left with a problem"}: ${step.title}`);
   }
   private async apply(run: GoalRun, output: GoalOutput, mayBeEmpty = false, allOrNothing = false, step = ""): Promise<{ changed: string[]; problems: string[] }> {
-    const problems: string[] = [], pending = new Map<string, string>(), files = this.contents(run);
-    const take = (raw: string, make: (current: string | undefined) => string) => {
-      try {
-        const path = this.inside(run, raw), name = path.slice(run.folder.length + 1);
-        const current = pending.get(name) ?? files.get(name);
-        const next = make(current);
-        if (next.length > GOAL_LIMITS.fileChars) throw new Error(`${name} is too large; split it.`);
-        if (current === undefined && files.size + pending.size >= GOAL_LIMITS.files) throw new Error("There are too many files; combine some.");
-        pending.set(name, next);
-      } catch (error) { problems.push(problemLine(error)); }
-    };
-    for (const file of output.files) take(file.path, (current) => {
-      if (current && current.length > 3000 && file.content.length < current.length * 0.3) throw new Error(`${file.path} would lose most of its content. Write the complete file, or use EDIT blocks.`);
-      return file.content;
-    });
-    for (const edit of output.edits) take(edit.path, (current) => {
-      if (current === undefined) throw new Error(`${edit.path} does not exist, so it cannot be edited. Write it as a FILE.`);
-      const at = current.indexOf(edit.find);
-      const loose = at < 0 ? looseFind(current, edit.find) : null;
-      if (loose) return current.slice(0, loose[0]) + edit.replace + current.slice(loose[1]);
-      if (!edit.find.trim() || at < 0) throw new Error(`A FIND block for ${edit.path} does not match the file. Copy the lines exactly, or write the complete file.`);
-      if (current.indexOf(edit.find, at + 1) >= 0) throw new Error(`A FIND block for ${edit.path} matches more than once. Include more lines.`);
-      return current.slice(0, at) + edit.replace + current.slice(at + edit.find.length);
-    });
+    const files = this.contents(run), { pending, problems } = mergeOutput(files, output);
     if (output.open) problems.push("The reply ended inside a block. Use smaller files or EDIT blocks.");
     if (!pending.size && !problems.length && !mayBeEmpty) problems.push("The reply contained no FILE or EDIT block, so nothing was saved.");
     const changed: string[] = [];

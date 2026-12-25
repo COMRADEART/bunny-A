@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { maskSecrets, scanFiles, stillThere } from "./security-rules.ts";
+import { guardOf, maskSecrets, scanFiles, secretsIn, stillThere } from "./security-rules.ts";
 
 // Made up and joined here, so that no scanner takes this file for a leak.
 const GITHUB = "ghp_" + "a1B2".repeat(9), AWS = "AKIA" + "Z7Q2M4X8K1P5R3T6", STRIPE = "sk_live_" + "9fK2".repeat(6);
@@ -84,4 +84,21 @@ test("a very long line does not hold up the scan", () => {
   scan("min.js", "exec(`".repeat(20_000) + "a".repeat(80_000));
   scan("min.js", 'password = "'.repeat(16_000));
   assert.ok(Date.now() - started < 2_000, `${Date.now() - started} ms`);
+});
+
+test("the password a page compares with is a secret too, and short ones show nothing", () => {
+  const line = 'if (password.value === "opensesame") go();';
+  assert.equal(maskSecrets(line), 'if (password.value === "open…") go();');
+  assert.equal(maskSecrets('if (pwd === "abc12") go();'), 'if (pwd === "…") go();');
+  assert.equal(scan("login.js", line)[0]!.quote, 'if (password.value === "open…") go();');
+  assert.deepEqual(secretsIn(`${line}\nconst k = "${GITHUB}";\napiKey = "a1b2c3d4e5"`).sort(), [GITHUB, "opensesame", "a1b2c3d4e5"].sort());
+});
+
+test("a guard for a test never holds the secret, and fits the weak line but not the repaired one", () => {
+  for (const [weak, fixed] of [[`export const key = "${GITHUB}";`, "export const key = process.env.KEY;"], ['DB_PASSWORD = "Tr0ub4dor&3x"', 'DB_PASSWORD = os.environ["DB_PASSWORD"]']]) {
+    const guard = guardOf("secret", weak!)!, pattern = new RegExp(guard.pattern, guard.flags);
+    assert.ok(!JSON.stringify(guard).includes("a1B2") && !JSON.stringify(guard).includes("Tr0u"));
+    assert.deepEqual([pattern.test(weak!), pattern.test(fixed!)], [true, false]);
+  }
+  assert.equal(guardOf("loose-version", '"left": "*"'), null);
 });

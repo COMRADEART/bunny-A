@@ -42,7 +42,7 @@ const CODE: [RuleId, RegExp][] = [
   ["tls-off", /\brejectUnauthorized\s*:\s*false\b|\bNODE_TLS_REJECT_UNAUTHORIZED\b["'\]]{0,2}\s*[=:]\s*["']?0/],
   ["open-cors", /\bcors\(\s*\{(?=[^}]{0,300}\borigin\s*:\s*(?:["']\*["']|true\b))(?=[^}]{0,300}\bcredentials\s*:\s*true\b)/],
 ];
-const LOGIN = /(?:password|passwd|passcode|pwd)(?:Input|Field|Box)?(?:\.value)?\s*={2,3}\s*(["'`])(?!(?:string|undefined|object|text|password)\1)[^"'`\n]{1,200}\1/i;
+const LOGIN = /(?:password|passwd|passcode|pwd)(?:Input|Field|Box)?(?:\.value)?\s*={2,3}\s*(["'`])(?!(?:string|undefined|object|text|password)\1)([^"'`\n]{1,200})\1/i;
 const OUTSIDE = /<script\b(?![^>]{0,600}\bintegrity\s*=)[^>]{0,600}\bsrc\s*=\s*["']https?:\/\//i;
 
 const KEYS = /-----BEGIN [A-Z ]{0,20}PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{36,255}|\bAIza[\w-]{35}|\bxox[baprs]-[\w-]{10,200}|\b[sr]k_live_[A-Za-z0-9]{16,200}|\bsk-(?:ant|proj)-[\w-]{20,200}/g;
@@ -53,14 +53,19 @@ const realSecret = (value: string) =>
 /** Keys that only look like one: alphabets, one letter repeated, the services' own samples. */
 const madeUp = (key: string) => /ABCDEF|123456|EXAMPLE|([A-Za-z0-9])\1{5}/i.test(key);
 const TEST_FILE = /(?:^|\/)(?:__tests__|tests?|fixtures?)\/|[.-](?:test|spec|fixtures?)\.\w+$/i;
-const short = (value: string) => `${value.slice(0, 4)}…`;
+const short = (value: string) => (value.length < 8 ? "…" : `${value.slice(0, 4)}…`);
 
 /** The text with every recognised secret cut to its first four characters. */
 export function maskSecrets(text: string): string {
   return text
     .replace(/(-----BEGIN [A-Z ]{0,20}PRIVATE KEY-----)[\s\S]*?(?:-----END [A-Z ]{0,20}PRIVATE KEY-----|$)/g, "$1…")
     .replace(KEYS, (key) => (key.startsWith("-----") ? key : short(key)))
-    .replace(NAMED, (whole, before: string, value: string) => (realSecret(value) ? before + short(value) : whole));
+    .replace(NAMED, (whole, before: string, value: string) => (realSecret(value) ? before + short(value) : whole))
+    .replace(new RegExp(LOGIN, "gi"), (whole, mark: string, value: string) => whole.slice(0, whole.length - value.length - 1) + short(value) + mark);
+}
+/** The secrets themselves, so that they can be taken out of words a model wrote. Never saved or shown. */
+export function secretsIn(text: string): string[] {
+  return [...[...text.matchAll(KEYS)].map((match) => match[0]).filter((key) => !key.startsWith("-----")), ...[...text.matchAll(NAMED)].map((match) => match[2]!).filter(realSecret), ...[...text.matchAll(new RegExp(LOGIN, "gi"))].map((match) => match[2]!)].filter((value) => value.length >= 4);
 }
 function secretAt(line: string, inTest: boolean): number {
   for (const match of line.matchAll(KEYS)) {
@@ -76,6 +81,15 @@ const quoteOf = (line: string, at: number) => {
   const masked = maskSecrets(line.slice(Math.max(0, at - 60), at + 1_000)).trim();
   return masked.length > 200 ? `${masked.slice(0, 199)}…` : masked;
 };
+
+/** Whether a test can watch over this weakness: the pattern that must not appear, or for a secret the words before it. */
+export function guardOf(rule: RuleId, line: string): { pattern: string; flags: string } | null {
+  if (rule !== "secret") { const found = rule === "login-in-page" ? LOGIN : CODE.find(([id]) => id === rule)?.[1]; return found ? { pattern: found.source, flags: found.flags } : null; }
+  const at = secretAt(line, false), named = [...line.matchAll(NAMED)].find((match) => match.index === at && realSecret(match[2]!));
+  const before = line.slice(0, named ? at + named[1]!.length : at).trimStart().slice(-80);
+  if (at < 0 || !/["'=:]\s*["']?$/.test(before) || maskSecrets(before) !== before) return null;
+  return { pattern: `${before.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[^"'\\s]{8}`, flags: "" };
+}
 
 /** Every weak spot the rules recognise, at most one per rule and line. `alsoThere` names files that exist but were not read. */
 export function scanFiles(files: ReadonlyMap<string, string>, alsoThere: readonly string[] = []): RuleHit[] {

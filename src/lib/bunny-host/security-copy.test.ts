@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { applyFixes, copyProject, readCopy, undoFixes } from "./security-copy.server.ts";
+import { applyFixes, copyProject, diffLines, readCopy, undoFixes } from "./security-copy.server.ts";
 
 function rig(files: Record<string, string | Buffer>) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "bunny-security-copy-"))), root = join(base, "project"), copy = join(base, "copy"), backup = join(base, "backup");
@@ -86,4 +86,14 @@ test("apply: never writes outside the project, not even through a link", () => {
     assert.deepEqual(readdirSync(outside), ["a.js"]);
     assert.equal(readFileSync(join(outside, "a.js"), "utf8"), "old");
   } finally { r.clean(); }
+});
+
+test("diff: shows what changed with three lines around it", () => {
+  const show = (a: string, b: string) => diffLines(a, b).map((line) => line.kind + line.text);
+  const old = "1\n2\n3\n4\n5\n6\n7\n8\n9";
+  assert.deepEqual(show(old, old.replace("8", "x")), ["…", " 5", " 6", " 7", "-8", "+x", " 9"]);
+  assert.deepEqual(show("", "a\nb"), ["+a", "+b"]);
+  assert.deepEqual(show("a\nb\nc", "a\nc"), [" a", "-b", " c"]);
+  assert.deepEqual(show(old, old), []);
+  assert.deepEqual(show("a\nk\nb", "x\nk\ny"), ["-a", "+x", " k", "-b", "+y"]);
 });
