@@ -46,10 +46,22 @@ jobs:
         env:
           JEV_DESKTOP_BUILD: "1"
 
-  regression:
-    name: full MA3/MA4 regression (npm test)
+  # `npm test`, divided over machines that work at the same time. One after another it took 27 minutes, 15 of them for
+  # the Host and Mission suites. "1:2/3" is stage 1 (counted from 0), share 2 of 3; Node divides by test file.
+  # scripts/ci-regression-split.test.mjs fails when a stage or a share is missing here.
+  regression-part:
+    name: regression, ${{ matrix.part }}
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: scripts and MA4, stages: "0 4" }
+          - { part: Host and Missions 1, stages: "1:1/3" }
+          - { part: Host and Missions 2, stages: "1:2/3" }
+          - { part: Host and Missions 3, stages: "1:3/3" }
+          - { part: agents and host-extra, stages: "2 3" }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -76,45 +88,45 @@ jobs:
       # The exact `npm test` command minus scripts/voice-worker.test.mjs: those tests need the operator-staged,
       # hash-pinned whisper runtime and a working Windows speech recognizer, which hosted runners lack.
       # They remain a LOCAL gate (docs/ma4-s1r2/CI_VALIDATION.md); excluded here, never counted as passed.
-      # Each `npm test` stage runs unchanged (files, order, concurrency) except for the TAP reporter, which streams a
-      # failure as it happens, and a per-test timeout. A watchdog bounds each stage: on overrun it records the process
+      # Within a part, files keep their order and concurrency. Only the TAP reporter, which streams a failure as it
+      # happens, and a per-test timeout are added. A watchdog bounds each stage: on overrun it records the process
       # tree and listening ports, stops the tree and fails with the stage named, instead of hanging to the job limit.
-      - name: npm test stage 1 (scripts, without hardware voice tests)
+      - name: npm test, this part (without hardware voice tests)
         shell: bash
         run: |
-          [ "$(node scripts/ci/test-stage.mjs count)" = 5 ] || { echo "::error::npm test no longer has 5 stages; update ci.yml"; exit 1; }
-          node scripts/ci/watchdog.mjs --label stage1 --budget-s 900 --out ci-diag -- bash -c "$(node scripts/ci/test-stage.mjs 0 $TEST_FLAGS)"
+          set -euo pipefail
+          for run in $STAGES; do
+            stage=${run%%:*}; share=${run#"$stage"}; share=${share#:}
+            command=$(node scripts/ci/test-stage.mjs "$stage")
+            case "$command" in
+              node\ *) command=$(node scripts/ci/test-stage.mjs "$stage" --test-reporter=tap --test-timeout=300000 ${share:+"--test-shard=$share"}) ;;
+            esac
+            node scripts/ci/watchdog.mjs --label "stage$((stage + 1))${share:+-${share/\//of}}" --budget-s 1200 --out ci-diag -- bash -c "$command"
+          done
         env:
           BUNNY_NATIVE_CC: C:\msys64-ci\msys64\ucrt64\bin\gcc.exe
-          TEST_FLAGS: --test-reporter=tap --test-timeout=300000
-      - name: npm test stage 2 (MA3 Host and Mission suites)
-        shell: bash
-        run: node scripts/ci/watchdog.mjs --label stage2 --budget-s 2400 --out ci-diag -- bash -c "$(node scripts/ci/test-stage.mjs 1 $TEST_FLAGS)"
-        env:
-          BUNNY_NATIVE_CC: C:\msys64-ci\msys64\ucrt64\bin\gcc.exe
-          TEST_FLAGS: --test-reporter=tap --test-timeout=300000
-      - name: npm test stage 3 (agent runtime and teams)
-        shell: bash
-        run: node scripts/ci/watchdog.mjs --label stage3 --budget-s 900 --out ci-diag -- bash -c "$(node scripts/ci/test-stage.mjs 2 $TEST_FLAGS)"
-        env:
-          BUNNY_NATIVE_CC: C:\msys64-ci\msys64\ucrt64\bin\gcc.exe
-          TEST_FLAGS: --test-reporter=tap --test-timeout=300000
-      - name: npm test stage 4 (npm run test:host-extra)
-        shell: bash
-        run: node scripts/ci/watchdog.mjs --label stage4 --budget-s 900 --out ci-diag -- bash -c "$(node scripts/ci/test-stage.mjs 3)"
-        env:
-          BUNNY_NATIVE_CC: C:\msys64-ci\msys64\ucrt64\bin\gcc.exe
-      - name: npm test stage 5 (npm run test:ma4)
-        shell: bash
-        run: node scripts/ci/watchdog.mjs --label stage5 --budget-s 600 --out ci-diag -- bash -c "$(node scripts/ci/test-stage.mjs 4)"
-        env:
-          BUNNY_NATIVE_CC: C:\msys64-ci\msys64\ucrt64\bin\gcc.exe
+          STAGES: ${{ matrix.stages }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: regression-diagnostics
+          name: regression-diagnostics-${{ strategy.job-index }}
           path: ci-diag
           retention-days: 14
+
+  # The check that main requires. always(): a skipped required check would count as passed.
+  regression:
+    name: full MA3/MA4 regression (npm test)
+    needs: regression-part
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every part passed
+        run: |
+          echo "parts: $RESULT"
+          [ "$RESULT" = success ]
+        env:
+          RESULT: ${{ needs.regression-part.result }}
 
   security:
     name: static security checks
