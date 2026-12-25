@@ -160,7 +160,9 @@ const searchWords = (page: Page) => page.evaluate(() => {
     const entries = [...document.querySelectorAll<HTMLElement>(kind)].filter((item) => item.checkVisibility() && !item.closest("nav, header, footer, label"));
     return entries.length > 1 ? entries.at(-1)!.innerText.match(/[\p{L}\d]{3,}/u)?.[0] ?? [] : [];
   });
-  if (words.length) fields.forEach((item) => item.setAttribute("data-bunny-search", ""));
+  // A list that is still empty gives no words, but beside a form the search is no part of it. Alone on the page, it is what there is to fill in.
+  const form = [...document.querySelectorAll<HTMLInputElement>("textarea, input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=reset], [type=file], [type=range], [type=color], [type=hidden])")].some((item) => !fields.includes(item) && item.checkVisibility());
+  if (words.length || form) fields.forEach((item) => item.setAttribute("data-bunny-search", ""));
   return fields.length ? [...new Set(words)] : [];
 }).catch(() => [] as string[]);
 
@@ -575,6 +577,35 @@ async function tryDragging(page: Page, log: string[]) {
   log.push(`Opened the page again after dragging: ${same((await look(kind))?.lists, left?.lists) ? "everything is where it was put" : "things are no longer where they were put"}`);
 }
 
+/**
+ * The texts that came and went between two looks at a page, in the order they stand there.
+ * Entries of a list share texts ("1 step", "Delete"): which of them are the new ones is told by what stayed in its order.
+ * Counted without that, three entries that came back read as a jumble, and a model called the page broken.
+ */
+export function changedWords(before: readonly string[], after: readonly string[]): { fresh: string[]; gone: string[] } {
+  let start = 0, end = 0;
+  while (start < before.length && start < after.length && before[start] === after[start]) start++;
+  while (end < before.length - start && end < after.length - start && before.at(-1 - end) === after.at(-1 - end)) end++;
+  const old = before.slice(start, before.length - end), now = after.slice(start, after.length - end), width = now.length + 1;
+  const stayedOld = new Set<number>(), stayedNow = new Set<number>();
+  if (old.length * now.length <= 4_000_000) { // past that only the counts are compared
+    const best = new Uint32Array((old.length + 1) * width);
+    for (let i = old.length - 1; i >= 0; i--) for (let j = now.length - 1; j >= 0; j--) best[i * width + j] = old[i] === now[j] ? best[(i + 1) * width + j + 1]! + 1 : Math.max(best[(i + 1) * width + j]!, best[i * width + j + 1]!);
+    for (let i = 0, j = 0; i < old.length && j < now.length;) {
+      if (old[i] === now[j]) { stayedOld.add(i++); stayedNow.add(j++); }
+      else if (best[(i + 1) * width + j]! >= best[i * width + j + 1]!) i++; else j++;
+    }
+  }
+  // What only moved is neither new nor gone, so no text is listed more often than its number changed.
+  const more = (list: readonly string[], other: readonly string[], stayed: ReadonlySet<number>) => {
+    const left = new Map<string, number>();
+    for (const word of list) left.set(word, (left.get(word) ?? 0) + 1);
+    for (const word of other) left.set(word, (left.get(word) ?? 0) - 1);
+    return list.filter((word, i) => { const n = left.get(word)!; if (stayed.has(i) || n <= 0) return false; left.set(word, n - 1); return true; });
+  };
+  return { fresh: more(now, old, stayedNow), gone: more(old, now, stayedOld) };
+}
+
 /** An ordinary page: fill in its form, open it again with what it saved, then press one of each kind of button. */
 async function tryControls(page: Page, add: (problem: string) => void, events: () => number, log: string[], moreTime: () => void, started: string, said: string[]) {
   let earlierWords: readonly string[] | null = null, earlierPicture = await picturesOf(page);
@@ -604,8 +635,8 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
     // A long page is cut off above, and what a click brought up often stands at its end.
     let change = "";
     if (earlierWords && text.length > 260) {
-      const without = (list: readonly string[], other: readonly string[]) => { const left = new Map<string, number>(); for (const word of other) left.set(word, (left.get(word) ?? 0) + 1); return list.filter((word) => { const n = left.get(word) ?? 0; left.set(word, n - 1); return n <= 0; }); };
-      const fresh = plain(without(words, earlierWords)), gone = plain(without(earlierWords, words));
+      const { fresh: added, gone: lost } = changedWords(earlierWords, words);
+      const fresh = plain(added), gone = plain(lost);
       change = `${fresh ? ` [new on the page: ${clip(fresh, 200)}]` : ""}${gone ? ` [no longer on it: ${clip(gone, 120)}]` : ""}` || " [the page shows the same as before]";
     }
     earlierWords = words;

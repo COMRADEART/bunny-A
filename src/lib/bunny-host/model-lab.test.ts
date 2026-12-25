@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GoalEngine, sameAim, sameWork, type GoalDeps } from "./goal-run.server.ts";
 import { averageScore, bestModel, BROKEN, BUILD_PROBE, FIX_PROBE, ModelLab, type LabScore } from "./model-lab.server.ts";
-import { tryPage } from "./page-check.server.ts";
+import { changedWords, tryPage } from "./page-check.server.ts";
 
 const live = new AbortController().signal;
 const page = (body: string) => new Map([["index.html", body]]);
@@ -211,6 +211,29 @@ test("page check: on a long page the log says what a click brought up", { skip, 
   assert.match(card!, /\[new on the page: Eats leaves all day\]/);
   assert.match(idle!, /\[the page shows the same as before\]/);
   assert.doesNotMatch(log[0]!, /new on the page|same as before/);
+});
+test("what came and went on a page is listed in its order, and what only moved is not listed", () => {
+  const entry = (name: string) => [name, "1 step", "Edit", "Delete"], eggs = entry("Eggs");
+  assert.deepEqual(changedWords(["Top", ...eggs, "1 entry"], ["Top", ...entry("Milk"), ...entry("Bread"), ...eggs, "3 entries"]), { fresh: [...entry("Milk"), ...entry("Bread"), "3 entries"], gone: ["1 entry"] });
+  assert.deepEqual(changedWords([...entry("Milk"), ...eggs], eggs), { fresh: [], gone: entry("Milk") });
+  assert.deepEqual(changedWords(["A", "B", "C"], ["C", "A", "B"]), { fresh: [], gone: [] }, "sorted anew");
+  assert.deepEqual(changedWords(["A", "B"], ["A", "B"]), { fresh: [], gone: [] });
+  const many = Array.from({ length: 3_000 }, (_, i) => `row ${i}`);
+  assert.deepEqual(changedWords(["x", ...many], [...many, "y"]), { fresh: ["y"], gone: ["x"] }, "too long to compare in order");
+});
+test("page check: a page that only has a search is tried with it", { skip, timeout: 60_000 }, async () => {
+  const { log } = (await tryPage(page(`<!doctype html><html><body><h1>Shops</h1><form id="f"><input id="q" type="search" placeholder="Search a town"><button>Look</button></form><p id="r"></p><script>f.onsubmit = (event) => { event.preventDefault(); r.textContent = "Shops in " + q.value; };</script></body></html>`), live))!;
+  assert.match(log.join("\n"), /Typed Milk and pressed "Look" -> .*Shops in Milk/);
+});
+test("page check: entries that come back are listed whole, though they share words with one that stayed", { skip, timeout: 60_000 }, async () => {
+  const intro = "Write down what is in the cupboard and find it again whenever it is needed. ".repeat(4);
+  const { log } = (await tryPage(page(`<!doctype html><html><body><h1>Cupboard</h1><p>${intro}</p><form id="f"><input id="n" placeholder="Name" required><button>Add</button></form><input id="q" type="search" placeholder="Search"><div id="l"></div><script>
+    const all = JSON.parse(localStorage.all ?? "[]"), draw = () => { l.innerHTML = ""; for (const name of all.filter((one) => one.toLowerCase().includes(q.value.toLowerCase()))) { const item = document.createElement("div"); item.innerHTML = "<h3></h3><p>1 piece left</p><button type=button>Keep</button>"; item.firstChild.textContent = name; l.append(item); } };
+    f.onsubmit = (event) => { event.preventDefault(); all.push(n.value); localStorage.all = JSON.stringify(all); f.reset(); draw(); }; q.oninput = draw; draw();
+  </script></body></html>`), live))!;
+  assert.match(log[1]!, /^Typed Milk and pressed "Add"/, "nothing is typed in the search, or it hides what is added next");
+  const back = log.find((line) => line.startsWith("Emptied the search"));
+  assert.match(back ?? log.join("\n"), /\[new on the page: (\S+) 1 piece left Keep (?!\1)\S+ 1 piece left Keep\]/);
 });
 test("page check: a stopwatch that shows hundredths is not called too fast", { skip, timeout: 60_000 }, async () => {
   const { log } = (await tryPage(page(`<!doctype html><html><body><p id="d">00:01</p><button id="g">Start</button><script>g.onclick = () => { const from = Date.now(); setInterval(() => { const past = Date.now() - from; d.textContent = [past / 1000, past % 1000 / 10].map((part) => String(Math.floor(part)).padStart(2, "0")).join(":"); }, 30); };</script></body></html>`), live))!;
