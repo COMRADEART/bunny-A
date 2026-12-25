@@ -87,7 +87,7 @@ export async function tryPage(files: ReadonlyMap<string, string>, signal: AbortS
         if (before && !changed) changed = !before.equals(await picture());
       }
       if (before && !changed && !seen.size) add("After starting, the picture never changes, even while W, A, D, the arrow keys and Space are pressed.");
-      if (!biggest) await tryControls(page, (problem) => { if (!seen.size) add(problem); }, () => events, log);
+      if (!biggest) await tryControls(page, (problem) => { if (!seen.size) add(problem); }, () => events, log, () => { stuck?.refresh(); });
     }
     if (options.probe) probe = await page.evaluate(options.probe).catch((error: Error) => ({ error: clip(error.message, 200) }));
   };
@@ -170,8 +170,70 @@ const tiles = (page: Page, pick: number | "alike" | null, used: readonly number[
   return { key, columns: across > 1 && across < all.length && all.length % across === 0 ? across : 0, name: all[0]!.classList[0]!, count: all.length, at, signs: all.map(text).filter((sign) => sign && sign.length <= 2), each: all.map((item) => item.className.slice(0, 40)), states: [...states].sort((a, b) => a[1] - b[1]).slice(0, 5).map(([state, n]) => `${n} "${state.slice(0, 40)}"`).join(", ") };
 }, [pick, used, known] as const).catch(() => null);
 
+/**
+ * A timer shows its faults only while time passes: started, paused, started again, and left to run out.
+ * Its buttons are marked, because pressing them later without waiting would look as if the time stood still.
+ */
+async function tryClock(page: Page, note: (action: string) => Promise<void>, add: (problem: string) => void, moreTime: () => void) {
+  const read = () => page.evaluate(() => document.body.innerText).catch(() => "");
+  const times = (text: string): string[] => text.match(/\b\d{1,3}(?::\d{2}){1,2}\b/g) ?? [];
+  const seconds = (time: string) => time.split(":").reduce((sum, part) => sum * 60 + Number(part), 0);
+  const press = async (name: RegExp) => {
+    const button = page.locator("button:visible:enabled, [role=button]:visible, input[type=button]:visible:enabled").filter({ hasText: name }).first();
+    const label = clip((await button.innerText({ timeout: 300 }).catch(() => "")).trim(), 30);
+    if (!label || !await button.click({ timeout: 1_000 }).then(() => true, () => false)) return null;
+    return { label, mark: () => button.evaluate((item) => item.setAttribute("data-bunny-watched", ""), null, { timeout: 300 }).catch(() => undefined) };
+  };
+  const START = /^\W*(start|resume|continue|begin|go)\b/i, WAIT = 2_200; // a little over two seconds, so that two whole ones are seen
+  const before = await read();
+  if (!times(before).some((time) => seconds(time) > 0)) return;
+  const start = await press(START);
+  if (!start) return;
+  moreTime();
+  await page.waitForTimeout(WAIT);
+  const after = await read(), at = times(before).findIndex((time, i) => time !== times(after)[i]);
+  if (at < 0) {
+    if (after === before) add(`After pressing "${start.label}" the time stays at ${times(before).find((time) => seconds(time) > 0)}, and nothing else on the page changes.`);
+    return;
+  }
+  await start.mark();
+  const clock = async () => times(await read())[at];
+  const told = (from?: string, to?: string) => (from === to ? `the time stayed at ${from ?? "nothing"}` : `the time went from ${from ?? "nothing"} to ${to ?? "nothing"}`);
+  await note(`Pressed "${start.label}" and waited 2 seconds: ${told(times(before)[at], times(after)[at])}`);
+  const pause = await press(/^\W*(pause|stop|hold)\b/i);
+  if (pause) {
+    await page.waitForTimeout(100);
+    const held = await clock();
+    await page.waitForTimeout(WAIT);
+    await note(`Pressed "${pause.label}" and waited 2 seconds: ${told(held, await clock())}`);
+    await pause.mark();
+    const from = await clock(), again = await press(START);
+    if (again) {
+      await page.waitForTimeout(WAIT);
+      await note(`Pressed "${again.label}" again and waited 2 seconds: ${told(from, await clock())}`);
+      await again.mark();
+    }
+  }
+  // To its end, when it counts down and can be set to a few seconds.
+  if (seconds(times(after)[at] ?? "0") > seconds(times(before)[at]!)) return;
+  await press(/^\W*(reset|clear|cancel)\b/i);
+  const fields = await page.locator("input[type=number]:visible:enabled").all();
+  const names = await Promise.all(fields.map((field) => field.evaluate((item: HTMLInputElement) => [item.id, item.name, item.placeholder, item.ariaLabel, ...[...item.labels ?? []].map((label) => label.innerText)].join(" "), null, { timeout: 300 }).catch(() => "")));
+  const short = names.findIndex((name) => /sec/i.test(name));
+  if (short < 0) return;
+  for (const [i, field] of fields.entries()) await field.fill(i === short ? "3" : "0", { timeout: 1_000 }).catch(() => undefined);
+  const last = await press(START);
+  if (!last) return;
+  const from = await clock();
+  if (from === undefined || seconds(from) > 3) return note(`Set the time to 3 seconds and pressed "${last.label}"`);
+  let to: string | undefined = from;
+  for (let i = 0; i < 25 && to !== undefined && seconds(to) > 0; i++) { await page.waitForTimeout(200); to = await clock(); }
+  await page.waitForTimeout(300);
+  await note(`Set the time to 3 seconds, pressed "${last.label}" and waited ${to === undefined || seconds(to) === 0 ? "until it ran out" : "5 seconds"}: ${told(from, to)}`);
+}
+
 /** An ordinary page: fill in its form, open it again with what it saved, then press one of each kind of button. */
-async function tryControls(page: Page, add: (problem: string) => void, events: () => number, log: string[]) {
+async function tryControls(page: Page, add: (problem: string) => void, events: () => number, log: string[], moreTime: () => void) {
   const note = async (action: string, state = "") => {
     const [text, ticked, boxes, turning] = await page.evaluate(() => {
       const boxes = [...document.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].filter((box) => box.checkVisibility());
@@ -294,13 +356,14 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
       await finishPairs(alike.at);
     } else if (untouched !== undefined) await playOn(untouched);
   }
+  if (!board) await tryClock(page, note, add, moreTime);
   const used = new Set<string>();
   for (let i = 0; i < 16; i++) {
     // From the end: buttons inside a list come after the ones that filter it away.
     const next = await page.evaluate(([done, board]) => {
       for (const item of [...document.querySelectorAll<HTMLElement>("button, [role=button], input[type=button], input[type=submit], input[type=checkbox], input[type=radio]")].reverse()) {
         const kind = [item.tagName, item.getAttribute("type"), (item.innerText || item.getAttribute("value") || item.getAttribute("aria-label") || item.title || "").trim().slice(0, 40)].join("|");
-        if (done.includes(kind) || `${item.tagName}.${item.classList[0]}` === board || !item.checkVisibility() || (item as HTMLButtonElement).disabled) continue;
+        if (done.includes(kind) || `${item.tagName}.${item.classList[0]}` === board || item.hasAttribute("data-bunny-watched") || !item.checkVisibility() || (item as HTMLButtonElement).disabled) continue;
         document.querySelector("[data-bunny-next]")?.removeAttribute("data-bunny-next");
         item.setAttribute("data-bunny-next", "");
         // Which of several: the rest of the text in its row.

@@ -152,6 +152,33 @@ test("page check: what a click does elsewhere on the board is told too", { skip 
   assert.match(log, /Kept clicking the ones still free, 9 more, and stopped there with the game still going -> /);
 });
 
+const TIMER = `<!doctype html><html><body><p id="d">00:30</p><label>Minutes <input type="number" id="m" min="0" max="99" value="0"></label><label>Seconds <input type="number" id="s" min="0" max="59" value="30"></label>
+<button id="go">Start</button><button id="hold">Pause</button><button id="back">Reset</button><p id="say"></p><script>
+const el = (id) => document.getElementById(id), show = () => { el("d").textContent = String(Math.floor(left / 60)).padStart(2, "0") + ":" + String(left % 60).padStart(2, "0"); };
+let left = 30, timer = null; const set = () => { left = el("m").value * 60 + +el("s").value; show(); }, stop = () => { clearInterval(timer); timer = null; };
+el("m").oninput = el("s").oninput = () => { stop(); set(); };
+el("go").onclick = () => { el("say").textContent = ""; if (timer || !left) return; timer = setInterval(() => { left--; show(); if (!left) { stop(); el("say").textContent = "Time is up!"; } }, 1000); };
+el("hold").onclick = () => stop(); el("back").onclick = () => { stop(); el("say").textContent = ""; set(); };</script></body></html>`;
+const without = (code: string, instead = "") => { assert.ok(TIMER.includes(code)); return page(TIMER.replace(code, instead)); };
+test("page check: a timer is watched while it runs, is paused, goes on and ends", { skip, timeout: 60_000 }, async () => {
+  const [good, still, runaway, silent] = await Promise.all([page(TIMER), without("left--;"), without('el("hold").onclick = () => stop();'), without('el("say").textContent = "Time is up!";')].map((files) => tryPage(files, live)));
+  const log = good!.log.join("\n");
+  assert.deepEqual(good!.problems, []);
+  assert.match(log, /Pressed "Start" and waited 2 seconds: the time went from 42:17 to 42:1[45] -> /);
+  assert.match(log, /Pressed "Pause" and waited 2 seconds: the time stayed at 42:1[345] -> /);
+  assert.match(log, /Pressed "Start" again and waited 2 seconds: the time went from 42:1[345] to 42:1[0-3] -> /);
+  assert.match(log, /Set the time to 3 seconds, pressed "Start" and waited until it ran out: the time went from 00:03 to 00:00 -> 00:00 .*Time is up!/);
+  assert.doesNotMatch(log, /Pressed "(Start|Pause)" -> /, "pressed without waiting, a timer looks as if it stood still");
+  assert.match(still!.problems.join(), /After pressing "Start" the time stays at 42:17/);
+  assert.match(runaway!.log.join("\n"), /Pressed "Pause" and waited 2 seconds: the time went from 42:1[345] to 42:1[0-3] -> /);
+  assert.match(silent!.log.join("\n"), /waited until it ran out: the time went from 00:03 to 00:00 -> (?!.*Time is up)/);
+});
+test("page check: a time of day beside a start button is not taken for a timer", { skip }, async () => {
+  const seen = await tryPage(page(`<p id="t">Doors open at 10:30</p><button onclick="document.getElementById('t').textContent='Question 1, doors open at 10:30'">Start quiz</button>`), live);
+  assert.deepEqual(seen!.problems, []);
+  assert.doesNotMatch(seen!.log.join("\n"), /the time/);
+});
+
 test("page check: the log tells only what a person could see", { skip }, async () => {
   const seen = await tryPage(page(`<p>plain</p><p style="opacity:0">faded</p><p style="visibility:hidden">unseen</p><div style="backface-visibility:hidden"><b>secret</b></div>`), live);
   assert.match(seen!.log[0]!, /^Opened -> plain \(what is on the turning cards cannot be read here, only their state\)$/);
@@ -218,7 +245,7 @@ test("model lab: measures each model, saves, survives one that fails, and stops"
 });
 
 /** A goal with one page. `works` says what the browser would find in index.html. */
-const CIRCLES = "thinks and never answers";
+const CIRCLES = "thinks and never answers", USED_UP = "thinks until its room for an answer is used up";
 async function goal(replies: (prompt: string, model: string | null) => string, works: (html: string) => string[], until: string, used: (html: string) => string[] = () => []) {
   const dir = mkdtempSync(join(tmpdir(), "bunny-goal-page-")), files = new Map<string, string>(), models: string[] = [];
   const engine = new GoalEngine({
@@ -230,7 +257,7 @@ async function goal(replies: (prompt: string, model: string | null) => string, w
       const prompt = messages.map((item) => item.content).join("\n"), kind = !schema ? "code" : "checks" in (schema as { properties: object }).properties ? "usage" : "complete" in (schema as { properties: object }).properties ? "review" : "plan";
       models.push(`${kind}:${model}`);
       const text = /THIS STEP: Check:/.test(prompt) ? "=== NOTES ===\nfine\n=== END NOTES ===" : replies(kind === "code" || kind === "usage" ? prompt : kind, model);
-      return { text: text === CIRCLES ? "" : text, truncated: false, outputTokens: 1, model: model!, looped: text === CIRCLES };
+      return { text: [CIRCLES, USED_UP].includes(text) ? "" : text, truncated: text === USED_UP, outputTokens: 1, model: model!, looped: text === CIRCLES };
     },
   });
   try {
@@ -287,6 +314,21 @@ test("goal: a model that only thinks in circles is not asked the same again", as
   const built = await goal((prompt, model) => prompt === "plan" ? JSON.stringify({ steps: steps("Build it") }) : prompt === "review" ? review : model === "coder" ? CIRCLES : html("second"), () => [], "completed");
   assert.match(built.html, /second/);
   assert.equal(built.models.filter((name) => name === "code:coder").length, 2, "once for the step, once for the final check");
+});
+test("goal: a model that used up its answer with thinking is not sent the same again, and the goal goes on", async () => {
+  const { run, models, html: result } = await goal((prompt, model) => prompt === "plan" ? JSON.stringify({ steps: steps("Build it", "Improve it", "Finish it") }) : prompt === "review" ? JSON.stringify({ complete: true, summary: "s", steps: [] })
+    : /THIS STEP: Improve/.test(prompt) ? (model === "coder" ? CIRCLES : USED_UP) : html(/THIS STEP: Finish/.test(prompt) ? "finished" : "v1"), () => [], "completed");
+  assert.equal(models.filter((name) => name === "code:second").length, 1, "the same request to the same model ends the same way");
+  assert.equal(run.steps.find((step) => step.title === "Improve it")!.state, "problem");
+  assert.match(run.steps.find((step) => step.title === "Improve it")!.note!, /used up its whole answer thinking/);
+  assert.match(result, /finished/);
+});
+test("goal: notes that no model shortens are cut, which does not stop the goal", async () => {
+  const names = Array.from({ length: 10 }, (_, i) => `Part ${i}`);
+  const { run } = await goal((prompt) => prompt === "plan" ? JSON.stringify({ steps: steps(...names) }) : prompt === "review" ? JSON.stringify({ complete: true, summary: "s", steps: [] })
+    : /Shorten these/.test(prompt) ? USED_UP : `${html("v1")}\n=== NOTES ===\n${"remember this. ".repeat(60)}\n=== END NOTES ===`, () => [], "completed");
+  assert.ok(run.notes.length <= 6_000, `${run.notes.length}`);
+  assert.ok(run.steps.every((step) => step.state === "done"));
 });
 test("goal: an opinion about how the page behaves cannot keep a goal going for ever, nor can an unreadable one stop it", async () => {
   for (const answer of [usage(false), "nonsense"]) {

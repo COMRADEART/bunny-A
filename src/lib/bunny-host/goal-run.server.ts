@@ -445,6 +445,8 @@ export class GoalEngine {
         try {
           const reply = await this.deps.chat({ model, messages, schema, maxTokens, signal });
           if (reply.looped && !reply.text.trim()) throw new NoAnswer("The model thought in circles and gave no answer.");
+          // Not an outage: the same request would take as long again and end the same way.
+          if (!reply.text.trim() && reply.truncated && !schema) throw new NoAnswer("The model used up its whole answer thinking and wrote nothing.");
           if (!reply.text.trim()) throw new Error("The model gave an empty answer.");
           run.modelCalls++; run.outputTokens += reply.outputTokens; run.modelUsed = reply.model; this.loaded.add(reply.model);
           if (reply.looped && ++stuck < 3) { attempt--; continue; } // another try usually goes well; more of the same never does
@@ -563,7 +565,7 @@ export class GoalEngine {
           if (!(error instanceof NoAnswer)) throw error;
           if (step.check) break; // looked for a fault and found none it could name: what is there stays
           problems = [error.message];
-          if (circles && model === first) break; // there is no other model to ask
+          if (circles || model !== first) break; // there is no other model to ask
           circles = true;
           continue;
         }
@@ -640,7 +642,8 @@ export class GoalEngine {
     run.activity = "Tidying notes";
     const model = this.modelFor(run, "code"); // the one already loaded
     const { chars } = await this.window(model, signal);
-    const text = await this.ask(run, model, `Shorten these working notes to at most 2,000 characters. Keep names of files, functions, data and decisions that later work depends on; drop what is outdated. Reply with the notes only.\n\n${fitText(run.notes, chars - 1000)}`, signal, 1200, undefined);
+    const shorten = this.ask(run, model, `Shorten these working notes to at most 2,000 characters. Keep names of files, functions, data and decisions that later work depends on; drop what is outdated. Reply with the notes only.\n\n${fitText(run.notes, chars - 1000)}`, signal, 1200, undefined);
+    const text = await shorten.catch((error: unknown) => { if (error instanceof NoAnswer) return run.notes; throw error; });
     run.notes = fitText(text.trim(), 3000);
   }
 
