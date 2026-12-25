@@ -1127,3 +1127,20 @@ test("T13.1 contract: model list parsing, question library bounds and response v
   assert.throws(() => validateSystemOneResponse({ ...reply, answers: { ...(reply.answers as object), model_choice: { type: "choice", choice: "codex::x", probabilities: { "codex::x": 1 }, confidence: 1 } } }, questions), /malformed/);
   assert.throws(() => validateSystemOneResponse({ ...reply, answers: { ...(reply.answers as object), needs_clarification: { type: "noul", noul: 2 } } }, questions), /invalid noul/);
 });
+
+test("a task on this computer goes to the model that did best in the owner's model test", async () => {
+  const env = await managerFixture({ providers: ["ollama"], ollamaTags: ["qwen3.5:9b", "inkling:latest"] });
+  try {
+    const submit = () => env.tasks.submit({ prompt: "Write a function that sorts a list of dates", mode: "balanced", projectId: null } as never);
+    const before = await submit();
+    assert.equal(before.model, "qwen3.5:9b", "not tested yet: Chat's default");
+    env.tasks.localScores = () => [
+      { model: "qwen3.5:9b", plan: 100, code: 21, review: 50, tokensPerSecond: 41.3, error: null },
+      { model: "inkling:latest", plan: 100, code: 88, review: 100, tokensPerSecond: 46.5, error: null },
+    ];
+    const after = await submit();
+    assert.equal(after.model, "inkling:latest");
+    const row = env.routing.decision(after.routingDecisionId!)!.candidates_considered.find((item) => item.model_id === "qwen3.5:9b")!;
+    assert.ok(JSON.stringify(row).includes("model_test"), "the saved decision says why");
+  } finally { env.cleanup(); }
+});

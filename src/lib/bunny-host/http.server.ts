@@ -664,6 +664,7 @@ async function openHost(
     unload: unloadModel,
     onUpdate: (type, detail) => manager.emit(db.event(type, null, detail)),
   });
+  manager.localScores = () => modelLab.snapshot().scores;
   const goalWindow = async (requested: string | null, signal: AbortSignal) => {
     // An outage here is retried by the model call that follows; a small window is always safe.
     try { return (await goalModel(requested, signal)).context; } catch { signal.throwIfAborted(); return 8_192; }
