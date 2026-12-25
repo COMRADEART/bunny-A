@@ -328,7 +328,7 @@ export class SecurityRoundEngine {
       this.save();
       return;
     }
-    finding.note = failed;
+    finding.note = failed?.split("\nThe closest lines")[0] ?? null;
   }
   /** Why a repair does not count, or null when it does: the same attack must fail and everything else must still work. */
   private async whyNot(run: SecurityRound, finding: SecurityFinding, files: ReadonlyMap<string, string>, next: ReadonlyMap<string, string>, names: string[], signal: AbortSignal): Promise<string | null> {

@@ -128,6 +128,20 @@ export function looseFind(text: string, find: string): [number, number] | null {
   return [starts[found[0]!]!, starts[last]! + lines[last]!.length];
 }
 
+/** The lines of a file that a wrong quote most likely meant, or null when nothing comes close. */
+export function closestLines(text: string, find: string): string | null {
+  const words = (line: string) => new Set(line.match(/\w+|[^\w\s]/g) ?? []);
+  const wanted = find.split("\n").map(words).filter((line) => line.size).slice(0, 12), lines = text.split("\n"), have = lines.map(words);
+  let best = 0.6, place = -1;
+  for (let at = 0; wanted.length && at + wanted.length <= lines.length; at++) {
+    let sum = 0;
+    wanted.forEach((line, i) => { const other = have[at + i]!; let both = 0; for (const word of line) if (other.has(word)) both++; sum += (2 * both) / (line.size + other.size); });
+    if (sum / wanted.length > best) { best = sum / wanted.length; place = at; }
+  }
+  const close = place < 0 ? "" : lines.slice(place, place + wanted.length).join("\n");
+  return close && close.length <= 1_500 ? close : null;
+}
+
 export type GoalOutput = { files: { path: string; content: string }[]; edits: { path: string; find: string; replace: string }[]; notes: string; open: boolean };
 const unfence = (text: string) => {
   const fenced = /^\s*```[\w-]*\n([\s\S]*?)\n?```\s*$/.exec(text);
@@ -382,6 +396,10 @@ function fileName(path: string): string {
   if (!clean || clean === "." || clean.startsWith("..") || clean.includes("\0") || clean.split("/").some((part) => part.startsWith("."))) throw new Error(`${clip(path, 80)} is not a usable file name.`);
   return clean;
 }
+class WrongQuote extends Error {
+  readonly closest: string;
+  constructor(message: string, closest: string) { super(message); this.closest = closest; }
+}
 /** The files as they would be after a reply, without saving anything. */
 export function mergeOutput(files: ReadonlyMap<string, string>, output: Pick<GoalOutput, "files" | "edits">): { pending: Map<string, string>; problems: string[] } {
   const problems: string[] = [], pending = new Map<string, string>();
@@ -393,7 +411,7 @@ export function mergeOutput(files: ReadonlyMap<string, string>, output: Pick<Goa
       if (next.length > GOAL_LIMITS.fileChars) throw new Error(`${name} is too large; split it.`);
       if (current === undefined && files.size + pending.size >= GOAL_LIMITS.files) throw new Error("There are too many files; combine some.");
       pending.set(name, next);
-    } catch (error) { problems.push(problemLine(error)); }
+    } catch (error) { problems.push(problemLine(error) + (error instanceof WrongQuote ? `\nThe closest lines in it are:\n${error.closest}` : "")); }
   };
   for (const file of output.files) take(file.path, (current) => {
     if (current && current.length > 3000 && file.content.length < current.length * 0.3) throw new Error(`${file.path} would lose most of its content. Write the complete file, or use EDIT blocks.`);
@@ -404,7 +422,10 @@ export function mergeOutput(files: ReadonlyMap<string, string>, output: Pick<Goa
     const at = current.indexOf(edit.find);
     const loose = at < 0 ? looseFind(current, edit.find) : null;
     if (loose) return current.slice(0, loose[0]) + edit.replace + current.slice(loose[1]);
-    if (!edit.find.trim() || at < 0) throw new Error(`A FIND block for ${edit.path} does not match the file. Copy the lines exactly, or write the complete file.`);
+    if (!edit.find.trim() || at < 0) {
+      const message = `A FIND block for ${edit.path} does not match the file. Copy the lines exactly, or write the complete file.`, closest = closestLines(current, edit.find);
+      throw closest ? new WrongQuote(message, closest) : new Error(message);
+    }
     if (current.indexOf(edit.find, at + 1) >= 0) throw new Error(`A FIND block for ${edit.path} matches more than once. Include more lines.`);
     return current.slice(0, at) + edit.replace + current.slice(at + edit.find.length);
   });
@@ -811,7 +832,7 @@ export class GoalEngine {
         }
         if (!problems.length) break;
         run.activity = `Fixing: ${step.title}`;
-        this.update(run, "goal.fixing", `${step.title}: ${clip(problems[0]!, 160)}`);
+        this.update(run, "goal.fixing", `${step.title}: ${clip(problems[0]!.split("\n")[0]!, 160)}`);
         feedback = `\n\nYour last attempt has these problems. Fix them completely:\n${problems.slice(0, 8).map((problem) => `- ${problem}`).join("\n")}`;
       }
       if (problems.length && worked && (await this.pageProblems(this.ownFiles(run), signal))?.length) {
@@ -821,7 +842,7 @@ export class GoalEngine {
       }
     } catch (error) { step.state = "pending"; throw error; }
     step.state = problems.length ? "problem" : "done";
-    step.note = problems.length ? clip(problems.join(" "), 400) : null;
+    step.note = problems.length ? clip(problems.map((problem) => problem.split("\n")[0]).join(" "), 400) : null;
     if (run.notes.length > GOAL_LIMITS.notesChars) await this.compact(run, signal);
     this.update(run, "goal.step_done", `${step.state === "done" ? "Done" : "Left with a problem"}: ${step.title}`);
   }
