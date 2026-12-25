@@ -142,7 +142,7 @@ async function fillIn(page: Page, turn: number): Promise<{ label: string; typed:
  * Cards of a memory game, squares of a board: four or more of a kind that ask to be clicked without being separate buttons.
  * Marks the one at `index` for a click, or both of two with the same text, and says what state they are all in.
  */
-const tiles = (page: Page, pick: number | "alike" | null) => page.evaluate((pick) => {
+const tiles = (page: Page, pick: number | "alike" | null, used: readonly number[] = [], known = "") => page.evaluate(([pick, used, known]) => {
   const groups = new Map<string, HTMLElement[]>();
   for (const item of document.querySelectorAll<HTMLElement>("body *")) {
     const button = item.tagName === "BUTTON";
@@ -152,7 +152,7 @@ const tiles = (page: Page, pick: number | "alike" | null) => page.evaluate((pick
     groups.set(key, [...(groups.get(key) ?? []), item]);
   }
   // Buttons count only as one board: side by side, and without names that tell them apart.
-  const [key] = [...groups].filter(([, items]) => items.length >= 4 && (items[0]!.tagName !== "BUTTON" || items.every((item) => item.parentElement === items[0]!.parentElement && item.innerText.trim().length <= 2) && new Set(items.map((item) => item.innerText)).size <= items.length / 2)).sort((a, b) => b[1].length - a[1].length)[0] ?? [];
+  const [key] = known ? [known] : [...groups].filter(([, items]) => items.length >= 4 && (items[0]!.tagName !== "BUTTON" || items.every((item) => item.parentElement === items[0]!.parentElement && item.innerText.trim().length <= 20) && new Set(items.map((item) => item.innerText)).size <= items.length / 2)).sort((a, b) => b[1].length - a[1].length)[0] ?? [];
   if (!key) return null;
   // All of that kind: a matched card or a taken square often no longer asks to be clicked.
   const all = [...document.querySelectorAll<HTMLElement>("body *")].filter((item) => `${item.tagName}.${item.classList[0]}` === key && item.checkVisibility());
@@ -160,12 +160,15 @@ const tiles = (page: Page, pick: number | "alike" | null) => page.evaluate((pick
   for (const item of all) states.set(item.className, (states.get(item.className) ?? 0) + 1);
   document.querySelectorAll("[data-bunny-tile]").forEach((item) => item.removeAttribute("data-bunny-tile"));
   const text = (item: HTMLElement) => (item.textContent ?? "").trim();
-  const first = pick === "alike" ? all.findIndex((item) => text(item) && all.filter((other) => text(other) === text(item)).length === 2) : -1;
+  const first = pick === "alike" ? all.findIndex((item, i) => !used.includes(i) && text(item) && all.filter((other) => text(other) === text(item)).length === 2) : -1;
   const at = pick === "alike" ? (first < 0 ? [] : [first, all.findIndex((item, i) => i > first && text(item) === text(all[first]!))])
     : pick === null ? [] : [pick < 0 ? all.length + pick : pick];
   at.forEach((index, i) => all[index]?.setAttribute("data-bunny-tile", String(i)));
-  return { name: all[0]!.classList[0]!, count: all.length, at, each: all.map((item) => item.className.slice(0, 40)), states: [...states].sort((a, b) => a[1] - b[1]).slice(0, 5).map(([state, n]) => `${n} "${state.slice(0, 40)}"`).join(", ") };
-}, pick).catch(() => null);
+  if (!all.length) return null;
+  const top = (item: HTMLElement) => Math.round(item.getBoundingClientRect().top / 4);
+  const across = all.filter((item) => top(item) === top(all[0]!)).length;
+  return { key, columns: across > 1 && across < all.length && all.length % across === 0 ? across : 0, name: all[0]!.classList[0]!, count: all.length, at, signs: all.map(text).filter((sign) => sign && sign.length <= 2), each: all.map((item) => item.className.slice(0, 40)), states: [...states].sort((a, b) => a[1] - b[1]).slice(0, 5).map(([state, n]) => `${n} "${state.slice(0, 40)}"`).join(", ") };
+}, [pick, used, known] as const).catch(() => null);
 
 /** An ordinary page: fill in its form, open it again with what it saved, then press one of each kind of button. */
 async function tryControls(page: Page, add: (problem: string) => void, events: () => number, log: string[]) {
@@ -212,41 +215,92 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
     }
   }
   const press = async (index: number) => { const done = await page.locator(`[data-bunny-tile="${index}"]`).click({ timeout: 1_000 }).then(() => true, () => false); await page.waitForTimeout(80); return done; };
-  const now = () => tiles(page, null), as = (state?: string) => `"${state ?? "gone"}"`;
-  let kind = await tiles(page, 0), reacted = false;
+  let board = ""; // found once: near the end of a game it may no longer look like one
+  const find = (pick: number | "alike" | null, opened: readonly number[] = []) => tiles(page, pick, opened, board);
+  // Said outright: a reader of the log rarely counts for itself.
+  const oneSided = (signs: readonly string[] = []) => (!cards && signs.length > 1 && new Set(signs).size === 1 ? `. Every sign on the board is the same: ${signs.length} times "${signs[0]}"` : "");
+  const now = () => find(null), as = (state?: string) => `"${state ?? "gone"}"`;
+  // Row and column, because "cell 36" does not tell a reader that it lies below cell 1.
+  const place = (index: number) => (columns && !cards ? ` (row ${Math.floor(index / columns) + 1} of ${rows}, column ${index % columns + 1})` : "");
+  /** A disc falls, a computer answers: what else changed, or a reader takes the click for one without effect. */
+  const elsewhere = (from: readonly string[], to: { name: string; each: string[] } | null, except: readonly number[]) => {
+    const changed = to && to.each.length === from.length ? from.flatMap((state, i) => (state !== to.each[i] && !except.includes(i) ? [`${to.name} ${i + 1}${place(i)} went from ${as(state)} to ${as(to.each[i])}`] : [])) : [];
+    return changed.length ? `${changed.slice(0, 4).join(", ")}${changed.length > 4 ? ` and ${changed.length - 4} more` : ""}` : "";
+  };
+  // The rest of the game, because its end is where the mistakes are. A pause after each move: many games answer late.
+  const finishPairs = async (opened: number[]) => {
+    for (let i = 0; i < 12; i++) {
+      await page.waitForTimeout(350);
+      const pair = await find("alike", opened);
+      if (pair?.at.length !== 2) break;
+      opened.push(...pair.at);
+      if (!await press(0) || !await press(1)) break;
+    }
+    const end = await now();
+    if (opened.length > 2) await note(`Opened all the other pairs as well${opened.length === end?.count ? `, so all ${end.count} are open and the game is finished` : ""}`, end?.states);
+  };
+  const playOn = async (free: string) => {
+    let moves = 0, stopped = true;
+    for (let i = 0; i < 9; i++) {
+      const index = (await now())?.each.indexOf(free) ?? -1;
+      stopped = false;
+      if (index < 0) break;
+      await find(index);
+      const before = await shown(page);
+      if (!await press(0)) break;
+      await page.waitForTimeout(500);
+      await find(index); // the same mark as before, so that only the page's own changes count
+      if (await shown(page) === before) break;
+      moves++;
+      stopped = true;
+    }
+    const end = await now();
+    if (moves) await note(`Kept clicking the ones still free, ${moves} more, ${stopped ? "and stopped there with the game still going" : "until the game was over or nothing was free"}${oneSided(end?.signs)}`, end?.states);
+  };
+  let kind = await find(0), reacted = false;
+  const untouched = kind?.each[0];
+  const columns = kind?.columns ?? 0, rows = columns ? kind!.count / columns : 0; // measured once: a square under the pointer may move a little
+  board = kind?.key ?? "";
+  const cards = (await find("alike"))?.at.length === 2; // asked before the first click: a board fills with equal signs
   const clicked: number[] = [];
   if (kind) {
     const middle = Math.floor(kind.count / 2);
     // First, last, middle: on a board with pieces, one of these can be moved. The third is clicked while two are open.
     for (const index of [0, kind.count - 1, middle]) {
-      kind = await tiles(page, index);
+      kind = await find(index);
       if (!kind) break;
       const before = await shown(page), earlier = events();
       if (!await press(0)) continue;
       clicked.push(index);
       reacted ||= events() !== earlier || await shown(page) !== before;
       const after = await now();
-      await note(`Clicked ${kind.name} ${index + 1} of ${kind.count}: it was ${as(kind.each[index])}, now it is ${as(after?.each[index])}`, after?.states);
+      const other = elsewhere(kind.each, after, [index]), own = kind.each[index] === after?.each[index];
+      // "It stayed the same" next to a change elsewhere reads as a click that failed.
+      const effect = own ? other || `it stayed ${as(kind.each[index])}` : [`it was ${as(kind.each[index])}, now it is ${as(after?.each[index])}`, other].filter(Boolean).join("; ");
+      await note(`Clicked ${kind.name} ${index + 1} of ${kind.count}${place(index)}: ${effect}`, after?.states);
     }
-    const still = await shown(page);
+    const still = await shown(page), earlier = await now();
     await page.waitForTimeout(1_500);
     const same = await shown(page) === still;
     const later = await now();
-    await note(`Nobody clicked for a moment${same ? ", and nothing changed" : ""}: ${clicked.map((index) => `${later?.name ?? "part"} ${index + 1} is now ${as(later?.each[index])}`).join(", ")}`, later?.states);
+    const told = clicked.filter((index) => !same || later?.each[index] !== untouched).map((index) => `${later?.name ?? "part"} ${index + 1} is now ${as(later?.each[index])}`).join(", ");
+    const details = [told, elsewhere(earlier?.each ?? [], later, clicked)].filter(Boolean).join("; ");
+    await note(`Nobody clicked for a moment${same ? ", and nothing changed" : ""}${details && `: ${details}`}${oneSided(later?.signs)}`, later?.states);
     if (kind && clicked.length === 3 && !reacted) add(`Clicking the ${kind.count} "${kind.name}" parts changes nothing on the page.`);
-    const alike = await tiles(page, "alike");
+    const alike = cards ? await find("alike") : null;
     if (alike?.at.length === 2 && await press(0) && await press(1)) {
       const after = await now();
       await note(`Clicked two that are alike (${alike.name} ${alike.at.map((index) => index + 1).join(" and ")}): they were ${as(alike.each[alike.at[0]!])}, now they are ${alike.at.map((index) => as(after?.each[index])).join(" and ")}`, after?.states);
-    }
+      await finishPairs(alike.at);
+    } else if (untouched !== undefined) await playOn(untouched);
   }
   const used = new Set<string>();
   for (let i = 0; i < 16; i++) {
     // From the end: buttons inside a list come after the ones that filter it away.
-    const next = await page.evaluate((done) => {
+    const next = await page.evaluate(([done, board]) => {
       for (const item of [...document.querySelectorAll<HTMLElement>("button, [role=button], input[type=button], input[type=submit], input[type=checkbox], input[type=radio]")].reverse()) {
         const kind = [item.tagName, item.getAttribute("type"), (item.innerText || item.getAttribute("value") || item.getAttribute("aria-label") || item.title || "").trim().slice(0, 40)].join("|");
-        if (done.includes(kind) || !item.checkVisibility() || (item as HTMLButtonElement).disabled) continue;
+        if (done.includes(kind) || `${item.tagName}.${item.classList[0]}` === board || !item.checkVisibility() || (item as HTMLButtonElement).disabled) continue;
         document.querySelector("[data-bunny-next]")?.removeAttribute("data-bunny-next");
         item.setAttribute("data-bunny-next", "");
         // Which of several: the rest of the text in its row.
@@ -256,7 +310,7 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
         return [kind, beside.length <= 80 ? beside : ""] as const;
       }
       return null;
-    }, [...used]).catch(() => null);
+    }, [[...used], board] as const).catch(() => null);
     if (next === null) break;
     const [kind, beside] = next;
     used.add(kind);
@@ -265,5 +319,10 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
     const [tag, type, label] = kind.split("|");
     // Sending the form empty rightly does nothing, which reads like a fault; it is pressed only to see errors.
     if (pressed && label !== sender) await note(`Pressed ${label ? `"${label}"` : `the ${type || tag!.toLowerCase()}`}${beside ? ` next to "${beside}"` : ""}`);
+  }
+  if (board) { // what a game remembers, such as the best result
+    await page.reload({ waitUntil: "load", timeout: 10_000 }).catch(() => undefined);
+    await page.waitForTimeout(300);
+    await note("Opened the page again");
   }
 }

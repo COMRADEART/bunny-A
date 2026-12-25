@@ -456,6 +456,40 @@ test("T1-9/13 pins survive recovery; a missing pinned model or low memory blocks
   } finally { cleanup(e); }
 });
 
+test("T1-9 a task paused for low memory goes on by itself once there is room; one the owner paused does not", async () => {
+  const e = env();
+  try {
+    const make = (id: string) => e.rt.create({ spec: spec([{ id, kind: "local.generate", model: "pin:7b", input: { prompt: id } }]), envelope: envelope({ sideEffects: false, background: false }) }, "workstation");
+    e.resources.ok = false;
+    const low = make("low"); await settle(e);
+    assert.equal(e.store.get(low.id).record.blocked?.code, "RESOURCES_UNAVAILABLE");
+    e.resources.ok = true;
+    const held = make("held"); e.rt.pause(held.id, "workstation");
+    await e.rt.maintain(); await settle(e);
+    assert.equal(state(e, low.id), "PAUSED", "not at once: memory goes up and down");
+    e.clock.t += 60_000; e.resources.ok = false;
+    await e.rt.maintain(); await settle(e);
+    assert.equal(state(e, low.id), "PAUSED");
+    e.resources.ok = true;
+    await e.rt.maintain(); await settle(e);
+    assert.equal(state(e, low.id), "COMPLETED");
+    assert.equal(state(e, held.id), "PAUSED", "the owner's own pause stays");
+  } finally { cleanup(e); }
+});
+test("T1-9 memory that keeps going up and down does not send a notification each time", async () => {
+  const e = env();
+  try {
+    const t = e.rt.create({ spec: spec([{ id: "g", kind: "local.generate", model: "pin:7b", input: { prompt: "p" } }]), envelope: envelope({ sideEffects: false, background: false }) }, "workstation");
+    let asked = 0; // room when the scheduler looks, none when the step starts
+    const rt = new PersistentTaskRuntime({ store: e.store, executors: executors(e.world), call: async () => assert.fail("no room"), modelAvailable: async () => true, uiAttached: () => true, now: () => e.clock.t, resources: async (model) => { assert.equal(model, "pin:7b"); return { ok: ++asked % 2 === 0, detail: "low" }; } });
+    for (let i = 0; i < 6; i++) { await rt.maintain(); await rt.tick(); await rt.idle(); e.clock.t += 60_000; }
+    assert.ok(asked > 4, `it kept trying (${asked})`);
+    assert.equal(state(e, t.id), "PAUSED");
+    assert.equal(e.store.notifications().filter((n) => n.kind === "recovery_blocked").length, 0);
+    rt.crash();
+  } finally { cleanup(e); }
+});
+
 test("T1-9 a served model that differs from the pin fails the task (PIN_VIOLATION); budgets bound inference", async () => {
   const e = env();
   try {

@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { availableMemoryBytes } from "../system-memory.server.ts";
 import { execute, probeOllama } from "../../orch/exec.server.ts";
+import { ollamaBaseUrl } from "../ollama-local.server.ts";
 import { killProcess, processTable, sameProcessIdentity } from "../process-tree.server.ts";
 import type { ModelCall } from "./coding-workflow.server.ts";
 import type { ExecRequest } from "../../orch/types.ts";
@@ -284,9 +285,16 @@ export async function localModelAvailable(model: string): Promise<boolean> {
   const probe = await probeOllama();
   return probe.up && probe.models.includes(model) && !(probe.remote ?? []).includes(model);
 }
-export function memoryFloor(): { ok: boolean; detail: string } {
-  const free = availableMemoryBytes();
-  return free >= MEMORY_FLOOR_BYTES ? { ok: true, detail: "" } : { ok: false, detail: `Only ${(free / 1024 ** 3).toFixed(1)} GiB of memory is free; local models need 4 GiB. Close other apps and resume.` };
+async function loadedModels(): Promise<string[]> {
+  const response = await fetch(`${ollamaBaseUrl()}/api/ps`, { signal: AbortSignal.timeout(2_000) });
+  return ((await response.json()) as { models?: { name?: string }[] }).models?.flatMap(({ name }) => name ?? []) ?? [];
+}
+/** A model that is already in memory needs no more of it; without this, a task's first step would block its second. */
+export async function memoryFloor(model: string, free = availableMemoryBytes(), loaded = loadedModels): Promise<{ ok: boolean; detail: string }> {
+  if (free >= MEMORY_FLOOR_BYTES) return { ok: true, detail: "" };
+  const names = await loaded().catch((): string[] => []);
+  if (names.includes(model) || names.includes(`${model}:latest`)) return { ok: true, detail: "" };
+  return { ok: false, detail: `Only ${(free / 1024 ** 3).toFixed(1)} GiB of memory is free; local models need 4 GiB. The task goes on by itself when there is room; closing other apps helps.` };
 }
 /** Identity from the OS process table: a later cleanup may kill only this exact process (pid, birth time, image). */
 export async function processIdentity(pid: number) {
@@ -301,4 +309,4 @@ export async function killVerifiedProcess(p: { pid: number; createdAt: number; n
   return true;
 }
 export const productionTaskDeps = (): Pick<RuntimeDeps, "executors" | "call" | "modelAvailable" | "resources" | "identify" | "killVerified"> =>
-  ({ executors: [localGenerate, localReview, localTest], call: localModelCall, modelAvailable: localModelAvailable, resources: memoryFloor, identify: processIdentity, killVerified: killVerifiedProcess });
+  ({ executors: [localGenerate, localReview, localTest], call: localModelCall, modelAvailable: localModelAvailable, resources: (model) => memoryFloor(model), identify: processIdentity, killVerified: killVerifiedProcess });

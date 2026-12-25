@@ -54,6 +54,10 @@ export type FaultPoint = "after-claim" | "before-operation-start" | "after-opera
 /** Thrown by a fault hook to simulate the Host dying at that instant: the runtime stops without writing anything else. */
 export class SimulatedCrash extends Error { constructor(point: string) { super(`Simulated Host crash at ${point}.`); } }
 
+/** How long a task that found too little memory waits before it looks again. */
+const ROOM_RETRY_MS = 60_000;
+const ROOM_AGAIN = "enough memory again";
+
 export type RuntimeDeps = {
   store: TaskStore;
   executors: readonly Executor[];
@@ -62,7 +66,7 @@ export type RuntimeDeps = {
   /** Is this exact model installed locally? No other model is ever substituted. */
   modelAvailable(model: string): Promise<boolean>;
   /** Free-memory and similar floors for GPU-heavy steps. */
-  resources?(): { ok: boolean; detail: string };
+  resources?(model: string): { ok: boolean; detail: string } | Promise<{ ok: boolean; detail: string }>;
   /** A workstation window (dashboard or Island) is attached right now. */
   uiAttached(): boolean;
   emit?(type: string, detail: string, taskId: string | null): void;
@@ -555,6 +559,8 @@ export class PersistentTaskRuntime {
     await this.recover(false);
     // Retention also holds for a Host that runs for weeks, not only at its next start (MA4-S2-T3R1 soak analysis).
     if (now - this.lastPrune >= PRUNE_EVERY_MS) { this.lastPrune = now; this.store.prune(now); }
+    // Here and not in tick(): waiting for the answer there would delay the start of every task.
+    await this.roomAgain(now, this.store.policy()).catch(error => this.emit("ptask.scheduler_error", shortError(error), null));
     this.wake();
   }
 
@@ -618,6 +624,18 @@ export class PersistentTaskRuntime {
     if (r.approvalRequired && !(a && a.expiresAt > now && a.specSha256 === r.specSha256 && a.envelopeSha256 === r.envelopeSha256))
       return { to: "AWAITING_APPROVAL", reason: a ? "approval expired" : "approval required", notify: [this.note("approval_required", r, a ? "its approval expired; approve again to continue" : "needs your approval", String((a?.round ?? 0) + 1))] };
     return null;
+  }
+  /** Low memory passes, often within minutes: such a task goes on by itself. Every other pause is somebody's decision. */
+  private async roomAgain(now: number, policy: TaskPolicy): Promise<void> {
+    if (this.readOnly) return;
+    for (const row of this.store.list(["PAUSED"])) {
+      if (!row.ok || row.record.blocked?.code !== "RESOURCES_UNAVAILABLE" || now - row.record.blocked.at < ROOM_RETRY_MS || !this.mayRun(row.record, policy)) continue;
+      const model = row.record.spec.steps.find((step, i) => step.model && row.record.steps[i]?.state !== "succeeded")?.model;
+      if (!model || !(await this.deps.resources?.(model) ?? { ok: true }).ok) continue;
+      if (this.closed) return;
+      try { this.write(row.record.id, { actor: "scheduler", reason: ROOM_AGAIN, now, from: ["PAUSED"], to: "RESUMING", expectVersion: row.version, mutate: r => { r.blocked = null; } }); }
+      catch (error) { if (!(error instanceof TaskConflictError)) throw error; }
+    }
   }
   private mayRun(r: TaskRecord, policy: TaskPolicy): boolean { return this.deps.uiAttached() || (policy.background && r.envelope.background); }
 
@@ -741,7 +759,7 @@ export class PersistentTaskRuntime {
     if (executor.gpu) {
       if (record.usage.modelCalls + 1 > record.envelope.budgets.maxModelCalls) { stop("FAILED", "model-call budget exhausted", { mutate: r => { r.failure = { code: "BUDGET_EXHAUSTED", detail: "The task used its model-call budget." }; }, notify: [this.note("failed", record, "used its model-call budget")] }); return; }
       if (!(await this.deps.modelAvailable(spec.model!))) { this.block(record, "MODEL_UNAVAILABLE", `Pinned model ${spec.model} is not available on this PC; no other model is used.`, stop); return; }
-      const res = this.deps.resources?.() ?? { ok: true, detail: "" };
+      const res = await this.deps.resources?.(spec.model!) ?? { ok: true, detail: "" };
       if (!res.ok) { this.block(record, "RESOURCES_UNAVAILABLE", res.detail, stop); return; }
     }
     if (record.usage.workMs >= record.envelope.budgets.maxWallMs) { stop("FAILED", "time budget exhausted", { mutate: r => { r.failure = { code: "BUDGET_EXHAUSTED", detail: "The task used its working-time budget." }; }, notify: [this.note("failed", record, "used its working-time budget")] }); return; }
@@ -820,8 +838,9 @@ export class PersistentTaskRuntime {
       mutate: r => { r.usage.workMs += workMs; r.steps[index] = { ...r.steps[index], state: "pending", error: failed.error.slice(0, 200) }; } });
   }
   private block(record: TaskRecord, code: BlockCode, detail: string, stop: (to: TaskState, reason: string, extra?: Partial<Omit<Update, "now" | "lease" | "actor" | "to" | "reason">>) => Updated) {
-    const recovered = this.store.transitions(record.id).some(t => t.to === "RESUMING");
-    stop("PAUSED", detail, { mutate: r => { r.blocked = { code, detail, at: this.now() }; }, notify: recovered ? [this.note("recovery_blocked", record, detail, code)] : [] });
+    // Only a pause that follows somebody's resume or a restart is news; memory that comes and goes is not.
+    const recovered = this.store.transitions(record.id).filter(t => t.to === "RESUMING").at(-1)?.reason;
+    stop("PAUSED", detail, { mutate: r => { r.blocked = { code, detail, at: this.now() }; }, notify: recovered && recovered !== ROOM_AGAIN ? [this.note("recovery_blocked", record, detail, code)] : [] });
   }
   private track(id: string, a: Active, child: ChildProcess) {
     a.children.add(child);
