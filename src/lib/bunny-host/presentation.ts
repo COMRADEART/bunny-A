@@ -648,7 +648,10 @@ const DASHBOARD_DATA_ACTIONS = ["action.inspect", "action.receipts", "connector.
   // MA4-S2-T3R1: the folder list returns the Host-checked folders it stored.
   "connector.roots.set",
   // MA4-S3-T0: local-only beta feedback commands return their payload to the dashboard.
-  "feedback.opt_in", "feedback.opt_out", "feedback.status", "feedback.preview", "feedback.submit", "feedback.list", "feedback.export", "feedback.clear"];
+  "feedback.opt_in", "feedback.opt_out", "feedback.status", "feedback.preview", "feedback.submit", "feedback.list", "feedback.export", "feedback.clear",
+  // Pages that wait for the answer itself: without it nothing is shown or saved. The Host answers all of these on the workstation only.
+  "securityround.start", "securityround.report", "securityround.apply", "ui.design.create", "ui.design.refine", "ui.version.get", "ui.version.polish",
+  "ui.version.retry", "ui.version.save", "box.start", "box.exec", "lotus.export"];
 /** Only the fields used by the dashboard cross its command boundary. Private session/capability data stays local. */
 export function dashboardCommand<
   T extends { snapshot?: HostSnapshot; task?: OrchTask; mission?: MissionView; pairCode?: string ;
