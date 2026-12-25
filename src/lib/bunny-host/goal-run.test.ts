@@ -314,7 +314,7 @@ const change = (find: string, replace: string, path = "a.js") => `=== EDIT: ${pa
 test("goal: changes in labelled sections are read, however the model closes them", () => {
   const part = (find: string, replace: string, end = "=== END EDIT ===") => `=== EDIT: a.js ===\n--- FIND ---\n${find}\n--- REPLACE ---\n${replace}${replace && "\n"}${end}`;
   const read = (text: string) => { const out = parseOutput(text); return [out.open, out.edits.map((item) => [item.path, item.find, item.replace])]; };
-  for (const end of ["=== END EDIT ===", "--- END EDIT ===", "--- END EDIT ---", "=== END EDIT ---", "--- REPLACE ---\n=== END EDIT ===", "--- END REPLACE ---\n=== END EDIT ==="])
+  for (const end of ["=== END EDIT ===", "--- END EDIT ===", "--- END EDIT ---", "=== END EDIT ---", `--- END EDIT ${"=".repeat(60)}`, "=== END EDIT ======  ", "--- REPLACE ---\n=== END EDIT ===", "--- END REPLACE ---\n=== END EDIT ==="])
     assert.deepEqual(read(`${part("a\n  b", "c", end)}\n\n${part("d", "", end)}\n=== NOTES ===\nn\n=== END NOTES ===`), [false, [["a.js", "a\n  b", "c"], ["a.js", "d", ""]]], end);
   assert.deepEqual(read("=== EDIT: a.js ===\n--- FIND ---\na\n--- REPLACE ---\nb\n--- FIND ---\nc\n--- REPLACE ---\nd\n=== END EDIT ==="), [false, [["a.js", "a", "b"], ["a.js", "c", "d"]]], "two changes in one block");
   assert.equal(parseOutput("=== EDIT: a.js ===\n--- FIND ---\na\n--- REPLACE ---\nb").open, true);

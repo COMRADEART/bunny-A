@@ -183,8 +183,8 @@ const unfence = (text: string) => {
   return (fenced ? fenced[1]! : text.replace(/^\n/, "").replace(/\n$/, "")) + "\n";
 };
 const BLOCK = /^=== (FILE|EDIT|NOTES)(?:: *(.+?))? *===[ \t]*\n([\s\S]*?)^=== END(?: \1)? *===[ \t]*$/gm;
-/** A line break forgotten after one block would hide the next, and with it a whole good reply. */
-const separate = (text: string) => text.replace(/^[-=]{3} END (FILE|EDIT|NOTES) [-=]{3}/gm, "=== END $1 ===").replace(/^(>>>>>>> REPLACE)[ \t]*(?==== END)/gm, "$1\n").replace(/^(=== END(?: (?:FILE|EDIT|NOTES))? ===)[ \t]*(?==== (?:FILE|EDIT|NOTES)\b)/gm, "$1\n");
+/** A line break forgotten after one block would hide the next, and with it a whole good reply. So would an end drawn out to a long line. */
+const separate = (text: string) => text.replace(/^[-=]{3,} END (FILE|EDIT|NOTES) (?:[-=]{3,}(?=[ \t]*$)|[-=]{3})/gm, "=== END $1 ===").replace(/^(>>>>>>> REPLACE)[ \t]*(?==== END)/gm, "$1\n").replace(/^(=== END(?: (?:FILE|EDIT|NOTES))? ===)[ \t]*(?==== (?:FILE|EDIT|NOTES)\b)/gm, "$1\n");
 export function parseOutput(reply: string): GoalOutput {
   const text = separate(reply);
   const out: GoalOutput = { files: [], edits: [], notes: "", open: false };
