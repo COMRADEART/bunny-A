@@ -221,6 +221,28 @@ test("what came and went on a page is listed in its order, and what only moved i
   const many = Array.from({ length: 3_000 }, (_, i) => `row ${i}`);
   assert.deepEqual(changedWords(["x", ...many], [...many, "y"]), { fresh: ["y"], gone: ["x"] }, "too long to compare in order");
 });
+test("page check: a long page that scrolls when a key is pressed has not answered it", { skip, timeout: 60_000 }, async () => {
+  const long = '<div style="height:900px"></div>';
+  const chart = `<!doctype html><html><body><form id="f"><input id="n" placeholder="Name" required><button>Add</button></form><canvas id="c" width="400" height="200"></canvas><ul id="l"></ul>${long}<script>
+    const draw = () => { const g = c.getContext("2d"); g.clearRect(0, 0, 400, 200); g.fillRect(0, 0, 40 * l.children.length + 5, 20); }; f.onsubmit = (event) => { event.preventDefault(); l.append(Object.assign(document.createElement("li"), { textContent: n.value })); f.reset(); draw(); }; draw();
+  </script></body></html>`;
+  const game = (answer: string) => `<!doctype html><html><body><button onclick="on = true">Start</button><canvas id="c" width="400" height="300"></canvas>${long}<script>
+    let on = false, x = 10; const draw = () => { const g = c.getContext("2d"); g.clearRect(0, 0, 400, 300); g.fillRect(x, 10, 30, 30); }; addEventListener("keydown", () => { ${answer} draw(); }); draw();
+  </script></body></html>`;
+  const [tool, dead, alive] = await Promise.all([chart, game(""), game("if (on) x += 20;")].map((html) => tryPage(page(html), live)));
+  assert.match(tool!.log.join("\n"), /Typed Milk and pressed "Add" -> .*Milk/, "a tool with a chart is used, not played");
+  assert.match(dead!.problems.join("\n"), /After starting, the picture never changes/);
+  assert.deepEqual(alive!.problems, []);
+});
+test("page check: a difference nobody can see is no answer to a key, and neither is a chart that moves by itself", { skip, timeout: 60_000 }, async () => {
+  const paint = "let shade = 200; const draw = () => { const g = c.getContext('2d'); g.fillStyle = `rgb(${shade},200,200)`; g.fillRect(0, 0, 400, 300); }; draw();";
+  const dead = `<!doctype html><html><body><button onclick="1">Start</button><canvas id="c" width="400" height="300"></canvas><script>${paint} addEventListener("keydown", () => { shade++; draw(); });</script></body></html>`;
+  const chart = `<!doctype html><html><body><form id="f"><input id="n" placeholder="Name" required><button>Add</button></form><canvas id="c" width="400" height="300"></canvas><ul id="l"></ul><script>${paint}
+    f.onsubmit = (event) => { event.preventDefault(); l.append(Object.assign(document.createElement("li"), { textContent: n.value })); f.reset(); }; setInterval(() => { shade = (shade + 40) % 250; draw(); }, 150);</script></body></html>`;
+  const [still, tool] = await Promise.all([dead, chart].map((html) => tryPage(page(html), live)));
+  assert.match(still!.problems.join("\n"), /After starting, the picture never changes/);
+  assert.match(tool!.log.join("\n"), /Typed Milk and pressed "Add" -> .*Milk/);
+});
 test("page check: a page that only has a search is tried with it", { skip, timeout: 60_000 }, async () => {
   const { log } = (await tryPage(page(`<!doctype html><html><body><h1>Shops</h1><form id="f"><input id="q" type="search" placeholder="Search a town"><button>Look</button></form><p id="r"></p><script>f.onsubmit = (event) => { event.preventDefault(); r.textContent = "Shops in " + q.value; };</script></body></html>`), live))!;
   assert.match(log.join("\n"), /Typed Milk and pressed "Look" -> .*Shops in Milk/);
