@@ -184,13 +184,24 @@ const searchWords = (page: Page) => page.evaluate(() => {
 }).catch(() => [] as string[]);
 
 /** Types something sensible in every visible field and sends the form. Says so when that has no effect at all. */
-async function fillIn(page: Page, turn: number): Promise<{ label: string; typed: string; send: () => Promise<void> } | null> {
+async function fillIn(page: Page, turn: number): Promise<{ label: string; typed: string; words: string[]; send: () => Promise<void> } | null> {
   const fields = page.locator("input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=reset]):not([type=file]):not([type=range]):not([type=color]):not([type=hidden]):not([data-bunny-search]), textarea");
   let last = null;
   await searchWords(page); // anything typed there would hide what the page lists from all that follows
-  const typed: string[] = [], numbers = [40, 15, 3], word = ["Milk", "Bread", "Eggs"][turn % 3]!;
+  // One form at a time: typed into the box for answers as well, a new word was already answered.
+  await page.evaluate(() => {
+    document.querySelectorAll("[data-bunny-form], [data-bunny-other]").forEach((item) => { item.removeAttribute("data-bunny-form"); item.removeAttribute("data-bunny-other"); });
+    const all = [...document.querySelectorAll<HTMLInputElement>("input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=reset], [type=file], [type=range], [type=color], [type=hidden], [data-bunny-search]), textarea")].filter((item) => item.checkVisibility() && !item.disabled && !item.readOnly);
+    const form = all.find((item) => item.form && [...item.form.elements].some((one) => (one as HTMLButtonElement).type === "submit"))?.form;
+    if (!form) return;
+    form.setAttribute("data-bunny-form", "");
+    for (const item of all) if (item.form && item.form !== form) item.setAttribute("data-bunny-other", "");
+  }).catch(() => undefined);
+  const typed: string[] = [], words: string[] = [], numbers = [40, 15, 3];
+  // Different words in one entry: with the same one twice, nobody sees which of them the page shows.
+  const several = [["Milk", "Milch", "Latte"], ["Bread", "Brot", "Pane"], ["Eggs", "Eier", "Uova"]][turn % 3]!;
   for (const field of (await fields.all()).slice(0, 8)) {
-    if (!(await field.isVisible().catch(() => false)) || !(await field.isEditable().catch(() => false))) continue;
+    if (!(await field.isVisible().catch(() => false)) || !(await field.isEditable().catch(() => false)) || await field.getAttribute("data-bunny-other") !== null) continue;
     const [type, min, max, filled] = await field.evaluate((item: HTMLInputElement) => [item.type, item.min, item.max, item.value] as const);
     // A page that fills in today wants it left: entries of another month may rightly not be shown.
     if (filled && ["date", "month", "week", "time", "datetime-local"].includes(type)) { last ??= field; continue; }
@@ -199,8 +210,8 @@ async function fillIn(page: Page, turn: number): Promise<{ label: string; typed:
     const day = min > plain ? min.slice(0, 10) : max && max < plain ? max.slice(0, 10) : plain;
     // Different numbers, so that a sum of them can be seen to be right or wrong.
     const number = Math.min(Math.max(numbers[typed.length % 3]! + turn, Number(min || -Infinity)), Number(max || Infinity));
-    const value = ({ number: String(number), email: "ann@example.com", url: "https://example.com", date: day, time: "10:30", month: day.slice(0, 7), week: "2030-W03", "datetime-local": `${day}T23:30`, tel: "5550100" } as Record<string, string>)[type] ?? word;
-    if (await field.fill(value, { timeout: 1_000 }).then(() => true, () => false)) { last = field; typed.push(value); }
+    const value = ({ number: String(number), email: "ann@example.com", url: "https://example.com", date: day, time: "10:30", month: day.slice(0, 7), week: "2030-W03", "datetime-local": `${day}T23:30`, tel: "5550100" } as Record<string, string>)[type] ?? (type === "password" ? several[0]! : several[words.length % 3]!);
+    if (await field.fill(value, { timeout: 1_000 }).then(() => true, () => false)) { last = field; typed.push(value); if (several.includes(value) && type !== "password") words.push(value); }
   }
   if (!last) return null;
   for (const list of (await page.locator("form select:visible").all()).slice(0, 4)) {
@@ -224,11 +235,12 @@ async function fillIn(page: Page, turn: number): Promise<{ label: string; typed:
   // A field the browser itself refuses says nothing about the page's own code.
   const valid = await last.evaluate((item: HTMLInputElement) => item.form ? item.form.checkValidity() : true).catch(() => false);
   const inForm = await last.evaluate((item: HTMLInputElement) => Boolean(item.form)).catch(() => false);
-  const button = inForm ? page.locator("form button:not([type=button]):not([type=reset]), form input[type=submit]").first()
+  const own = await page.locator("[data-bunny-form]").count().catch(() => 0) ? "[data-bunny-form]" : "form";
+  const button = inForm ? page.locator(`${own} button:not([type=button]):not([type=reset]), ${own} input[type=submit]`).first()
     : page.locator("button, input[type=button]").filter({ hasText: /^\W*(add|save|create|submit|send|calculate|convert)\b/i }).first();
   if (!valid || !(await button.isVisible().catch(() => false))) return null;
   const label = clip(((await button.innerText().catch(() => "")) || (await button.getAttribute("value").catch(() => "")) || "send").trim(), 30);
-  return { label, typed: typed.join(", "), send: async () => { await button.click({ timeout: 1_000 }).catch(() => undefined); await page.waitForTimeout(200); } };
+  return { label, typed: typed.join(", "), words, send: async () => { await button.click({ timeout: 1_000 }).catch(() => undefined); await page.waitForTimeout(200); } };
 }
 
 /**
@@ -480,6 +492,81 @@ async function tap(page: Page, mark: string, quick = false): Promise<boolean> {
   return done || (quick && await wait());
 }
 
+/**
+ * Practises with the pairs that were added: only who knows them can give a right answer. Pressed with an empty box,
+ * such a page only ever says "wrong", and nobody sees whether it can say anything else.
+ */
+async function tryPractice(page: Page, pairs: readonly (readonly [string, string])[], note: (action: string) => Promise<void>, moreTime: () => void): Promise<string[]> {
+  if (!pairs.length) return [];
+  const look = () => page.evaluate((pairs) => {
+    document.querySelectorAll("[data-bunny-reply], [data-bunny-check], [data-bunny-go]").forEach((item) => ["reply", "check", "go"].forEach((name) => item.removeAttribute(`data-bunny-${name}`)));
+    const name = (item: Element) => ((item as HTMLElement).innerText || (item as HTMLInputElement).value || "").replace(/\s+/g, " ").trim();
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>("button, input[type=submit], input[type=button]")].filter((item) => item.checkVisibility() && !item.disabled);
+    const go = buttons.find((item) => /^\W*(next|continue)\b/i.test(name(item)));
+    go?.setAttribute("data-bunny-go", "");
+    const found = { asked: "", reply: "", check: "", go: go ? name(go) : "", text: document.body.innerText };
+    for (const field of document.querySelectorAll<HTMLInputElement>("input:not([type]), input[type=text]")) {
+      if (!field.checkVisibility() || field.disabled || field.readOnly || field.hasAttribute("data-bunny-search") || field.closest("[data-bunny-form]")) continue;
+      // The word that is asked for stands nearest to the box; the list of all words is farther away.
+      for (let around = field.parentElement; around && !around.querySelector("[data-bunny-form]"); around = around.parentElement) {
+        const text = around.innerText, seen = pairs.flat().filter((word) => new RegExp(`(?<!\\p{L})${word}(?!\\p{L})`, "u").test(text)), check = buttons.find((item) => item !== go && around!.contains(item) && /\b(check|answer|submit|ok|enter|guess|verify)\b/i.test(name(item)));
+        if (!seen.length || !check) continue;
+        const pair = pairs.find((one) => one.includes(seen[0]!))!;
+        if (new Set(seen).size > 1) break;
+        field.setAttribute("data-bunny-reply", "");
+        check.setAttribute("data-bunny-check", "");
+        return { ...found, asked: seen[0]!, reply: pair[0] === seen[0] ? pair[1] : pair[0], check: name(check) };
+      }
+    }
+    return found;
+  }, pairs).catch(() => null);
+  /** Waits for the next word: some pages show it by themselves, after a moment to read. */
+  const next = async (after = "") => {
+    let now = await look();
+    for (let wait = 0; wait < 14 && now && (!now.asked || now.text === after); wait++) {
+      if (now.go) { go = now.go; await page.locator("[data-bunny-go]").first().click({ timeout: 1_000 }).catch(() => undefined); after = ""; }
+      await page.waitForTimeout(now.go ? 100 : 250);
+      now = await look();
+    }
+    return now?.asked ? now : null;
+  };
+  const answer = async (now: { text: string }, text: string) => {
+    await page.locator("[data-bunny-reply]").first().fill(text, { timeout: 1_000 }).catch(() => undefined);
+    await page.locator("[data-bunny-check]").first().click({ timeout: 1_000 }).catch(() => undefined);
+    await page.waitForTimeout(120);
+    const after = await page.evaluate(() => document.body.innerText).catch(() => ""), old = new Set(now.text.split("\n"));
+    return { after, said: after.split("\n").filter((line) => !old.has(line)).join(" ") };
+  };
+  let go = "", now = await look();
+  if (now && !now.asked) {
+    const begin = page.locator("button, [role=tab]").filter({ hasText: /^\W*((start|begin)\b.*\b(practi[cs]e|practi[cs]ing|learning|training|review)|practi[cs]e|learn|train|study|review|test me)\b/i }).first();
+    if (!await begin.isVisible().catch(() => false) || !await begin.click({ timeout: 1_000 }).then(() => true, () => false)) return [];
+    await page.waitForTimeout(200);
+    now = await look();
+  }
+  if (!now?.asked) return [];
+  moreTime();
+  const check = now.check, bad = /\b(wrong|incorrect|not (quite|right|correct))\b|[❌✗✘]/iu, good = /\b(correct|right|well done)\b|[✅✓✔]/iu;
+  const numbers = (text: string) => text.match(/\d+/g)?.join(" ") ?? "", before = numbers(now.text);
+  const right = await answer(now, now.reply);
+  // Said outright: next to so much other text, a model reads over it.
+  await note(`Asked for "${now.asked}", typed "${now.reply}", which was saved with it, and pressed "${check}"${bad.test(right.said) ? ", BUT the page called it wrong" : " (one right answer need not make a word known yet: more follow below)"}`);
+  now = await next(right.after);
+  if (now) {
+    const wrong = await answer(now, "zzz");
+    await note(`Asked for "${now.asked}", typed "zzz", which is wrong, and pressed "${check}"${good.test(wrong.said) && !bad.test(wrong.said) ? ", BUT the page called it right" : ""}`);
+    moreTime();
+    const asked: string[] = [];
+    let last = wrong.after;
+    while (asked.length < 10 && (now = await next(last))) { asked.push(now.asked); last = (await answer(now, now.reply)).after; }
+    if (asked.length) await note(`Answered ${asked.length} more, all as saved. Asked for, in this order: ${asked.join(", ")}${before && asked.length > 5 && numbers(last) === before ? ", BUT no number on the page has changed since before the first answer" : ""}`);
+  }
+  await page.reload({ waitUntil: "load", timeout: 10_000 }).catch(() => undefined);
+  await page.waitForTimeout(300);
+  await note("Opened the page again after practising");
+  return [check, go].filter(Boolean);
+}
+
 /** Answers the questions of a quiz to the end: the score and what follows it are seen nowhere else. */
 async function tryQuiz(page: Page, note: (action: string) => Promise<void>, moreTime: () => void): Promise<string[]> {
   // Marks the answer to choose, and the button that leads on.
@@ -728,11 +815,13 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
   };
   await note(started ? `Opened and pressed "${started}"` : "Opened");
   let sender = "", sent = false;
+  const pairs: [string, string][] = [];
   const send = async (turn: number, judge = false) => {
     const before = await shown(page), earlier = events(), form = await fillIn(page, turn);
     if (!form) return;
     sent = true;
     sender = form.label;
+    if (form.words.length === 2) pairs.push([form.words[0]!, form.words[1]!]);
     // Filling in may itself have changed the page, as in a search that answers while typing.
     const reacted = await shown(page) !== before;
     await form.send();
@@ -774,7 +863,8 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
     }
   }
   const press = async (index: number) => { const done = await page.locator(`[data-bunny-tile="${index}"]`).click({ timeout: 1_000 }).then(() => true, () => false); await page.waitForTimeout(80); return done; };
-  const quiz = await tryQuiz(page, note, moreTime);
+  const practised = await tryPractice(page, pairs, note, moreTime);
+  const quiz = practised.length ? practised : await tryQuiz(page, note, moreTime);
   let board = ""; // found once: near the end of a game it may no longer look like one
   const find = (pick: number | "alike" | null, opened: readonly number[] = []) => tiles(page, pick, opened, board);
   // Said outright: a reader of the log rarely counts for itself.

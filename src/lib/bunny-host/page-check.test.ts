@@ -79,6 +79,32 @@ test("page check: after a quiz the name is saved, looked for again, and the quiz
   assert.match(forgets!, /answered the quiz once more, BUT "Milk", saved before, is gone -> /);
   assert.match(stuck!, /Pressed "Play again", BUT no question is asked -> /);
 });
+test("page check: a vocabulary trainer is practised with the words that were added", { skip, timeout: 90_000 }, async () => {
+  const trainer = (options: { compares?: string; hidden?: boolean; alone?: boolean; keeps?: boolean; stuck?: boolean } = {}) => page(`<!doctype html><html><body><h1>Trainer</h1>
+    <form id="f"><input id="x" placeholder="Word"><input id="y" placeholder="Translation"><button>Add</button></form>
+    ${options.hidden ? '<button id="go">Start practice</button>' : ""}<section id="p" ${options.hidden ? "hidden" : ""}><h2 id="w"></h2><form id="g"><input id="r" placeholder="Your answer"><button>Check</button></form><p id="m"></p><button id="n" hidden>Next word</button></section>
+    <p>Known: <b id="k"></b></p><ul id="l"></ul><script>
+    const all = ${options.keeps === false ? "[]" : 'JSON.parse(localStorage.all || "[]")'}; let at = -1;
+    const show = () => { l.innerHTML = all.map((one) => "<li>" + one.a + " = " + one.b + "</li>").join(""); k.textContent = all.filter((one) => one.good).length + " of " + all.length; localStorage.all = JSON.stringify(all); };
+    const ask = () => { at = (at + 1) % all.length; w.textContent = all[at].a; m.textContent = ""; r.value = ""; n.hidden = true; r.disabled = false; };
+    f.onsubmit = (e) => { e.preventDefault(); if (!x.value || !y.value) return; all.push({ a: x.value, b: y.value, good: 0 }); x.value = y.value = ""; show(); if (at < 0) ask(); };
+    g.onsubmit = (e) => { e.preventDefault(); const one = all[at], right = r.value === ${options.compares ?? "one.b"}; one.good = right && ${!options.stuck} ? 1 : 0; m.textContent = right ? "Correct!" : "Not quite, the correct answer is " + one.b; r.disabled = true; show(); ${options.alone ? "setTimeout(ask, 600);" : "n.hidden = false;"} };
+    n.onclick = ask; ${options.hidden ? "go.onclick = () => { p.hidden = false; go.hidden = true; ask(); };" : ""} show(); if (all.length) ask();
+  </script></body></html>`);
+  const [good, hidden, alone, swapped, blind, forgets, stuck] = (await Promise.all([trainer(), trainer({ hidden: true }), trainer({ alone: true }), trainer({ compares: "one.a" }), trainer({ compares: "r.value" }), trainer({ keeps: false }), trainer({ stuck: true })].map((files) => tryPage(files, live)))).map((result) => result!.log.join("\n"));
+  for (const log of [good!, hidden!, alone!]) {
+    assert.match(log, /Typed Milk, Milch and pressed "Add" -> .*Milk = Milch/, "two different words, and nothing in the box for answers");
+    assert.match(log, /Asked for "(\w+)", typed "\w+", which was saved with it, and pressed "Check" \(one right answer [^)]*\) -> .*Correct!/);
+    assert.match(log, /Asked for "\w+", typed "zzz", which is wrong, and pressed "Check" -> .*Not quite/);
+    assert.match(log, /Answered \d+ more, all as saved\. Asked for, in this order: (Milk|Bread|Eggs)(, (Milk|Bread|Eggs))+ -> .*Known: 3 of 3/);
+    assert.match(log, /Opened the page again after practising -> .*Known: 3 of 3/);
+    assert.doesNotMatch(log, /BUT/);
+  }
+  assert.match(swapped!, /which was saved with it, and pressed "Check", BUT the page called it wrong -> /);
+  assert.match(blind!, /which is wrong, and pressed "Check", BUT the page called it right -> /);
+  assert.match(forgets!, /Opened the page again after practising -> .*Known: 0 of 0/);
+  assert.match(stuck!, /Asked for, in this order: [\w, ]+, BUT no number on the page has changed since before the first answer -> /);
+});
 test("page check: a page that only has a search is tried with it", { skip, timeout: 60_000 }, async () => {
   const { log } = (await tryPage(page(`<!doctype html><html><body><h1>Shops</h1><form id="f"><input id="q" type="search" placeholder="Search a town"><button>Look</button></form><p id="r"></p><script>f.onsubmit = (event) => { event.preventDefault(); r.textContent = "Shops in " + q.value; };</script></body></html>`), live))!;
   assert.match(log.join("\n"), /Typed Milk and pressed "Look" -> .*Shops in Milk/);
