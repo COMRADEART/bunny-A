@@ -317,6 +317,8 @@ test("goal: changes in labelled sections are read, however the model closes them
   for (const end of ["=== END EDIT ===", "--- END EDIT ===", "--- END EDIT ---", "=== END EDIT ---", `--- END EDIT ${"=".repeat(60)}`, "=== END EDIT ======  ", "--- REPLACE ---\n=== END EDIT ===", "--- END REPLACE ---\n=== END EDIT ==="])
     assert.deepEqual(read(`${part("a\n  b", "c", end)}\n\n${part("d", "", end)}\n=== NOTES ===\nn\n=== END NOTES ===`), [false, [["a.js", "a\n  b", "c"], ["a.js", "d", ""]]], end);
   assert.deepEqual(read("=== EDIT: a.js ===\n--- FIND ---\na\n--- REPLACE ---\nb\n--- FIND ---\nc\n--- REPLACE ---\nd\n=== END EDIT ==="), [false, [["a.js", "a", "b"], ["a.js", "c", "d"]]], "two changes in one block");
+  assert.deepEqual(read(part("a", "b\n---")), [false, [["a.js", "a", "b"]]], "a mark begun and left is no code");
+  assert.deepEqual(read(part("a", "---", "=== END EDIT ===").replace("a.js", "a.md")), [false, [["a.md", "a", "---"]]], "in a text it is a line");
   assert.equal(parseOutput("=== EDIT: a.js ===\n--- FIND ---\na\n--- REPLACE ---\nb").open, true);
   // Closing with a line that looks like the divider is what small models trip over.
   assert.doesNotMatch(GOAL_FORMAT, /^={5,}$/m);
@@ -482,6 +484,28 @@ test("goal: a page is not judged a second time when the repair found nothing to 
       assert.deepEqual(found.map((step) => [step.state, step.note]), [["done", repairs ? null : "Looked for this in the code and changed nothing."]]);
     } finally { await r.clean(); }
   }
+});
+
+test("goal: a change that does not parse is corrected where it breaks, not written again", async () => {
+  const whole = "function a() { return 1; }\nlet b = 2;\nfunction c() { return 3; }", edit = (name: string, find: string, replace: string) => `=== EDIT: ${name} ===\n--- FIND ---\n${find}\n--- REPLACE ---\n${replace}\n=== END EDIT ===`;
+  const tryOut = async (first: string, second: (prompt: string) => string) => {
+    const again: string[] = [];
+    const r = rig((ask) => ask.kind === "plan" ? plan("a", "b") : ask.kind === "review" ? verdict(true) : /THIS STEP: a/.test(ask.prompt) ? file("a.js", whole) + file("o.js", "let o = 1;")
+      : /last attempt/.test(ask.prompt) ? (again.push(ask.prompt), again.length === 1 ? second(ask.prompt) : edit("a.js", "= = 4;", "= 4;")) : first);
+    try { const run = await r.until(r.engine.start({ goal: "x" }).id, "completed"); return { again, saved: inFolder(r.files, run.folder, "a.js")!, other: inFolder(r.files, run.folder, "o.js")!, step: run.steps[1]! }; } finally { await r.clean(); }
+  };
+  const slip = edit("a.js", "let b = 2;", "let d = 5;\nlet b = = 4;"), mended = whole.replace("let b = 2;", "let d = 5;\nlet b = 4;") + "\n";
+  const one = await tryOut(slip, () => edit("a.js", "= = 4;", "= 4;"));
+  assert.match(one.again[0]!, /--- a\.js ---\nfunction a[^\n]*\nlet d = 5;\nlet b = = 4;/, "it sees its own change");
+  assert.match(one.again[0]!, /a\.js: Unexpected token '=' \(line 3\)\nThe files above already hold your change to a\.js, but it is not saved until this is corrected\. Correct only what is wrong, with EDIT blocks\. There it reads:\n1: function a\(\) \{ return 1; \}\n2: let d = 5;\n3: let b = = 4;/);
+  assert.deepEqual([one.saved, one.step.state, one.again.length], [mended, "done", 1]);
+  const elsewhere = await tryOut(slip, () => edit("o.js", "let o = 1;", "let o = 2;"));
+  assert.deepEqual([elsewhere.saved, elsewhere.other, elsewhere.again.length], [mended, "let o = 2;\n", 2], "a change left lying is not forgotten");
+  const never = await tryOut(slip, () => slip.replace("let b = 2;", "let d = 5;"));
+  assert.ok(!/= =/.test(never.saved), "what does not parse is never saved");
+  const cut = await tryOut(file("a.js", "function a() { return 1; }\nlet b = ("), () => edit("a.js", "let b = 2;", "let b = 4;"));
+  assert.match(cut.again[0]!, /--- a\.js ---\nfunction a[^\n]*\nlet b = 2;\nfunction c/, "a version that lost functions is not built on");
+  assert.equal(cut.saved, whole.replace("let b = 2;", "let b = 4;") + "\n");
 });
 
 test("goal: an edit still fits when only the spaces differ, but never by guessing between two places", () => {

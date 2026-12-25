@@ -182,6 +182,8 @@ const unfence = (text: string) => {
   const fenced = /^\s*```[\w-]*\n([\s\S]*?)\n?```\s*$/.exec(text);
   return (fenced ? fenced[1]! : text.replace(/^\n/, "").replace(/\n$/, "")) + "\n";
 };
+/** A closing mark begun and left, before the right one: a line of dashes that broke good code. In a text it may be meant. */
+const LOOSE_MARK = /(?:^|\n)[-=]{3,}[ \t]*$/;
 const BLOCK = /^=== (FILE|EDIT|NOTES)(?:: *(.+?))? *===[ \t]*\n([\s\S]*?)^=== END(?: \1)? *===[ \t]*$/gm;
 /** A line break forgotten after one block would hide the next, and with it a whole good reply. So would an end drawn out to a long line. */
 const separate = (text: string) => text.replace(/^[-=]{3,} END (FILE|EDIT|NOTES) (?:[-=]{3,}(?=[ \t]*$)|[-=]{3})/gm, "=== END $1 ===").replace(/^(>>>>>>> REPLACE)[ \t]*(?==== END)/gm, "$1\n").replace(/^(=== END(?: (?:FILE|EDIT|NOTES))? ===)[ \t]*(?==== (?:FILE|EDIT|NOTES)\b)/gm, "$1\n");
@@ -195,7 +197,7 @@ export function parseOutput(reply: string): GoalOutput {
     // The second style, as git writes conflicts, is no longer asked for: small models confuse its divider with the end of
     // the block and then repeat it for ever. Some still answer that way.
     else if (path) for (const style of [/^--- FIND ---[ \t]*\n([\s\S]*?)\n--- REPLACE ---[ \t]*\n([\s\S]*?)\n?(?=^--- (?:FIND|REPLACE|END\b.*) ---|(?![\s\S]))/gm, /^<<<<<<< FIND[ \t]*\n([\s\S]*?)\n=======[ \t]*\n([\s\S]*?)\n?>>>>>>> REPLACE[ \t]*$/gm])
-      for (const edit of body!.matchAll(style)) out.edits.push({ path: path.trim(), find: edit[1]!, replace: edit[2]! });
+      for (const edit of body!.matchAll(style)) out.edits.push({ path: path.trim(), find: edit[1]!, replace: LOOSE_MARK.test(edit[1]!) || /\.(?:md|markdown|txt|rst|ya?ml)$/i.test(path.trim()) ? edit[2]! : edit[2]!.replace(LOOSE_MARK, "") });
   }
   out.open = /^=== (?:FILE|EDIT)/m.test(text.replace(BLOCK, ""));
   return out;
@@ -219,6 +221,13 @@ async function scriptProblem(code: string, module: boolean): Promise<string | nu
   if (module || /^\s*(?:import\s*[\w{*"']|export\s)/m.test(code)) return moduleProblem(code);
   try { new Script(code, { filename: "check.js" }); return null; } // compiled only, never run
   catch (error) { return `${problemLine(error)}${/check\.js:(\d+)/.exec((error as Error).stack ?? "") ? ` (line ${/check\.js:(\d+)/.exec((error as Error).stack!)![1]})` : ""}`; }
+}
+/** Shown the saved file and told a line of its own refused one, a model wrote all 260 lines anew. Shown its own, it corrects the line in a few seconds. */
+function whereItBreaks(name: string, content: string, problem: string): string {
+  const line = /\.m?js$/i.test(name) ? Number(/\(line (\d+)\)$/.exec(problem)?.[1]) : 0, lines = content.split("\n");
+  if (!line || line > lines.length) return "";
+  const from = Math.max(0, line - 4);
+  return `\nThe files above already hold your change to ${name}, but it is not saved until this is corrected. Correct only what is wrong, with EDIT blocks. There it reads:\n${lines.slice(from, line + 2).map((text, i) => `${from + i + 1}: ${clip(text, 160)}`).join("\n").trimEnd()}`;
 }
 /** What is certainly wrong with one file, without running it. */
 export async function checkFile(path: string, content: string): Promise<string[]> {
@@ -774,8 +783,8 @@ export class GoalEngine {
     return out;
   }
   /** Goal, plan, notes and as many file contents as the window allows, the ones this step names first. */
-  private brief(run: GoalRun, room: number, first: readonly string[], withSeed = false, about = ""): string {
-    const files = this.contents(run);
+  private brief(run: GoalRun, room: number, first: readonly string[], withSeed = false, about = "", drafts: ReadonlyMap<string, string> = new Map()): string {
+    const files = new Map([...this.contents(run), ...drafts]);
     const steps = run.steps.slice(-24).map((step) => `[${step.state}] ${step.title}`).join("\n");
     const head = [
       `GOAL:\n${run.goal}`,
@@ -821,6 +830,7 @@ export class GoalEngine {
     run.activity = step.title;
     this.update(run, "goal.step", step.title);
     let feedback = "", problems: string[] = [], circles = false, listed = false, changed = false;
+    const drafts = new Map<string, string>(); // changes that do not parse yet: corrected there, and saved only then
     // Sent back for changing nothing, such a step went on to the slow model for minutes.
     const check = step.check || onlyLooks(step.title);
     try {
@@ -838,7 +848,7 @@ export class GoalEngine {
         let sent = "";
         const prompt = (format: string) => {
           const task = `THIS STEP: ${step.title}\n${step.detail}${step.files.length ? `\nFiles: ${step.files.join(", ")}` : ""}${feedback}\n\n${format}`;
-          return sent = fit((chars) => `${this.brief(run, chars - task.length, step.files, false, `${step.title}\n${step.detail}${feedback}`)}\n\n${task}`);
+          return sent = fit((chars) => `${this.brief(run, chars - task.length, step.files, false, `${step.title}\n${step.detail}${feedback}`, drafts)}\n\n${task}`);
         };
         let output: GoalOutput | undefined;
         try {
@@ -857,7 +867,7 @@ export class GoalEngine {
           continue;
         }
         signal.throwIfAborted();
-        const applied = await this.apply(run, output, check || grown.length > 0, listed && model === first, `${step.title} ${step.detail}`, sent);
+        const applied = await this.apply(run, output, check || grown.length > 0, listed && model === first, `${step.title} ${step.detail}`, sent, drafts);
         problems = applied.problems;
         changed ||= applied.changed.length > 0;
         for (const name of applied.changed) if (!step.files.includes(name)) step.files.push(name);
@@ -885,15 +895,15 @@ export class GoalEngine {
     if (run.notes.length > GOAL_LIMITS.notesChars) await this.compact(run, signal);
     this.update(run, "goal.step_done", `${step.state === "done" ? "Done" : "Left with a problem"}: ${step.title}`);
   }
-  private async apply(run: GoalRun, output: GoalOutput, mayBeEmpty = false, allOrNothing = false, step = "", shown?: string): Promise<{ changed: string[]; problems: string[] }> {
-    const files = this.contents(run), { pending, problems } = mergeOutput(files, output);
+  private async apply(run: GoalRun, output: GoalOutput, mayBeEmpty = false, allOrNothing = false, step = "", shown?: string, drafts = new Map<string, string>()): Promise<{ changed: string[]; problems: string[] }> {
+    const files = this.contents(run), { pending, problems } = mergeOutput(new Map([...files, ...drafts]), output);
     if (output.open) problems.push("The reply ended inside a block. Use smaller files or EDIT blocks.");
     if (!pending.size && !problems.length && !mayBeEmpty) problems.push("The reply contained no FILE or EDIT block, so nothing was saved.");
     const changed: string[] = [];
     if (allOrNothing && problems.length) return { changed, problems };
     const whole = new Set(output.files.map((item) => item.path.trim().replace(/^\.?\/+/, "")));
     for (const [name, raw] of pending) {
-      const old = files.get(name);
+      const old = drafts.get(name) ?? files.get(name);
       // Written anew by a model that did not see all of it: what it did not see would be gone without a word.
       if (old && shown !== undefined && whole.has(name) && !shown.includes(old.trim())) {
         const now = defined(raw), gone = [...defined(old)].filter((item) => !now.has(item));
@@ -908,13 +918,19 @@ export class GoalEngine {
       if (lost.length) { problems.push(`${name} was not saved: these entries would be gone: ${lost.slice(0, 12).join(", ")}. Keep them: this step does not ask to remove them.`); continue; }
       const copied = copiedEntry(files.get(name) ?? "", content);
       if (copied) { problems.push(`${name} was not saved: this entry would be in it twice: ${clip(copied, 120)}`); continue; }
-      problems.push(...found);
       const before = files.get(name);
       // A version that does not parse never replaces one that does.
-      if (found.length && before !== undefined && !(await checkFile(name, before)).length) continue;
+      if (found.length && before !== undefined && !(await checkFile(name, before)).length) {
+        const where = output.open || found.length > 1 || [...defined(before)].some((item) => !defined(content).has(item)) ? "" : whereItBreaks(name, content, found[0]!);
+        if (where) drafts.set(name, content);
+        problems.push(...found.map((problem) => problem + where));
+        continue;
+      }
+      problems.push(...found);
       this.deps.files.write(`${run.folder}/${name}`, content);
-      changed.push(name);
+      changed.push(name); drafts.delete(name);
     }
+    for (const [name, content] of drafts) if (!pending.has(name)) problems.push(...(await checkFile(name, content)).map((problem) => problem + whereItBreaks(name, content, problem)));
     return { changed, problems };
   }
   /** Notes are the run's memory. When they outgrow their room, the model shortens them. */
