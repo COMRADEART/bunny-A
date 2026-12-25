@@ -102,3 +102,57 @@ test("a guard for a test never holds the secret, and fits the weak line but not 
   }
   assert.equal(guardOf("loose-version", '"left": "*"'), null);
 });
+
+/** A request handler with these lines in it. */
+const handler = (...lines: string[]) => `app.get("/x", (req, res) => {\n${lines.map((line) => `  ${line}`).join("\n")}\n});\n`;
+const found = (text: string) => scan("a.js", text).map((hit) => `${hit.rule}:${hit.line}`);
+
+test("input is followed through variables", () => {
+  const send = "res.sendFile(path.join(uploads, file));";
+  for (const [text, hit] of [
+    [handler("const { file } = req.query;", send), "path-from-input:3"],
+    [handler("const file = req.query.file;", send), "path-from-input:3"],
+    [handler("const { name: file = 'a.txt', page } = req.query;", send), "path-from-input:3"],
+    [handler("const file = String(req.query.file || 'a.txt').trim();", "if (!file) return res.sendStatus(400);", send), "path-from-input:4"],
+    [handler("const file = req.query.file;", 'if (typeof file !== "string" || file === "") return res.sendStatus(400);', send), "path-from-input:4"],
+    [handler("const query = req.query;", "res.sendFile(path.join(uploads, query.file));"), "path-from-input:3"],
+    [handler("const id = req.params.id;", "db.query(`SELECT * FROM users WHERE id = '${id}'`);"), "sql-from-input:3"],
+    [handler('const sql = "SELECT * FROM users WHERE id = " + req.params.id;', "db.query(sql);"), "sql-from-input:2"],
+    [handler("const { host } = req.body;", 'exec("ping -c 1 " + host);'), "command-from-input:3"],
+    [handler("const { host } = req.body;", "const line = `ping ${host}`;", "exec(line, done);"), "command-from-input:4"],
+    ['const text = document.getElementById("sum").value;\nresult.textContent = eval(text);\n', "eval-from-input:2"],
+    ['app.get("/x", (req, res) => { const f = req.query.f; res.sendFile(path.join(root, f)); });\n', "path-from-input:1"],
+  ] as const) assert.deepEqual(found(text), [hit], text);
+});
+
+test("input that was checked, cleaned or only shares a name is fine", () => {
+  const send = "res.sendFile(path.join(uploads, file));";
+  for (const text of [
+    handler("const file = path.basename(req.query.file);", send),
+    handler("let { file } = req.query;", "file = path.basename(file);", send),
+    handler("const { file } = req.query;", "if (!allowed.includes(file)) return res.sendStatus(404);", send),
+    handler("const { file } = req.query;", "if (!/^[a-z]+$/.test(file)) {", "  return res.sendStatus(404);", "}", send),
+    handler("const { file } = req.query;", "assertSafeName(file);", send),
+    handler("const file = FILES[req.query.file];", send),
+    handler('const file = req.query.lang === "de" ? "de.txt" : "en.txt";', send),
+    handler("const full = path.resolve(uploads, req.query.file);", "if (!full.startsWith(uploads + path.sep)) return res.sendStatus(404);", "res.sendFile(full);"),
+    handler("const { file } = req.query;", "const full = path.resolve(uploads, file);", "if (!full.startsWith(uploads + path.sep)) return res.sendStatus(404);", "res.sendFile(full);"),
+    handler("const id = Number(req.params.id);", "db.query(`SELECT * FROM users WHERE id = ${id}`);"),
+    handler("const { id } = req.params;", 'db.query("SELECT * FROM users WHERE id = ?", [id]);'),
+    handler("const { file } = req.query;", 'res.sendFile(path.join(uploads, "the file.txt"), { file: 1 });'),
+    handler("const { file } = req.query;", "res.send(file);") + `function send(res, file) {\n  ${send}\n}\n`,
+    handler('console.log("Delete " + req.body.name);', 'const text = "Update " + req.body.name;'),
+  ]) assert.deepEqual(found(text), [], text);
+});
+
+test("putting the input into a variable is no repair", () => {
+  const files = (text: string) => new Map([["a.js", text]]), hit = scan("a.js", handler("res.sendFile(path.join(uploads, req.query.file));"))[0]!;
+  assert.equal(stillThere(files(handler("const file = req.query.file;", "res.sendFile(path.join(uploads, file));")), hit), true);
+  assert.equal(stillThere(files(handler("const file = path.basename(req.query.file);", "res.sendFile(path.join(uploads, file));")), hit), false);
+});
+
+test("no test is made that could never notice the weakness coming back", () => {
+  assert.equal(guardOf("path-from-input", "res.sendFile(path.join(uploads, file));"), null);
+  assert.ok(guardOf("path-from-input", "res.sendFile(path.join(uploads, req.query.file));"));
+  assert.ok(guardOf("path-from-input", "res.sendFile(path.join(uploads,", "  req.query.file));"), "a call over several lines can be watched");
+});
