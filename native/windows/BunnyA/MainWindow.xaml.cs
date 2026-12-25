@@ -156,6 +156,7 @@ public partial class MainWindow : Window
             case "Projects":
             case "Connected":
             case "History":
+            case "Security":
                 topTab = "Tasks"; currentTasksSub = tabName; screen = tabName; break;
             case "Approvals":
                 topTab = "Approvals"; screen = "Approvals"; break;
@@ -188,6 +189,7 @@ public partial class MainWindow : Window
         ScreenApprovals.Visibility = screen == "Approvals" ? Visibility.Visible : Visibility.Collapsed;
         ScreenVoice.Visibility = screen == "Voice" ? Visibility.Visible : Visibility.Collapsed;
         ScreenHistory.Visibility = screen == "History" ? Visibility.Visible : Visibility.Collapsed;
+        ScreenSecurity.Visibility = screen == "Security" ? Visibility.Visible : Visibility.Collapsed;
         ScreenLotus.Visibility = screen == "Lotus" ? Visibility.Visible : Visibility.Collapsed;
         ScreenModels.Visibility = screen == "Models" ? Visibility.Visible : Visibility.Collapsed;
         ScreenDevices.Visibility = screen == "Devices" ? Visibility.Visible : Visibility.Collapsed;
@@ -355,6 +357,7 @@ public partial class MainWindow : Window
         Section("skydrive", () => ApplySkyDriveSummary(root));
         Section("skydive", () => ApplySkyDive(root));
         Section("noca", () => ApplyNoca(root));
+        Section("security", () => ApplySecurity(root));
         Section("models", () => ApplyModels(root));
         Section("devices", () => ApplyDevices(root));
         Section("voice", () => ApplyVoice(root));

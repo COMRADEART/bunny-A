@@ -76,7 +76,8 @@
           <Button x:Name="SubNavNoca" Content="NOCA" Tag="NOCA" Click="NavButton_Click" Padding="14,5" Margin="0,0,6,0"/>
           <Button x:Name="SubNavProjects" Content="Projects" Tag="Projects" Click="NavButton_Click" Padding="14,5" Margin="0,0,6,0"/>
           <Button x:Name="SubNavConnected" Content="Connected" Tag="Connected" Click="NavButton_Click" Padding="14,5" Margin="0,0,6,0"/>
-          <Button x:Name="SubNavHistory" Content="History" Tag="History" Click="NavButton_Click" Padding="14,5"/>
+          <Button x:Name="SubNavHistory" Content="History" Tag="History" Click="NavButton_Click" Padding="14,5" Margin="0,0,6,0"/>
+          <Button x:Name="SubNavSecurity" Content="Security" Tag="Security" Click="NavButton_Click" Padding="14,5"/>
         </StackPanel>
       </Border>
 
@@ -632,6 +633,64 @@
             </Grid>
           </DockPanel>
         </Border>
+      </Grid>
+
+      <!-- SECURITY ROUND: agents attack and repair a copy; the project changes only on the owner's yes. -->
+      <Grid x:Name="ScreenSecurity" Visibility="Collapsed">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <StackPanel Margin="0,0,0,12">
+          <TextBlock Text="Security round" FontSize="24" FontWeight="SemiBold"/>
+          <TextBlock Text="Three agents look for weak spots in a copy of your project, and one fixes them there. The copy has no internet. Your project only changes when you say so." TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}"/>
+        </StackPanel>
+
+        <Grid Grid.Row="1">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="260"/>
+            <ColumnDefinition Width="14"/>
+            <ColumnDefinition Width="*"/>
+          </Grid.ColumnDefinitions>
+
+          <Border Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="12">
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+                <TextBlock Text="Project" Margin="0,0,0,4"/>
+                <ComboBox x:Name="SecurityProjectCombo" SelectionChanged="SecurityProject_Changed" AutomationProperties.Name="Project to check"/>
+                <Button x:Name="SecurityStartButton" Content="Start security round" Style="{StaticResource PrimaryButtonStyle}" Margin="0,8,0,0" Click="SecurityStart_Click" IsEnabled="False"/>
+              </StackPanel>
+              <ListBox x:Name="SecurityRunsList" Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextBrush}" SelectionChanged="SecurityRuns_Changed" AutomationProperties.Name="Security rounds"/>
+            </DockPanel>
+          </Border>
+
+          <Border Grid.Column="2" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="14">
+            <Grid>
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="*"/>
+              </Grid.RowDefinitions>
+              <StackPanel>
+                <TextBlock x:Name="SecurityActivityText" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                <TextBlock x:Name="SecurityHeadlineText" FontSize="11" Foreground="{StaticResource MutedBrush}"/>
+              </StackPanel>
+              <WrapPanel x:Name="SecurityButtons" Grid.Row="1" Margin="0,10,0,10">
+                <Button x:Name="SecurityContinueButton" Content="Continue" Tag="securityround.resume" Margin="0,0,8,4" Click="SecurityCommand_Click" Visibility="Collapsed"/>
+                <Button x:Name="SecurityStopButton" Content="Stop" Tag="securityround.stop" Style="{StaticResource DangerButtonStyle}" Margin="0,0,8,4" Click="SecurityCommand_Click" Visibility="Collapsed"/>
+                <Button x:Name="SecurityShowButton" Content="Show changes" Margin="0,0,8,4" Click="SecurityShow_Click" Visibility="Collapsed"/>
+                <Button x:Name="SecurityApplyButton" Content="Apply fixes" Style="{StaticResource PrimaryButtonStyle}" Margin="0,0,8,4" Click="SecurityApply_Click" Visibility="Collapsed" IsEnabled="False" ToolTip="Look at the changes first" ToolTipService.ShowOnDisabled="True"/>
+                <Button x:Name="SecurityLeaveOutButton" Content="Apply the other fixes" Style="{StaticResource PrimaryButtonStyle}" Margin="0,0,8,4" Click="SecurityLeaveOut_Click" Visibility="Collapsed"/>
+                <Button x:Name="SecurityKeepButton" Content="Keep as it is" Tag="securityround.keep" Margin="0,0,8,4" Click="SecurityCommand_Click" Visibility="Collapsed"/>
+                <Button x:Name="SecurityUndoButton" Content="Undo" Tag="securityround.undo" Margin="0,0,8,4" Click="SecurityCommand_Click" Visibility="Collapsed"/>
+              </WrapPanel>
+              <TextBox x:Name="SecurityReportBox" Grid.Row="2" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top" AutomationProperties.Name="What the agents found"/>
+              <TextBox x:Name="SecurityChangesBox" Grid.Row="3" IsReadOnly="True" AcceptsReturn="True" FontFamily="Consolas" FontSize="12" Margin="0,10,0,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" VerticalContentAlignment="Top" AutomationProperties.Name="Changes to your project"/>
+            </Grid>
+          </Border>
+        </Grid>
       </Grid>
 
       <!-- BUNNY SKYDIVE (MULTI-ALTITUDE DEEP-DIVE SWARM) SCREEN -->
