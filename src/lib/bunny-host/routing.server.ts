@@ -20,6 +20,7 @@ import type { ProviderUsageSnapshot, UsageState } from "./provider-usage.server.
 import { CODEX_COMPATIBILITY_MAX_AGE_MS, CODEX_SECURITY_POLICY_VERSION } from "../orch/compatibility.ts";
 import { eligibility } from "./router.ts";
 import type { CircuitView } from "./provider-circuit.ts";
+import type { LabScore } from "./model-lab.server.ts";
 
 export const ROUTING_POLICY_VERSION = "routing-policy-ma4-s1-v1";
 
@@ -126,7 +127,10 @@ export type CandidateInput = {
   circuit?: (provider: ProviderId) => CircuitView;
   /** M-A-3 T13.3 Gate F: the owner's routing priority. It only reorders eligible candidates; it never widens eligibility. */
   priority?: RoutingPriority;
+  /** What the owner's model test measured. It only ranks local models against each other. */
+  localScores?: readonly LocalScore[];
 };
+export type LocalScore = Pick<LabScore, "model" | "plan" | "code" | "review" | "tokensPerSecond" | "error">;
 
 /**
  * M-A-3 T13.3 Gate F (§18): quota exhaustion during write work pauses instead of switching providers, because Bunny
@@ -516,6 +520,34 @@ export function planRecovery(input: { taxonomy: RoutingFailureTaxonomy; attemptI
   }
 }
 
+/**
+ * Every local model has the same policy prior, so without this Chat's default took all work, whatever it is good at.
+ * The best one keeps its score: local stays where it stood against the cloud. A failed or too slow model comes last.
+ */
+function rankLocal(candidates: RoutingCandidate[], input: CandidateInput): void {
+  const scores = new Map((input.localScores ?? []).map((item) => [item.model, item]));
+  const local = candidates.filter((candidate) => candidate.provider_id === "ollama" && candidate.local_or_cloud === "local" && candidate.eligibility === "eligible" && candidate.model_id);
+  const tested = local.flatMap((candidate) => scores.get(candidate.model_id!) ?? []).filter((item) => !item.error);
+  if (!tested.length) return;
+  const { task_class: kind } = input.requirements;
+  const skill = (item: LocalScore) => ["coding", "repository_coding", "structured_generation"].includes(kind) ? item.code
+    : ["research", "reasoning", "math", "verification"].includes(kind) ? (item.plan + item.review) / 2 : (item.plan + item.code + item.review) / 3;
+  const quickest = Math.max(...tested.map((item) => item.tokensPerSecond), 1);
+  const lost = (candidate: RoutingCandidate) => {
+    const item = scores.get(candidate.model_id!);
+    if (!item) return 5; // never tested: neither the best nor the worst
+    if (item.error) return 20;
+    return (100 - skill(item)) / 10 + (1 - item.tokensPerSecond / quickest) * (input.priority === "fastest" ? 12 : 1);
+  };
+  const least = Math.min(...local.map(lost));
+  for (const candidate of local) {
+    const item = scores.get(candidate.model_id!);
+    const points = round(least - lost(candidate));
+    candidate.score_components!.push({ name: "model_test", points, detail: item ? item.error ?? `Model test on this computer: ${Math.round(skill(item))} of 100 for this work, ${item.tokensPerSecond} tokens per second.` : "Not in the model test yet." });
+    candidate.final_score = round(candidate.final_score! + points);
+  }
+}
+
 /** Builds the complete candidate list (filter then score) for one routing call. Pure. */
 export function buildCandidates(input: CandidateInput): RoutingCandidate[] {
   const { providers, modelSnapshot, usage, requirements, constraints, override, modelOverride } = input;
@@ -574,6 +606,7 @@ export function buildCandidates(input: CandidateInput): RoutingCandidate[] {
       candidates.push(candidate);
     }
   }
+  rankLocal(candidates, input);
   return candidates;
 }
 

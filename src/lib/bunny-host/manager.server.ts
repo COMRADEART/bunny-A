@@ -35,6 +35,7 @@ import { PolicyEngine, toRecorded } from "./learning.server.ts";
 import { effortRequirement, type TaskRequirements ,
 } from "../orch/router-requirements.ts";
 import { ADAPTER_TOOL_CONTRACTS, ROUTING_POLICY_VERSION, PROVIDER_EFFORT_CONTRACTS, buildCandidates, selectRoutingCandidate, safeDecisionRecord, preLaunchRevalidate, codexCompatibilityFresh, classifyFailure, planRecovery, exhaustionNote, STOP_WRITE_PAUSE, OUTCOME_UNCERTAIN_PAUSE, writePause, RECOVERY_BOUNDS, ROUTING_PRIORITIES, type RoutingDecisionRecord, type RoutingFailureTaxonomy, type RoutingPriority,
+  type LocalScore,
 } from "./routing.server.ts";
 import { ProviderCircuit } from "./provider-circuit.ts";
 import { RoutingDecisionStore } from "./routing-store.server.ts";
@@ -112,6 +113,8 @@ export class TaskManager {
   sessionLedger: SessionLedger;
   /** M-A-3 T13.3 Gate F: owner routing priority (setting `routing_priority`). */
   routingPriority: RoutingPriority = "balanced";
+  /** What the owner's model test measured; the Host connects it. */
+  localScores: () => readonly LocalScore[] = () => [];
   setRoutingPriority(priority: RoutingPriority) {
     this.db.db.prepare("INSERT INTO settings(key,value) VALUES('routing_priority',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(priority);
     this.routingPriority = priority;
@@ -974,6 +977,7 @@ export class TaskManager {
       requirements,
       constraints: this.routingPriority === "local_only" ? { ...input.constraints, localOnly: true } : input.constraints,
       priority: this.routingPriority,
+      localScores: this.localScores(),
       override: input.override ?? "auto",
       modelOverride: input.modelOverride,
       mode: input.mode,
