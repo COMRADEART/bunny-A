@@ -166,7 +166,8 @@ export async function tryPage(files: ReadonlyMap<string, string>, signal: AbortS
 /** Everything a page shows or remembers, except what is typed in its fields: only clearing a field is not a result. */
 const shown = (page: Page) => page.evaluate(() => {
   const kept = (store: Storage) => { try { return JSON.stringify(store); } catch { return ""; } };
-  return document.documentElement.outerHTML + kept(localStorage) + kept(sessionStorage);
+  // Without the marks this check sets itself: they were once taken for an answer of the page.
+  return document.documentElement.outerHTML.replace(/ data-bunny-[a-z]+="[^"]*"/g, "") + kept(localStorage) + kept(sessionStorage);
 }).catch(() => `left the page ${Math.random()}`);
 
 /** Marks the fields that search what the page already lists, and gives words to look for: from the last heading, row and so on, since not every one can be searched for. */
