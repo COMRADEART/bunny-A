@@ -8,26 +8,39 @@ import type { Page } from "playwright";
  * served from memory under a made-up address, and no network except reading public script libraries.
  */
 export const LIBRARY_HOSTS = ["cdnjs.cloudflare.com", "cdn.jsdelivr.net", "unpkg.com"] as const;
-const ORIGIN = "http://goal.invalid";
+export const ORIGIN = "http://goal.invalid";
 const TYPES: Record<string, string> = { ".html": "text/html", ".htm": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml" };
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
 export type PageResult = { /** What went wrong, in words a model can act on. */ problems: string[]; /** The value of `probe`, when one was given. */ probe: unknown; /** What was done on an ordinary page and what it then showed, so that someone who knows its purpose can judge it. */ log: string[] };
 type Exception = { exceptionDetails: { text: string; url?: string; lineNumber: number; exception?: { description?: string }; stackTrace?: { callFrames: { url: string; lineNumber: number }[] } } };
 
+/** A closed browser that can reach no computer but the named ones. Null when there is none here. */
+export async function openTestBrowser(hosts: readonly string[]) {
+  try {
+    const { chromium } = await import("playwright");
+    return await chromium.launch({
+      headless: true, chromiumSandbox: true, timeout: 30_000,
+      args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", `--host-resolver-rules=${["MAP * ~NOTFOUND", ...hosts.map((host) => `EXCLUDE ${host}`)].join(", ")}`, "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
+    });
+  } catch { return null; }
+}
+/** What the page gets for an address of its own; undefined when there is no such file. */
+export function ownFile(files: ReadonlyMap<string, string>, url: URL): { name: string; reply: { status?: number; body: string; contentType?: string } } {
+  let name = url.pathname.replace(/^\/+/, "");
+  try { name = decodeURIComponent(name); } catch { /* not an encoded name: used as it is */ }
+  const body = files.get(name);
+  return { name, reply: body === undefined ? { status: 404, body: "" } : { body, contentType: `${TYPES[posix.extname(name).toLowerCase()] ?? "text/plain"}; charset=utf-8` } };
+}
+
 /** Null when no browser is available here: then nothing is known, which is not the same as "no problems". */
-export async function tryPage(files: ReadonlyMap<string, string>, signal: AbortSignal, options: { page?: string; probe?: string; play?: boolean } = {}): Promise<PageResult | null> {
+export async function tryPage(files: ReadonlyMap<string, string>, signal: AbortSignal, options: { page?: string; probe?: string; play?: boolean; /** No internet at all, script libraries included. */ offline?: boolean } = {}): Promise<PageResult | null> {
   const start = options.page ?? (files.has("index.html") ? "index.html" : [...files.keys()].find((name) => /\.html?$/i.test(name)));
   if (!start) return null;
   signal.throwIfAborted();
-  let browser;
-  try {
-    const { chromium } = await import("playwright");
-    browser = await chromium.launch({
-      headless: true, chromiumSandbox: true, timeout: 30_000,
-      args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", `--host-resolver-rules=MAP * ~NOTFOUND, ${LIBRARY_HOSTS.map((host) => `EXCLUDE ${host}`).join(", ")}`, "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
-    });
-  } catch { return null; }
+  const hosts: readonly string[] = options.offline ? [] : LIBRARY_HOSTS;
+  const browser = await openTestBrowser(hosts);
+  if (!browser) return null;
   const open = browser, close = () => { void open.close().catch(() => undefined); };
   signal.addEventListener("abort", close, { once: true });
   // A page stuck in an endless loop answers nothing, not even a request to close.
@@ -44,12 +57,12 @@ export async function tryPage(files: ReadonlyMap<string, string>, signal: AbortS
     await context.route(/.*/, async (route) => {
       const url = new URL(route.request().url());
       if (url.origin === ORIGIN) {
-        const name = decodeURIComponent(url.pathname).replace(/^\/+/, ""), body = files.get(name);
-        if (body === undefined && name !== "favicon.ico") add(`The page loads ${clip(name, 80)}, which does not exist.`);
-        return body === undefined ? route.fulfill({ status: 404, body: "" }) : route.fulfill({ body, contentType: `${TYPES[posix.extname(name).toLowerCase()] ?? "text/plain"}; charset=utf-8` });
+        const { name, reply } = ownFile(files, url);
+        if (reply.status === 404 && name !== "favicon.ico") add(`The page loads ${clip(name, 80)}, which does not exist.`);
+        return route.fulfill(reply);
       }
       if (["data:", "blob:"].includes(url.protocol)) return route.continue();
-      const library = url.protocol === "https:" && (LIBRARY_HOSTS as readonly string[]).includes(url.hostname) && route.request().method() === "GET";
+      const library = url.protocol === "https:" && hosts.includes(url.hostname) && route.request().method() === "GET";
       if (!library) { add(`The page needs ${clip(url.origin, 80)}, which it may not use. Make it in code instead.`); return route.abort(); }
       return route.continue();
     });
