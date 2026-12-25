@@ -576,6 +576,10 @@ final class AppStore: ObservableObject {
     var skyDiveDives: [[String: Any]] { jsonArray(jsonDict(snapshot, "skydive") ?? [:], "dives") }
     /// Unsent notes, by goal.
     @Published var goalNotes: [String: String] = [:]
+    @Published var securityProjects: [[String: Any]] = []
+    /// What each finished round would change, once the owner asked to see it.
+    @Published var securityChanges: [String: [[String: Any]]] = [:]
+    @Published var securityConflicts: [String: [String]] = [:]
     var modelLab: [String: Any] { jsonDict(snapshot, "modelLab") ?? [:] }
     var goalRuns: [[String: Any]] { jsonArray(jsonDict(snapshot, "goals") ?? [:], "runs") }
     var nocaRuns: [[String: Any]] { jsonArray(jsonDict(snapshot, "noca") ?? [:], "runs") }
@@ -1165,7 +1169,7 @@ final class AppStore: ObservableObject {
             return
         }
         let earlier = chatMessages.dropLast().suffix(10)
-            .filter { !$0.text.isEmpty && $0.linkedGoalId == nil && $0.showsModels == nil && $0.linkedMissionId == nil && $0.linkedSkyDiveId == nil }
+            .filter { !$0.text.isEmpty && $0.linkedGoalId == nil && $0.showsModels == nil && $0.showsSecurity == nil && $0.linkedMissionId == nil && $0.linkedSkyDiveId == nil }
             .map { "\($0.isUser ? "Owner" : "Bunny"): \($0.text)" }.joined(separator: "\n\n")
         var data: [String: Any] = ["goal": goal]
         if !earlier.isEmpty { data["seed"] = String(earlier.suffix(100_000)) }
@@ -1255,6 +1259,12 @@ final class AppStore: ObservableObject {
             ))
             tasksSubTab = .noca
             selectedTab = .tasks
+            return
+        }
+
+        // /secure -> three attackers and a defender on a copy of one of the owner's projects
+        if trimmed.lowercased() == "/secure" || trimmed.lowercased().hasPrefix("/secure ") {
+            await openSecurity(String(trimmed.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines))
             return
         }
 
@@ -1435,7 +1445,7 @@ final class AppStore: ObservableObject {
             // Build bounded multi-turn conversation history (exclude current turn & placeholder)
             let historySlice = chatMessages.dropLast(2).suffix(10).compactMap { msg -> [String: String]? in
                 let t = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !t.isEmpty, msg.linkedMissionId == nil, msg.linkedSkyDiveId == nil, msg.linkedGoalId == nil, msg.showsModels == nil else { return nil }
+                guard !t.isEmpty, msg.linkedMissionId == nil, msg.linkedSkyDiveId == nil, msg.linkedGoalId == nil, msg.showsModels == nil, msg.showsSecurity == nil else { return nil }
                 // Sent whole: the Host fits the history to the model and keeps how each answer ended, which "continue" needs.
                 return ["role": msg.isUser ? "user" : "assistant", "content": String(t.prefix(100_000))]
             }

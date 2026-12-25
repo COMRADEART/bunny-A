@@ -36,6 +36,17 @@ export type Responsibility = (typeof RESPONSIBILITIES)[number];
 
 export const PERSONAL_AGENT_LIMITS = { displayName: 40, description: 280, purpose: 280, responsibilities: RESPONSIBILITIES.length } as const;
 
+/**
+ * What the four slots are for until the owner changes them: a security team for the owner's own projects. Three look for
+ * weak spots, one repairs them. The words describe a slot and grant nothing; a security round does the work.
+ */
+export const SECURITY_TEAM: Record<WeaponId, { role: "attacker" | "defender"; title: string; focus: string; tags: Responsibility[] }> = {
+  gada: { role: "defender", title: "Defender", focus: "Confirms findings, fixes them, adds a test.", tags: ["coding", "testing"] },
+  spear: { role: "attacker", title: "Attacker: way in", focus: "Inputs, forms, links, file paths.", tags: ["review", "testing"] },
+  chakra: { role: "attacker", title: "Attacker: parts", focus: "Outside packages, unsafe settings.", tags: ["review", "testing"] },
+  sword: { role: "attacker", title: "Attacker: access", focus: "Logins, permissions, leaked passwords and keys.", tags: ["review", "testing"] },
+};
+
 export type PersonalAgentSlotConfig = {
   slot: SlotId;
   weapon: WeaponId;
@@ -67,10 +78,10 @@ export function defaultPersonalAgentsConfig(now = 0): PersonalAgentsConfig {
       slot,
       weapon: WEAPONS[index],
       displayName: WEAPON_LABEL[WEAPONS[index]],
-      description: "",
-      purpose: "",
+      description: SECURITY_TEAM[WEAPONS[index]].title,
+      purpose: SECURITY_TEAM[WEAPONS[index]].focus,
       style: "concise",
-      responsibilities: [],
+      responsibilities: [...SECURITY_TEAM[WEAPONS[index]].tags],
       agentId: null,
       active: true,
     })),

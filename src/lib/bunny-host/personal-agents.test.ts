@@ -4,6 +4,7 @@ import type { AgentSnapshot, AgentState } from "./agent-types.ts";
 import type { MissionStep, MissionView } from "../bunny-missions/types.ts";
 import {
   defaultPersonalAgentsConfig,
+  SECURITY_TEAM,
   isUserFacingAgent,
   parsePersonalAgentsConfig,
   PERSONAL_AGENTS_SCHEMA,
@@ -184,6 +185,23 @@ test("T13 validation refuses a slot that is not an object", () => {
 // ---------------------------------------------------------------------------------------------------------------
 // Persistence fallback
 // ---------------------------------------------------------------------------------------------------------------
+
+test("defaults: three slots attack, one defends, and saved slots are left alone", () => {
+  const slots = defaultPersonalAgentsConfig(0).slots;
+  assert.deepEqual(slots.map((row) => [row.slot, row.weapon, SECURITY_TEAM[row.weapon].role]), [[1, "gada", "defender"], [2, "spear", "attacker"], [3, "chakra", "attacker"], [4, "sword", "attacker"]]);
+  for (const row of slots) {
+    assert.equal(row.description, SECURITY_TEAM[row.weapon].title);
+    assert.equal(row.purpose, SECURITY_TEAM[row.weapon].focus);
+    assert.ok(row.responsibilities.length > 0);
+    assert.equal(row.agentId, null, "a role never binds or creates an Agent");
+  }
+  // What the Studio sends back for untouched defaults is accepted.
+  assert.deepEqual(validatePersonalAgentSlots(slots, ids()), slots);
+  // Someone who saved their slots, even with empty texts, keeps exactly those.
+  const saved = validatePersonalAgentSlots(valid(), ids());
+  assert.deepEqual(parsePersonalAgentsConfig(JSON.stringify({ ...defaultPersonalAgentsConfig(0), revision: 1, slots: valid() })).slots, saved);
+  assert.ok(saved.every((row) => row.description === "" && row.purpose === ""));
+});
 
 test("T13 persisted config: absent or malformed rows fall back to defaults and never invent a binding", () => {
   const defaults = defaultPersonalAgentsConfig(0);
