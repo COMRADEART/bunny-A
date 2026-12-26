@@ -50,10 +50,13 @@ export class SharedMemory {
   /** Makes the vectors that are missing. Safe to call often; the calls share one run. */
   index(): Promise<void> {
     return (this.indexing ??= (async () => {
-      const have = this.lotus.vectors("shared");
-      const missing = this.lotus.list(["shared"]).filter((memory) => !have.has(memory.id));
-      for (let i = 0; i < missing.length; i += BATCH) {
-        const part = missing.slice(i, i + BATCH);
+      const tried = new Set<string>();
+      for (;;) {
+        // Looked up anew each time: entries may be added while this runs.
+        const have = this.lotus.vectors("shared");
+        const part = this.lotus.list(["shared"]).filter((memory) => !have.has(memory.id) && !tried.has(memory.id)).slice(0, BATCH);
+        if (!part.length) return;
+        for (const memory of part) tried.add(memory.id);
         const vectors = await this.embed(part.map((memory) => `search_document: ${memory.key}: ${memory.value}`), ENTRIES_MS);
         this.byMeaning = !!vectors;
         if (!vectors) return;

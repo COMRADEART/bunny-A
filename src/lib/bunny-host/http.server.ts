@@ -1031,17 +1031,20 @@ async function openHost(
     return agents.blockedForMission(parent ?? missionId) || (!!parent && parentReconciling(parent));
   };
   /** What a Mission asks the shared memory. Null for a phone's Mission, and for team steps and workers: they have their own fixed input. */
-  const missionQuestion = (missionId: string): string | null => {
+  const missionQuestion = (missionId: string): { text: string; allHere: boolean } | null => {
     const mission = missions.mission(missionId);
     const envelope = mission.authorizationId ? missions.store.authorization(mission.authorizationId) : null;
-    return !envelope || isRemoteEnvelope(envelope) || !["workstation", "voice:workstation"].includes(mission.origin) || missions.agentic.forMission(missionId) || workerStore.byChild(missionId) ? null : mission.objective;
+    return !envelope || isRemoteEnvelope(envelope) || !["workstation", "voice:workstation"].includes(mission.origin) || missions.agentic.forMission(missionId) || workerStore.byChild(missionId)
+      ? null
+      : { text: mission.objective, allHere: envelope.providers.localOnly };
   };
   /** Whether a chat model runs on this computer. Unknown counts as elsewhere. */
   const chatRunsHere = (model: string) => onThisMachine(ollamaBaseUrl()) && runsLocally(manager.live().find((provider) => provider.id === "ollama"), model);
   manager.taskMemory = (task, here) => {
-    const question = task.mission ? missionQuestion(task.mission.missionId) : task.memory ? (task.routingPrompt ?? task.prompt) : null;
+    // A Mission's steps read each other's results, so a private entry needs a Mission that stays here as a whole.
+    const question = task.mission ? missionQuestion(task.mission.missionId) : task.memory ? { text: task.routingPrompt ?? task.prompt, allHere: true } : null;
     if (!question || task.executionPlan?.complexity === "C1") return "";
-    const entries = sharedMemory.now(question, { here: here && onThisMachine(ollamaBaseUrl()) });
+    const entries = sharedMemory.now(question.text, { here: here && question.allHere && onThisMachine(ollamaBaseUrl()) });
     // The number only: phones see a task's events, never what is remembered.
     if (entries.length) manager.emit(db.event("memory.used", task.id, `${entries.length} ${entries.length === 1 ? "entry" : "entries"} from the shared memory went along.`));
     return memoryBlock(entries);

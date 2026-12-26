@@ -19,7 +19,8 @@ four agents has private notes, and the main chat and normal tasks never read the
   the model, or if Ollama is on another machine, the word search answers.
 - **Few entries.** At most four, each at least 0.56 similar and within 0.05 of the best. Messages without content words ("thanks") read nothing.
 - **"Stays on this Mac".** A marked entry never goes to a cloud model. This is decided when a task starts, and again if it moves to another model. If Bunny
-  cannot tell where a model runs, it counts as cloud.
+  cannot tell where a model runs, it counts as cloud. The steps of a Mission read each other's results, so a Mission gets marked entries only if all of it stays on
+  this Mac.
 - **Trust as before.** What the owner says hides guesses with the same name, outside text is quoted, and passwords and keys are refused.
 - **Only the owner adds entries in this step**: in the Memory tab, or with `/remember` in chat. The chat shows which entries it used.
 - **Not read by** team Missions and child workers (they have their own fixed input), Goals, single-tool requests, and paired phones.

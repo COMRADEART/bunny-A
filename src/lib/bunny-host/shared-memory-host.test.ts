@@ -136,8 +136,27 @@ test("a Mission's step is given what fits the Mission's goal", async () => {
     await h.ok("mission.approve", { id: mission.id, start: true });
     const run = await h.until("a step starts", () => h.launched[0]);
     assert.match(run.task.prompt, /Always GLB/);
-    assert.equal(/birthday/.test(run.task.prompt), run.id === "ollama");
+    assert.doesNotMatch(run.task.prompt, /birthday/);
   } finally { await h.close(); }
+});
+
+test("a Mission gives a private entry to a local step only when all of it stays here, because steps read each other's results", async () => {
+  // A fast Mission may call cloud models twice; its third step then runs on this computer.
+  for (const localOnly of [false, true]) {
+    const h = await boot();
+    try {
+      await remember(h);
+      await h.ok("mission.configure", { enabled: true });
+      const steps = [0, 1, 2].slice(localOnly ? 2 : 0).map((n) => ({ role: "Research", objective: `Name file type ${n}`, executor: { kind: "model" }, dependsOn: n && !localOnly ? [n - 1] : [] }));
+      const { mission } = await h.ok("mission.create", { objective: "Research which file type suits a finished mesh and explain it", mode: "fast", localOnly, steps }) as { mission: { id: string } };
+      await h.ok("mission.approve", { id: mission.id, start: true });
+      for (let n = 0; n < steps.length - 1; n++) (await h.until(`step ${n} starts`, () => h.launched[n])).finish({ ok: true, output: "GLB" });
+      const run = await h.until("the local step starts", () => h.launched[steps.length - 1]);
+      assert.equal(run.id, "ollama");
+      assert.match(run.task.prompt, /Always GLB/);
+      assert.equal(/birthday/.test(run.task.prompt), localOnly);
+    } finally { await h.close(); }
+  }
 });
 
 test("a phone neither sees, uses nor changes the shared memory", async () => {

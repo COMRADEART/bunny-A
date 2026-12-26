@@ -145,3 +145,14 @@ test("a search model that hangs on new entries does not hold up the question", a
     assert.ok(Date.now() - started < 1_000);
   } finally { env.cleanup(); }
 });
+
+test("an entry added while others are being read is found by its meaning right away", async () => {
+  const env = store();
+  try {
+    say(env.lotus, "Checkout", "Stripe in test mode");
+    let added = false;
+    const memory = new SharedMemory(env.lotus, async (texts) => { if (!added) { added = true; say(env.lotus, "Export", "Always GLB"); } return texts.map(direction); });
+    await memory.index();
+    assert.equal(env.lotus.vectors("shared").size, 2);
+  } finally { env.cleanup(); }
+});
