@@ -53,17 +53,19 @@ document.querySelectorAll(".tab").forEach((b) => b.onclick = () => { show = b.da
 test("page check: an ordinary page is used too: its form, its buttons, and what it remembers", { skip, timeout: 60_000 }, async () => {
   const but = (from: string, to: string) => { assert.ok(TODO.includes(from), from); return tryPage(page(TODO.replace(from, to)), live); };
   const quiet = (body: string) => tryPage(page(body), live);
-  const [good, add, idle, del, tick, tab, saved, contact, settings, limits] = await Promise.all([
+  const [good, add, idle, del, tick, tab, saved, contact, settings, limits, beside] = await Promise.all([
     tryPage(page(TODO), live), but("items.push(", "itms.push("), but("items.push({ text: $(\"t\").value, done: false }); $(\"t\").value = \"\"; save();", "$(\"t\").value = \"\";"), but("items = items.filter((i) => i !== item)", "items.remove(item)"),
     but("item.done = box.checked;", "item.state.done = box.checked;"), but("show = b.dataset.show;", "shw.x = 1;"), but("show = \"all\";", "show = \"all\"; if (items.length) items[0].tags.join();"),
     quiet(`<form><input name="a"><button>Send</button></form>`),
     quiet(`<form onsubmit="event.preventDefault(); localStorage.name = document.querySelector('input').value"><input><button>Save</button></form>`),
     quiet(`<form onsubmit="event.preventDefault(); if (document.querySelector('input').validity.valid) document.body.append('ok')"><input type="number" min="40" max="50" required><input type="email" required><input pattern="[A-Z]{9}" required><button>Go</button></form>`),
+    quiet(`<input type="search" placeholder="Search"><form onsubmit="event.preventDefault()"><input required><button>Add</button></form><ul><li>Apples</li><li>Pears</li></ul>`),
   ]);
   assert.deepEqual(good!.problems, []);
   assert.match(good!.log.join("\n"), /Pressed "Delete" next to "Eggs" -> .*\n.*Pressed the checkbox next to "Bread ?Delete" -> /, "the reader is told which one");
   assert.match(add!.problems.join(), /itms is not defined/);
   assert.match(idle!.problems.join(), /"Add" changes nothing/);
+  assert.match(beside!.problems.join(), /"Add" changes nothing/, "the marks of the check itself are no answer of the page");
   assert.match(del!.problems.join(), /items\.remove is not a function/);
   assert.match(tick!.problems.join(), /setting 'done'/);
   assert.match(tab!.problems.join(), /shw is not defined/);

@@ -79,6 +79,67 @@ test("page check: after a quiz the name is saved, looked for again, and the quiz
   assert.match(forgets!, /answered the quiz once more, BUT "Milk", saved before, is gone -> /);
   assert.match(stuck!, /Pressed "Play again", BUT no question is asked -> /);
 });
+test("page check: a vocabulary trainer is practised with the words that were added", { skip, timeout: 90_000 }, async () => {
+  const trainer = (options: { compares?: string; hidden?: boolean; alone?: boolean; keeps?: boolean; stuck?: boolean } = {}) => page(`<!doctype html><html><body><h1>Trainer</h1>
+    <form id="f"><input id="x" placeholder="Word"><input id="y" placeholder="Translation"><button>Add</button></form>
+    ${options.hidden ? '<button id="go">Start practice</button>' : ""}<section id="p" ${options.hidden ? "hidden" : ""}><h2 id="w"></h2><form id="g"><input id="r" placeholder="Your answer"><button>Check</button></form><p id="m"></p><button id="n" hidden>Next word</button></section>
+    <p>Known: <b id="k"></b></p><ul id="l"></ul><script>
+    const all = ${options.keeps === false ? "[]" : 'JSON.parse(localStorage.all || "[]")'}; let at = -1;
+    const show = () => { l.innerHTML = all.map((one) => "<li>" + one.a + " = " + one.b + "</li>").join(""); k.textContent = all.filter((one) => one.good).length + " of " + all.length; localStorage.all = JSON.stringify(all); };
+    const ask = () => { at = (at + 1) % all.length; w.textContent = all[at].a; m.textContent = ""; r.value = ""; n.hidden = true; r.disabled = false; };
+    f.onsubmit = (e) => { e.preventDefault(); if (!x.value || !y.value) return; all.push({ a: x.value, b: y.value, good: 0 }); x.value = y.value = ""; show(); if (at < 0) ask(); };
+    g.onsubmit = (e) => { e.preventDefault(); const one = all[at], right = r.value === ${options.compares ?? "one.b"}; one.good = right && ${!options.stuck} ? 1 : 0; m.textContent = right ? "Correct!" : "Not quite, the correct answer is " + one.b; r.disabled = true; show(); ${options.alone ? "setTimeout(ask, 600);" : "n.hidden = false;"} };
+    n.onclick = ask; ${options.hidden ? "go.onclick = () => { p.hidden = false; go.hidden = true; ask(); };" : ""} show(); if (all.length) ask();
+  </script></body></html>`);
+  const [good, hidden, alone, swapped, blind, forgets, stuck] = (await Promise.all([trainer(), trainer({ hidden: true }), trainer({ alone: true }), trainer({ compares: "one.a" }), trainer({ compares: "r.value" }), trainer({ keeps: false }), trainer({ stuck: true })].map((files) => tryPage(files, live)))).map((result) => result!.log.join("\n"));
+  for (const log of [good!, hidden!, alone!]) {
+    assert.match(log, /Typed Milk, Milch and pressed "Add" -> .*Milk = Milch/, "two different words, and nothing in the box for answers");
+    assert.match(log, /Asked for "(\w+)", typed "\w+", which was saved with it, and pressed "Check" \(one right answer [^)]*\) -> .*Correct!/);
+    assert.match(log, /Asked for "\w+", typed "zzz", which is wrong, and pressed "Check" -> .*Not quite/);
+    assert.match(log, /Answered \d+ more, all as saved\. Asked for, in this order: (Milk|Bread|Eggs)(, (Milk|Bread|Eggs))+ -> .*Known: 3 of 3/);
+    assert.match(log, /Opened the page again after practising -> .*Known: 3 of 3/);
+    assert.doesNotMatch(log, /BUT/);
+  }
+  assert.match(swapped!, /which was saved with it, and pressed "Check", BUT the page called it wrong -> /);
+  assert.match(blind!, /which is wrong, and pressed "Check", BUT the page called it right -> /);
+  assert.match(forgets!, /Opened the page again after practising -> .*Known: 0 of 0/);
+  assert.match(stuck!, /Asked for, in this order: [\w, ]+, BUT no number on the page has changed since before the first answer -> /);
+});
+test("page check: adding an entry leaves the fields of the others alone, and those are changed on their own", { skip, timeout: 60_000 }, async () => {
+  const habits = (saves: string) => page(`<!doctype html><html><body><form id="f"><input id="n" required><input id="g" type="number" min="1" max="7" value="5"><button>Add</button></form><div id="l"></div><script>
+    const all = []; const show = () => { l.innerHTML = ""; for (const one of all) { const row = document.createElement("div"); row.innerHTML = "<p>" + one.n + ": " + one.done + " of " + one.goal + "</p><button class=day><span style='display:block'>Fri</span><span style='display:block'>25</span></button><input type=number min=1 max=7 aria-label='Weekly target'>";
+      const [day, goal] = [row.querySelector("button"), row.querySelector("input")]; goal.value = one.goal; goal.onchange = () => { ${saves} show(); }; day.onclick = () => { one.done = one.done ? 0 : 1; show(); }; l.append(row); } };
+    f.onsubmit = (e) => { e.preventDefault(); all.push({ n: n.value, goal: +g.value, done: 0 }); n.value = ""; show(); };
+  </script></body></html>`);
+  const [good, dead] = await Promise.all([tryPage(habits("one.goal = +goal.value;"), live), tryPage(habits(""), live)]);
+  assert.match(good!.log.join("\n"), /Typed Bread, 7 and pressed "Add" -> .*\n.*Typed Eggs, 7 and pressed "Add" -> .*Bread: 0 of 7.*Eggs: 0 of 7/);
+  assert.match(good!.log.join("\n"), /Changed "Weekly target" from 7 to 6 -> .*Bread: 0 of 6.*Eggs: 0 of 7/);
+  assert.match(dead!.log.join("\n"), /Changed "Weekly target" from 7 to 6 -> .*Bread: 0 of 7/);
+  assert.match(good!.log.join("\n"), /Pressed "Fri 25"/);
+  for (const line of good!.log) assert.doesNotMatch(line, /\n/, "one line for one action, or the reader counts wrongly");
+});
+test("page check: in a row of days three are ticked and the middle one is taken back", { skip, timeout: 60_000 }, async () => {
+  const days = (kind: "box" | "button", streak: string) => page(`<!doctype html><html><body><h1>Habits</h1><div id="l"></div><p id="s"></p><p id="b"></p><button onclick="m.textContent = 'A whole month'">Month</button><p id="m"></p><script>
+    const on = [0, 0, 0, 0, 0, 0, 0], names = ["Sat 19", "Sun 20", "Mon 21", "Tue 22", "Wed 23", "Thu 24", "Fri 25"];
+    const run = () => { let n = 0; for (let i = 6; i >= 0 && on[i]; i--) n++; return n; };
+    const show = () => { l.innerHTML = ""; names.forEach((name, i) => { const flip = () => { on[i] = on[i] ? 0 : 1; show(); };
+      if (${kind === "box"}) { const label = document.createElement("label"), box = document.createElement("input"); box.type = "checkbox"; box.checked = !!on[i]; box.onchange = flip; label.append(name, box); l.append(label); }
+      else { const button = document.createElement("button"); button.className = "day" + (on[i] ? " on" : ""); button.textContent = name; button.onclick = flip; l.append(button); } });
+      s.textContent = "Streak: " + (${streak}) + " days"; best = Math.max(best, run()); b.textContent = "Longest streak: " + best + " days"; }; let best = 0; show();
+  </script></body></html>`);
+  const tabs = page(`<!doctype html><html><body><div>${["Mon", "Tue", "Wed", "Thu", "Fri"].map((day) => `<button class="tab" onclick="document.querySelectorAll('.tab').forEach((one) => one.classList.toggle('on', one === this)); p.textContent = 'Lessons on ${day}'">${day}</button>`).join("")}</div><p id="p"></p></body></html>`);
+  const [boxes, buttons, wrong, other] = (await Promise.all([days("box", "run()"), days("button", "run()"), days("button", "on.filter(Boolean).length"), tabs].map((files) => tryPage(files, live)))).map((result) => result!.log.join("\n"));
+  for (const log of [boxes!, buttons!]) {
+    assert.match(log, /Ticked the last 3 of 7 in a row: "Fri 25", "Thu 24" and "Wed 23" -> .*Streak: 3 days/);
+    assert.match(log, /Took back "Thu 24", so that there is a gap between "Fri 25" and "Wed 23" -> .*Streak: 1 days/);
+  }
+  assert.match(wrong!, /Took back "Thu 24", .*, BUT the page still says a streak of 2, though no two ticked days follow each other -> .*Streak: 2 days/);
+  for (const log of [boxes!, buttons!]) assert.match(log, /Pressed "Month"/, "no weekday, though it begins like one");
+  for (const log of [boxes!, buttons!]) assert.doesNotMatch(log, /BUT|Pressed "?(Sat|Sun|Mon|Tue|Wed|Thu|Fri)\b|Pressed the checkbox/, "the longest streak may stay, and the days have been seen enough");
+  const alone = await tryPage(page(`<!doctype html><html><body><label><input type="checkbox" onchange="p.textContent = 'Dark'"> Dark page</label><p id="p">Light</p></body></html>`), live);
+  assert.match(alone!.log.join("\n"), /Pressed the checkbox.* -> .*Dark/, "a box is told about on a page without a form as well");
+  assert.doesNotMatch(other!, /Ticked the last|Took back/, "tabs are not ticked: only one of them is on");
+});
 test("page check: a page that only has a search is tried with it", { skip, timeout: 60_000 }, async () => {
   const { log } = (await tryPage(page(`<!doctype html><html><body><h1>Shops</h1><form id="f"><input id="q" type="search" placeholder="Search a town"><button>Look</button></form><p id="r"></p><script>f.onsubmit = (event) => { event.preventDefault(); r.textContent = "Shops in " + q.value; };</script></body></html>`), live))!;
   assert.match(log.join("\n"), /Typed Milk and pressed "Look" -> .*Shops in Milk/);
