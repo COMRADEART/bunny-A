@@ -48,7 +48,7 @@ export function AgentMemory({ scope, name, memories, total = memories.length }: 
           Export
         </button>
       </div>
-      {shared && <p className="caption">Read by the chat, by every task and by all four agents: only the few entries that fit. An entry that stays on this computer is never given to Claude, Codex or another cloud model.</p>}
+      {shared && <p className="caption">Read by the chat, by every task and by all four agents: a question gets up to six notes that fit, a Mission the eight closest. An entry that stays on this computer is never given to Claude, Codex or another cloud model.</p>}
       <p className="caption">Only you can make a model's note or pasted outside text a lasting fact. Credentials are never kept.</p>
       {memories.length > 0 && (
         <label style={{ display: "block", marginTop: 8 }}>

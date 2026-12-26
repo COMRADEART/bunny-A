@@ -173,7 +173,7 @@ Your private local-first file vault stored at **`~/BunnySkyDrive/`** (synced acr
 One shared memory for the chat, every task, every Mission and all four agents. What you tell Bunny once, they all know.
 
 - **Add something:** type `/remember Export: always GLB` in the chat, or fill in a name and a text under Memory. Passwords and keys are refused.
-- **How it is used:** before a request starts, Bunny looks for entries that fit its meaning and adds at most six of them. It prefers one note too many to a missed one. The chat shows them as `Memory: …`. A request that needs none stays as you typed it.
+- **How it is used:** before a request starts, Bunny looks for entries that fit its meaning and adds at most six of them. It prefers one note too many to a missed one. A Mission gets the eight closest, because a rule can matter for work that hardly mentions it. The chat shows them as `Memory: …`. A request that needs none stays as you typed it.
 - **Stays on this Mac:** an entry with this mark is only given to models that run on this computer, never to Claude, Codex or another cloud model. An answer that a local model wrote with it is ordinary text: if you send that answer on, it goes along.
 - **Only for one agent:** choose an agent instead of *Every agent*.
 - **Find, forget:** *Find* shows what an agent would be given for a question. *Forget* deletes an entry for good.

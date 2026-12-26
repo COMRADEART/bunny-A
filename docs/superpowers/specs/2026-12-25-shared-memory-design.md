@@ -18,6 +18,8 @@ four agents has private notes, and the main chat and normal tasks never read the
 - **Search by meaning.** `nomic-embed-text` on this Mac turns entries and questions into vectors. They are kept next to the entry and deleted with it. Without
   the model, or if Ollama is on another machine, the word search answers.
 - **Few entries.** At most six, each at least 0.50 similar. A missed note costs more than an extra one of about 30 tokens. Messages without content words ("thanks") read nothing.
+  A Mission gets the eight closest, however close: a rule like "always export GLB" hardly resembles "model a lighthouse", and eight notes are little for work.
+- **The owner's words are searched**, not the project facts and attached files the composer puts in front of them.
 - **"Stays on this Mac".** A marked entry never goes to a cloud model. This is decided when a task starts, and again if it moves to another model. If Bunny
   cannot tell where a model runs, it counts as cloud. The steps of a Mission read each other's results, so a Mission gets marked entries only if all of it stays on
   this Mac.
@@ -41,5 +43,6 @@ four agents has private notes, and the main chat and normal tasks never read the
   In a try with a real model they dropped a nut allergy from a question about a birthday cake, because another note fitted better.
 - With the limits above: 50 of 53 right notes over all three sets, about 3.6 notes per question that it did not need, and 19 of 35 unrelated questions got some.
   The limit was chosen on these same questions, so real use may do a little worse. Word search found none of the 20 in the second set.
+- On 14 work requests with 32 needed notes, the rule for questions found 15 and the eight closest 26.
 - The search model needs 323 MB and stays loaded beside the largest chat model here (21 GB).
 - Published: false shared facts were repeated 97-99 % of the time (arXiv 2609.30813, summary read), so agents may not add facts by themselves.

@@ -1656,7 +1656,7 @@ struct LotusScreen: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Remember something").font(.headline)
                         Text(store.lotusLayer == "shared"
-                             ? "The chat, every task and all four agents read this. They get only the few entries that fit."
+                             ? "The chat, every task and all four agents read this. A question gets up to six notes that fit, a Mission the eight closest."
                              : "Only this agent reads these notes. Choose Every agent to share one.")
                             .font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted)
                         HStack(spacing: 8) {

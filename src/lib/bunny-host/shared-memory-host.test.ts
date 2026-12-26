@@ -132,11 +132,13 @@ test("a Mission's step is given what fits the Mission's goal", async () => {
   try {
     await remember(h);
     await h.ok("mission.configure", { enabled: true });
+    await h.ok("lotus.remember", { scope: "shared", key: "Checkout", value: "Stripe in test mode" });
     const { mission } = await h.ok("mission.create", { objective: "Review how our finished mesh files are saved and report what you find", mode: "fast" }) as { mission: { id: string } };
     await h.ok("mission.approve", { id: mission.id, start: true });
     const run = await h.until("a step starts", () => h.launched[0]);
     assert.match(run.task.prompt, /Always GLB/);
     assert.doesNotMatch(run.task.prompt, /birthday/);
+    assert.match(run.task.prompt, /Stripe in test mode/, "work also gets rules that fit less well");
   } finally { await h.close(); }
 });
 

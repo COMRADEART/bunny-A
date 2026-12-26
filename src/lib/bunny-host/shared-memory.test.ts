@@ -167,3 +167,26 @@ test("an allergy is handed over although another entry fits the question better"
     assert.deepEqual(keys(await memory.find("Suggest one cake for the birthday", { here: true })), ["Surprise", "Allergies"]);
   } finally { env.cleanup(); }
 });
+
+test("work is given the eight closest entries, also those a question would not get", async () => {
+  const env = store();
+  try {
+    for (let i = 0; i < 10; i++) say(env.lotus, `Rule ${i}`, `closeness ${i}`);
+    say(env.lotus, "Private rule", "closeness 9", { localOnly: true });
+    const memory = new SharedMemory(env.lotus, async (texts) => texts.map((x) => { const c = Number(/closeness (\d)/.exec(x)?.[1] ?? 10) / 20; return x.startsWith("search_query") ? [1, 0] : [c, Math.sqrt(1 - c * c)]; }));
+    const request = "Model a lighthouse in Blender and save it";
+    assert.deepEqual(await memory.find(request, { here: false }), []);
+    assert.deepEqual(keys(await memory.find(request, { here: false, work: true })), [9, 8, 7, 6, 5, 4, 3, 2].map((i) => `Rule ${i}`));
+  } finally { env.cleanup(); }
+});
+
+test("the owner's words are searched, not the files that go along", async () => {
+  const env = store();
+  try {
+    say(env.lotus, "Export", "Always GLB");
+    const asked: string[] = [];
+    const memory = new SharedMemory(env.lotus, async (texts) => { asked.push(...texts); return texts.map(direction); });
+    await memory.find(`<context>\n### Attached file: shop.md\n${"Buyers pay with stripe. ".repeat(90)}\n</context>\n\nSave the finished mesh for the game`, { here: true });
+    assert.ok(asked.includes("search_query: Save the finished mesh for the game"), asked.join("\n").slice(0, 200));
+  } finally { env.cleanup(); }
+});

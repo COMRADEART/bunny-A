@@ -1044,7 +1044,7 @@ async function openHost(
     // A Mission's steps read each other's results, so a private entry needs a Mission that stays here as a whole.
     const question = task.mission ? missionQuestion(task.mission.missionId) : task.memory ? { text: task.routingPrompt ?? task.prompt, allHere: true } : null;
     if (!question || task.executionPlan?.complexity === "C1") return "";
-    const entries = sharedMemory.now(question.text, { here: here && question.allHere && onThisMachine(ollamaBaseUrl()) });
+    const entries = sharedMemory.now(question.text, { here: here && question.allHere && onThisMachine(ollamaBaseUrl()), work: !!task.mission });
     // The number only: phones see a task's events, never what is remembered.
     if (entries.length) manager.emit(db.event("memory.used", task.id, `${entries.length} ${entries.length === 1 ? "entry" : "entries"} from the shared memory went along.`));
     return memoryBlock(entries);

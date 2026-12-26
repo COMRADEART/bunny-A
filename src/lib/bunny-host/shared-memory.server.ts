@@ -1,16 +1,18 @@
 import { ollamaBaseUrl, onThisMachine } from "./ollama-local.server.ts";
+import { ownerWords } from "../orch/work-title.ts";
 import type { LotusStore } from "./lotus.server.ts";
 import { rank, render, withoutOverruled, words, type LotusMemory } from "./lotus.ts";
 
 /** One vector per text, or null when this computer cannot make them right now. */
 export type Embed = (texts: string[], timeoutMs: number) => Promise<number[][] | null>;
-export type Destination = { /** The model that will read the entries runs on this computer. */ here: boolean };
+export type Destination = { /** The model that will read the entries runs on this computer. */ here: boolean; /** Work, not a question: rules that fit only loosely matter too. */ work?: boolean };
 
 /**
  * Measured with nomic-embed-text: at 0.50 a question gets 50 of 53 right notes, and about four it does not need. A missed
- * allergy is worse than an unused note of 30 tokens. See docs/superpowers/specs/2026-12-25-shared-memory-design.md.
+ * allergy is worse than an unused note of 30 tokens. Work gets the closest ones however close they are: 26 of 32 needed
+ * notes instead of 15, because "model a lighthouse" hardly resembles "always export GLB". See docs/superpowers/specs/2026-12-25-shared-memory-design.md.
  */
-const ALIKE = 0.5, MOST = 6;
+const ALIKE = 0.5, MOST = 6, MOST_WORK = 8;
 const MODEL = "nomic-embed-text";
 const QUESTION_MS = 1_500, ENTRIES_MS = 30_000, BATCH = 32, REMEMBERED = 50;
 
@@ -30,7 +32,7 @@ const alike = (a: Float32Array, b: Float32Array) => { let sum = 0; if (a.length 
 /** "Thanks" and "ok do it" ask for nothing. Languages without spaces are one long word. */
 const asksSomething = (text: string) => words(text).size >= 2 || text.trim().length >= 12;
 const wait = (ms: number) => new Promise<void>((done) => { setTimeout(done, ms).unref(); });
-const question = (text: string) => text.trim().slice(0, 1_000);
+const question = (text: string) => ownerWords(text).slice(0, 1_000);
 
 /**
  * The shared memory as the chat and every task read it: a few entries that fit, found by meaning. Where the search model is
@@ -80,7 +82,7 @@ export class SharedMemory {
   /** `prepare` or `index` where nobody waits. */
   later(text?: string) { (text === undefined ? this.index() : this.prepare(text)).catch(() => undefined); }
 
-  now(text: string, { here }: Destination, most = MOST): LotusMemory[] {
+  now(text: string, { here, work }: Destination, most = work ? MOST_WORK : MOST): LotusMemory[] {
     const key = question(text);
     if (!asksSomething(key)) return [];
     const entries = withoutOverruled(this.lotus.list(["shared"])).filter((memory) => here || !memory.localOnly);
@@ -88,12 +90,12 @@ export class SharedMemory {
     if (!asked) this.later(text);
     const vectors = asked ? this.lotus.vectors("shared") : new Map<string, Float32Array>();
     const found = entries.flatMap((memory) => { const vector = vectors.get(memory.id); return vector ? [{ memory, score: alike(asked!, vector) }] : []; })
-      .filter((row) => row.score >= ALIKE).sort((a, b) => b.score - a.score).map((row) => row.memory);
+      .filter((row) => work || row.score >= ALIKE).sort((a, b) => b.score - a.score).map((row) => row.memory);
     // Entries without a vector yet, or all of them without the search model.
     return [...found, ...byWords(entries.filter((memory) => !vectors.has(memory.id)), key)].slice(0, most);
   }
 
-  async find(text: string, to: Destination, most = MOST): Promise<LotusMemory[]> {
+  async find(text: string, to: Destination, most?: number): Promise<LotusMemory[]> {
     await this.prepare(text);
     return this.now(text, to, most);
   }
