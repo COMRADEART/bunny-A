@@ -23,6 +23,7 @@ agents without sources would only make more of the same.
 - **Several at once, one writer.** The agents only read. Each gets its own part, returns findings as statement, link and exact quote, and sees no other agent's work.
 - **Bunny checks every quote itself.** It opens the page in its own isolated browser (no private addresses, no owner cookies) and looks for the quote. Not found
   means "not checked". This does not depend on a model.
+  A quote is one passage with nothing left out, and signs and raised numbers count (≤ or ≥, 10⁶, m³). What the owner and the writer read is the whole sentence from the page, so a quote that starts too late cannot hide a "not".
 - **The writer gets only the findings**, never the raw pages, and has no web access.
 - **Nothing enters the shared memory.** At most a suggestion to keep or drop, as in step 4.
 
@@ -67,7 +68,8 @@ faster and was at least as good in 10 of 12 comparisons.
 
 ## Built, and what was tried
 
-- All six tasks of the plan are done. Added while building: the owner can leave out parts before the start, because each one uses up allowance; a paired phone does not see the runs of a research in its task list.
+- All six tasks of the plan are done. Added while building: the owner can leave out parts before the start, because each one uses up allowance; a paired phone learns nothing about the runs of a research, and every command that names one is refused.
+- An independent review before the merge found that a phone could still reach a run through its id, and that a quote counted with a left-out "not", another sign or another exponent. Both are closed. The 24 quotes of the real research below still count with the stricter check.
 - Splitting with the local 9B model takes 1 to 2 seconds. Comparisons become one part for each thing. A question about one thing is sometimes still split in two. Cutting parts off by a count lost a real topic, so that was not kept.
 - Bunny's browser read five public pages at once in 2.6 seconds and reported a missing one as missing.
 - One whole research ran with the installed Claude Code 2.1.358, a stand-in for the model and a real web page: the real quote was accepted, the invented one was listed as not checked, and the request contained neither the owner's name nor a tool besides the two.

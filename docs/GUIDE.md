@@ -125,7 +125,7 @@ Ask in **Auto** for something that needs sources ("Compare SQLite and PouchDB fo
 
 1. **A card shows the parts.** A model on this Mac splits the question, up to four parts. Untick a part you do not need: each one uses some of your Claude allowance. Nothing is looked up yet.
 2. **Search the web** starts it. One Claude run for each part, all at the same time. These runs can search and read web pages and do nothing else: no files, no commands, no memory, none of your projects.
-3. **Bunny checks every quote itself.** It opens each page in its own browser and looks for the quoted words. No model decides that. On a Mac it reads PDFs too. Some websites do not let programs read them (many newspapers, for example): Bunny does not get around that, and lists those quotes as not checked.
+3. **Bunny checks every quote itself.** It opens each page in its own browser and looks for the quoted words. No model decides that. You see the whole sentence from the page, not only the part that was quoted. On a Mac it reads PDFs too. Some websites do not let programs read them (many newspapers, for example): Bunny does not get around that, and lists those quotes as not checked.
 4. **The answer.** One more Claude run, without web access, writes it from the checked quotes only. Every statement has the number of its source, or says that it has none. What could not be checked is listed at the end with the reason.
 
 **Just answer** skips the search: the answer then comes from the model's memory. **Stop** ends everything at once. One research runs at a time, for at most ten minutes.
