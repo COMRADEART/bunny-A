@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { SkyDriveVault } from "./skydrive.server.ts";
+import type { Exchange } from "./request-need.server.ts";
 
 export type ComposerMode = "ask" | "plan" | "build" | "skydive" | "noca";
 
@@ -61,6 +62,8 @@ export interface PreparedComposerResult {
   systemPrompt: string;
   enrichedPrompt: string;
   attachments: ComposerAttachment[];
+  /** The last question and answer of the chat go along. */
+  withChat: boolean;
   taskBrief: ComposerTaskBrief | null;
   suggestedAction: "chat" | "plan" | "mission.create" | "skydive.start" | "noca.plan" | "clear";
 }
@@ -72,6 +75,8 @@ export interface PrepareComposerOptions {
   extraRefs?: string[];
   acceptanceCriteria?: string[];
   verifyCommand?: string | null;
+  /** The exchange a follow-up leans on. */
+  before?: Exchange | null;
   projects: readonly ComposerProjectRef[];
   skyDrive?: Pick<SkyDriveVault, "read" | "list"> | null;
 }
@@ -589,6 +594,7 @@ export function prepareComposerPrompt(options: PrepareComposerOptions): Prepared
   const verifyCommand = options.verifyCommand?.trim() || null;
 
   const contextSections: string[] = [];
+  if (options.before) contextSections.push(`### The chat just before this request\nOwner: ${options.before.owner}\n\nBunny: ${options.before.bunny}`);
   if (selectedProject && !attachments.some((a) => a.kind === "project" && a.resolvedPath === selectedProject.path)) {
     contextSections.push(`Active Workspace: ${selectedProject.name} (${selectedProject.path})`);
   }
@@ -651,6 +657,7 @@ export function prepareComposerPrompt(options: PrepareComposerOptions): Prepared
     systemPrompt: systemPromptForComposer(parsed.mode, parsed.slashCommand),
     enrichedPrompt: enrichedPrompt || cleanPrompt,
     attachments,
+    withChat: !!options.before,
     taskBrief,
     suggestedAction,
   };

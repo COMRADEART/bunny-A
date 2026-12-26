@@ -198,3 +198,17 @@ test("the owner adds entries in plain words, marks one private, searches by mean
     assert.notEqual(refused.status, 200, "only the shared memory can keep that promise");
   } finally { await h.close(); }
 });
+
+test("an answer written with a private entry stays out of the history a hosted model is given", async () => {
+  const h = await boot();
+  try {
+    const history = [{ role: "user", content: "what does Mira get" }, { role: "assistant", content: "A telescope.", private: true }, { role: "assistant", content: "Anything else?" }];
+    await h.chat("tell me a joke", { model: HOSTED, history });
+    assert.doesNotMatch(JSON.stringify(h.asked.at(-1)), /telescope/);
+    assert.match(JSON.stringify(h.asked.at(-1)), /Anything else/);
+    await h.chat("tell me a joke", { model: LOCAL, history });
+    assert.match(JSON.stringify(h.asked.at(-1)), /telescope/);
+    await h.ok("chat.respond", { input: "tell me a joke", model: HOSTED, history });
+    assert.doesNotMatch(JSON.stringify(h.asked.at(-1)), /telescope/);
+  } finally { await h.close(); }
+});

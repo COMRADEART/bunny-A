@@ -1,0 +1,76 @@
+/**
+ * What a request typed into the one chat needs: a reply, work on this computer, or research. The owner should not have to
+ * choose a mode first. An answer too many does no harm, so every doubt ends in an answer; work never runs before the owner
+ * approves it. See docs/superpowers/specs/2026-12-26-chat-starts-work-design.md.
+ */
+export type Need = "answer" | "work" | "research";
+export interface Decision { needs: Need; /** Who decided: the words alone, the local model, or nobody. */ by: "words" | "model" | "unsure"; /** It leans on the message before it. */ leans: boolean }
+/** The last question and its answer. */
+export interface Exchange { owner: string; bunny: string; /** Written with an entry that stays on this computer. */ private?: boolean }
+
+const NEEDS: readonly Need[] = ["answer", "work", "research"];
+/** A model that has to be loaded first takes this long; the answer would have had to wait for it as well. */
+const PATIENCE = 30_000;
+
+const OPENS_A_QUESTION = /^(?:(?:what|why|how|who|which|where|when)(?:['’]?s| is| are| was| were| do| does| did| can| could| should| would| will| to| much| many| long| often| old| far| if)\b|(?:is|are|was|were|does|did|should)\b)/i;
+const ONLY_SOUNDS_LIKE_ONE = /^(?:why don['’]?t|are you able)\b/i;
+const MORE_THAN_A_QUESTION = /[.!?:;]\s+\S|\n\s*\S|(?:,|\band\b|\bthen\b)\s*(?:then\s+)?(?:fix|repair|build|make|create|change|add|write|save|delete|remove|install|update|rename)\b|\b(?:research|sources|studies|report)\b/i;
+const SMALL_TALK = /^(?:(?:ok(?:ay)?|thanks?|thank you|thx|that helped|great|nice|good|continue|go on|keep going|more|please|hello|hi|hey|bunny|morning|evening|night)[\s,.!]*)+$/i;
+const SAYS_SO = /\b(?:thanks?|thx|continue|go on|keep going|more|hello|hi|hey|morning|evening|night)\b/i;
+
+/** A plain question, thanks or "continue": no model has to be asked, so it costs no time. */
+export function needsNoModel(text: string): boolean {
+  const said = text.trim();
+  if (SMALL_TALK.test(said) && SAYS_SO.test(said)) return true;
+  return said.length <= 200 && OPENS_A_QUESTION.test(said) && !ONLY_SOUNDS_LIKE_ONE.test(said) && !MORE_THAN_A_QUESTION.test(said);
+}
+
+/** "Make it blue", "the second one", "yes": words that point at the message before. As good as asking the model (21 of 22) and free. */
+export function leansOnChat(text: string): boolean {
+  const said = text.trim();
+  return said.split(/\s+/).length <= 2 || /\b(?:it|its|that|this|these|those|them|they|one|ones|same|again|instead|above|previous|earlier|before|yes|also|too|continue|shorter|longer|more|other)\b/i.test(said);
+}
+
+const RULES = `You sort requests to an assistant on the owner's computer. You never answer them.
+
+- answer: a reply in the chat is enough: questions, explanations, advice, ideas, short texts, small talk.
+- work: something on the owner's computer must be made or changed: files, code, apps, games, websites, 3D models, settings, folders; also something broken that should be repaired.
+- research: many sources must be read and compared, or the owner asks for sources, studies or a thorough report.
+If the owner agrees to work that was offered or described before ("yes, do it"), it is work.`;
+const cut = (text: string) => (text.length > 600 ? `${text.slice(0, 300)} … ${text.slice(-300)}` : text);
+
+/**
+ * Asks the local chat model, with a short prompt of its own: behind a long chat the same question took 5 s instead of 0.6,
+ * and the chat stays in the model's memory either way. A request that stands on its own is judged without the chat, which
+ * only confused the model. Rejects only when `signal` stops it.
+ */
+export async function decideNeed(input: { text: string; before: Exchange | null; base: string; model: string | null; context: number | null; signal: AbortSignal; patience?: number }): Promise<Decision> {
+  const text = input.text.trim(), leans = !!input.before && leansOnChat(text);
+  if (needsNoModel(text)) return { needs: "answer", by: "words", leans };
+  if (input.model) {
+    try {
+      const chat = leans ? `<chat_before>\nOwner: ${cut(input.before!.owner)}\nAssistant: ${cut(input.before!.bunny)}\n</chat_before>\n\n` : "";
+      const response = await fetch(`${input.base}/api/chat`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: input.model, stream: false, think: false,
+          format: { type: "object", properties: { needs: { type: "string", enum: NEEDS } }, required: ["needs"] },
+          options: { temperature: 0, num_predict: 30, ...(input.context ? { num_ctx: input.context } : {}) },
+          messages: [{ role: "system", content: RULES }, { role: "user", content: `${chat}<request>\n${text.length > 2_000 ? `${text.slice(0, 1_000)} … ${text.slice(-1_000)}` : text}\n</request>` }],
+        }),
+        signal: AbortSignal.any([input.signal, AbortSignal.timeout(input.patience ?? PATIENCE)]),
+      });
+      const said = JSON.parse(((await response.json()) as { message?: { content?: string } }).message?.content ?? "") as { needs?: Need } | null;
+      if (said?.needs && NEEDS.includes(said.needs)) return { needs: said.needs, by: "model", leans };
+    } catch { input.signal.throwIfAborted(); }
+  }
+  return { needs: "answer", by: "unsure", leans };
+}
+
+/** The last exchange as the app sends it. An answer written with a private entry counts only where everything stays on this computer. */
+export function readExchange(value: unknown, allHere: boolean): Exchange | null {
+  const row = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  if (typeof row.owner !== "string" || typeof row.bunny !== "string" || !row.bunny.trim() || (row.private === true && !allHere)) return null;
+  return { owner: row.owner.slice(0, 4_000), bunny: row.bunny.slice(0, 12_000) };
+}

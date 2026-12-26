@@ -376,6 +376,35 @@ struct InlineMissionCard: View {
     }
 }
 
+/// Under the newest message only: what Bunny took a request for, and one tap for the other way.
+struct OtherWay: View {
+    let message: ChatMessage
+    @ObservedObject var store: AppStore
+
+    /// Work that was approved, or research that has ended, is no longer undone with a tap here.
+    private var open: Bool {
+        if let mission = message.linkedMissionId { return store.missions.first(where: { jsonStr($0, "id") == mission }).map { jsonStr($0, "state") == "waiting_for_approval" } ?? false }
+        if let dive = message.linkedSkyDiveId { return store.skyDiveDives.first(where: { jsonStr($0, "id") == dive }).map { jsonStr($0, "status") == "running" } ?? false }
+        return true
+    }
+
+    var body: some View {
+        if let need = message.decided, message.asked != nil, open {
+            HStack(spacing: 8) {
+                Text(need == .answer ? "Answered here. Should it be done instead?" : "Did you only want an answer?")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(BunnyPalette.muted)
+                Button(need == .answer ? "Make it a Mission" : "Just answer") {
+                    Task { if need == .answer { await store.makeMission(from: message) } else { await store.justAnswer(message) } }
+                }
+                .buttonStyle(GlassSecondaryButtonStyle())
+                .controlSize(.small)
+            }
+            .padding(.top, 2)
+        }
+    }
+}
+
 struct InlineSkyDiveCard: View {
     let diveId: String
     @ObservedObject var store: AppStore
@@ -824,7 +853,7 @@ struct ChatScreen: View {
 
     private func suggestion(_ label: String, _ icon: String, _ mode: ComposerMode, _ draft: String) -> some View {
         Button {
-            store.composerMode = mode
+            if store.composerMode != .auto { store.composerMode = mode }
             store.chatDraft = draft
         } label: { Label(label, systemImage: icon) }
         .buttonStyle(.plain)
@@ -968,6 +997,7 @@ struct ChatScreen: View {
             if let did = msg.linkedSkyDiveId {
                 InlineSkyDiveCard(diveId: did, store: store)
             }
+            if store.chatMessages.last?.id == msg.id && !msg.isStreaming && !store.chatSending { OtherWay(message: msg, store: store) }
             if msg.showsModels == true { ModelLabCard(store: store) }
             if msg.showsSecurity == true { InlineSecurityCard(messageId: msg.id, roundId: msg.linkedSecurityId, store: store) }
             if let gid = msg.linkedGoalId {
@@ -1125,7 +1155,7 @@ struct ChatScreen: View {
                 .padding(.horizontal, 6)
             ForEach(items) { item in
                 Button {
-                    if let m = item.mode { store.composerMode = m }
+                    if let m = item.mode, store.composerMode != .auto { store.composerMode = m } // In Auto the command itself decides.
                     store.chatDraft = item.fill
                 } label: {
                     HStack(spacing: 10) {
@@ -1537,7 +1567,7 @@ private struct OrbitWelcome: View {
             .frame(height: compact ? 110 : 180)
             Text("What are we building?")
                 .font(.system(size: compact ? 25 : 36, weight: .semibold)).tracking(-1)
-            Text("Choose a mode or hand a task to your agents.")
+            Text("Just type. Bunny answers, researches, or prepares the work for you.")
                 .font(.system(size: 14)).foregroundColor(BunnyPalette.muted)
         }
         .frame(maxWidth: .infinity)

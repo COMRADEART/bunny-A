@@ -146,7 +146,7 @@ final class AppStore: ObservableObject {
     @Published var nocaBusy: Bool = false
 
     // Claude-Code / Codex Composer state
-    @Published var composerMode: ComposerMode = .ask
+    @Published var composerMode: ComposerMode = .auto
     @Published var composerProjectId: String = ""
     @Published var composerAttachments: [String] = []
     @Published var composerThink: Bool = false
@@ -1225,7 +1225,56 @@ final class AppStore: ObservableObject {
         NSWorkspace.shared.open(page && FileManager.default.fileExists(atPath: index.path) ? index : url)
     }
 
-    func sendChat(prompt: String) async {
+    /// The last question and its answer, for a follow-up such as "make it blue".
+    private func lastExchange() -> [String: Any]? {
+        guard let answer = chatMessages.lastIndex(where: { !$0.isUser && !$0.text.isEmpty && $0.showsModels == nil && $0.showsSecurity == nil }),
+              let question = chatMessages[..<answer].last(where: { $0.isUser }) else { return nil }
+        return ["owner": question.text, "bunny": chatMessages[answer].text, "private": chatMessages[answer].usedPrivateNotes == true]
+    }
+
+    /// What a request typed in Auto needs. The Host asks a model on this Mac, never a cloud model; without a decision it is a question.
+    /// Nil when the owner pressed Stop.
+    private func decideNeed(_ request: String, before: [String: Any]?) async -> (need: RequestNeed, sure: Bool)? {
+        let waiting = ChatMessage(speaker: "Bunny", isUser: false, text: "", meta: "Reading your request…", isStreaming: true)
+        chatMessages.append(waiting)
+        chatStreamTick += 1
+        var data: [String: Any] = ["input": request]
+        if let before { data["before"] = before }
+        if let model = modelOptions.first(where: { $0.id == selectedModelId })?.model { data["model"] = model }
+        var result: CommandResult? = nil
+        let task = Task { result = await sendCommand("chat.decide", data: data, longTimeout: true) }
+        chatStreamTask = task
+        await task.value
+        chatStreamTask = nil
+        chatMessages.removeAll { $0.id == waiting.id }
+        if task.isCancelled { return nil }
+        guard let result, result.ok, let said = jsonDict(result.data, "data"), let need = RequestNeed(rawValue: jsonStr(said, "needs")) else { return (.answer, true) }
+        return (need, jsonStr(said, "by") != "words")
+    }
+
+    /// Bunny only answered, but the owner wants it done: the same words become a Mission, with the answer as material.
+    func makeMission(from message: ChatMessage) async {
+        guard let asked = message.asked, !chatSending else { return }
+        composerAttachments = chatMessages.last(where: { $0.isUser })?.attachments ?? []
+        await sendChat(prompt: asked, as: .build, repeated: true)
+    }
+
+    /// Bunny took a question for work or research: stop that, and answer in the chat.
+    func justAnswer(_ message: ChatMessage) async {
+        guard let asked = message.asked, !chatSending else { return }
+        let stopped: CommandResult?
+        if let mission = message.linkedMissionId { stopped = await sendCommand("mission.stop", data: ["id": mission]) }
+        else if let dive = message.linkedSkyDiveId { stopped = await sendCommand("skydive.cancel", data: ["id": dive]) }
+        else { stopped = nil }
+        if let stopped, !stopped.ok { showToast("It could not be stopped: \(stopped.error ?? "unknown error")"); return }
+        composerAttachments = chatMessages.last(where: { $0.isUser })?.attachments ?? []
+        chatMessages.removeAll { $0.id == message.id }
+        if chatMessages.last?.isUser == true { chatMessages.removeLast() }
+        await sendChat(prompt: asked, as: .ask)
+    }
+
+    /// `forced` is a choice made with a button under an answer; `repeated` means the owner's words are already in the chat.
+    func sendChat(prompt: String, as forced: ComposerMode? = nil, repeated: Bool = false) async {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !chatSending else { return }
 
@@ -1299,7 +1348,7 @@ final class AppStore: ObservableObject {
         }
 
         // Resolve effective mode from leading slash command or active pill
-        var effectiveMode = composerMode
+        var effectiveMode = forced ?? composerMode
         var bodyText = trimmed
         let lower = trimmed.lowercased()
         if lower.hasPrefix("/plan ") || lower == "/plan" {
@@ -1323,6 +1372,7 @@ final class AppStore: ObservableObject {
         } else if lower.hasPrefix("/review ") || lower.hasPrefix("/fix ") || lower.hasPrefix("/explain ") {
             effectiveMode = .ask
         }
+        let inAuto = effectiveMode == .auto
 
         // The choice at the moment of sending holds for this whole message: switching the toggle while a local answer is
         // streaming must not send the same words to a cloud provider.
@@ -1337,17 +1387,35 @@ final class AppStore: ObservableObject {
         chatSending = true
         defer { chatSending = false }
 
+        // Taken before the new message joins the chat.
+        let before = lastExchange()
         let speakerName = selectedSpeakerSlot == 0 ? "Bunny" : ["", "Gada", "Spear", "Chakra", "Sword"][selectedSpeakerSlot]
-        chatMessages.append(ChatMessage(
+        if !repeated { chatMessages.append(ChatMessage(
             speaker: "You",
             isUser: true,
             text: trimmed,
             meta: effectiveMode.label.uppercased(),
             mode: effectiveMode,
             attachments: currentAttachments
-        ))
+        )) }
         // Consume one-shot task spec inputs on send
         composerAttachments.removeAll()
+
+        // 0. Auto -> find out what the request needs. A plain question is not worth a button for the other way.
+        var decided: RequestNeed? = nil
+        if inAuto {
+            guard let decision = await decideNeed(trimmed, before: before) else {
+                composerAttachments = currentAttachments
+                chatMessages.append(ChatMessage(speaker: "Bunny", isUser: false, text: "Stopped.", meta: "Stopped"))
+                return
+            }
+            effectiveMode = decision.need.mode
+            decided = decision.sure ? decision.need : nil
+            if let mine = chatMessages.lastIndex(where: { $0.isUser }) {
+                chatMessages[mine].mode = effectiveMode
+                chatMessages[mine].meta = effectiveMode.label.uppercased()
+            }
+        }
 
         // 1. Personal Agent slot persona (grounded in real Host facts, then streamed through local AI)
         var speakerPersonaPrompt = ""
@@ -1376,15 +1444,17 @@ final class AppStore: ObservableObject {
                 chatMessages.append(ChatMessage(
                     speaker: "Bunny SkyDive",
                     isUser: false,
-                    text: "Launched 4-altitude SkyDive for **\(topic)** (`30,000 ft → 15,000 ft → 5,000 ft → 0 ft Touchdown`).",
+                    text: decided == nil ? "Launched 4-altitude SkyDive for **\(topic)** (`30,000 ft → 15,000 ft → 5,000 ft → 0 ft Touchdown`)." : "This needs several sources, so I started research on **\(topic)**.",
                     meta: "SkyDive · \(skyDivePreset)",
                     mode: .skydive,
-                    linkedSkyDiveId: did.isEmpty ? nil : did
+                    linkedSkyDiveId: did.isEmpty ? nil : did,
+                    decided: decided,
+                    asked: decided == nil ? nil : trimmed
                 ))
                 await refreshState()
                 if !did.isEmpty { await loadSkyDiveDetail(did) }
             } else {
-                chatMessages.append(ChatMessage(speaker: "Bunny SkyDive", isUser: false, text: "Refused: \(res.error ?? "Unknown error")", mode: .skydive))
+                chatMessages.append(ChatMessage(speaker: "Bunny SkyDive", isUser: false, text: "Refused: \(res.error ?? "Unknown error")", mode: .skydive, decided: decided, asked: decided == nil ? nil : trimmed))
             }
             return
         }
@@ -1402,7 +1472,10 @@ final class AppStore: ObservableObject {
                 "mode": "build",
                 "attachments": currentAttachments,
                 "acceptanceCriteria": currentCriteria,
+                "localOnly": localOnly,
             ]
+            // The Host uses it only when the request leans on it, or when a button turned the answer itself into work.
+            if inAuto || repeated, let before { prepData["before"] = before; prepData["useBefore"] = repeated }
             if !composerProjectId.isEmpty { prepData["projectId"] = composerProjectId }
             if !currentVerify.isEmpty { prepData["verifyCommand"] = currentVerify }
 
@@ -1410,13 +1483,14 @@ final class AppStore: ObservableObject {
             guard prep.ok else {
                 // Going on would create a mission without the files, criteria and check the owner asked for.
                 composerAttachments = currentAttachments
-                chatMessages.append(ChatMessage(speaker: "Agent Coordinator", isUser: false, text: "No mission was created: \(prep.error ?? "the request could not be prepared").", mode: .build))
+                chatMessages.append(ChatMessage(speaker: "Agent Coordinator", isUser: false, text: "No mission was created: \(prep.error ?? "the request could not be prepared").", mode: .build, decided: decided, asked: decided == nil ? nil : trimmed))
                 return
             }
             let prepPayload = jsonDict(prep.data, "data") ?? prep.data
             let enrichedObjective = jsonStr(prepPayload, "enrichedPrompt", default: bodyText.isEmpty ? trimmed : bodyText)
             let resolvedRefs = jsonArray(prepPayload, "attachments")
                 .map { jsonBool($0, "ok") ? jsonStr($0, "ref") : "\(jsonStr($0, "ref")) (not attached)" }
+                + (jsonBool(prepPayload, "withChat") ? ["Goes along: your last question and its answer"] : [])
 
             var missionPayload: [String: Any] = [
                 "objective": enrichedObjective,
@@ -1434,17 +1508,19 @@ final class AppStore: ObservableObject {
                 chatMessages.append(ChatMessage(
                     speaker: "Agent Coordinator",
                     isUser: false,
-                    text: "Structured Mission **\(mTitle)** created with \(currentCriteria.count) acceptance criteria\(currentVerify.isEmpty ? "" : " and verify check `\(currentVerify)`"). Review & approve before execution.",
+                    text: inAuto || repeated ? "I prepared this as work: **\(mTitle)**. Nothing runs before you approve it." : "Structured Mission **\(mTitle)** created with \(currentCriteria.count) acceptance criteria\(currentVerify.isEmpty ? "" : " and verify check `\(currentVerify)`"). Review & approve before execution.",
                     meta: "Build · \(mState)",
                     mode: .build,
                     attachments: resolvedRefs,
-                    linkedMissionId: mid.isEmpty ? nil : mid
+                    linkedMissionId: mid.isEmpty ? nil : mid,
+                    decided: decided,
+                    asked: decided == nil ? nil : trimmed
                 ))
                 composerAcceptanceCriteria = ""
                 composerVerifyCommand = ""
                 await refreshState()
             } else {
-                chatMessages.append(ChatMessage(speaker: "Agent Coordinator", isUser: false, text: "Mission creation failed: \(res.error ?? "Unknown error")", mode: .build))
+                chatMessages.append(ChatMessage(speaker: "Agent Coordinator", isUser: false, text: "Mission creation failed: \(res.error ?? "Unknown error")", mode: .build, decided: decided, asked: decided == nil ? nil : trimmed))
             }
             return
         }
@@ -1461,16 +1537,18 @@ final class AppStore: ObservableObject {
                 text: "",
                 meta: effectiveMode == .plan ? "Planning…" : (composerThink ? "Deep thinking…" : "Streaming…"),
                 mode: effectiveMode,
-                isStreaming: true
+                isStreaming: true,
+                decided: decided,
+                asked: decided == nil ? nil : trimmed
             ))
             chatStreamTick += 1
 
             // Build bounded multi-turn conversation history (exclude current turn & placeholder)
-            let historySlice = chatMessages.dropLast(2).suffix(10).compactMap { msg -> [String: String]? in
+            let historySlice = chatMessages.dropLast(2).suffix(10).compactMap { msg -> [String: Any]? in
                 let t = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !t.isEmpty, msg.linkedMissionId == nil, msg.linkedSkyDiveId == nil, msg.linkedGoalId == nil, msg.showsModels == nil, msg.showsSecurity == nil else { return nil }
                 // Sent whole: the Host fits the history to the model and keeps how each answer ended, which "continue" needs.
-                return ["role": msg.isUser ? "user" : "assistant", "content": String(t.prefix(100_000))]
+                return ["role": msg.isUser ? "user" : "assistant", "content": String(t.prefix(100_000)), "private": msg.usedPrivateNotes == true]
             }
 
             var reqBody: [String: Any] = [
@@ -1556,6 +1634,7 @@ final class AppStore: ObservableObject {
                             if !known.isEmpty { resolvedAttachmentLabels.append("Memory: " + known.joined(separator: ", ")) }
                             if placeholderIdx < self.chatMessages.count {
                                 self.chatMessages[placeholderIdx].attachments = resolvedAttachmentLabels
+                                if jsonArray(obj, "memory").contains(where: { jsonBool($0, "localOnly") }) { self.chatMessages[placeholderIdx].usedPrivateNotes = true }
                                 self.chatMessages[placeholderIdx].meta = "ollama · \(streamModel) · streaming…"
                             }
                         case "thinking":
@@ -1676,7 +1755,9 @@ final class AppStore: ObservableObject {
             text: state == "waiting_for_approval" && !isLocalLaunch ? "Waiting in Approval Center…" : "Thinking…",
             meta: "\(provider) · \(model)",
             mode: effectiveMode,
-            isStreaming: true
+            isStreaming: true,
+            decided: decided,
+            asked: decided == nil ? nil : trimmed
         ))
 
         let deadline = Date().addingTimeInterval(180)

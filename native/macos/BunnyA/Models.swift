@@ -348,6 +348,8 @@ enum SettingsSubTab: String, CaseIterable, Identifiable {
 // MARK: - Domain View Models
 
 enum ComposerMode: String, CaseIterable, Identifiable, Codable {
+    /// Bunny finds out whether a request needs an answer, work or research.
+    case auto = "auto"
     case ask = "ask"
     case plan = "plan"
     case build = "build"
@@ -358,6 +360,7 @@ enum ComposerMode: String, CaseIterable, Identifiable, Codable {
 
     var label: String {
         switch self {
+        case .auto: return "Auto"
         case .ask: return "Ask"
         case .plan: return "Plan"
         case .build: return "Build"
@@ -368,6 +371,7 @@ enum ComposerMode: String, CaseIterable, Identifiable, Codable {
 
     var icon: String {
         switch self {
+        case .auto: return "wand.and.stars"
         case .ask: return "sparkles"
         case .plan: return "list.bullet.clipboard"
         case .build: return "hammer.fill"
@@ -378,6 +382,7 @@ enum ComposerMode: String, CaseIterable, Identifiable, Codable {
 
     var actionTitle: String {
         switch self {
+        case .auto: return "Send"
         case .ask: return "Send"
         case .plan: return "Generate Plan"
         case .build: return "Draft Mission"
@@ -388,6 +393,7 @@ enum ComposerMode: String, CaseIterable, Identifiable, Codable {
 
     var placeholder: String {
         switch self {
+        case .auto: return "Ask, or say what should be done… Bunny answers, researches, or prepares the work for your approval (Enter to send, / for commands, @ for files)"
         case .ask: return "Ask Bunny anything… Type / for commands or @ to attach context (Enter to send, Shift+Enter newline)"
         case .plan: return "Describe what you want to plan… Bunny will outline files, steps, and verification before editing"
         case .build: return "Describe the engineering task to build… Add acceptance criteria & verify command below"
@@ -398,6 +404,7 @@ enum ComposerMode: String, CaseIterable, Identifiable, Codable {
 
     var accentColor: Color {
         switch self {
+        case .auto: return BunnyPalette.glow
         case .ask: return BunnyPalette.glow
         case .plan: return BunnyPalette.warning
         case .build: return BunnyPalette.positive
@@ -405,6 +412,12 @@ enum ComposerMode: String, CaseIterable, Identifiable, Codable {
         case .goal: return BunnyPalette.positive
         }
     }
+}
+
+enum RequestNeed: String, Codable {
+    case answer, work, research
+
+    var mode: ComposerMode { self == .work ? .build : self == .research ? .skydive : .ask }
 }
 
 struct ChatMessage: Identifiable, Codable {
@@ -426,6 +439,11 @@ struct ChatMessage: Identifiable, Codable {
     var linkedSecurityId: String? = nil
     var isStreaming: Bool = false
     var canPromoteToMission: Bool = false
+    /// What Bunny decided a request typed in Auto needs, and the owner's words, so that one tap can go the other way.
+    var decided: RequestNeed? = nil
+    var asked: String? = nil
+    /// Written with an entry that stays on this Mac: not sent on to a cloud model with the rest of the chat.
+    var usedPrivateNotes: Bool? = nil
     var timestamp = Date()
 }
 
