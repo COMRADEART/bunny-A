@@ -339,6 +339,50 @@ import SwiftUI
     wait { await s.sendChat(prompt: "/models") }
     precondition(s.chatMessages.count == chatsBefore + 1 && s.chatMessages.last?.showsModels == true)
     s.chatMessages.removeLast()
+    // A replaced app is noticed once the new file has stopped changing, and only then.
+    let files = FileManager.default, program = files.temporaryDirectory.appendingPathComponent("bunny-program-\(UUID().uuidString)").path
+    try! Data("old".utf8).write(to: URL(fileURLWithPath: program))
+    let updating = AppStore()
+    updating.lookForNewVersion(at: program); updating.lookForNewVersion(at: program)
+    precondition(!updating.newVersionWaiting, "the same file is no new version")
+    try! files.removeItem(atPath: program)
+    updating.lookForNewVersion(at: program); updating.lookForNewVersion(at: program)
+    precondition(!updating.newVersionWaiting, "a missing file is no new version")
+    try! Data("ne".utf8).write(to: URL(fileURLWithPath: program))
+    updating.lookForNewVersion(at: program)
+    try! Data("new one".utf8).write(to: URL(fileURLWithPath: program))
+    updating.lookForNewVersion(at: program)
+    precondition(!updating.newVersionWaiting, "still being copied")
+    updating.lookForNewVersion(at: program)
+    precondition(updating.newVersionWaiting, "the new version was not noticed")
+    // The new app starts only after the old one has ended, because a second Bunny closes itself.
+    let ending = Process(); ending.executableURL = URL(fileURLWithPath: "/bin/sleep"); ending.arguments = ["1"]; try! ending.run()
+    let opened = program + " opened"
+    let relauncher = AppUpdate.relauncher(app: opened, after: ending.processIdentifier, opener: "/usr/bin/touch")
+    try! relauncher.run()
+    Thread.sleep(forTimeInterval: 0.5)
+    precondition(!files.fileExists(atPath: opened), "opened while the old app was running")
+    relauncher.waitUntilExit()
+    precondition(files.fileExists(atPath: opened) && !ending.isRunning, "the new app was not opened")
+    try? files.removeItem(atPath: opened); try? files.removeItem(atPath: program)
+    // What was typed but not sent is there again after a restart, once.
+    UnsentText.keep("  half a thought\n")
+    precondition(UnsentText.take() == "  half a thought\n" && UnsentText.take() == "")
+    UnsentText.keep("one"); UnsentText.keep("")
+    precondition(UnsentText.take() == "", "an emptied box must not bring old text back")
+    s.newVersionWaiting = true
+    for busy in [false, true] {
+      s.chatSending = busy
+      let notice = NSHostingView(rootView: ReopenNotice(store: s, onReopen: {}).background(BunnyPalette.bg))
+      notice.setFrameSize(notice.fittingSize)
+      precondition(notice.fittingSize.width > 200, "the notice is not shown")
+      capture(notice, "reopen-\(busy ? "busy" : "ready")")
+    }
+    s.chatSending = false
+    w.setContentSize(NSSize(width: 820, height: 560))
+    capture(w.contentView!, "820-reopen")
+    w.setContentSize(NSSize(width: 1200, height: 750))
+    s.newVersionWaiting = false
     capture(w.contentView!, "chat-header")
     let hud = NSHostingView(rootView: SkydiveFloatingHudView(controller: d.liveSkydive))
     hud.setFrameSize(hud.fittingSize)

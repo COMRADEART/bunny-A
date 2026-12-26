@@ -33,6 +33,7 @@ swiftc -O \
   "$SRC_DIR/NocaScreen.swift" \
   "$SRC_DIR/ChatComposer.swift" \
   "$SRC_DIR/SecurityRound.swift" \
+  "$SRC_DIR/AppUpdate.swift" \
   "$SRC_DIR/Screens.swift" \
   "$SRC_DIR/BunnyAApp.swift" \
   -o "$APP_BUNDLE/Contents/MacOS/BunnyA"

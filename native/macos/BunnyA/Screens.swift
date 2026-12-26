@@ -11,11 +11,16 @@ struct WorkstationRootView: View {
     let onToggleLiveSkydive: () -> Void
     let onDockChanged: () -> Void
     let onQuit: () -> Void
+    let onReopen: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             navigation
             Rectangle().fill(BunnyPalette.border).frame(height: 1)
+            if store.newVersionWaiting {
+                ReopenNotice(store: store, onReopen: onReopen)
+                Rectangle().fill(BunnyPalette.border).frame(height: 1)
+            }
             ZStack(alignment: .bottomTrailing) {
                 contentView
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

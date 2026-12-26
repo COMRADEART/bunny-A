@@ -33,7 +33,8 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
             onToggleNotch: { [weak self] in self?.toggleNotch() },
             onToggleLiveSkydive: { [weak self] in self?.liveSkydive.toggleHud() },
             onDockChanged: { [weak self] in self?.redockNotch() },
-            onQuit: { NSApp.terminate(nil) }
+            onQuit: { NSApp.terminate(nil) },
+            onReopen: { [weak self] in self?.reopen() }
         )
         let hosting = NSHostingController(rootView: rootView)
         mainWindow = NSWindow(
@@ -109,7 +110,18 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     func applicationWillTerminate(_ notification: Notification) {
         liveSkydive.removeSafetyMonitors()
         store.saveCurrentChat()
+        UnsentText.keep(store.chatDraft)
         store.stop()
+    }
+
+    /// Ends this app and starts the one that is on disk now.
+    private func reopen() {
+        do {
+            try AppUpdate.relauncher(app: Bundle.main.bundlePath, after: ProcessInfo.processInfo.processIdentifier).run()
+            NSApp.terminate(nil)
+        } catch {
+            store.showToast("Reopening failed. Quit Bunny and open it again.")
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

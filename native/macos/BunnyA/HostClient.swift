@@ -69,6 +69,10 @@ final class AppStore: ObservableObject {
     @Published var pairQrMode: String = "https" // https | ios
     @Published var remoteGatewayDraft: String = ""
     @Published var toastMessage: String? = nil
+    /// The app on disk was replaced after this one was started.
+    @Published var newVersionWaiting = false
+    private var startedProgram: ProgramStamp? = nil
+    private var seenProgram: ProgramStamp? = nil
 
     // Screen form states (survive tab switches & avoid SwiftUIMacros dependency on CLT-only Macs)
     @Published var chatDraft: String = ""
@@ -224,6 +228,8 @@ final class AppStore: ObservableObject {
     // MARK: - Lifecycle
 
     func start() {
+        chatDraft = UnsentText.take()
+        lookForNewVersion()
         Task { await refreshState() }
         schedulePolling()
         voiceTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -247,6 +253,7 @@ final class AppStore: ObservableObject {
         let interval: TimeInterval = !connected ? 1.0 : eventsConnected ? 15.0 : 3.0
         refreshTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in
+                self?.lookForNewVersion()
                 await self?.refreshState()
             }
         }
@@ -259,6 +266,15 @@ final class AppStore: ObservableObject {
         eventsConnected = false
         sectionTags = [:]
         Task { await refreshState() }
+    }
+
+    /// Says so only when the new file looked the same twice: a file that still changes is being copied.
+    func lookForNewVersion(at path: String? = Bundle.main.executablePath) {
+        guard let path, let now = ProgramStamp(path: path) else { return }
+        guard let started = startedProgram else { startedProgram = now; return }
+        let waiting = now != started && now == seenProgram
+        seenProgram = now
+        if waiting != newVersionWaiting { newVersionWaiting = waiting }
     }
 
     func showToast(_ msg: String) {

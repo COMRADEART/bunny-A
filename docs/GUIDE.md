@@ -22,6 +22,8 @@ after you add a key for it and allow it.
 | **`⌘G`** | Toggle the floating **Glass Notch** |
 | **`⌘R`** | Refresh live Host state |
 
+When a newer Mac app was installed while Bunny is open, a line at the top says so. **Reopen** starts the new one; your chats and unsent text are kept.
+
 ---
 
 ## Chat
