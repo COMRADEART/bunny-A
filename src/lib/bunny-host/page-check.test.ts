@@ -140,6 +140,27 @@ test("page check: in a row of days three are ticked and the middle one is taken 
   assert.match(alone!.log.join("\n"), /Pressed the checkbox.* -> .*Dark/, "a box is told about on a page without a form as well");
   assert.doesNotMatch(other!, /Ticked the last|Took back/, "tabs are not ticked: only one of them is on");
 });
+test("page check: a second form is filled in too, once the first has given it something to choose from", { skip, timeout: 60_000 }, async () => {
+  const costs = (options: { ticked?: boolean; dead?: boolean } = {}) => page(`<!doctype html><html><body><form id="f"><input id="n" required><button>Add</button></form>
+    <form id="g"><input id="d" placeholder="What for" required><input id="a" type="number" placeholder="Amount" min="0.01" step="0.01" required><select id="w" required></select><div id="t"></div><button>Add expense</button></form><ul id="l"></ul><p id="s"></p><script>
+    const people = JSON.parse(localStorage.people || "[]"), costs = [];
+    const show = () => { localStorage.people = JSON.stringify(people); w.innerHTML = people.map((one) => "<option>" + one + "</option>").join(""); t.innerHTML = people.map((one) => "<label><input type=checkbox ${options.ticked === false ? "" : "checked"} value=" + one + "> " + one + "</label>").join("");
+      l.innerHTML = costs.map((one) => "<li>" + one.d + " " + one.a + " paid by " + one.w + " for " + one.t.join("+") + "</li>").join("");
+      s.textContent = people.map((one) => one + ": " + costs.reduce((sum, cost) => sum + (cost.w === one ? cost.a : 0) - (cost.t.includes(one) ? cost.a / cost.t.length : 0), 0).toFixed(2)).join(", "); };
+    f.onsubmit = (e) => { e.preventDefault(); people.push(n.value); n.value = ""; show(); };
+    g.onsubmit = (e) => { e.preventDefault(); const all = [...t.querySelectorAll("input:checked")].map((one) => one.value); if (!all.length || ${Boolean(options.dead)}) return; costs.push({ d: d.value, a: +a.value, w: w.value, t: all }); d.value = a.value = ""; show(); }; show();
+  </script></body></html>`);
+  const [good, open, dead] = await Promise.all([costs(), costs({ ticked: false }), costs({ dead: true })].map((files) => tryPage(files, live)));
+  for (const result of [good!, open!]) {
+    const log = result.log.join("\n");
+    assert.deepEqual(result.problems, []);
+    assert.match(log, /Typed Bread and pressed "Add" -> /, "a list of the other form is not named here");
+    assert.match(log, /Typed Dinner, 15, Milk, ticked Milk, Bread and Eggs and pressed "Add expense" -> .*Dinner 15 paid by Milk for Milk\+Bread\+Eggs.*Milk: 10\.00, Bread: -5\.00, Eggs: -5\.00/);
+    assert.match(log, /Typed Taxi, 16, Bread, ticked Milk and Bread and pressed "Add expense" -> .*Taxi 16 paid by Bread for Milk\+Bread(?!\+)/, "one is left out");
+    assert.doesNotMatch(log, /Changed "Amount"/, "it belongs to a form that is sent as a whole");
+  }
+  assert.deepEqual(dead!.problems, ['Filling in the fields and pressing "Add expense" changes nothing on the page.']);
+});
 test("page check: a page that only has a search is tried with it", { skip, timeout: 60_000 }, async () => {
   const { log } = (await tryPage(page(`<!doctype html><html><body><h1>Shops</h1><form id="f"><input id="q" type="search" placeholder="Search a town"><button>Look</button></form><p id="r"></p><script>f.onsubmit = (event) => { event.preventDefault(); r.textContent = "Shops in " + q.value; };</script></body></html>`), live))!;
   assert.match(log.join("\n"), /Typed Milk and pressed "Look" -> .*Shops in Milk/);

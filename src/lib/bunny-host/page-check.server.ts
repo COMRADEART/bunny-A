@@ -185,23 +185,28 @@ const searchWords = (page: Page) => page.evaluate(() => {
 }).catch(() => [] as string[]);
 
 /** Types something sensible in every visible field and sends the form. Says so when that has no effect at all. */
-async function fillIn(page: Page, turn: number): Promise<{ label: string; typed: string; words: string[]; send: () => Promise<void> } | null> {
+async function fillIn(page: Page, turn: number, done: readonly string[] = []): Promise<{ label: string; typed: string; words: string[]; send: () => Promise<void> } | null> {
   const fields = page.locator("input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=reset]):not([type=file]):not([type=range]):not([type=color]):not([type=hidden]):not([data-bunny-search]), textarea");
   let last = null;
   await searchWords(page); // anything typed there would hide what the page lists from all that follows
   // One form at a time: typed into the box for answers as well, a new word was already answered. And typed into the
   // target of an entry that was there before, the page was blamed for the change and "repaired" twice.
-  await page.evaluate(() => {
-    document.querySelectorAll("[data-bunny-form], [data-bunny-other]").forEach((item) => { item.removeAttribute("data-bunny-form"); item.removeAttribute("data-bunny-other"); });
+  const chosen = await page.evaluate((done) => {
     const all = [...document.querySelectorAll<HTMLInputElement>("input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=reset], [type=file], [type=range], [type=color], [type=hidden], [data-bunny-search]), textarea")].filter((item) => item.checkVisibility() && !item.disabled && !item.readOnly);
-    const form = all.find((item) => item.form && [...item.form.elements].some((one) => (one as HTMLButtonElement).type === "submit"))?.form;
-    if (!form) return;
+    const sender = (form: HTMLFormElement) => { const one = [...form.elements].find((item) => (item as HTMLButtonElement).type === "submit") as HTMLButtonElement | undefined; return one && (one.innerText || one.value || "send").trim().slice(0, 30); };
+    // Of the forms after the first, those that answer or look for something are used by steps of their own.
+    const form = all.find((item) => { const name = item.form && sender(item.form); return name && (!done.length || (!done.includes(name) && !/\b(check|answer|guess|verify|search|find|log ?in|sign ?in)\b/i.test(name))); })?.form;
+    if (!form && done.length) return false; // the marks of the form before stay
+    document.querySelectorAll("[data-bunny-form], [data-bunny-other]").forEach((item) => { item.removeAttribute("data-bunny-form"); item.removeAttribute("data-bunny-other"); });
+    if (!form) return false;
     form.setAttribute("data-bunny-form", "");
     for (const item of all) if (item.form !== form) item.setAttribute("data-bunny-other", "");
-  }).catch(() => undefined);
+    return true;
+  }, done).catch(() => false);
+  if (done.length && !chosen) return null;
   const typed: string[] = [], words: string[] = [], numbers = [40, 15, 3];
   // Different words in one entry: with the same one twice, nobody sees which of them the page shows.
-  const several = [["Milk", "Milch", "Latte"], ["Bread", "Brot", "Pane"], ["Eggs", "Eier", "Uova"]][turn % 3]!;
+  const several = (done.length ? [["Dinner", "Lunch", "Cake"], ["Taxi", "Bus", "Train"], ["Tickets", "Cinema", "Museum"]] : [["Milk", "Milch", "Latte"], ["Bread", "Brot", "Pane"], ["Eggs", "Eier", "Uova"]])[turn % 3]!;
   for (const field of (await fields.all()).slice(0, 8)) {
     if (!(await field.isVisible().catch(() => false)) || !(await field.isEditable().catch(() => false)) || await field.getAttribute("data-bunny-other") !== null) continue;
     const [type, min, max, filled] = await field.evaluate((item: HTMLInputElement) => [item.type, item.min, item.max, item.value] as const);
@@ -216,15 +221,16 @@ async function fillIn(page: Page, turn: number): Promise<{ label: string; typed:
     if (await field.fill(value, { timeout: 1_000 }).then(() => true, () => false)) { last = field; typed.push(value); if (several.includes(value) && type !== "password") words.push(value); }
   }
   if (!last) return null;
-  for (const list of (await page.locator("form select:visible").all()).slice(0, 4)) {
+  const own = chosen ? "[data-bunny-form]" : "form";
+  for (const list of (await page.locator(`${own} select:visible`).all()).slice(0, 4)) {
     const options = await list.evaluate((item: HTMLSelectElement) => [...item.options].filter((option) => !option.disabled && option.value).map((option) => option.label));
     const label = options[turn % options.length];
     if (label && await list.selectOption({ label }, { timeout: 1_000 }).then(() => true, () => false)) typed.push(label);
   }
   // Another choice every time: with the first one only, a page of income and expenses never showed an expense.
-  typed.push(...await page.evaluate((turn) => {
+  typed.push(...await page.evaluate(([turn, own]) => {
     const groups = new Map<string, HTMLInputElement[]>();
-    for (const item of document.querySelectorAll<HTMLInputElement>("form input[type=radio]")) {
+    for (const item of document.querySelectorAll<HTMLInputElement>(`${own} input[type=radio]`)) {
       // The button itself is often hidden behind a label drawn in its place.
       if (!item.disabled && (item.checkVisibility() || [...item.labels ?? []].some((label) => label.checkVisibility()))) groups.set(item.name, [...(groups.get(item.name) ?? []), item]);
     }
@@ -233,11 +239,19 @@ async function fillIn(page: Page, turn: number): Promise<{ label: string; typed:
       one.click();
       return (one.labels?.[0]?.innerText.trim() || one.ariaLabel || one.value).slice(0, 30);
     });
-  }, turn).catch(() => [] as string[]));
+  }, [turn, own] as const).catch(() => [] as string[]));
+  // Who takes part, for example: everybody the first time, then all but the last.
+  if (done.length) typed.push(...await page.evaluate(([turn, own]) => {
+    const boxes = [...document.querySelectorAll<HTMLInputElement>(`${own} input[type=checkbox]`)].filter((item) => !item.disabled && (item.checkVisibility() || [...item.labels ?? []].some((label) => label.checkVisibility()))).slice(0, 12);
+    if (boxes.length < 2) return [];
+    const wanted = turn % 2 ? boxes.slice(0, -1) : boxes;
+    for (const box of boxes) if (box.checked !== wanted.includes(box)) box.click();
+    const names = boxes.filter((box) => box.checked).map((box) => (box.labels?.[0]?.innerText.trim() || box.ariaLabel || box.value).slice(0, 20));
+    return names.length ? [`ticked ${names.join(", ").replace(/, ([^,]*)$/, " and $1")}`] : [];
+  }, [turn, own] as const).catch(() => [] as string[]));
   // A field the browser itself refuses says nothing about the page's own code.
   const valid = await last.evaluate((item: HTMLInputElement) => item.form ? item.form.checkValidity() : true).catch(() => false);
   const inForm = await last.evaluate((item: HTMLInputElement) => Boolean(item.form)).catch(() => false);
-  const own = await page.locator("[data-bunny-form]").count().catch(() => 0) ? "[data-bunny-form]" : "form";
   const button = inForm ? page.locator(`${own} button:not([type=button]):not([type=reset]), ${own} input[type=submit]`).first()
     : page.locator("button, input[type=button]").filter({ hasText: /^\W*(add|save|create|submit|send|calculate|convert)\b/i }).first();
   if (!valid || !(await button.isVisible().catch(() => false))) return null;
@@ -543,7 +557,7 @@ async function changeNumber(page: Page, note: (action: string) => Promise<void>)
   await page.evaluate(() => {
     document.querySelectorAll("[data-bunny-number]").forEach((item) => item.removeAttribute("data-bunny-number"));
     const form = document.querySelector("[data-bunny-form]");
-    if (form) [...document.querySelectorAll<HTMLInputElement>("input[type=number]")].find((item) => item.form !== form && item.checkVisibility() && !item.disabled && !item.readOnly)?.setAttribute("data-bunny-number", "");
+    if (form) [...document.querySelectorAll<HTMLInputElement>("input[type=number]")].find((item) => item.form !== form && !(item.form && [...item.form.elements].some((one) => (one as HTMLButtonElement).type === "submit")) && item.checkVisibility() && !item.disabled && !item.readOnly)?.setAttribute("data-bunny-number", "");
   }).catch(() => undefined);
   const field = page.locator("[data-bunny-number]").first();
   const found = await field.evaluate((item: HTMLInputElement) => {
@@ -881,14 +895,15 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
     log.push(`${action.replace(/\s+/g, " ")} -> ${clip(text, 260) || "(no text)"}${change}${turning ? " (what is on the turning cards cannot be read here, only their state)" : ""}${boxes ? ` [${ticked} of ${boxes} boxes ticked]` : ""}${state ? ` [${state}]` : ""}${said.splice(0).map((item) => ` [${item}]`).join("")}`);
   };
   await note(started ? `Opened and pressed "${started}"` : "Opened");
-  let sender = "", sent = false;
+  const senders: string[] = [];
+  let sent = false;
   const pairs: [string, string][] = [];
-  const send = async (turn: number, judge = false) => {
-    const before = await shown(page), earlier = events(), form = await fillIn(page, turn);
+  const send = async (turn: number, judge = false, done: readonly string[] = []) => {
+    const before = await shown(page), earlier = events(), form = await fillIn(page, turn, done);
     if (!form) return;
     sent = true;
-    sender = form.label;
-    if (form.words.length === 2) pairs.push([form.words[0]!, form.words[1]!]);
+    if (!senders.includes(form.label)) senders.push(form.label);
+    if (!done.length && form.words.length === 2) pairs.push([form.words[0]!, form.words[1]!]);
     // Filling in may itself have changed the page, as in a search that answers while typing.
     const reacted = await shown(page) !== before;
     await form.send();
@@ -900,6 +915,14 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
   await page.waitForTimeout(300);
   if (sent) await note("Opened the page again"); // otherwise there is nothing yet that it could have kept
   await send(1); await send(2); // two entries, so that one is left after another is deleted
+  // Other forms, such as the one for expenses below the one for people: what the first added may be needed there.
+  for (let other = 0; sent && other < 2; other++) {
+    const done = [...senders];
+    await send(0, true, done);
+    if (senders.length === done.length) break;
+    moreTime();
+    await send(1, false, done);
+  }
   if (sent) await changeNumber(page, note);
   const days = await tryDays(page, note);
   const words = await searchWords(page), search = page.locator("[data-bunny-search]").first();
@@ -1042,7 +1065,7 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
     const [tag, type, label] = kind.split("|");
     const saved = pressed && edits ? await saveChange(page) : "";
     // Sending the form empty rightly does nothing, which reads like a fault; it is pressed only to see errors.
-    if (pressed && (!label || label !== sender)) await note(`Pressed ${label ? `"${label}"` : `the ${type || tag!.toLowerCase()}`}${beside ? ` next to "${beside}"` : ""}${saved}`);
+    if (pressed && (!label || !senders.includes(label))) await note(`Pressed ${label ? `"${label}"` : `the ${type || tag!.toLowerCase()}`}${beside ? ` next to "${beside}"` : ""}${saved}`);
   }
   if (board) { // what a game remembers, such as the best result
     await page.reload({ waitUntil: "load", timeout: 10_000 }).catch(() => undefined);
