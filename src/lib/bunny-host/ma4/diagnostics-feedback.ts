@@ -160,7 +160,7 @@ const REDACTION_REGEXES: readonly [RegExp, string][] = [
   [/[A-Za-z]:\\Users\\[^\s"'\\]+(?:\\[^\s"']*)?/g, "[REDACTED_USER_PATH]"],
   [/\/Users\/[^\s"'/]+(?:\/[^\s"']*)?/g, "[REDACTED_USER_PATH]"],
   [/\/home\/[^\s"'/]+(?:\/[^\s"']*)?/g, "[REDACTED_USER_PATH]"],
-  [/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[REDACTED_EMAIL]"],
+  [/[A-Za-z0-9._%+-]{1,256}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[REDACTED_EMAIL]"],
 ];
 
 export function redactDiagnosticString(value: string): string {

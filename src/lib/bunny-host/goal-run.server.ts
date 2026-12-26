@@ -202,7 +202,7 @@ export function parseOutput(reply: string): GoalOutput {
       const before = out.edits.length, marked = body!.replace(/^[-=]{3,} (FIND|REPLACE) [-=]{3,}[ \t]*$/gm, "--- $1 ---"); // the marks of blocks and of their parts are easily mixed up
       for (const style of [/^--- FIND ---[ \t]*\n([\s\S]*?)\n--- REPLACE ---[ \t]*\n([\s\S]*?)\n?(?=^--- (?:FIND|REPLACE|END\b.*) ---|(?![\s\S]))/gm, /^<<<<<<< FIND[ \t]*\n([\s\S]*?)\n=======[ \t]*\n([\s\S]*?)\n?>>>>>>> REPLACE[ \t]*$/gm])
         for (const edit of marked.matchAll(style)) out.edits.push({ path: path.trim(), find: edit[1]!, replace: LOOSE_MARK.test(edit[1]!) || /\.(?:md|markdown|txt|rst|ya?ml)$/i.test(path.trim()) ? edit[2]! : edit[2]!.replace(LOOSE_MARK, "") });
-      if (out.edits.length === before && /^\W*(?:FIND|REPLACE)\b/m.test(body!)) (out.unread ??= []).push(path.trim());
+      if (out.edits.length === before && /^[^\w\n]*(?:FIND|REPLACE)\b/m.test(body!)) (out.unread ??= []).push(path.trim());
     }
   }
   out.open = /^=== (?:FILE|EDIT)/m.test(text.replace(BLOCK, ""));
@@ -224,7 +224,7 @@ function moduleProblem(code: string): Promise<string | null> {
   });
 }
 async function scriptProblem(code: string, module: boolean): Promise<string | null> {
-  if (module || /^\s*(?:import\s*[\w{*"']|export\s)/m.test(code)) return moduleProblem(code);
+  if (module || /^[^\S\r\n]*(?:import\s*[\w{*"']|export\s)/m.test(code)) return moduleProblem(code);
   try { new Script(code, { filename: "check.js" }); return null; } // compiled only, never run
   catch (error) { return `${problemLine(error)}${/check\.js:(\d+)/.exec((error as Error).stack ?? "") ? ` (line ${/check\.js:(\d+)/.exec((error as Error).stack!)![1]})` : ""}`; }
 }
@@ -240,7 +240,8 @@ export async function checkFile(path: string, content: string): Promise<string[]
   const problems: string[] = [];
   const ext = posix.extname(path).toLowerCase();
   if (!content.trim()) return [`${path} is empty.`];
-  if (/^\s*(?:\/\/|#|\/\*|<!--)?\s*(?:\.\.\.|…)\s*\(?(?:the )?(?:rest|remaining|existing|previous|other|same)\b/im.test(content)) problems.push(`${path} has a placeholder where the full content belongs.`);
+  // Patterns here stay on one line: "\s*" at the start of each line runs through all blank lines below it, again and again.
+  if (/^[^\S\r\n]*(?:(?:\/\/|#|\/\*|<!--)[^\S\r\n]*)?(?:\.\.\.|…)\s*\(?(?:the )?(?:rest|remaining|existing|previous|other|same)\b/im.test(content)) problems.push(`${path} has a placeholder where the full content belongs.`);
   if (ext === ".json") { try { JSON.parse(content); } catch (error) { problems.push(`${path}: ${problemLine(error)}`); } }
   if ([".js", ".mjs"].includes(ext)) { const bad = await scriptProblem(content, ext === ".mjs"); if (bad) problems.push(`${path}: ${bad}`); }
   if ([".html", ".htm"].includes(ext)) {
@@ -261,7 +262,7 @@ export function missingReferences(files: ReadonlyMap<string, string>): string[] 
   for (const [path, content] of files) {
     const refs: string[] = [];
     if (/\.html?$/i.test(path)) for (const match of content.matchAll(/<(?:script|link|img|audio|source)\b[^>]*?\b(?:src|href)\s*=\s*["']([^"'#?]+)/gi)) refs.push(match[1]!);
-    if (/\.m?js$/i.test(path)) for (const match of content.matchAll(/^\s*(?:import|export)\b[^"'\n]*["'](\.{1,2}\/[^"']+)["']/gm)) refs.push(match[1]!);
+    if (/\.m?js$/i.test(path)) for (const match of content.matchAll(/^[^\S\r\n]*(?:import|export)\b[^"'\n]*["'](\.{1,2}\/[^"']+)["']/gm)) refs.push(match[1]!);
     for (const ref of refs) {
       if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(ref)) continue;
       const target = posix.normalize(posix.join(posix.dirname(path), ref.replace(/^\//, "")));
@@ -294,9 +295,9 @@ export function codeClues(files: ReadonlyMap<string, string>): string[] {
     const absent = [...ids].filter((id) => !new RegExp(`\\bid\\s*=\\s*["'\\\\]*${id.replace(/[^\w-]/g, "\\$&")}\\b`).test(pages + code));
     if (absent.length) clues.push(`The code looks up page elements that do not exist: ${listed(absent)}.`);
   }
-  const plain = code.replace(/\.{3}/g, " ").replace(/\/\*[\s\S]*?\*\/|(?<![:"'\\])\/\/[^\n]*/g, " ").replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, (text) => (/^["'][\w$]+["']$/.test(text) ? ` ${text.slice(1, -1)} ` : '""'));
+  const plain = code.replace(/\.{3}/g, " ").replace(/\/\*[\s\S]*?\*\/|(?<![:"'\\])\/\/[^\n]*/g, " ").replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, (text) => (/^["'][\w$]+["']$/.test(text) ? ` ${text.slice(1, -1)} ` : '""')).replace(/\s+/g, " ");
   const reads = new Map<string, string>(), writes = new Set<string>(), bare = new Set<string>(), keys = new Set<string>();
-  for (const match of plain.matchAll(/([\w$\])]+)?\s*(\.\s*)?\b([A-Za-z_$][\w$]*)\b(\s*(?:=(?![=>])|\+\+|--|[-+*/%]=|\(|:))?/g)) {
+  for (const match of plain.matchAll(/([\w$\])]{1,200})?\s*(\.\s*)?\b([A-Za-z_$][\w$]*)\b(\s*(?:=(?![=>])|\+\+|--|[-+*/%]=|\(|:))?/g)) {
     const [, owner, dot, name, after = ""] = match, next = after.trim();
     if (!dot) { bare.add(name!); if (next === ":") keys.add(name!); }
     else if (next === "=") writes.add(name!);
@@ -430,7 +431,7 @@ export function withoutRepeats(before: string, after: string): string {
 }
 /** An entry of a list that a change added once more, word for word. */
 export function copiedEntry(before: string, after: string): string | null {
-  const count = (text: string) => { const seen = new Map<string, number>(); for (const [line] of text.matchAll(/^\s*\{.{50,}\}\s*,?\s*$/gm)) { const entry = line.trim(); if (listEntries(entry).length) seen.set(entry, (seen.get(entry) ?? 0) + 1); } return seen; };
+  const count = (text: string) => { const seen = new Map<string, number>(); for (const [line] of text.matchAll(/^[^\S\r\n]*\{.{50,}\}[^\S\r\n]*,?[^\S\r\n]*$/gm)) { const entry = line.trim(); if (listEntries(entry).length) seen.set(entry, (seen.get(entry) ?? 0) + 1); } return seen; };
   const old = count(before);
   return [...count(after)].find(([entry, times]) => times > Math.max(1, old.get(entry) ?? 0))?.[0] ?? null;
 }
@@ -723,7 +724,7 @@ export class GoalEngine {
     for (let attempt = 0; attempt < tries; attempt++) {
       const text = await this.ask(run, model, prompt, signal, maxTokens, schema, temperature);
       try {
-        const value = JSON.parse(text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, "")) as T;
+        const value = JSON.parse(text.trim().replace(/^```(?:json)?|```$/g, "")) as T;
         if (value && typeof value === "object" && usable(value)) return value;
       } catch { /* try again */ }
     }

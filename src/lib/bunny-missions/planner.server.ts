@@ -47,7 +47,7 @@ const INTENTS: { pattern: RegExp; build: (match: RegExpMatchArray, key: string) 
   { pattern: /^(?:list|show)\s+(?:my\s+)?(?:open\s+)?windows$/i, build: (_, key) => draft(key, { role: "Computer", objective: "List open windows", executor: { kind: "capability", action: "computer.list_windows", params: {} }, requiredCapabilities: ["computer.list_windows"], timeoutMs: 30_000 }) },
 ];
 export function deterministicPlan(objective: string): StepDraft[] | null {
-  const parts = objective.trim().replace(/[.!]+$/, "").split(/\s*(?:,\s*)?(?:\band\s+then\b|\bthen\b|\band\b|;)\s*/i).map((part) => part.trim()).filter(Boolean);
+  const parts = objective.trim().replace(/[.!]+$/, "").split(/(?:,\s*)?(?:\band\s+then\b|\bthen\b|\band\b|;)\s*/i).map((part) => part.trim()).filter(Boolean);
   if (!parts.length || parts.length > 4) return null;
   const steps: StepDraft[] = [];
   for (const [index, part] of parts.entries()) {

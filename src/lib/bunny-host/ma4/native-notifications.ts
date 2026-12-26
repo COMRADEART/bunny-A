@@ -184,7 +184,7 @@ const SENSITIVE_PATTERNS: readonly RegExp[] = [
   /[A-Za-z]:\\[^\s"']+/g,
   /\/(?:home|Users|var|etc|tmp)\/[^\s"']+/g,
   /\b(?:sk-[A-Za-z0-9]{16,}|Bearer\s+[A-Za-z0-9._-]+|eyJ[A-Za-z0-9_-]{10,})\b/g,
-  /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
+  /[A-Za-z0-9._%+-]{1,256}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
 ];
 
 /**

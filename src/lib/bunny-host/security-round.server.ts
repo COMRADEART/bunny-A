@@ -470,7 +470,7 @@ Fix this one weakness with the smallest change that keeps everything working. "f
         continue;
       }
       try {
-        const value = JSON.parse(text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, "")) as T;
+        const value = JSON.parse(text.trim().replace(/^```(?:json)?|```$/g, "")) as T;
         if (value && typeof value === "object" && usable(value)) return value;
       } catch { /* asked again below */ }
       if (++odd >= 3) throw new Unreadable("The model gave no readable answer after 3 tries. Continue to try again.");

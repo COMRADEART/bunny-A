@@ -82,7 +82,7 @@ export function safeError(value: unknown, secrets: readonly string[] = []): Safe
         .replace(/\bBearer\s+[^\s,;"']+/gi, "Bearer [redacted]")
         .replace(/\b(?:authorization|cookie|set-cookie)\s*[:=][^\r\n]+/gi, "[redacted header]")
         .replace(
-          /(["']?(?:[\w.-]*(?:token|secret|password|passwd|api[_-]?key|credential)[\w.-]*)["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}]+)/gi,
+          /((?:token|secret|password|passwd|api[_-]?key|credential)[\w.-]*["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}]+)/gi,
           "$1[redacted]",
         )
         .replace(/\b(?:sk-[\w-]+|gh[pousr]_[\w]+|github_pat_[\w]+)\b/g, "[redacted]")
