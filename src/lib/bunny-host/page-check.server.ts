@@ -645,24 +645,26 @@ async function enter(page: Page, field: Locator, value: string): Promise<boolean
 }
 
 /**
- * Opens an entry that has no button for it, only a hand for a pointer, and doubles a number that comes up with it: how
- * a recipe is worked out for twice as many people can be read at a glance.
+ * Opens an entry, by a click on it, by the button it is or by the one beside it, and doubles a number that comes up
+ * with it: how a recipe is worked out for twice as many people can be read at a glance.
  */
 async function openEntry(page: Page, word: string, note: (action: string) => Promise<void>) {
   const before = await shown(page);
-  const found = await page.evaluate((word) => {
-    for (const name of document.querySelectorAll<HTMLElement>("body *")) {
-      if (name.children.length || name.textContent?.trim() !== word || !name.checkVisibility() || getComputedStyle(name).cursor !== "pointer" || name.closest("a, button, label, summary, select, [role=button]")) continue;
-      document.querySelectorAll<HTMLInputElement>("input[type=number]").forEach((item) => { if (item.checkVisibility()) item.setAttribute("data-bunny-seen", ""); });
-      name.setAttribute("data-bunny-entry", "");
-      return true;
-    }
-    return false;
-  }, word).catch(() => false);
-  if (!found || !await tap(page, "[data-bunny-entry]")) return;
+  const action = await page.evaluate((word) => {
+    const plain = (item: HTMLElement) => item.innerText.replace(/\s+/g, " ").trim(), items = [...document.querySelectorAll<HTMLElement>("body *")].filter((item) => item.checkVisibility());
+    const name = items.find((item) => !item.children.length && item.textContent?.trim() === word && getComputedStyle(item).cursor === "pointer" && !item.closest("a, button, label, summary, select, [role=button]"));
+    const buttons = items.filter((item) => item.matches("button, [role=button]")), itself = buttons.find((item) => plain(item).startsWith(word) && !/[×✕✖🗑]|\b(delete|remove)\b/iu.test(plain(item)));
+    const beside = buttons.find((item) => /^\W*(open|view|show|details?)\b/i.test(plain(item)) && plain(item.closest("li, tr") ?? item.parentElement!).startsWith(word));
+    const open = name ?? itself ?? beside;
+    if (!open) return "";
+    items.forEach((item) => { if (item.matches("input[type=number]")) item.setAttribute("data-bunny-seen", ""); });
+    open.setAttribute("data-bunny-entry", "");
+    return open === name ? `Clicked "${word}"` : `Pressed "${plain(open).slice(0, 40)}"${open === beside ? ` next to "${word}"` : ""}`;
+  }, word).catch(() => "");
+  if (!action || !await tap(page, "[data-bunny-entry]")) return;
   await page.waitForTimeout(200);
   if (await shown(page) === before) return;
-  await note(`Clicked "${word}"`);
+  await note(action);
   const field = page.locator("input[type=number]:not([data-bunny-seen]):visible").first();
   const number = await field.evaluate((item: HTMLInputElement) => {
     const from = Number(item.value), name = item.ariaLabel || item.labels?.[0]?.innerText || item.title || item.placeholder || "number";
