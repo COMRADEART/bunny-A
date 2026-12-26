@@ -1,6 +1,7 @@
 // Serves the phone companion page from the built web app on this machine only (127.0.0.1:8084).
 // It opens nothing to the network: a private HTTPS address is a separate step the owner takes themselves.
 // Requests pass the same origin check as the installed gateway, then the bridge's paired-device rules.
+import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,8 +11,13 @@ import { developmentStateDirectory } from "../src/lib/bunny-host/state-paths.ser
 
 const PORT = 8084;
 const entry = fileURLToPath(new URL("../.output/server/index.mjs", import.meta.url));
+if (process.argv.includes("--build")) {
+  // Without this setting the build is meant for the web host and lands in another folder; the page here stays the old one.
+  const vite = [fileURLToPath(new URL("./with-app-env.mjs", import.meta.url)), process.execPath, "node_modules/vite/bin/vite.js", "build", "--mode", "development"];
+  process.exit(spawnSync(process.execPath, vite, { cwd: fileURLToPath(new URL("..", import.meta.url)), stdio: "inherit", env: { ...process.env, JEV_DESKTOP_BUILD: "1" } }).status ?? 1);
+}
 if (!existsSync(entry)) {
-  console.error("The phone page is not built yet. Run: npm run build:dev");
+  console.error("The phone page is not built yet. Run: npm run companion:build");
   process.exit(1);
 }
 const credentialsFile = process.env.BUNNY_HOST_CREDENTIALS_FILE ?? join(developmentStateDirectory(), "credentials.json");

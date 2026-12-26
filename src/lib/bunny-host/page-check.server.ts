@@ -203,8 +203,12 @@ const markForm = (page: Page, done: readonly string[]) => page.evaluate((done) =
     return button ? { home: item.form as HTMLElement, button } : null;
   };
   // Around a whole page there are lists that filter and boxes of entries, too; what is sent stands before its button.
-  const partsOf = (one: { home: HTMLElement; button: HTMLElement }) => [...one.home.querySelectorAll<HTMLInputElement>("select, input[type=radio], input[type=checkbox]")].filter((item) => one.home.tagName === "FORM"
-    || (!item.form && !item.closest("li, tr")?.querySelector("button") && Boolean(item.compareDocumentPosition(one.button) & Node.DOCUMENT_POSITION_FOLLOWING)));
+  // Boxes named like the choices of a list next to them, such as who takes part and who paid, belong to it anywhere.
+  const partsOf = (one: { home: HTMLElement; button: HTMLElement }) => {
+    const choices = new Set([...one.home.querySelectorAll("select")].flatMap((list) => [...list.options].map((option) => option.label.trim())));
+    return [...one.home.querySelectorAll<HTMLInputElement>("select, input[type=radio], input[type=checkbox]")].filter((item) => one.home.tagName === "FORM"
+      || (!item.form && !item.closest("li, tr")?.querySelector("button") && (Boolean(item.compareDocumentPosition(one.button) & Node.DOCUMENT_POSITION_FOLLOWING) || (item.type === "checkbox" && choices.has(item.labels?.[0]?.innerText.trim() ?? "")))));
+  };
   // A number that no button sends, such as the target of an entry, is changed by a step of its own.
   document.querySelector("[data-bunny-number]")?.removeAttribute("data-bunny-number");
   const owners = all.map(owner);
@@ -224,8 +228,31 @@ const markForm = (page: Page, done: readonly string[]) => page.evaluate((done) =
   return true;
 }, done).catch(() => false);
 
+/** An amount somebody paid for several people. */
+type Cost = { what: string; amount: number; by: string; among: string[]; people: string[] };
+
+/**
+ * Who gets back or owes how much, worked out here: the model that reads the log does not do the sum itself, and took a
+ * share divided by the wrong number of people for right. Empty when the page shows no such amounts.
+ */
+export function settled(costs: readonly Cost[], text: string): string {
+  const people = costs.at(-1)?.people ?? [], net = people.map((one) => costs.reduce((sum, cost) => sum + (cost.by === one ? cost.amount : 0) - (cost.among.includes(one) ? cost.amount / cost.among.length : 0), 0));
+  // Only what is written like money: a page also counts people and payments.
+  const money = [...text.matchAll(/[$€£₹¥]\s?(\d+(?:[.,]\d{1,2})?)(?![\d.,]*\d)|(?<![\d.,])(\d+[.,]\d{2})(?![.,]?\d)|(?<![\d.,])(\d+)(?=\s?[€£₹¥])/g)].map((found) => Number((found[1] ?? found[2] ?? found[3])!.replace(",", ".")));
+  const has = (list: readonly number[], value: number) => list.some((one) => Math.abs(one - Math.abs(value)) < 0.011);
+  const owing = net.filter((value) => Math.abs(value) >= 0.01);
+  if (!owing.length || !costs.every((cost) => has(money, cost.amount) && text.includes(cost.what))) return "";
+  const known = [0, ...net.map(Math.abs), ...costs.flatMap((cost) => [cost.amount, cost.amount / cost.among.length]), costs.reduce((sum, cost) => sum + cost.amount, 0)];
+  const two = (value: number) => Math.abs(value).toFixed(2), once = (list: readonly number[]) => [...new Set(list.map(two))];
+  const missing = once(owing.filter((value) => !has(money, value))), strange = once(money.filter((value) => !has(known, value)));
+  const said = `worked out from what was entered: ${people.map((one, i) => (Math.abs(net[i]!) < 0.01 ? `${one} is even` : `${one} ${net[i]! > 0 ? "gets back" : "owes"} ${two(net[i]!)}`)).join(", ")}`;
+  if (!missing.length) return `${said}; the page shows that`;
+  // Some pages only list who pays whom: then a sum is missing, but nothing on the page contradicts it.
+  return strange.length && missing.length * 2 >= once(owing).length ? `${said}, BUT the page shows no ${missing.join(" and no ")}; it shows ${strange.slice(0, 4).join(" and ")}` : "";
+}
+
 /** Types something sensible in every visible field and sends the form. Says so when that has no effect at all. */
-async function fillIn(page: Page, turn: number, done: readonly string[] = []): Promise<{ label: string; typed: string; words: string[]; send: () => Promise<void> } | null> {
+async function fillIn(page: Page, turn: number, done: readonly string[] = []): Promise<{ label: string; typed: string; words: string[]; cost: Cost | null; send: () => Promise<void> } | null> {
   const fields = page.locator("input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=reset]):not([type=file]):not([type=range]):not([type=color]):not([type=hidden]):not([data-bunny-search]), textarea");
   let last = null;
   await searchWords(page); // anything typed there would hide what the page lists from all that follows
@@ -233,7 +260,7 @@ async function fillIn(page: Page, turn: number, done: readonly string[] = []): P
   // target of an entry that was there before, the page was blamed for the change and "repaired" twice.
   const chosen = await markForm(page, done);
   if (done.length && !chosen) return null;
-  const typed: string[] = [], words: string[] = [], numbers = [40, 15, 3];
+  const typed: string[] = [], words: string[] = [], amounts: number[] = [], lists: { chosen: string; options: string[] }[] = [], numbers = [40, 15, 3];
   // Different words in one entry: with the same one twice, nobody sees which of them the page shows.
   const several = (done.length ? [["Dinner", "Lunch", "Cake"], ["Taxi", "Bus", "Train"], ["Tickets", "Cinema", "Museum"]] : [["Milk", "Milch", "Latte"], ["Bread", "Brot", "Pane"], ["Eggs", "Eier", "Uova"]])[turn % 3]!;
   for (const field of (await fields.all()).slice(0, 8)) {
@@ -247,14 +274,14 @@ async function fillIn(page: Page, turn: number, done: readonly string[] = []): P
     // Different numbers, so that a sum of them can be seen to be right or wrong.
     const number = Math.min(Math.max(numbers[typed.length % 3]! + turn, Number(min || -Infinity)), Number(max || Infinity));
     const value = ({ number: String(number), email: "ann@example.com", url: "https://example.com", date: day, time: "10:30", month: day.slice(0, 7), week: "2030-W03", "datetime-local": `${day}T23:30`, tel: "5550100" } as Record<string, string>)[type] ?? (type === "password" ? several[0]! : several[words.length % 3]!);
-    if (await field.fill(value, { timeout: 1_000 }).then(() => true, () => false)) { last = field; typed.push(value); if (several.includes(value) && type !== "password") words.push(value); }
+    if (await field.fill(value, { timeout: 1_000 }).then(() => true, () => false)) { last = field; typed.push(value); if (type === "number") amounts.push(Number(value)); if (several.includes(value) && type !== "password") words.push(value); }
   }
   if (!last) return null;
   const own = (kind: string) => (chosen ? `${kind}[data-bunny-part]` : `form ${kind}`), radios = own("input[type=radio]");
   for (const list of (await page.locator(`${own("select")}:visible`).all()).slice(0, 4)) {
     const options = await list.evaluate((item: HTMLSelectElement) => [...item.options].filter((option) => !option.disabled && option.value).map((option) => option.label));
     const label = options[turn % options.length];
-    if (label && await list.selectOption({ label }, { timeout: 1_000 }).then(() => true, () => false)) typed.push(label);
+    if (label && await list.selectOption({ label }, { timeout: 1_000 }).then(() => true, () => false)) { typed.push(label); lists.push({ chosen: label.trim(), options: options.map((option) => option.trim()) }); }
   }
   // Another choice every time: with the first one only, a page of income and expenses never showed an expense.
   typed.push(...await page.evaluate(([turn, radios]) => {
@@ -270,14 +297,17 @@ async function fillIn(page: Page, turn: number, done: readonly string[] = []): P
     });
   }, [turn, radios] as const).catch(() => [] as string[]));
   // Who takes part, for example: everybody the first time, then all but the last.
-  if (done.length) typed.push(...await page.evaluate((turn) => {
+  const [everybody, among] = !done.length ? [[], []] : await page.evaluate((turn) => {
     const boxes = [...document.querySelectorAll<HTMLInputElement>("input[type=checkbox][data-bunny-part]")].filter((item) => !item.disabled && (item.checkVisibility() || [...item.labels ?? []].some((label) => label.checkVisibility()))).slice(0, 12);
-    if (boxes.length < 2) return [];
+    if (boxes.length < 2) return [[], []];
     const wanted = turn % 2 ? boxes.slice(0, -1) : boxes;
     for (const box of boxes) if (box.checked !== wanted.includes(box)) box.click();
-    const names = boxes.filter((box) => box.checked).map((box) => (box.labels?.[0]?.innerText.trim() || box.ariaLabel || box.value).slice(0, 20));
-    return names.length ? [`ticked ${names.join(", ").replace(/, ([^,]*)$/, " and $1")}`] : [];
-  }, turn).catch(() => [] as string[]));
+    const name = (box: HTMLInputElement) => (box.labels?.[0]?.innerText.trim() || box.ariaLabel || box.value).slice(0, 20);
+    return [boxes.map(name), boxes.filter((box) => box.checked).map(name)];
+  }, turn).catch(() => [[], []] as string[][]) as [string[], string[]];
+  if (among.length) typed.push(`ticked ${among.join(", ").replace(/, ([^,]*)$/, " and $1")}`);
+  const payer = lists.length === 1 && amounts.length === 1 && among.length && everybody.every((one) => lists[0]!.options.includes(one)) ? lists[0]! : null;
+  const cost = payer && words[0] ? { what: words[0], amount: amounts[0]!, by: payer.chosen, among, people: payer.options } : null;
   // A field the browser itself refuses says nothing about the page's own code.
   const valid = await last.evaluate((item: HTMLInputElement) => item.form ? item.form.checkValidity() : true).catch(() => false);
   const inForm = await last.evaluate((item: HTMLInputElement) => Boolean(item.form)).catch(() => false);
@@ -287,7 +317,7 @@ async function fillIn(page: Page, turn: number, done: readonly string[] = []): P
     : page.locator("button, input[type=button]").filter({ hasText: /^\W*(add|save|create|submit|send|calculate|convert)\b/i }).first();
   if (!valid || !(await button.isVisible().catch(() => false))) return null;
   const label = clip(((await button.innerText().catch(() => "")) || (await button.getAttribute("value").catch(() => "")) || "send").trim(), 30);
-  return { label, typed: typed.join(", "), words, send: async () => { await button.click({ timeout: 1_000 }).catch(() => undefined); await page.waitForTimeout(200); } };
+  return { label, typed: typed.join(", "), words, cost, send: async () => { await button.click({ timeout: 1_000 }).catch(() => undefined); await page.waitForTimeout(200); } };
 }
 
 /**
@@ -924,7 +954,7 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
   await note(started ? `Opened and pressed "${started}"` : "Opened");
   const senders: string[] = [];
   let sent = false;
-  const pairs: [string, string][] = [];
+  const pairs: [string, string][] = [], costs: Cost[] = [];
   const send = async (turn: number, judge = false, done: readonly string[] = []) => {
     const before = await shown(page), earlier = events(), form = await fillIn(page, turn, done);
     if (!form) return;
@@ -934,7 +964,8 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
     // Filling in may itself have changed the page, as in a search that answers while typing.
     const reacted = await shown(page) !== before;
     await form.send();
-    await note(`Typed ${form.typed} and pressed "${form.label}"`);
+    if (form.cost) costs.push(form.cost);
+    await note(`Typed ${form.typed} and pressed "${form.label}"`, form.cost ? settled(costs, await page.evaluate(() => document.body.innerText).catch(() => "")) : "");
     if (judge && !reacted && events() === earlier && await shown(page) === before) add(`Filling in the fields and pressing "${form.label}" changes nothing on the page.`);
   };
   await send(0, true); // judged once: saving the same thing again rightly changes nothing
@@ -1071,7 +1102,7 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
     const next = await page.evaluate(([done, board, quiz, days]) => {
       const day = /\b(mon|tues?|wed(nes)?|thu(rs?)?|fri|sat(ur)?|sun)(day)?\b|\b\d{4}-\d\d-\d\d\b/i;
       for (const item of [...document.querySelectorAll<HTMLElement>("button, [role=button], input[type=button], input[type=submit], input[type=checkbox], input[type=radio]")].reverse()) {
-        const kind = [item.tagName, item.getAttribute("type"), (item.innerText || item.getAttribute("value") || item.getAttribute("aria-label") || item.title || "").trim().slice(0, 40)].join("|");
+        const kind = [item.tagName, item.getAttribute("type"), (item.innerText || (/^(checkbox|radio)$/.test((item as HTMLInputElement).type) && (item as HTMLInputElement).labels?.[0]?.innerText.trim()) || item.getAttribute("value") || item.getAttribute("aria-label") || item.title || "").trim().slice(0, 40)].join("|");
         if (done.includes(kind) || quiz.includes(`${item.tagName}.${item.classList[0]}`) || quiz.includes((item.innerText ?? "").replace(/\s+/g, " ").trim()) || `${item.tagName}.${item.classList[0]}` === board || item.hasAttribute("data-bunny-watched") || item.hasAttribute("data-bunny-owned") || (days && day.test([item.innerText, (item as HTMLInputElement).labels?.[0]?.innerText, item.ariaLabel, item.title, item.dataset.date].join(" "))) || !item.checkVisibility() || (item as HTMLButtonElement).disabled) continue;
         document.querySelector("[data-bunny-next]")?.removeAttribute("data-bunny-next");
         item.setAttribute("data-bunny-next", "");
