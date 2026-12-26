@@ -319,6 +319,12 @@ test("goal: changes in labelled sections are read, however the model closes them
   assert.deepEqual(read("=== EDIT: a.js ===\n--- FIND ---\na\n--- REPLACE ---\nb\n--- FIND ---\nc\n--- REPLACE ---\nd\n=== END EDIT ==="), [false, [["a.js", "a", "b"], ["a.js", "c", "d"]]], "two changes in one block");
   assert.deepEqual(read(part("a", "b\n---")), [false, [["a.js", "a", "b"]]], "a mark begun and left is no code");
   assert.deepEqual(read(part("a", "---", "=== END EDIT ===").replace("a.js", "a.md")), [false, [["a.md", "a", "---"]]], "in a text it is a line");
+  for (const [find, replace] of [["--- FIND ---", "=== REPLACE ---"], ["=== FIND ===", "=== REPLACE ==="], ["--- FIND ---", "--- REPLACE ==="]])
+    assert.deepEqual(read(part("a", "b").replace("--- FIND ---", find!).replace("--- REPLACE ---", replace!)), [false, [["a.js", "a", "b"]]], `${find} ${replace}`);
+  const open = (find: string, replace: string) => part(find, replace, "--- REPLACE ---\n");
+  assert.deepEqual(read(`${open("a", "b")}\n${open("c", "")}\n=== NOTES ===\nn\n=== END NOTES ===`), [false, [["a.js", "a", "b"], ["a.js", "c", ""]]], "the next block begins, so this one is over");
+  assert.equal(read(`${open("a", "b")}\n=== FILE: b.js ===\nlet b`)[0], true, "a file that is not finished stays open");
+  assert.equal(parseOutput(file("a.md", "=== REPLACE ---")).files[0]!.content, "=== REPLACE ---\n", "in a whole file it is a line like any other");
   assert.equal(parseOutput("=== EDIT: a.js ===\n--- FIND ---\na\n--- REPLACE ---\nb").open, true);
   // Closing with a line that looks like the divider is what small models trip over.
   assert.doesNotMatch(GOAL_FORMAT, /^={5,}$/m);
@@ -398,6 +404,40 @@ test("goal: a change that quotes the file wrongly is answered with the lines tha
   assert.ok(said.includes("function drawHero(ctx, hero) {\n  ctx.fillStyle = hero.color;\n  ctx.fillRect(hero.x, hero.y, 20, 30);"), said);
   assert.ok(!said.includes("drawCar"), "only the place that was meant");
   assert.equal(say("import { nothing } from 'elsewhere';\nstartEverything();").includes("\n"), false, "no guess when nothing is close");
+});
+
+test("goal: a change that cannot be read is asked for again, also in a check, where changing nothing is allowed", async () => {
+  const checks: string[] = [];
+  const r = rig((ask) => {
+    if (ask.kind === "plan") return plan("a", "Check everything");
+    if (ask.kind === "review") return verdict(true);
+    if (/THIS STEP: a/.test(ask.prompt)) return file("a.js", "let speed = 4;");
+    checks.push(ask.prompt);
+    return checks.length === 1 ? "=== EDIT: a.js ===\nFIND:\nlet speed = 4;\nREPLACE:\nlet speed = 5;\n=== END EDIT ===" : change("let speed = 4;", "let speed = 5;");
+  });
+  try {
+    const run = await r.until(r.engine.start({ goal: "one" }).id, "completed");
+    assert.equal(checks.length, 2);
+    assert.match(checks[1]!, /a\.js.*could not be read/);
+    assert.equal(inFolder(r.files, run.folder, "a.js"), "let speed = 5;\n");
+  } finally { await r.clean(); }
+});
+
+test("goal: a step whose work is there already is not sent back for changing nothing", async () => {
+  const run = async (says: string, files = ["a.js"]) => {
+    let asked = 0;
+    const r = rig((ask) => {
+      if (ask.kind === "plan") return JSON.stringify({ steps: [{ title: "a", detail: "a", files: ["a.js"] }, { title: "b", detail: "b", files }] });
+      if (ask.kind === "review") return verdict(true);
+      if (/THIS STEP: a/.test(ask.prompt)) return file("a.js", "let speed = 4;");
+      return ++asked === 1 ? `=== NOTES ===\n${says}\n=== END NOTES ===` : files.map((name) => file(name, "let speed = 5;")).join("\n");
+    });
+    try { const done = await r.until(r.engine.start({ goal: "one" }).id, "completed"); return [asked, done.steps[1]!.state, done.steps[1]!.note]; } finally { await r.clean(); }
+  };
+  for (const says of ["- Balances are already implemented in a.js.\n- No changes needed this step; file kept as-is.", "No change needed: the rule already has 4 columns.", "- No file changes needed this step."])
+    assert.deepEqual(await run(says), [1, "done", "This was there already, so nothing was changed."], says);
+  assert.equal((await run("Speed is 4."))[0], 2, "it has to say so");
+  assert.equal((await run("No changes needed.", ["b.js"]))[0], 2, "a file that does not exist is not there already");
 });
 
 test("goal: the model gets the closest lines on its next try, the person a short sentence", async () => {
