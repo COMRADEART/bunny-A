@@ -53,3 +53,9 @@ and "no, the other way around" for work. Comparing by meaning was measured on 40
 
 - The choice between the four agents and the categories (step 3). The router chooses the engine, as before.
 - The web page and the phone: they have no modes yet, and a phone cannot create Missions.
+
+## Added later: when the owner only tells something
+
+"The client is called Okafor GmbH, not AG" and "When is our shop closed? Answer in one sentence." were taken for work (5 of 24 such messages wrong). The model may now also
+answer "told", which Bunny answers in the chat. All 24 are right, 15 of 15 new ones too, and of 124 earlier requests one changed for the worse ("write an email to my
+landlord"); naming emails, poems and translations under "answer" put that right too, with none of 176 requests worse than before. Putting the same words into the description of "answer" made 13 known requests worse, so it is a kind of its own.

@@ -94,7 +94,7 @@ export type HostSnapshot = {
   security?: ReturnType<import("./security-round.server.ts").SecurityRoundEngine["snapshot"]>;
   tokenUse?: import("./token-use.server.ts").TokenUseSnapshot;
   /** What every agent knows: the newest entries. Workstation only. */
-  sharedMemory?: { total: number; byMeaning: boolean; entries: (import("./lotus.ts").LotusMemory & { category?: string })[]; categories: import("./categories.server.ts").Category[]; /** Mission to category. */ work: Record<string, string> };
+  sharedMemory?: { total: number; byMeaning: boolean; entries: (import("./lotus.ts").LotusMemory & { category?: string })[]; categories: import("./categories.server.ts").Category[]; suggestions: import("./suggestions.server.ts").Suggestion[]; /** Mission to category. */ work: Record<string, string> };
   modelLab?: ReturnType<import("./model-lab.server.ts").ModelLab["snapshot"]>;
   /** NVIDIA-Labs NOCA (Open Computer Agent) — Observation-bound, exact-approval, evidence-gated runs. */
   noca?: import("./noca/types.ts").NocaSnapshot;

@@ -1,78 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { startHost } from "./http.server.ts";
-import { providerBase } from "./adapters.server.ts";
-import type { AdapterResult, ProviderAdapter } from "./contracts.ts";
-import type { OrchTask, ProviderId } from "../orch/types.ts";
+import { hostWithModels, type Body } from "./host-with-models.fixture.ts";
 
 /** Categories at the real Host: work goes to the category's agent, with the notes that belong to it, and waits for approval. */
 
-type Body = Record<string, any>;
-const LOCAL = "small:7b";
-const modelProbes = {
-  ollamaProbe: async () => ({ up: true, models: [LOCAL], remote: [] }), ollamaShow: async () => ({ capabilities: ["completion"] }), ollamaPs: async () => null,
-  codexLaunch: () => null, codexCatalog: async () => ({ model: "none", models: [], limited: false, usageRead: false }),
-};
-
-async function boot() {
-  const directory = mkdtempSync(join(tmpdir(), "bunny-categories-host-")), root = join(directory, "project");
-  mkdirSync(root, { recursive: true });
-  const asked: string[] = [];
-  const ollama = createServer((req, res) => {
-    let text = "";
-    req.on("data", (chunk) => (text += chunk));
-    req.on("end", () => {
-      if (req.url === "/api/tags") return res.end(JSON.stringify({ models: [{ name: LOCAL }] }));
-      if (req.url !== "/api/chat") return res.end("{}");
-      const said = (JSON.parse(text) as Body).messages.at(-1).content as string;
-      asked.push(said);
-      res.end(JSON.stringify({ message: { content: JSON.stringify({ field: /lighthouse|glb|polygon/i.test(said) ? "3D" : "none" }) } }));
-    });
-  });
-  await new Promise<void>((done) => ollama.listen(0, "127.0.0.1", done));
-  const saved = process.env.OLLAMA_HOST;
-  process.env.OLLAMA_HOST = `http://127.0.0.1:${(ollama.address() as { port: number }).port}`;
-  const launched: { task: OrchTask; finish: (result: AdapterResult) => void }[] = [];
-  const adapters: ProviderAdapter[] = (["claude", "ollama"] as ProviderId[]).map((id) => ({
-    id,
-    detect: async () => ({ ...providerBase(id), installed: true, authenticated: true, availability: "ready" as const, ...(id === "ollama" ? { current_model: LOCAL, models: [LOCAL], remoteModels: [] } : { current_model: "fixture", capabilities: ["text", "code", "filesystem", "shell"] }) }),
-    launch: (task, hooks) => {
-      let finish!: (result: AdapterResult) => void;
-      const result = new Promise<AdapterResult>((resolve) => (finish = resolve));
-      launched.push({ task, finish });
-      return { done: Promise.resolve(hooks.beforeDispatch?.()).then(() => result), stop: async () => finish({ ok: false, output: "", stopped: true }) };
-    },
-  }));
-  const probe = createServer();
-  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
-  const port = (probe.address() as { port: number }).port;
-  await new Promise<void>((done) => probe.close(() => done()));
-  const host = await startHost({ dataDirectory: directory, root, port, adapters, modelProbes });
-  const post = (path: string, body: unknown, token = host.token) => fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
-  const command = async (action: string, data: unknown = {}, token = host.token) => { const r = await post("/command", { action, data }, token); return { status: r.status, body: (await r.json()) as Body }; };
-  const ok = async (action: string, data: unknown = {}) => { const r = await command(action, data); assert.equal(r.status, 200, `${action}: ${JSON.stringify(r.body)}`); return r.body; };
-  const state = async (token = host.token) => (await (await fetch(`http://127.0.0.1:${port}/state`, { headers: { authorization: `Bearer ${token}` } })).json()) as Body;
-  const until = async <T,>(what: string, read: () => T | undefined | false | Promise<T | undefined | false>): Promise<T> => {
-    for (let i = 0; i < 200; i++) { const value = await read(); if (value) return value; await new Promise((done) => setTimeout(done, 25)); }
-    throw new Error(`Never happened: ${what}`);
-  };
-  await until("models are known", async () => ((await state()).providers as Body[]).some((row) => row.id === "ollama" && row.models?.includes(LOCAL)));
-  await ok("mission.configure", { enabled: true });
-  return {
-    asked, launched, command, ok, state, until,
-    pair: async () => ((await (await post("/pair", { code: (await ok("pairing.create")).pairCode ?? (await ok("pairing.create")).data.pairCode, name: "Phone" })).json()) as { token: string }).token,
-    close: async () => {
-      for (const run of launched) run.finish({ ok: true, output: "done" });
-      await host.close(); ollama.closeAllConnections(); ollama.close();
-      if (saved === undefined) delete process.env.OLLAMA_HOST; else process.env.OLLAMA_HOST = saved;
-      rmSync(directory, { recursive: true, force: true });
-    },
-  };
-}
+const boot = () => hostWithModels((asked) => ({ field: /lighthouse|glb|polygon/i.test(asked) ? "3D" : "none" }));
 const entries = (state: Body) => Object.fromEntries((state.sharedMemory.entries as Body[]).map((row) => [row.key, row.category ?? null]));
 
 test("work in a category goes to its agent, with the notes of the category and of the agent, after approval", async () => {

@@ -409,6 +409,27 @@ struct OtherWay: View {
     }
 }
 
+/// A sentence worth remembering, word for word. Only Keep puts it into the memory.
+struct SuggestionRow: View {
+    let suggestion: [String: Any]
+    @ObservedObject var store: AppStore
+
+    var body: some View {
+        let id = jsonStr(suggestion, "id"), about = jsonStr(suggestion, "about")
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text((about.isEmpty ? "Remember this for every agent?" : "Remember this from the work “\(about)”?") + (jsonBool(suggestion, "localOnly") ? " It stays on this Mac." : ""))
+                    .font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted).lineLimit(2)
+                Text("“\(jsonStr(suggestion, "text"))”").font(.system(size: 12.5)).foregroundColor(BunnyPalette.text).textSelection(.enabled)
+            }
+            Spacer(minLength: 8)
+            Button("Keep") { Task { await store.answerSuggestion(id, keep: true) } }.buttonStyle(GlassSecondaryButtonStyle()).controlSize(.small)
+            Button("Drop") { Task { await store.answerSuggestion(id, keep: false) } }.controlSize(.small)
+        }
+        .padding(8).background(BunnyPalette.field).cornerRadius(8).padding(.top, 2)
+    }
+}
+
 struct InlineSkyDiveCard: View {
     let diveId: String
     @ObservedObject var store: AppStore
@@ -1002,7 +1023,10 @@ struct ChatScreen: View {
             if let did = msg.linkedSkyDiveId {
                 InlineSkyDiveCard(diveId: did, store: store)
             }
-            if store.chatMessages.last?.id == msg.id && !msg.isStreaming && !store.chatSending { OtherWay(message: msg, store: store) }
+            if store.chatMessages.last?.id == msg.id && !msg.isStreaming && !store.chatSending {
+                OtherWay(message: msg, store: store)
+                ForEach(store.chatSuggestions.map { (id: jsonStr($0, "id"), row: $0) }, id: \.id) { SuggestionRow(suggestion: $0.row, store: store) }
+            }
             if msg.showsModels == true { ModelLabCard(store: store) }
             if msg.showsSecurity == true { InlineSecurityCard(messageId: msg.id, roundId: msg.linkedSecurityId, store: store) }
             if let gid = msg.linkedGoalId {
