@@ -26,16 +26,18 @@ const direction = (text: string) => {
   return [/glb|3d|model|mesh/.test(t) ? 1 : 0, /stripe|buyer|pay/.test(t) ? 1 : 0, 0.2];
 };
 
-async function boot() {
+/** `found: false`: Ollama started after Bunny looked for models. */
+async function boot({ found = true } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "bunny-shared-host-"));
   const root = join(directory, "project");
   mkdirSync(root, { recursive: true });
   const asked: Body[] = [];
+  const tags: Body[] = [{ name: LOCAL }, { name: HOSTED, remote_host: "https://ollama.com" }];
   const ollama = createServer((req, res) => {
     let text = "";
     req.on("data", (chunk) => (text += chunk));
     req.on("end", () => {
-      if (req.url === "/api/tags") return res.end(JSON.stringify({ models: [{ name: LOCAL }, { name: HOSTED, remote_host: "https://ollama.com" }] }));
+      if (req.url === "/api/tags") return res.end(JSON.stringify({ models: tags }));
       if (req.url === "/api/embed") return res.end(JSON.stringify({ embeddings: (JSON.parse(text) as { input: string[] }).input.map(direction) }));
       if (req.url !== "/api/chat") return res.end("{}");
       const body = JSON.parse(text) as Body;
@@ -49,7 +51,7 @@ async function boot() {
   const launched: { id: ProviderId; task: OrchTask; finish: (result: AdapterResult) => void }[] = [];
   const adapters: ProviderAdapter[] = (["claude", "ollama"] as ProviderId[]).map((id) => ({
     id,
-    detect: async () => ({ ...providerBase(id), installed: true, authenticated: true, availability: "ready", ...(id === "ollama" ? { current_model: LOCAL, models: [LOCAL, HOSTED], remoteModels: [HOSTED] } : { current_model: "fixture", capabilities: ["text", "code", "filesystem", "shell"] }) }),
+    detect: async () => !found && id === "ollama" ? { ...providerBase(id), installed: true, availability: "offline", models: [], remoteModels: [] } : ({ ...providerBase(id), installed: true, authenticated: true, availability: "ready", ...(id === "ollama" ? { current_model: LOCAL, models: [LOCAL, HOSTED], remoteModels: [HOSTED] } : { current_model: "fixture", capabilities: ["text", "code", "filesystem", "shell"] }) }),
     launch: (task, hooks) => {
       let finish!: (result: AdapterResult) => void;
       const result = new Promise<AdapterResult>((resolve) => (finish = resolve));
@@ -67,10 +69,9 @@ async function boot() {
   const command = async (action: string, data: unknown = {}, token = host.token) => { const r = await post("/command", { action, data }, token); return { status: r.status, body: (await r.json()) as Body }; };
   const ok = async (action: string, data: unknown = {}, token = host.token) => { const r = await command(action, data, token); assert.equal(r.status, 200, `${action}: ${JSON.stringify(r.body)}`); return r.body; };
   const state = async (token = host.token) => (await (await fetch(`${base}/state`, { headers: { authorization: `Bearer ${token}` } })).json()) as Body;
-  // Until Bunny has looked at the models it counts every model as running elsewhere.
-  while (!((await state()).providers as Body[]).some((row) => row.id === "ollama" && row.models?.includes(LOCAL))) await new Promise((done) => setTimeout(done, 25));
+  while (found && !((await state()).providers as Body[]).some((row) => row.id === "ollama" && row.models?.includes(LOCAL))) await new Promise((done) => setTimeout(done, 25));
   return {
-    asked, launched, command, ok, state,
+    asked, tags, launched, command, ok, state,
     chat: async (input: string, more: object = {}) => (await (await post("/chat/stream", { input, ...more })).text()).trim().split("\n").map((line) => JSON.parse(line) as Body),
     pair: async () => ((await (await post("/pair", { code: (await ok("pairing.create")).pairCode, name: "Phone" })).json()) as { token: string }).token,
     until: async <T,>(what: string, read: () => T | undefined | false | Promise<T | undefined | false>): Promise<T> => {
@@ -105,6 +106,48 @@ test("the chat is given the entries that fit and says which; private ones only t
     const other = await h.chat("tell me something about the weather in May", { model: LOCAL });
     assert.doesNotMatch(JSON.stringify(h.asked[2]), /<memory>/, "a question nothing fits stays as it was");
     assert.deepEqual(other.find((line) => line.type === "meta")!.memory, []);
+  } finally { await h.close(); }
+});
+
+const said = [{ role: "assistant", content: "A telescope.", private: true }];
+
+test("a hosted model that was added after Bunny last looked gets no private entry and no private answer", async () => {
+  const h = await boot();
+  try {
+    await remember(h);
+    h.tags.push({ name: "my-writer:latest", remote_host: "https://ollama.com" });
+    for (const model of ["my-writer:latest", "my-writer", "not-there:7b"]) {
+      await h.chat("which file type for a finished mesh", { model, history: said });
+      await h.ok("chat.respond", { input: "which file type for a finished mesh", model, history: said });
+      assert.equal(h.asked.length, 2);
+      for (const body of h.asked.splice(0)) {
+        assert.match(last(body), /Always GLB/);
+        assert.doesNotMatch(JSON.stringify(body), /birthday|telescope/, `private text for ${model}`);
+      }
+    }
+  } finally { await h.close(); }
+});
+
+test("when Ollama starts after Bunny, a model on this Mac gets the private entries and a hosted one does not", async () => {
+  const h = await boot({ found: false });
+  try {
+    await remember(h);
+    h.tags.push({ name: "my-writer:latest", remote_host: "https://ollama.com" });
+    await h.chat("which file type for a finished mesh", { model: LOCAL, history: said });
+    assert.match(JSON.stringify(h.asked[0]), /birthday/);
+    assert.match(JSON.stringify(h.asked[0]), /telescope/);
+    await h.chat("which file type for a finished mesh", { model: "my-writer", history: said });
+    assert.doesNotMatch(JSON.stringify(h.asked[1]), /birthday|telescope/);
+  } finally { await h.close(); }
+});
+
+test("a task cannot start with a model Bunny has not looked at", async () => {
+  const h = await boot();
+  try {
+    h.tags.push({ name: "my-writer:latest", remote_host: "https://ollama.com" });
+    const r = await h.command("submit", { prompt: "Make a finished mesh of a lighthouse", mode: "fast", override: "ollama", modelOverride: "my-writer:latest" });
+    assert.notEqual(r.status, 200, JSON.stringify(r.body).slice(0, 300));
+    assert.equal(h.launched.length, 0);
   } finally { await h.close(); }
 });
 
