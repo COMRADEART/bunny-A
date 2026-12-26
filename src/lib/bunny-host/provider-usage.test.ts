@@ -320,6 +320,14 @@ test("value-only changes emit usage_changed; timestamp-only refreshes emit nothi
   assert.deepEqual(diff(near(15.3, NOW + 2 * HOUR)), [], "15% to 15% is no news");
   assert.match(diff(near(15.6, NOW + 2 * HOUR + 40_000))[0]!.detail, /15% → 16% used\. Source/, "only what changed is named");
   assert.match(diff(near(15.1, NOW + 5 * HOUR))[0]!.detail, /reset 2h.* → 5h/, "a new window is news");
+  // A window nobody has used starts with the next use, so its reset moves along with the clock: 48 lines in four hours.
+  assert.deepEqual(usageEventDiff("codex", near(0, NOW + 4.9 * HOUR), near(0.2, NOW + 5 * HOUR), NOW), [], "an unused window that moves along is no news");
+  assert.match(usageEventDiff("codex", near(0, NOW + 4.9 * HOUR), near(3, NOW + 5 * HOUR), NOW)[0]!.detail, /0% → 3% used/);
+  assert.match(usageEventDiff("codex", near(64, NOW + HOUR), near(0, NOW + 5 * HOUR), NOW)[0]!.detail, /64% → 0% used/, "a window that is free again is news");
+  const none = derive(live({ id: "ollama", availability: "ready", authenticated: true, authenticatedState: "not_required", local_or_cloud: "local", models: ["llama3.2:3b"] }));
+  assert.equal(none.status, "current");
+  assert.deepEqual(usageEventDiff("ollama", null, none, NOW), [], "a provider without a limit has no usage to tell after every start");
+  assert.deepEqual(usageEventDiff("ollama", { ...none, status: "stale" }, none, NOW), []);
   const unavailable = usageEventDiff("codex", before, derive(codex({ usageWindows: [], usageObservedAt: null, usage_error: "read refused" })), NOW);
   assert.equal(unavailable[0].type, "provider.usage_unavailable");
   const aged = usageEventDiff("codex", before, derive(codex({ usageWindows: windows(), usageObservedAt: NOW - 11 * 60_000 })), NOW);
