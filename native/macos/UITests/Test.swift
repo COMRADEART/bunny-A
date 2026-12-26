@@ -179,6 +179,11 @@ import SwiftUI
     s.snapshot = ["personalAgentContext": ["slots": [
       ["slot": 1, "memories": [["key": "one"]]], ["slot": 2, "memories": [["key": "two"]]]
     ]]]
+    s.snapshot["sharedMemory"] = ["total": 2, "byMeaning": false, "entries": [["id": "a", "key": "Export", "value": "Always GLB"], ["id": "b", "key": "Private mesh", "value": "The dragon is a birthday surprise", "localOnly": true]]]
+    precondition(s.lotusLayer == "shared" && s.lotusMemories.count == 2)
+    s.selectedTab = .memory
+    capture(w.contentView!, "memory-shared")
+    s.selectedTab = .chat
     s.lotusLayer = "agent:1"
     precondition(s.lotusMemories.first?["key"] as? String == "one")
     s.lotusRecallResult = "older result"

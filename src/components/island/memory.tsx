@@ -1,16 +1,17 @@
 import { useState } from "react";
 import { useIsland } from "@/store/use-island";
-import { LOTUS_LIMITS, type LotusLayer, type LotusMemory, type LotusTrust } from "@/lib/bunny-host/lotus";
-import type { SlotId } from "@/lib/bunny-host/personal-agents";
+import { LOTUS_LIMITS, type LotusLayer, type LotusMemory, type LotusScope, type LotusTrust } from "@/lib/bunny-host/lotus";
 
 const LAYER: Record<LotusLayer, string> = { central: "Core fact", inner: "Project knowledge", outer: "Recent context", bud: "Raw evidence" };
 const TRUST: Record<LotusTrust, string> = { user: "You said", host: "Host record", model: "Model note, unverified", untrusted: "Outside text, untrusted" };
 
 /**
- * M-A-3 T13.3 Gate C: one Personal Agent's Lotus memory, as the Host projects it (its own scope and its Projects). Every
- * change is a Host command; nothing here decides what an Agent may read.
+ * The shared memory, or M-A-3 T13.3 Gate C: one Personal Agent's own notes and its Projects', as the Host projects them.
+ * Every change is a Host command; nothing here decides what an Agent may read.
  */
-export function AgentMemory({ slot, name, memories }: { slot: SlotId; name: string; memories: LotusMemory[] }) {
+export function AgentMemory({ scope, name, memories, total = memories.length }: { scope: LotusScope; name: string; memories: LotusMemory[]; total?: number }) {
+  const shared = scope === "shared", title = shared ? "Shared memory" : `${name}'s memory`, list = `memory-${scope.replace(":", "-")}`;
+  const [localOnly, setLocalOnly] = useState(false);
   const store = useIsland();
   const [key, setKey] = useState("");
   const [value, setValue] = useState("");
@@ -29,12 +30,12 @@ export function AgentMemory({ slot, name, memories }: { slot: SlotId; name: stri
     return result;
   };
   const exportMemory = async () => {
-    const result = await act("lotus.export", { scope: `agent:${slot}` });
+    const result = await act("lotus.export", { scope });
     if (!result?.data) return;
     const url = URL.createObjectURL(new Blob([JSON.stringify(result.data, null, 2)], { type: "application/json" }));
     const link = document.createElement("a");
     link.href = url;
-    link.download = `${name.replace(/[^\p{L}\p{N}]+/gu, "-")}-memory.json`;
+    link.download = `${(shared ? "shared" : name).replace(/[^\p{L}\p{N}]+/gu, "-")}-memory.json`;
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -42,19 +43,20 @@ export function AgentMemory({ slot, name, memories }: { slot: SlotId; name: stri
   return (
     <div style={{ marginTop: 16 }}>
       <div className="section-heading">
-        <h3 id={`memory-${slot}`}>{name}'s memory</h3>
+        <h3 id={list}>{title}</h3>
         <button type="button" className="btn" onClick={() => void exportMemory()} disabled={busy}>
           Export
         </button>
       </div>
+      {shared && <p className="caption">Read by the chat, by every task and by all four agents: only the few entries that fit. An entry that stays on this computer is never given to Claude, Codex or another cloud model.</p>}
       <p className="caption">Only you can make a model's note or pasted outside text a lasting fact. Credentials are never kept.</p>
       {memories.length > 0 && (
         <label style={{ display: "block", marginTop: 8 }}>
-          <span className="cx-muted">Search {name}'s memory</span>
+          <span className="cx-muted">Search {shared ? "the shared memory" : `${name}'s memory`}</span>
           <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} style={{ width: "100%" }} />
         </label>
       )}
-      <ul aria-labelledby={`memory-${slot}`} style={{ listStyle: "none", padding: 0, margin: "8px 0", display: "grid", gap: 8 }}>
+      <ul aria-labelledby={list} style={{ listStyle: "none", padding: 0, margin: "8px 0", display: "grid", gap: 8 }}>
         {shown.map((memory) => (
           <li key={memory.id} className="ap-row" style={{ alignItems: "flex-start", flexWrap: "wrap", gap: 8 }}>
             <span style={{ flex: "1 1 240px", minWidth: 0 }}>
@@ -63,6 +65,7 @@ export function AgentMemory({ slot, name, memories }: { slot: SlotId; name: stri
                 {" "}
                 · {LAYER[memory.layer]} · {TRUST[memory.trust]}
                 {memory.scope.startsWith("project:") ? " · Project note" : ""}
+                {memory.localOnly ? " · Stays on this computer" : ""}
                 {memory.revision > 1 ? ` · revision ${memory.revision}` : ""}
               </small>
               {editing?.id === memory.id ? (
@@ -88,11 +91,16 @@ export function AgentMemory({ slot, name, memories }: { slot: SlotId; name: stri
                 <span style={{ display: "block", overflowWrap: "anywhere" }}>{memory.value}</span>
               )}
             </span>
-            {editing?.id !== memory.id && memory.scope === `agent:${slot}` && (
+            {editing?.id !== memory.id && memory.scope === scope && (
               <span className="ap-actions">
                 <button type="button" className="btn" disabled={disabled} onClick={() => setEditing({ id: memory.id, value: memory.value })}>
                   Correct
                 </button>
+                {shared && (
+                  <button type="button" className="btn" disabled={disabled} onClick={() => void act("lotus.private", { id: memory.id, localOnly: !memory.localOnly })}>
+                    {memory.localOnly ? "Let cloud models read it" : "Keep on this computer"}
+                  </button>
+                )}
                 {memory.layer !== "central" && (
                   <button type="button" className="btn" disabled={disabled} onClick={() => void act("lotus.promote", { id: memory.id, layer: "central" })}>
                     Keep as core fact
@@ -106,6 +114,7 @@ export function AgentMemory({ slot, name, memories }: { slot: SlotId; name: stri
           </li>
         ))}
         {!memories.length && <li className="cx-muted">Nothing remembered yet.</li>}
+        {total > memories.length && <li className="cx-muted">The newest {memories.length} of {total} entries.</li>}
         {memories.length > 0 && !shown.length && <li className="cx-muted" role="status">No memory matches “{query.trim()}”.</li>}
       </ul>
       <form
@@ -113,10 +122,11 @@ export function AgentMemory({ slot, name, memories }: { slot: SlotId; name: stri
         style={{ flexWrap: "wrap" }}
         onSubmit={async (event) => {
           event.preventDefault();
-          if (await act("lotus.remember", { scope: `agent:${slot}`, key, value, origin })) {
+          if (await act("lotus.remember", { scope, key, value, origin, ...(shared && localOnly ? { localOnly } : {}) })) {
             setKey("");
             setValue("");
             setOrigin("user");
+            setLocalOnly(false);
           }
         }}
       >
@@ -125,7 +135,7 @@ export function AgentMemory({ slot, name, memories }: { slot: SlotId; name: stri
           <input value={key} maxLength={LOTUS_LIMITS.key} onChange={(event) => setKey(event.target.value)} style={{ width: "100%" }} />
         </label>
         <label style={{ flex: "2 1 220px" }}>
-          <span className="cx-muted">What {name} should remember</span>
+          <span className="cx-muted">What {shared ? "every agent" : name} should remember</span>
           <input value={value} maxLength={LOTUS_LIMITS.value} onChange={(event) => setValue(event.target.value)} style={{ width: "100%" }} />
         </label>
         <label style={{ flex: "1 1 160px" }}>
@@ -136,6 +146,11 @@ export function AgentMemory({ slot, name, memories }: { slot: SlotId; name: stri
             <option value="repository">Pasted from a repository</option>
           </select>
         </label>
+        {shared && (
+          <label>
+            <input type="checkbox" checked={localOnly} onChange={(event) => setLocalOnly(event.target.checked)} /> Stays on this computer
+          </label>
+        )}
         <button type="submit" className="btn primary" disabled={disabled || !key.trim() || !value.trim()}>
           Remember
         </button>

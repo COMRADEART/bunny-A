@@ -361,6 +361,22 @@ test("T3 §17/§28/R31: an AUTO task whose selected Codex evidence goes stale re
   } finally { env.cleanup(); }
 });
 
+test("a task that moves to another model asks the shared memory again, for that model", async () => {
+  const env = await t3Fixture(["codex", "claude"]);
+  try {
+    await env.tasks.connections.command("connections.policy.set", { policy: { ...env.tasks.connections.policy(), switchAllowlist: ["openai", "anthropic"] } }, "workstation");
+    env.tasks.taskMemory = (run, here) => `memory for ${run.provider}, ${here ? "here" : "elsewhere"}`;
+    const task = env.tasks.submit({ prompt: RESEARCH, mode: "balanced", executionScope: { access: "read" }, memory: true });
+    env.tasks.approve(task.id);
+    await until(() => env.parts.claude.launched.length === 1, "claude launch");
+    env.parts.claude.launched[0].finish({ ok: false, output: "", error: "usage limit reached (429)", exitCode: 1 });
+    await until(() => env.parts.codex.launched.length === 1, "codex reroute");
+    assert.equal(env.parts.claude.launched[0].task.prompt, `memory for claude, elsewhere\n\n${RESEARCH}`);
+    assert.equal(env.parts.codex.launched[0].task.prompt, `memory for codex, elsewhere\n\n${RESEARCH}`, "nothing of the first run's memory is left");
+    assert.equal(env.db.get(task.id).prompt, RESEARCH);
+  } finally { env.cleanup(); }
+});
+
 test("T3 §22/R22: a quota-constrained READ attempt reroutes to the next candidate within the bounded recovery", async () => {
   const env = await t3Fixture(["codex", "claude"]);
   try {
