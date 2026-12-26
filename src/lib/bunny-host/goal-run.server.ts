@@ -177,7 +177,7 @@ export function closestLines(text: string, find: string): string | null {
   return close && close.length <= 1_500 ? close : null;
 }
 
-export type GoalOutput = { files: { path: string; content: string }[]; edits: { path: string; find: string; replace: string }[]; notes: string; open: boolean };
+export type GoalOutput = { files: { path: string; content: string }[]; edits: { path: string; find: string; replace: string }[]; notes: string; open: boolean; /** Files with a change in them that was not written as asked. */ unread?: string[] };
 const unfence = (text: string) => {
   const fenced = /^\s*```[\w-]*\n([\s\S]*?)\n?```\s*$/.exec(text);
   return (fenced ? fenced[1]! : text.replace(/^\n/, "").replace(/\n$/, "")) + "\n";
@@ -186,7 +186,9 @@ const unfence = (text: string) => {
 const LOOSE_MARK = /(?:^|\n)[-=]{3,}[ \t]*$/;
 const BLOCK = /^=== (FILE|EDIT|NOTES)(?:: *(.+?))? *===[ \t]*\n([\s\S]*?)^=== END(?: \1)? *===[ \t]*$/gm;
 /** A line break forgotten after one block would hide the next, and with it a whole good reply. So would an end drawn out to a long line. */
-const separate = (text: string) => text.replace(/^[-=]{3,} END (FILE|EDIT|NOTES) (?:[-=]{3,}(?=[ \t]*$)|[-=]{3})/gm, "=== END $1 ===").replace(/^(>>>>>>> REPLACE)[ \t]*(?==== END)/gm, "$1\n").replace(/^(=== END(?: (?:FILE|EDIT|NOTES))? ===)[ \t]*(?==== (?:FILE|EDIT|NOTES)\b)/gm, "$1\n");
+const separate = (text: string) => text.replace(/^[-=]{3,} END (FILE|EDIT|NOTES) (?:[-=]{3,}(?=[ \t]*$)|[-=]{3})/gm, "=== END $1 ===").replace(/^(>>>>>>> REPLACE)[ \t]*(?==== END)/gm, "$1\n").replace(/^(=== END(?: (?:FILE|EDIT|NOTES))? ===)[ \t]*(?==== (?:FILE|EDIT|NOTES)\b)/gm, "$1\n")
+  // Where the next block begins, a change is over, also when its end was forgotten. A file may only have been cut off.
+  .replace(/^(=== EDIT: .*===[ \t]*\n(?:(?!=== (?:FILE|EDIT|NOTES|END)\b).*\n)*)(?==== (?:FILE|EDIT|NOTES)\b)/gm, "$1=== END EDIT ===\n");
 export function parseOutput(reply: string): GoalOutput {
   const text = separate(reply);
   const out: GoalOutput = { files: [], edits: [], notes: "", open: false };
@@ -196,8 +198,12 @@ export function parseOutput(reply: string): GoalOutput {
     else if (path && kind === "FILE") out.files.push({ path: path.trim(), content: unfence(body!) });
     // The second style, as git writes conflicts, is no longer asked for: small models confuse its divider with the end of
     // the block and then repeat it for ever. Some still answer that way.
-    else if (path) for (const style of [/^--- FIND ---[ \t]*\n([\s\S]*?)\n--- REPLACE ---[ \t]*\n([\s\S]*?)\n?(?=^--- (?:FIND|REPLACE|END\b.*) ---|(?![\s\S]))/gm, /^<<<<<<< FIND[ \t]*\n([\s\S]*?)\n=======[ \t]*\n([\s\S]*?)\n?>>>>>>> REPLACE[ \t]*$/gm])
-      for (const edit of body!.matchAll(style)) out.edits.push({ path: path.trim(), find: edit[1]!, replace: LOOSE_MARK.test(edit[1]!) || /\.(?:md|markdown|txt|rst|ya?ml)$/i.test(path.trim()) ? edit[2]! : edit[2]!.replace(LOOSE_MARK, "") });
+    else if (path) {
+      const before = out.edits.length, marked = body!.replace(/^[-=]{3,} (FIND|REPLACE) [-=]{3,}[ \t]*$/gm, "--- $1 ---"); // the marks of blocks and of their parts are easily mixed up
+      for (const style of [/^--- FIND ---[ \t]*\n([\s\S]*?)\n--- REPLACE ---[ \t]*\n([\s\S]*?)\n?(?=^--- (?:FIND|REPLACE|END\b.*) ---|(?![\s\S]))/gm, /^<<<<<<< FIND[ \t]*\n([\s\S]*?)\n=======[ \t]*\n([\s\S]*?)\n?>>>>>>> REPLACE[ \t]*$/gm])
+        for (const edit of marked.matchAll(style)) out.edits.push({ path: path.trim(), find: edit[1]!, replace: LOOSE_MARK.test(edit[1]!) || /\.(?:md|markdown|txt|rst|ya?ml)$/i.test(path.trim()) ? edit[2]! : edit[2]!.replace(LOOSE_MARK, "") });
+      if (out.edits.length === before && /^\W*(?:FIND|REPLACE)\b/m.test(body!)) (out.unread ??= []).push(path.trim());
+    }
   }
   out.open = /^=== (?:FILE|EDIT)/m.test(text.replace(BLOCK, ""));
   return out;
@@ -428,6 +434,8 @@ export function copiedEntry(before: string, after: string): string | null {
   const old = count(before);
   return [...count(after)].find(([entry, times]) => times > Math.max(1, old.get(entry) ?? 0))?.[0] ?? null;
 }
+/** The model looked and found the work of a step there already. */
+const saysDone = (notes: string) => /\bno (?:\w+ ){0,2}changes? (?:(?:is|are|was|were) )?(?:needed|required|necessary)\b|\bnothing (?:(?:left|more|else) )?to (?:change|add|do|fix)\b/i.test(notes);
 /** Steps a review likes to add that change nothing: looking again is what the next review does. */
 export const onlyLooks = (title: string) => /^(?:(?:final|quick|full|double|sanity)[\s-]+)*(?:(?:re-?)?(?:verify|verification|check|checking)|re-(?:test|testing|review)|test|testing|review)\b(?!-in\b|-out\b|\s+(?:in|out|box|boxes|mark|marks|page|section|form|screen|mode|data|button|view|questions?)\b)/i.test(title);
 /** The model thought in circles and gave no answer. Asked the same again, it does the same again. */
@@ -829,7 +837,7 @@ export class GoalEngine {
     step.state = "running";
     run.activity = step.title;
     this.update(run, "goal.step", step.title);
-    let feedback = "", problems: string[] = [], circles = false, listed = false, changed = false;
+    let feedback = "", problems: string[] = [], circles = false, listed = false, changed = false, there = false;
     const drafts = new Map<string, string>(); // changes that do not parse yet: corrected there, and saved only then
     // Sent back for changing nothing, such a step went on to the slow model for minutes.
     const check = step.check || onlyLooks(step.title);
@@ -867,7 +875,9 @@ export class GoalEngine {
           continue;
         }
         signal.throwIfAborted();
-        const applied = await this.apply(run, output, check || grown.length > 0, listed && model === first, `${step.title} ${step.detail}`, sent, drafts);
+        // Sent back for changing nothing, a model that was right about it wrote whole files anew.
+        there = !feedback && saysDone(output.notes) && step.files.length > 0 && step.files.every((name) => before.has(name));
+        const applied = await this.apply(run, output, check || there || grown.length > 0, listed && model === first, `${step.title} ${step.detail}`, sent, drafts);
         problems = applied.problems;
         changed ||= applied.changed.length > 0;
         for (const name of applied.changed) if (!step.files.includes(name)) step.files.push(name);
@@ -891,13 +901,15 @@ export class GoalEngine {
       }
     } catch (error) { step.state = "pending"; throw error; }
     step.state = problems.length ? "problem" : "done";
-    step.note = problems.length ? clip(problems.map((problem) => problem.split("\n")[0]).join(" "), 400) : step.check && !changed && step.title.startsWith("Repair:") ? "Looked for this in the code and changed nothing." : null;
+    step.note = problems.length ? clip(problems.map((problem) => problem.split("\n")[0]).join(" "), 400) : step.check && !changed && step.title.startsWith("Repair:") ? "Looked for this in the code and changed nothing." : there && !changed && !check ? "This was there already, so nothing was changed." : null;
     if (run.notes.length > GOAL_LIMITS.notesChars) await this.compact(run, signal);
     this.update(run, "goal.step_done", `${step.state === "done" ? "Done" : "Left with a problem"}: ${step.title}`);
   }
   private async apply(run: GoalRun, output: GoalOutput, mayBeEmpty = false, allOrNothing = false, step = "", shown?: string, drafts = new Map<string, string>()): Promise<{ changed: string[]; problems: string[] }> {
     const files = this.contents(run), { pending, problems } = mergeOutput(new Map([...files, ...drafts]), output);
     if (output.open) problems.push("The reply ended inside a block. Use smaller files or EDIT blocks.");
+    // In a check, where changing nothing is fine, such a change was lost without a word.
+    for (const name of output.unread ?? []) problems.push(`The change to ${name} could not be read, so it was not saved. Write the lines --- FIND --- and --- REPLACE --- exactly like that.`);
     if (!pending.size && !problems.length && !mayBeEmpty) problems.push("The reply contained no FILE or EDIT block, so nothing was saved.");
     const changed: string[] = [];
     if (allOrNothing && problems.length) return { changed, problems };

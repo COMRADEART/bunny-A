@@ -114,6 +114,20 @@ test("page check: a field with an example is filled in like it, and an entry is 
   assert.match(button!, /Pressed "Milk \(15 servings\)" -> .*\nChanged "Servings" from 15 to 30, twice as much -> .*4 cups flour 2 tsp salt/, "an entry may be a button itself");
   assert.match(beside!, /Pressed "View" next to "Milk" -> .*\nChanged "Servings" from 15 to 30, twice as much -> .*4 cups flour 2 tsp salt/, "or have one beside it");
 });
+test("page check: numbers are typed as the page suggests them, and what is reached stays below what is possible", { skip, timeout: 60_000 }, async () => {
+  const grades = (fields: string) => page(`<!doctype html><html><body><form id="f"><input id="t" placeholder="Title">${fields}<button>Add</button></form><ul id="l"></ul><script>
+    f.onsubmit = (e) => { e.preventDefault(); const [a, b, c] = [...document.querySelectorAll("[type=number]")].map((item) => +item.value); l.innerHTML += "<li>" + t.value + " " + a + " of " + b + " counts " + c + "</li>"; };</script></body></html>`);
+  const typed = async (fields: string) => { const result = await tryPage(grades(fields), live); assert.deepEqual(result!.problems, []); return [...result!.log.join("\n").matchAll(/Typed \w+, ([\d., ]+) and pressed "Add"/g)].map((match) => match[1]); };
+  const [shown, named, plain] = await Promise.all([
+    typed('<input type="number" step="any" placeholder="e.g. 8"><input type="number" step="any" placeholder="e.g. 10"><input type="number" placeholder="0">'),
+    typed('<label>Weight <input type="number"></label><label>Points reached <input type="number"></label><label>Points possible <input type="number"></label>'),
+    typed('<label>Price <input type="number"></label><label>Pieces <input type="number"></label><label>Days <input type="number"></label>'),
+  ]);
+  assert.deepEqual(shown!.slice(0, 2), ["8, 10, 40", "9, 11, 41"]);
+  for (const line of named!) { const [, reached, possible] = line!.split(", ").map(Number); assert.ok(reached! < possible!, line); }
+  assert.ok(named!.length >= 2);
+  assert.deepEqual(plain!.slice(0, 2), ["15, 3, 40", "16, 4, 41"], "otherwise as before");
+});
 test("page check: a form with two dates is tried with dates that overlap, that follow each other and that are swapped", { skip, timeout: 60_000 }, async () => {
   const stay = (taken: string, order = "to.value <= from.value") => page(`<!doctype html><html><body><form id="f"><select id="r"><option value="60">Garden</option><option value="85">Lake</option></select><label>Arrival <input id="from" type="date" required></label><label>Departure <input id="to" type="date" required></label><input id="n" placeholder="Guest" required><p id="s"></p><button>Book</button><p id="m"></p></form><ul id="l"></ul><script>
     const all = JSON.parse(localStorage.all || "[]"), nights = (a, b) => Math.round((new Date(b) - new Date(a)) / 864e5), show = () => { localStorage.all = JSON.stringify(all); l.innerHTML = all.map((one) => "<li>" + one.n + " " + one.r + " " + one.a + " to " + one.b + "</li>").join(""); };

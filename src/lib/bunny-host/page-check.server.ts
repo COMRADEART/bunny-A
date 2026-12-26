@@ -297,14 +297,14 @@ async function fillIn(page: Page, turn: number, done: readonly string[] = []): P
   const several = (done.length ? [["Dinner", "Lunch", "Cake"], ["Taxi", "Bus", "Train"], ["Tickets", "Cinema", "Museum"]] : [["Milk", "Milch", "Latte"], ["Bread", "Brot", "Pane"], ["Eggs", "Eier", "Uova"]])[turn % 3]!;
   for (const field of (await fields.all()).slice(0, 8)) {
     if (!(await field.isVisible().catch(() => false)) || !(await field.isEditable().catch(() => false)) || await field.getAttribute("data-bunny-other") !== null) continue;
-    const [type, min, max, filled, example] = await field.evaluate((item: HTMLInputElement) => {
-      if (item.tagName !== "TEXTAREA") return [item.type, item.min, item.max, item.value, ""] as const;
+    const [type, min, max, filled, example, hint, most] = await field.evaluate((item: HTMLInputElement) => {
+      const asked = `${item.labels?.[0]?.innerText ?? ""} ${item.ariaLabel ?? ""} ${item.placeholder}`;
+      if (item.tagName !== "TEXTAREA") return [item.type, item.min, item.max, item.value, "", Number(/^\s*(?:(?:e\.?\s?g\.?|(?:for )?example)[\s:,]*)?(\d+(?:\.\d+)?)\s*$/i.exec(item.placeholder)?.[1] ?? 0), /\b(possible|maximum|max|out of|full marks)\b/i.test(asked)] as const;
       // What does not look like the page's own example it may rightly drop: a recipe with "Milch" for its ingredients
       // stayed without any, and the list that adds them up was "repaired" twice.
       const lines = item.placeholder.replace(/^\s*(e\.?\s?g\.?|for example|example)[\s:,]*/i, "").split("\n").map((line) => line.trim()).filter((line) => line && !line.endsWith(":"));
       const shown = lines.length > 1 || lines.length < item.placeholder.split("\n").length || /^\d/.test(lines[0] ?? "") || /^\s*(e\.?\s?g\b|(for )?example)/i.test(item.placeholder);
-      const asked = `${item.labels?.[0]?.innerText ?? ""} ${item.ariaLabel ?? ""} ${item.placeholder}`;
-      return [item.type, "", "", item.value, lines.length && shown ? lines.slice(0, 4).join("\n") : !/\b(per|each|a|every) line\b/i.test(asked) ? "" : /\b(amount|quantity|number|qty)/i.test(asked) ? "200 g flour\n3 g salt" : "flour\nsalt"] as const;
+      return [item.type, "", "", item.value, lines.length && shown ? lines.slice(0, 4).join("\n") : !/\b(per|each|a|every) line\b/i.test(asked) ? "" : /\b(amount|quantity|number|qty)/i.test(asked) ? "200 g flour\n3 g salt" : "flour\nsalt", 0, false] as const;
     });
     // A page that fills in today wants it left: entries of another month may rightly not be shown.
     if (filled && ["date", "month", "week", "time", "datetime-local"].includes(type)) { last ??= field; continue; }
@@ -312,7 +312,9 @@ async function fillIn(page: Page, turn: number, done: readonly string[] = []): P
     const two = (part: number) => String(part).padStart(2, "0"), month = `${near.getFullYear()}-${two(near.getMonth() + 1)}`, plain = `${month}-${two(near.getDate())}`;
     const day = min > plain ? min.slice(0, 10) : max && max < plain ? max.slice(0, 10) : plain;
     // Different numbers, so that a sum of them can be seen to be right or wrong.
-    const number = Math.min(Math.max(numbers[typed.length % 3]! + turn, Number(min || -Infinity)), Number(max || Infinity));
+    // But numbers that make sense together: 15 points of 3 gave an average of 500 %, and nobody can tell whether that is right.
+    const suggested = hint && !amounts.includes(hint + turn) ? hint + turn : numbers[typed.length % 3]! + turn, sensible = most && amounts.length && suggested <= amounts.at(-1)! ? amounts.at(-1)! + 10 : suggested;
+    const number = Math.min(Math.max(sensible, Number(min || -Infinity)), Number(max || Infinity));
     // Two dates in one form are a beginning and an end: two days apart, or a page rightly refuses them.
     const later = type === "date" && dates[0] ? dayAfter(dates[0], 2) : "", until = later && !(max && later > max) ? later : day;
     const value = example || (({ number: String(number), email: "ann@example.com", url: "https://example.com", date: until, time: "10:30", month: day.slice(0, 7), week: "2030-W03", "datetime-local": `${day}T23:30`, tel: "5550100" } as Record<string, string>)[type] ?? (type === "password" ? several[0]! : several[words.length % 3]!));
