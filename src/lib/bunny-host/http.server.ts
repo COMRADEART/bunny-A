@@ -47,6 +47,7 @@ import { HARNESS_SCHEMA, harnessViews, judgeHarness } from "./harnesses.ts";
 import { CONNECTION_CATALOG } from "./connections.ts";
 import { totalmem } from "node:os";
 import { localContextTokens, streamLocalChat } from "./ollama-local.server.ts";
+import { TokenUse, type TokenKind } from "./token-use.server.ts";
 import { availableMemoryBytes } from "./system-memory.server.ts";
 import { FAIRNESS_SETTING, ROUTING_PRIORITIES, admitStep, readFairness, validateFairness, type FairnessSettings, type RoutingPriority } from "./fairness.ts";
 import { sessionLedgerView } from "./session-ledger.ts";
@@ -620,7 +621,7 @@ async function openHost(
       throw err;
     }
   };
-  const liveSkydive = new LiveSkydiveEngine();
+  const liveSkydive = new LiveSkydiveEngine({ onTokens: (read, written) => tokenUse.add("live", read, written) });
   // NVIDIA-Labs NOCA (Open Computer Agent): observation-bound, exact-call approval, evidence-gated runtime.
   const noca = new NocaRuntime({
     stateFile: join(dataDirectory, "noca.json"),
@@ -650,16 +651,20 @@ async function openHost(
     if (!model) throw new Error(refusal ?? "No local Ollama model is available.");
     return { base, model, context: (await localContextTokens(base, model, signal)) ?? 8_192 };
   };
-  const goalChat: GoalChat = async ({ model: requested, messages, schema, maxTokens, signal, temperature = 0.4 }) => {
+  const tokenUse = new TokenUse(join(dataDirectory, "token-use.json"));
+  manager.onTokens = (usage) => tokenUse.add("task", usage.inputTokens, usage.outputTokens);
+  const localChat = (kind: TokenKind): GoalChat => async ({ model: requested, messages, schema, maxTokens, signal, temperature = 0.4 }) => {
     const { base, model, context } = await goalModel(requested, signal);
-    return streamLocalChat({ base, model, messages, format: schema, signal, options: { num_ctx: context, num_predict: maxTokens, temperature, presence_penalty: 0 } });
+    const reply = await streamLocalChat({ base, model, messages, format: schema, signal, options: { num_ctx: context, num_predict: maxTokens, temperature, presence_penalty: 0 } });
+    tokenUse.add(kind, reply.promptTokens, reply.outputTokens);
+    return reply;
   };
   const unloadModel = async (model: string) => { await fetch(`${ollamaBaseUrl()}/api/generate`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, keep_alive: 0 }), signal: AbortSignal.timeout(10_000) }); };
   // Measures the installed models on the jobs a goal is made of; goals then use the best one for each job.
   const modelLab = new ModelLab({
     stateFile: join(dataDirectory, "model-lab.json"),
     models: (signal) => usableLocalModels(ollamaBaseUrl(), signal),
-    chat: goalChat,
+    chat: localChat("test"),
     tryPage,
     unload: unloadModel,
     onUpdate: (type, detail) => manager.emit(db.event(type, null, detail)),
@@ -679,7 +684,7 @@ async function openHost(
     stateFile: join(dataDirectory, "goals.json"),
     turn,
     contextTokens: goalWindow,
-    chat: goalChat,
+    chat: localChat("goal"),
     tryPage,
     pickModel: (role, avoid) => modelLab.best(role, avoid),
     unload: unloadModel,
@@ -704,7 +709,7 @@ async function openHost(
     stateFile: join(dataDirectory, "security-rounds.json"),
     folder: join(dataDirectory, "security"),
     project: (id) => { const project = projects.registry.forExecution(id); return { name: project.name, path: project.path }; },
-    chat: goalChat, contextTokens: goalWindow, turn, tryPage, attackPages, proveAttack, keepAwake,
+    chat: localChat("security"), contextTokens: goalWindow, turn, tryPage, attackPages, proveAttack, keepAwake,
     pickModel: (role, avoid) => modelLab.best(role, avoid),
     unload: unloadModel,
     onUpdate: (type, detail) => manager.emit(db.event(type, null, detail)),
@@ -741,7 +746,8 @@ async function openHost(
               signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
             });
             if (chatRes.ok) {
-              const data = (await chatRes.json()) as { message?: { content?: string }; model?: string };
+              const data = (await chatRes.json()) as { message?: { content?: string }; model?: string; prompt_eval_count?: number; eval_count?: number };
+              tokenUse.add("skydive", data.prompt_eval_count, data.eval_count);
               const content = (data.message?.content ?? "").trim();
               if (content) {
                 return { ok: true, output: content, model: data.model ?? chosenModel, provider: "ollama", error: null };
@@ -1168,6 +1174,7 @@ async function openHost(
       goals: goals.snapshot(),
       security: securityRounds.snapshot(),
       modelLab: modelLab.snapshot(),
+      tokenUse: tokenUse.snapshot(),
       noca: noca.snapshot(),
       personalAgentContext: (() => {
         const byId = new Map((canonical.agents?.agents ?? []).map((agent) => [agent.id, agent]));
@@ -1832,6 +1839,7 @@ async function openHost(
               if (part.done) {
                 inputTokens = part.prompt_eval_count ?? 0;
                 outputTokens = part.eval_count ?? 0;
+                tokenUse.add("chat", inputTokens, outputTokens);
               }
             } catch {
               // Ignore malformed partial frame
@@ -2999,6 +3007,7 @@ async function openHost(
               prompt_eval_count?: number;
               eval_count?: number;
             };
+            tokenUse.add("chat", payload.prompt_eval_count, payload.eval_count);
             extra = {
               data: {
                 content: (payload.message?.content ?? "").trim(),

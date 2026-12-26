@@ -581,6 +581,8 @@ final class AppStore: ObservableObject {
     @Published var securityChanges: [String: [[String: Any]]] = [:]
     @Published var securityConflicts: [String: [[String: Any]]] = [:]
     var modelLab: [String: Any] { jsonDict(snapshot, "modelLab") ?? [:] }
+    /// Tokens used today and over seven days; nil with a Host that does not count them yet.
+    var tokenUse: [String: Any]? { jsonDict(snapshot, "tokenUse") }
     var goalRuns: [[String: Any]] { jsonArray(jsonDict(snapshot, "goals") ?? [:], "runs") }
     var nocaRuns: [[String: Any]] { jsonArray(jsonDict(snapshot, "noca") ?? [:], "runs") }
 

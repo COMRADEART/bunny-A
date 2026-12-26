@@ -498,7 +498,7 @@ struct InlineGoalCard: View {
         let steps = jsonArray(run, "steps")
         let total = jsonInt(run, "total")
         let working = status == "running" || status == "queued"
-        let reason = jsonStr(run, "reason")
+        let reason = jsonStr(run, "reason"), used = TokenWords.used(run)
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -508,7 +508,7 @@ struct InlineGoalCard: View {
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundColor(BunnyPalette.text)
                         .lineLimit(status == "completed" ? nil : 2)
-                    Text("\(status.capitalized) · \(jsonInt(run, "done")) of \(total) steps · \(jsonInt(run, "activeMs") / 60_000) min of work")
+                    Text("\(status.capitalized) · \(jsonInt(run, "done")) of \(total) steps · \(jsonInt(run, "activeMs") / 60_000) min of work\(used.isEmpty ? "" : " · " + used)")
                         .font(.system(size: 11))
                         .foregroundColor(status == "completed" ? BunnyPalette.positive : BunnyPalette.muted)
                 }
@@ -1411,8 +1411,18 @@ struct ChatScreen: View {
                 Text("\(store.chatDraft.count) chars · Enter to send · Shift+Enter newline")
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundColor(BunnyPalette.subtle)
+                    .lineLimit(1)
 
                 Spacer()
+
+                if let use = store.tokenUse, let today = jsonDict(use, "today") {
+                    Text("\(TokenWords.short(TokenWords.total(today))) tokens today")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(BunnyPalette.muted)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .help(TokenWords.rows(today).map { "\($0.name): \($0.used)" }.joined(separator: "\n"))
+                }
 
                 if !jsonBool(store.voiceState, "open") && store.chatMessages.isEmpty {
                     voiceButton

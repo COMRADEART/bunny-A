@@ -63,6 +63,10 @@ Type `/` in the input box to see them.
 - **`Deep Think` checkbox:** Unchecked = instant streaming (~0.5–3 s). Checked = enables Qwen3/3.5 hidden reasoning and renders a collapsible **Reasoning Trace** card above the final answer.
 - **`Local only` checkbox:** Keeps all requests strictly offline on your machine.
 
+### Tokens used
+The total for today is next to the **Send** button; hold the pointer over it to see what used them. Each answer, goal and security round shows its own
+count, and **Settings → Models** lists today and the last seven days. Answers you stop halfway are not included, because the model reports nothing for them.
+
 ---
 
 ## Goals

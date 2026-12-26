@@ -1,4 +1,5 @@
 import type { SecurityFinding, SecurityRound } from "../../lib/bunny-host/security-round.server.ts";
+import { tokenWords } from "../../lib/bunny-host/token-words.ts";
 
 /** What the security page says. Pure; the same words as the card in the Mac app. */
 /** A round as the Host shows it: without what it only keeps for itself. */
@@ -15,7 +16,7 @@ export const SECURITY_TEAM = [
 
 export const shownRound = (runs: readonly RoundView[], id: string | null) => runs.find((run) => run.id === id) ?? runs[0] ?? null;
 
-export const roundLine = (run: RoundView) => `${run.projectName} · ${run.status[0]!.toUpperCase()}${run.status.slice(1)} · ${Math.floor(run.activeMs / 60_000)} min of work`;
+export const roundLine = (run: RoundView) => [`${run.projectName} · ${run.status[0]!.toUpperCase()}${run.status.slice(1)} · ${Math.floor(run.activeMs / 60_000)} min of work`, tokenWords(run.inputTokens, run.outputTokens)].filter(Boolean).join(" · ");
 
 const GROUPS = [["found", "Found so far"], ["fixed", "Fixed"], ["open", "Still open"], ["unproven", "Not proven"]] as const;
 export const findingGroups = (findings: readonly FindingView[]) =>

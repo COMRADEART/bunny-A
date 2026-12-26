@@ -445,6 +445,7 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
     modelLab: undefined,
     // Nor are they told where the owner's projects are weak.
     security: undefined,
+    tokenUse: undefined,
     devices: (snapshot.devices ?? [])
       .filter((device) => device.id === principal.id)
       .map((device) => ({ ...device, expiresAt: principal.expiresAt, lastSeenAt: presence.lastSeen(principal.id) })),

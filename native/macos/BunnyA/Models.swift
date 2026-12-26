@@ -255,6 +255,31 @@ struct ChipAppearance {
 
 // MARK: - Navigation Tabs
 
+/// Token counts in words, the same as `token-words.ts` on the Host.
+enum TokenWords {
+    static func short(_ value: Int) -> String {
+        func cut(_ size: Double, _ unit: String) -> String {
+            let text = String(format: "%.1f", Double(value) / size)
+            return (text.hasSuffix(".0") ? String(text.dropLast(2)) : text) + unit
+        }
+        return value < 1_000 ? String(value) : value < 999_950 ? cut(1_000, "K") : cut(1_000_000, "M")
+    }
+    /// What is not known is left out; nothing used says nothing.
+    static func used(read: Int, written: Int) -> String {
+        if written > 0 { return "\(short(written)) tokens written" + (read > 0 ? ", \(short(read)) read" : "") }
+        return read > 0 ? "\(short(read)) tokens read" : ""
+    }
+    static func used(_ run: [String: Any]) -> String { used(read: jsonInt(run, "inputTokens"), written: jsonInt(run, "outputTokens")) }
+    static func total(_ day: [String: Any]) -> Int { jsonInt(day, "read") + jsonInt(day, "written") }
+    private static let names = [("chat", "Chat"), ("goal", "Goals"), ("security", "Security rounds"), ("skydive", "SkyDive"), ("live", "Live Skydive"), ("task", "Tasks and Missions"), ("test", "Model tests")]
+    /// What used tokens in this time, most first.
+    static func rows(_ day: [String: Any]) -> [(name: String, used: String)] {
+        let by = jsonDict(day, "by") ?? [:]
+        return names.compactMap { key, name in jsonDict(by, key).map { (name, $0) } }.sorted { total($0.1) > total($1.1) }
+            .map { ($0.0, used(read: jsonInt($0.1, "read"), written: jsonInt($0.1, "written"))) }
+    }
+}
+
 enum WorkstationTab: String, CaseIterable, Identifiable {
     case chat = "Chat"
     case tasks = "Tasks"

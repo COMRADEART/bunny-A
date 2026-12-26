@@ -85,6 +85,25 @@ import SwiftUI
     }
     let claude = app("anthropic", "Claude / Claude Code", true, "routable", "signed_in")
     precondition(AppLinkStatus.describe(claude, provider: ["availability": "ready"]).label == "Connected")
+    precondition([0, 950, 1_000, 12_345, 999_950, 1_175_063].map(TokenWords.short) == ["0", "950", "1K", "12.3K", "1M", "1.2M"])
+    precondition(TokenWords.used(["outputTokens": 1_175_063, "inputTokens": NSNull()]) == "1.2M tokens written")
+    precondition(TokenWords.used(["outputTokens": 2_500, "inputTokens": 40_000]) == "2.5K tokens written, 40K read")
+    precondition(TokenWords.used([:]).isEmpty)
+    do {
+      let kept = s.snapshot, tab = s.selectedTab, sub = s.settingsSubTab
+      let day: [String: Any] = ["read": 1_200_000, "written": 40_000, "by": ["chat": ["read": 200_000, "written": 10_000], "goal": ["read": 1_000_000, "written": 30_000]]]
+      precondition(TokenWords.rows(day).map(\.name) == ["Goals", "Chat"])
+      s.snapshot = ["tokenUse": ["today": day, "week": day], "goals": ["runs": [["id": "g1", "status": "completed", "activity": "A page that plans my week", "done": 4, "total": 4, "activeMs": 2_400_000, "outputTokens": 58_915, "inputTokens": 240_000, "folder": "Goals/x", "steps": [["title": "Page", "state": "done"]]]]]]
+      s.selectedTab = .chat
+      var goal = ChatMessage(speaker: "Bunny", isUser: false, text: "Working on it.")
+      goal.linkedGoalId = "g1"
+      s.chatMessages = [goal]
+      capture(w.contentView!, "tokens-chat")
+      w.setContentSize(NSSize(width: 820, height: 560)); capture(w.contentView!, "tokens-chat-narrow"); w.setContentSize(NSSize(width: 1200, height: 750))
+      s.selectedTab = .settings; s.settingsSubTab = .models
+      capture(w.contentView!, "tokens-models")
+      s.chatMessages = []; s.snapshot = kept; s.selectedTab = tab; s.settingsSubTab = sub
+    }
     typealias Dive = LiveSkydiveController
     precondition(Dive.actionRefusal(capturedApp: 7, currentApp: 7, capturedMode: "act", currentMode: "act", shieldedApp: nil) == nil)
     precondition(Dive.actionRefusal(capturedApp: 7, currentApp: 8, capturedMode: "act", currentMode: "act", shieldedApp: nil) != nil)
