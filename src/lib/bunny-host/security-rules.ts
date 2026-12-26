@@ -44,7 +44,7 @@ const CODE: [RuleId, RegExp][] = [
 ];
 /** Plain texts, which are left alone, or a name that stands for a variable. */
 const NAME = /"(?:[^"\\\n]|\\.){0,500}"|'(?:[^'\\\n$]|\\.|\$(?!\{)){0,500}'|(?<![\w$./-])[A-Za-z_$][\w$]*(?!\s*:)/g;
-const ASSIGNED = /(?:^|[;{}(])\s*(const\s|let\s|var\s)?\s*(\{[^{}]{0,500}\}|[\w$]+)(?:\s*:\s*[\w$<>[\]| ]{1,80})?\s*=(?![=>])\s*([^;]*)/g;
+const ASSIGNED = /(?:^|[;{}(])\s*(?:(const\s|let\s|var\s)\s*)?(\{[^{}]{0,500}\}|[\w$]+)(?:\s*:\s*[\w$<>[\]|](?:[\w$<>[\]| ]{0,78}[\w$<>[\]|])?)?\s*=(?![=>])\s*([^;]*)/g;
 /** Calls that hand the text on as it is. Any other call may clean it, so what comes out counts as clean. */
 const PASSES_ON = /(?<![\w$.])(?:String|decodeURIComponent)\s*\(|\.(?:trim|toString|toLowerCase|toUpperCase|getElementById|querySelector)\s*\(|\bsearchParams\.get\s*\(|\bnew\s+URL(?:SearchParams)?\s*\(/g;
 type Inputs = ReadonlyMap<string, string>;

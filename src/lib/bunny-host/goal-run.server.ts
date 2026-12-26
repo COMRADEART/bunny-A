@@ -143,8 +143,8 @@ export function stitch(before: string, after: string): string {
 /** Adds what came after a cut-off reply. Small models often start over instead of continuing; then the unfinished part goes. */
 export function joinReply(before: string, after: string): string {
   if (!/^\s*(?:```[\w-]*\n)?=== (?:FILE|EDIT): /.test(after)) return stitch(before, after);
-  const again = new Set([...after.matchAll(/^=== (?:FILE|EDIT): *(.+?) *===/gm)].map((match) => match[1]!));
-  const kept = [...separate(before).matchAll(BLOCK)].filter((match) => match[2] && !again.has(match[2])).map((match) => match[0]);
+  const again = new Set([...after.matchAll(/^=== (?:FILE|EDIT): *(?! )(.+?(?<! )|(?<= )) *===/gm)].map((match) => match[1]!));
+  const kept = [...separate(before).matchAll(BLOCK)].filter((match) => match[2] !== undefined && !again.has(match[2])).map((match) => match[0]);
   return [...kept, after].join("\n");
 }
 
@@ -184,7 +184,8 @@ const unfence = (text: string) => {
 };
 /** A closing mark begun and left, before the right one: a line of dashes that broke good code. In a text it may be meant. */
 const LOOSE_MARK = /(?:^|\n)[-=]{3,}[ \t]*$/;
-const BLOCK = /^=== (FILE|EDIT|NOTES)(?:: *(.+?))? *===[ \t]*\n([\s\S]*?)^=== END(?: \1)? *===[ \t]*$/gm;
+/** The name may be missing, but not start or end with a space: otherwise each space of a long line is tried as its end. */
+const BLOCK = /^=== (FILE|EDIT|NOTES)(?:: *(?! )(.+?(?<! )|(?<= )))? *===[ \t]*\n([\s\S]*?)^=== END(?: \1)? *===[ \t]*$/gm;
 /** A line break forgotten after one block would hide the next, and with it a whole good reply. So would an end drawn out to a long line. */
 const separate = (text: string) => text.replace(/^[-=]{3,} END (FILE|EDIT|NOTES) (?:[-=]{3,}(?=[ \t]*$)|[-=]{3})/gm, "=== END $1 ===").replace(/^(>>>>>>> REPLACE)[ \t]*(?==== END)/gm, "$1\n").replace(/^(=== END(?: (?:FILE|EDIT|NOTES))? ===)[ \t]*(?==== (?:FILE|EDIT|NOTES)\b)/gm, "$1\n")
   // Where the next block begins, a change is over, also when its end was forgotten. A file may only have been cut off.
@@ -195,19 +196,22 @@ export function parseOutput(reply: string): GoalOutput {
   for (const match of text.matchAll(BLOCK)) {
     const [, kind, path, body] = match;
     if (kind === "NOTES") out.notes = body!.trim();
-    else if (path && kind === "FILE") out.files.push({ path: path.trim(), content: unfence(body!) });
+    else if (path !== undefined && kind === "FILE") out.files.push({ path: path.trim(), content: unfence(body!) });
     // The second style, as git writes conflicts, is no longer asked for: small models confuse its divider with the end of
     // the block and then repeat it for ever. Some still answer that way.
-    else if (path) {
+    else if (path !== undefined) {
       const before = out.edits.length, marked = body!.replace(/^[-=]{3,} (FIND|REPLACE) [-=]{3,}[ \t]*$/gm, "--- $1 ---"); // the marks of blocks and of their parts are easily mixed up
       for (const style of [/^--- FIND ---[ \t]*\n([\s\S]*?)\n--- REPLACE ---[ \t]*\n([\s\S]*?)\n?(?=^--- (?:FIND|REPLACE|END\b.*) ---|(?![\s\S]))/gm, /^<<<<<<< FIND[ \t]*\n([\s\S]*?)\n=======[ \t]*\n([\s\S]*?)\n?>>>>>>> REPLACE[ \t]*$/gm])
         for (const edit of marked.matchAll(style)) out.edits.push({ path: path.trim(), find: edit[1]!, replace: LOOSE_MARK.test(edit[1]!) || /\.(?:md|markdown|txt|rst|ya?ml)$/i.test(path.trim()) ? edit[2]! : edit[2]!.replace(LOOSE_MARK, "") });
-      if (out.edits.length === before && /^[^\w\n]*(?:FIND|REPLACE)\b/m.test(body!)) (out.unread ??= []).push(path.trim());
+      if (out.edits.length === before && /^[^\w\r\n\u2028\u2029]*(?:FIND|REPLACE)\b/m.test(body!)) (out.unread ??= []).push(path.trim());
     }
   }
   out.open = /^=== (?:FILE|EDIT)/m.test(text.replace(BLOCK, ""));
   return out;
 }
+
+/** An answer in JSON, also when the model put it in a code block. */
+export const readJson = <T>(text: string) => JSON.parse(text.trim().replace(/^```(?:json)?|```$/g, "").trim()) as T;
 
 const problemLine = (error: unknown) => clip((error instanceof Error ? error.message : String(error)).split("\n")[0]!, 200);
 /** `node --check` parses a module and never runs it. */
@@ -224,7 +228,7 @@ function moduleProblem(code: string): Promise<string | null> {
   });
 }
 async function scriptProblem(code: string, module: boolean): Promise<string | null> {
-  if (module || /^[^\S\r\n]*(?:import\s*[\w{*"']|export\s)/m.test(code)) return moduleProblem(code);
+  if (module || /^[^\S\r\n\u2028\u2029]*(?:import\s*[\w{*"']|export\s)/m.test(code)) return moduleProblem(code);
   try { new Script(code, { filename: "check.js" }); return null; } // compiled only, never run
   catch (error) { return `${problemLine(error)}${/check\.js:(\d+)/.exec((error as Error).stack ?? "") ? ` (line ${/check\.js:(\d+)/.exec((error as Error).stack!)![1]})` : ""}`; }
 }
@@ -241,7 +245,7 @@ export async function checkFile(path: string, content: string): Promise<string[]
   const ext = posix.extname(path).toLowerCase();
   if (!content.trim()) return [`${path} is empty.`];
   // Patterns here stay on one line: "\s*" at the start of each line runs through all blank lines below it, again and again.
-  if (/^[^\S\r\n]*(?:(?:\/\/|#|\/\*|<!--)[^\S\r\n]*)?(?:\.\.\.|…)\s*\(?(?:the )?(?:rest|remaining|existing|previous|other|same)\b/im.test(content)) problems.push(`${path} has a placeholder where the full content belongs.`);
+  if (/^[^\S\r\n\u2028\u2029]*(?:(?:\/\/|#|\/\*|<!--)[^\S\r\n\u2028\u2029]*)?(?:\.\.\.|…)\s*\(?(?:the )?(?:rest|remaining|existing|previous|other|same)\b/im.test(content)) problems.push(`${path} has a placeholder where the full content belongs.`);
   if (ext === ".json") { try { JSON.parse(content); } catch (error) { problems.push(`${path}: ${problemLine(error)}`); } }
   if ([".js", ".mjs"].includes(ext)) { const bad = await scriptProblem(content, ext === ".mjs"); if (bad) problems.push(`${path}: ${bad}`); }
   if ([".html", ".htm"].includes(ext)) {
@@ -262,7 +266,7 @@ export function missingReferences(files: ReadonlyMap<string, string>): string[] 
   for (const [path, content] of files) {
     const refs: string[] = [];
     if (/\.html?$/i.test(path)) for (const match of content.matchAll(/<(?:script|link|img|audio|source)\b[^>]*?\b(?:src|href)\s*=\s*["']([^"'#?]+)/gi)) refs.push(match[1]!);
-    if (/\.m?js$/i.test(path)) for (const match of content.matchAll(/^[^\S\r\n]*(?:import|export)\b[^"'\n]*["'](\.{1,2}\/[^"']+)["']/gm)) refs.push(match[1]!);
+    if (/\.m?js$/i.test(path)) for (const match of content.matchAll(/^[^\S\r\n\u2028\u2029]*(?:import|export)\b[^"'\n]*["'](\.{1,2}\/[^"']+)["']/gm)) refs.push(match[1]!);
     for (const ref of refs) {
       if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(ref)) continue;
       const target = posix.normalize(posix.join(posix.dirname(path), ref.replace(/^\//, "")));
@@ -431,7 +435,7 @@ export function withoutRepeats(before: string, after: string): string {
 }
 /** An entry of a list that a change added once more, word for word. */
 export function copiedEntry(before: string, after: string): string | null {
-  const count = (text: string) => { const seen = new Map<string, number>(); for (const [line] of text.matchAll(/^[^\S\r\n]*\{.{50,}\}[^\S\r\n]*,?[^\S\r\n]*$/gm)) { const entry = line.trim(); if (listEntries(entry).length) seen.set(entry, (seen.get(entry) ?? 0) + 1); } return seen; };
+  const count = (text: string) => { const seen = new Map<string, number>(); for (const [line] of text.matchAll(/^[^\S\r\n\u2028\u2029]*\{.{50,}\}[^\S\r\n\u2028\u2029]*(?:,[^\S\r\n\u2028\u2029]*)?$/gm)) { const entry = line.trim(); if (listEntries(entry).length) seen.set(entry, (seen.get(entry) ?? 0) + 1); } return seen; };
   const old = count(before);
   return [...count(after)].find(([entry, times]) => times > Math.max(1, old.get(entry) ?? 0))?.[0] ?? null;
 }
@@ -724,7 +728,7 @@ export class GoalEngine {
     for (let attempt = 0; attempt < tries; attempt++) {
       const text = await this.ask(run, model, prompt, signal, maxTokens, schema, temperature);
       try {
-        const value = JSON.parse(text.trim().replace(/^```(?:json)?|```$/g, "")) as T;
+        const value = readJson<T>(text);
         if (value && typeof value === "object" && usable(value)) return value;
       } catch { /* try again */ }
     }

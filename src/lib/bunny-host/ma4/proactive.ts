@@ -264,7 +264,7 @@ export function deliverAt(prefs: NotificationPrefs, now: number): number {
 }
 /** Notifications may reach a phone: no paths, tokens, stack traces or long content. */
 export function sanitize(value: string, max = 200): string {
-  let out = value.replace(/\s{2,}/g, (gap) => (/\n\s/.test(gap) ? "\n " : gap)).replace(/\n at [^\n]+/g, "").replace(/[A-Za-z]:\\[^\s"'<>|]+/g, "[path]").replace(/(^|[\s("'])\/(?:[^\s/"']+\/)+[^\s"']*/g, "$1[path]");
+  let out = value.replace(/\r?\n(?<!\n\s*?\n)\s+at [^\n]+/g, "").replace(/[A-Za-z]:\\[^\s"'<>|]+/g, "[path]").replace(/(^|[\s("'])\/(?:[^\s/"']+\/)+[^\s"']*/g, "$1[path]");
   for (const rule of CHECKPOINT_SECRET_PATTERNS) out = out.replace(new RegExp(rule.pattern.source, rule.pattern.flags.includes("g") ? rule.pattern.flags : rule.pattern.flags + "g"), "[redacted]");
   return out.replace(/\s+/g, " ").trim().slice(0, max);
 }

@@ -8,6 +8,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { hideAddresses } from "./native-notifications.ts";
 
 export type OperationalHealthSummary = {
   schema: "bunny-operational-health/1";
@@ -155,12 +156,12 @@ const FORBIDDEN_FIELD_KEYS = new Set([
 const REDACTION_REGEXES: readonly [RegExp, string][] = [
   [/\b(?:sk-[A-Za-z0-9]{16,}|gsk_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16})\b/g, "[REDACTED_SECRET]"],
   [/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [REDACTED_TOKEN]"],
-  [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[REDACTED_JWT]"],
+  // Looks once per run of letters whether two more parts follow, and only then for the beginning.
+  [/(?<![\w-])(?=[\w-]+\.[\w-]{10,}\.[\w-]{10,}\b)([\w-]*?)\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}\b/g, "$1[REDACTED_JWT]"],
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]"],
   [/[A-Za-z]:\\Users\\[^\s"'\\]+(?:\\[^\s"']*)?/g, "[REDACTED_USER_PATH]"],
   [/\/Users\/[^\s"'/]+(?:\/[^\s"']*)?/g, "[REDACTED_USER_PATH]"],
   [/\/home\/[^\s"'/]+(?:\/[^\s"']*)?/g, "[REDACTED_USER_PATH]"],
-  [/[A-Za-z0-9._%+-]{1,256}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[REDACTED_EMAIL]"],
 ];
 
 export function redactDiagnosticString(value: string): string {
@@ -168,7 +169,7 @@ export function redactDiagnosticString(value: string): string {
   for (const [pattern, replacement] of REDACTION_REGEXES) {
     out = out.replace(pattern, replacement);
   }
-  return out;
+  return hideAddresses(out, "[REDACTED_EMAIL]");
 }
 
 export function scrubDiagnosticValue(value: unknown): unknown {
