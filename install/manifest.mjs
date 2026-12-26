@@ -15,6 +15,16 @@ export const desktopManifest = {
   ],
 };
 
+/**
+ * Sent with every page. Never framed (approval clickjacking), no address given away, and only Bunny's own code runs and is
+ * talked to. Inline code is needed for the page's first paint.
+ */
+export const PAGE_HEADERS = {
+  "x-frame-options": "DENY",
+  "content-security-policy": "frame-ancestors 'none'; script-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'self'",
+  "referrer-policy": "no-referrer",
+};
+
 export function allowedOrigins(remoteUrl, port = 8082) {
   const origins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
   if (remoteUrl) {

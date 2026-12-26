@@ -25,7 +25,7 @@ export type GoalRun = {
   id: string; goal: string; model: string | null; status: GoalStatus; folder: string;
   steps: GoalStep[]; /** Checks already made, so none is repeated forever. */ checked?: string[]; /** How often each browser error was worked on. */ fixes?: Record<string, number>; notes: string; guidance: string[]; round: number;
   activity: string; reason: string | null; modelUsed: string | null;
-  modelCalls: number; outputTokens: number; activeMs: number; limitMs: number;
+  modelCalls: number; outputTokens: number; /** Missing in goals from before it was counted. */ inputTokens?: number; activeMs: number; limitMs: number;
   createdAt: number; updatedAt: number; finishedAt: number | null;
 };
 /** Trouble that passes by itself, unlike a model that is not installed. */
@@ -528,7 +528,7 @@ export class GoalEngine {
         id: run.id, goal: clip(run.goal, 300), status: run.status, folder: run.folder, activity: run.activity, reason: run.reason, model: run.modelUsed, round: run.round,
         done: run.steps.filter((step) => step.state === "done" || step.state === "problem").length, total: run.steps.length,
         steps: run.steps.slice(-14).map(({ id, title, state, note }) => ({ id, title, state, note })),
-        activeMs: run.activeMs, limitMs: run.limitMs, modelCalls: run.modelCalls, outputTokens: run.outputTokens, createdAt: run.createdAt, updatedAt: run.updatedAt, finishedAt: run.finishedAt,
+        activeMs: run.activeMs, limitMs: run.limitMs, modelCalls: run.modelCalls, outputTokens: run.outputTokens, inputTokens: run.inputTokens ?? null, createdAt: run.createdAt, updatedAt: run.updatedAt, finishedAt: run.finishedAt,
       })),
     };
   }
@@ -542,7 +542,7 @@ export class GoalEngine {
     const run: GoalRun = {
       id, goal, model: input.model || null, status: "queued", folder: `Goals/${slugifyTopic(goal)}-${id.slice(0, 6)}`,
       steps: [], notes: "", guidance: [], round: 0, activity: "Waiting to start", reason: null, modelUsed: null,
-      modelCalls: 0, outputTokens: 0, activeMs: 0, limitMs: hours * 3_600_000, createdAt: now, updatedAt: now, finishedAt: null,
+      modelCalls: 0, outputTokens: 0, inputTokens: 0, activeMs: 0, limitMs: hours * 3_600_000, createdAt: now, updatedAt: now, finishedAt: null,
     };
     if (input.seed?.trim()) this.deps.files.write(`${run.folder}/${SEED}`, input.seed);
     this.runs.unshift(run);
@@ -673,6 +673,9 @@ export class GoalEngine {
         const started = Date.now();
         try {
           const reply = await this.deps.chat({ model, messages, schema, maxTokens, signal, temperature });
+          // Before anything is thrown away: a useless answer took its time and tokens too.
+          run.modelCalls++; run.outputTokens += reply.outputTokens;
+          if (run.inputTokens !== undefined) run.inputTokens += reply.promptTokens ?? 0;
           if (reply.looped && !reply.text.trim()) throw new NoAnswer("The model thought in circles and gave no answer.");
           // Not an outage: the same request would take as long again and end the same way.
           if (!reply.text.trim() && reply.truncated && !schema) throw new NoAnswer("The model used up its whole answer thinking and wrote nothing.");
@@ -683,7 +686,7 @@ export class GoalEngine {
           }
           if (!reply.text.trim()) throw new Error("The model gave an empty answer.");
           this.gauge.learn(model ?? "", messages.map((message) => message.content).join("\n"), reply.promptTokens);
-          run.modelCalls++; run.outputTokens += reply.outputTokens; run.modelUsed = reply.model; this.loaded.add(reply.model);
+          run.modelUsed = reply.model; this.loaded.add(reply.model);
           if (reply.looped && ++stuck < 3) { attempt--; continue; } // another try usually goes well; more of the same never does
           return reply;
         } catch (error) {

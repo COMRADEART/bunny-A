@@ -115,6 +115,8 @@ export class TaskManager {
   routingPriority: RoutingPriority = "balanced";
   /** What the owner's model test measured; the Host connects it. */
   localScores: () => readonly LocalScore[] = () => [];
+  /** Told what each finished attempt used, when its provider reported it. */
+  onTokens: (usage: TokenUsage) => void = () => undefined;
   setRoutingPriority(priority: RoutingPriority) {
     this.db.db.prepare("INSERT INTO settings(key,value) VALUES('routing_priority',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(priority);
     this.routingPriority = priority;
@@ -1123,7 +1125,7 @@ export class TaskManager {
     if (task.constraints?.preferredLocalModel && !pin && task.model !== task.constraints.preferredLocalModel) {
       return { ok: false, reason: "Preferred local model was replaced. No authorized alternate was selected." };
     }
-    const fresh = codexCompatibilityFresh(provider, Date.now());
+    const fresh = codexCompatibilityFresh(provider, Date.now(), task);
     return fresh.ok
       ? { ok: true }
       : {
@@ -1189,7 +1191,7 @@ export class TaskManager {
       );
       if (check.ok) {
         const provider = live.find((entry) => entry.id === next.provider_id)!;
-        const fresh = codexCompatibilityFresh(provider, Date.now());
+        const fresh = codexCompatibilityFresh(provider, Date.now(), task);
         if (fresh.ok)
           return {
             provider: next.provider_id,
@@ -2078,6 +2080,7 @@ export class TaskManager {
     let pendingProgress: TaskProgress | null = null;
     let reportedUsage: TokenUsage | null = null;
     let settledUsage: TokenUsage | null = null;
+    let countedUsage: TokenUsage | null = null;
     const flush = () => {
       if (flushTimer) {
         clearTimeout(flushTimer);
@@ -2354,6 +2357,7 @@ export class TaskManager {
         }[] = [];
         for (;;) {
           const result = await session.done;
+          if (reportedUsage && reportedUsage !== countedUsage) this.onTokens(countedUsage = reportedUsage);
           if(connectionReservation!==null){
             this.connections.settle(connectionReservation,result.ok);
             this.sessionLedger.settle(connectionReservation,result.ok,this.db.get(id),reportedUsage!==settledUsage?reportedUsage:null);

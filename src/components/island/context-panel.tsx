@@ -11,6 +11,7 @@ import { WEAPON_LABEL } from "@/lib/bunny-host/personal-agents";
 import { drawerEdgeFor } from "@/lib/bunny-host/widgets";
 import { escapeClosesDrawer } from "./workspace-layout";
 import { ThinkingOrb } from "./thinking-orb";
+import { todayTokens } from "@/lib/bunny-host/token-words";
 
 /**
  * The right context panel: Personal Agents, reviews, Host state, what models are running, real Host telemetry and quick
@@ -186,6 +187,7 @@ export function ContextPanel({
         ) : (
           <p className="cx-muted">{telemetry.label}</p>
         )}
+        {store.tokenUse ? <p className="cx-muted" style={{ margin: "4px 0 0" }}>Tokens today: {todayTokens(store.tokenUse)}</p> : null}
       </section>
 
       <section className="cx-section" aria-labelledby="cx-actions">

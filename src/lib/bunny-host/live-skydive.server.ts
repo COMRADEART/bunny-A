@@ -123,6 +123,8 @@ export type LiveSkydiveEngineOptions = {
   runVisionModel?: (req: LiveSkydiveVisionModelRequest) => Promise<LiveSkydiveVisionModelResult>;
   shieldedApps?: string[];
   ollamaHost?: string;
+  /** What the model reported for one look at the screen. */
+  onTokens?: (read: number | undefined, written: number | undefined) => void;
 };
 
 export const DEFAULT_SHIELDED_APPS: readonly string[] = [
@@ -561,7 +563,7 @@ async function resolveOllamaVisionModel(
   };
 }
 
-function createDefaultOllamaVisionRunner(ollamaHost?: string) {
+function createDefaultOllamaVisionRunner(ollamaHost?: string, onTokens?: LiveSkydiveEngineOptions["onTokens"]) {
   return async (req: LiveSkydiveVisionModelRequest): Promise<LiveSkydiveVisionModelResult> => {
     const baseUrl = ollamaBaseUrl(ollamaHost);
     let resolvedModel: string | null = null;
@@ -613,7 +615,10 @@ function createDefaultOllamaVisionRunner(ollamaHost?: string) {
       const data = (await chatRes.json()) as {
         message?: { content?: string };
         response?: string;
+        prompt_eval_count?: number;
+        eval_count?: number;
       };
+      onTokens?.(data.prompt_eval_count, data.eval_count);
       const output = typeof data.message?.content === "string"
         ? data.message.content
         : typeof data.response === "string"
@@ -711,7 +716,7 @@ export class LiveSkydiveEngine {
 
   constructor(options: LiveSkydiveEngineOptions = {}) {
     this.runVisionModel =
-      options.runVisionModel ?? createDefaultOllamaVisionRunner(options.ollamaHost);
+      options.runVisionModel ?? createDefaultOllamaVisionRunner(options.ollamaHost, options.onTokens);
 
     this.state = {
       active: false,

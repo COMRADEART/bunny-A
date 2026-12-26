@@ -16,6 +16,7 @@ test("security page: the chosen round is shown, else the newest, and a removed o
   assert.equal(shownRound(runs, "gone")?.id, "new");
   assert.equal(shownRound([], "old"), null);
   assert.equal(roundLine(runs[0]!), "Shop · Completed · 2 min of work");
+  assert.equal(roundLine({ ...runs[0]!, inputTokens: 40_000, outputTokens: 2_500 }), "Shop · Completed · 2 min of work · 2.5K tokens written, 40K read");
 });
 
 test("security page: every finding is in exactly one group, and says honestly how it is known", () => {

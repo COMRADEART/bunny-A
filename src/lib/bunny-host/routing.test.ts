@@ -527,6 +527,12 @@ test("T3 §17/§34: codex compatibility freshness is a pre-launch gate; absent p
   assert.match(stale.reason ?? "", /stale/);
   assert.equal(codexCompatibilityFresh(live("codex"), now).ok, true, "absence is UNKNOWN: the untouched MA2 adapter gate remains the authority");
   assert.equal(codexCompatibilityFresh(live("claude"), now).ok, true);
+  // Not proven for Missions: a Mission (or any request with an approved scope) is refused, a normal request is not.
+  const unproven = live("codex", { securityCompatibility: { ...profile(now), compatibilityClass: "UNVALIDATED" } as ProviderLive["securityCompatibility"] });
+  assert.equal(codexCompatibilityFresh(unproven, now).ok, false, "without word that it is a normal request, it is refused");
+  assert.equal(codexCompatibilityFresh(unproven, now, { executionScope: { access: "read" } }).ok, false);
+  assert.equal(codexCompatibilityFresh(unproven, now, { mission: { missionId: "m", stepId: "s" } }).ok, false);
+  assert.equal(codexCompatibilityFresh(unproven, now, {}).ok, true);
 });
 // ── §21 taxonomy ─────────────────────────────────────────────────────────────
 test("T3 §21: every failure signature classifies into exactly one taxonomy; the default stays EXECUTION_FAILED", () => {

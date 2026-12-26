@@ -32,6 +32,7 @@ export type SecurityRound = {
   phase: "copy" | "attack" | "defend" | "again" | "report"; by: WeaponId | null; turn: number;
   findings: SecurityFinding[]; left: string[]; changed: string[]; notes: string[]; summary: string;
   decision: "applied" | "kept" | "undone" | null; refused: Refused[]; activity: string; reason: string | null;
+  /** Missing in rounds from before they were counted. */ inputTokens?: number; outputTokens?: number;
   hashes: Record<string, string>; activeMs: number; limitMs: number; createdAt: number; updatedAt: number; finishedAt: number | null;
 };
 export type SecurityRoundDeps = {
@@ -110,7 +111,7 @@ export class SecurityRoundEngine {
     const now = Date.now();
     const run: SecurityRound = {
       id: randomUUID(), projectId, projectName: project.name, status: "queued", phase: "copy", by: null, turn: 0, findings: [], left: [], changed: [], notes: [], summary: "",
-      decision: null, refused: [], activity: "Waiting to start", reason: null, hashes: {}, activeMs: 0, limitMs: this.deps.limitMs ?? SECURITY_LIMITS.limitMs, createdAt: now, updatedAt: now, finishedAt: null,
+      decision: null, refused: [], activity: "Waiting to start", reason: null, hashes: {}, inputTokens: 0, outputTokens: 0, activeMs: 0, limitMs: this.deps.limitMs ?? SECURITY_LIMITS.limitMs, createdAt: now, updatedAt: now, finishedAt: null,
     };
     this.runs.unshift(run);
     for (const old of this.runs.slice(SECURITY_LIMITS.kept)) if (["completed", "stopped"].includes(old.status)) { rmSync(this.home(old), { recursive: true, force: true }); this.runs.splice(this.runs.indexOf(old), 1); }
@@ -458,6 +459,7 @@ Fix this one weakness with the smallest change that keeps everything working. "f
       try {
         const asked = this.deps.pickModel?.(role, avoid) ?? null, reply = await this.deps.chat({ model: asked, messages, schema, maxTokens: ANSWER, signal, temperature: 0.2 + odd * 0.2 });
         this.gauge.learn(asked ?? "", `${SYSTEM}\n${prompt}`, reply.promptTokens);
+        if (run.outputTokens !== undefined) { run.outputTokens += reply.outputTokens; run.inputTokens = (run.inputTokens ?? 0) + (reply.promptTokens ?? 0); }
         text = reply.text; model = reply.model; this.loaded.add(model);
       } catch (error) {
         signal.throwIfAborted();

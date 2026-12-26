@@ -305,6 +305,8 @@ type Island = Preferences & {
   boxes: BoxesView | null;
   /** Security rounds on copies of the owner's projects (workstation only). */
   security: NonNullable<HostSnapshot["security"]> | null;
+  /** Tokens used today and this week (workstation only). */
+  tokenUse: NonNullable<HostSnapshot["tokenUse"]> | null;
   /** The layout this window edits: the device's own, or the Host's. */
   shownWidgets: () => WidgetPreference;
   /** `baseRevision` is the Host revision the edit started from, so a draft opened before another window's change is refused. */
@@ -880,6 +882,7 @@ export const useIsland = create<Island>((set, get) => {
       uiStudio: snapshot.uiStudio ?? null,
       boxes: snapshot.boxes ?? null,
       security: snapshot.security ?? null,
+      tokenUse: snapshot.tokenUse ?? null,
       intelligence: snapshot.intelligence ?? null,
       connections: snapshot.connections ?? null,
       deviceConnections: snapshot.deviceConnections ?? [],
@@ -957,6 +960,7 @@ export const useIsland = create<Island>((set, get) => {
       uiStudio: null,
       boxes: null,
       security: null,
+      tokenUse: null,
       routingLearning: null,
       voicePersonalization: null,
       characterAppearance: null,
@@ -1404,6 +1408,7 @@ export const useIsland = create<Island>((set, get) => {
     uiStudio: null,
     boxes: null,
     security: null,
+    tokenUse: null,
     shownTheme: () => effectivePreference(themeInputs()),
     setUiTheme: async (patch, onRefused) => {
       const state = get();

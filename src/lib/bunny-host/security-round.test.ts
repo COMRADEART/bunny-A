@@ -29,7 +29,7 @@ function rig(files: Record<string, string>, answer: (ask: Ask, index: number, si
     const prompt = messages.map((message) => message.content).join("\n"), fix = "changes" in (schema as { properties: object }).properties;
     const ask: Ask = { who: fix ? "gada" : /way in/.test(prompt) ? "spear" : /Attacker: access/.test(prompt) ? "sword" : "chakra", prompt };
     asks.push(ask);
-    return { text: await answer(ask, asks.length - 1, signal), truncated: false, outputTokens: 1, model: "fake" };
+    return { text: await answer(ask, asks.length - 1, signal), truncated: false, promptTokens: 50, outputTokens: 1, model: "fake" };
   };
   const engine = new SecurityRoundEngine({
     stateFile: join(dir, "security-rounds.json"), folder: join(dir, "security"), project: (id) => { if (id !== "p1") throw new Error("Project not found."); return { name: "My project", path: root }; },
@@ -303,5 +303,14 @@ test("round: a project full of data still fits the model's window", async () => 
     await r.until(r.engine.start("p1").id, "completed", "paused");
     assert.ok(r.asks.length > 2);
     for (const ask of r.asks) assert.ok(ask.prompt.length / 2 + 4_000 <= 32_768, `${ask.who}: ${ask.prompt.length} characters`);
+  } finally { await r.clean(); }
+});
+
+test("round: it shows how many tokens it used, also for answers nobody could read", async () => {
+  const r = rig({ "server.js": SERVER }, (ask, index) => index === 0 ? "not json" : ask.who === "gada" ? goodFix(ask.prompt) : nothing);
+  try {
+    await r.until(r.engine.start("p1").id, "completed", "paused");
+    const shown = r.engine.snapshot().runs[0]!;
+    assert.deepEqual([shown.outputTokens, shown.inputTokens], [r.asks.length, r.asks.length * 50]);
   } finally { await r.clean(); }
 });

@@ -3,7 +3,7 @@ import { Cpu, Cloud, Eye, EyeOff, KeyRound, ShieldCheck } from "lucide-react";
 import { useIsland } from "@/store/use-island";
 import { ConnectedAccounts, RoutingPrivacy } from "./accounts";
 import { HarnessManager } from "./harness-manager";
-import { SessionUsage } from "./session-usage";
+import { SessionUsage, TokenUsage } from "./session-usage";
 import { RoutingImprovement } from "./routing-improvement";
 import type { IntelligenceSnapshot } from "@/lib/bunny-host/intelligence-snapshot";
 import type { JevPolicy } from "@/lib/bunny-host/intelligence";
@@ -114,6 +114,7 @@ export function AiModelsSettings() {
           <RoutingImprovement />
         ) : section === "Usage & limits" ? (
           <>
+            <TokenUsage />
             <SessionUsage />
             {intelligence ? <PrivacyUsage key={JSON.stringify(intelligence.jev.limits)} intelligence={intelligence} /> : null}
           </>

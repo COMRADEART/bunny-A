@@ -412,15 +412,20 @@ export function preLaunchRevalidate(candidate: { provider_id: ProviderId; model_
   return { ok: true };
 }
 
-/** M-A-2 Codex binary-compatibility freshness, mirrored from orch/compatibility.ts as a fail-fast pre-launch (§17). The adapter's own gate stays the authority. */
-export function codexCompatibilityFresh(provider: ProviderLive, now: number): { ok: boolean; reason?: string } {
+/**
+ * M-A-2 Codex binary-compatibility freshness, mirrored from orch/compatibility.ts as a fail-fast pre-launch (§17). The adapter's own gate stays the authority.
+ * `task` says who asks. Only Missions and scoped requests need a Codex that was proven safe for them, exactly as in the adapter: no Codex on a Mac is, and a
+ * normal request, approved by the person, runs there in Codex's own sandbox. A Codex known to lack the controls is refused for everyone.
+ */
+export function codexCompatibilityFresh(provider: ProviderLive, now: number, task?: { mission?: unknown; executionScope?: unknown }): { ok: boolean; reason?: string } {
   if (provider.id !== "codex") return { ok: true };
   const profile = provider.securityCompatibility;
   // Absence here is UNKNOWN, never a refusal: the adapter's own MA2 binary gate (untouched, §34)
   // remains the authority that refuses an unvalidated codex at launch.
   if (!profile) return { ok: true };
   if (profile.policyVersion !== CODEX_SECURITY_POLICY_VERSION) return { ok: false, reason: "Codex security policy version has not been validated." };
-  if (profile.compatibilityClass !== "VALIDATED") return { ok: false, reason: profile.reason };
+  const normalRequest = !!task && !task.mission && !task.executionScope;
+  if (profile.compatibilityClass !== "VALIDATED" && !(normalRequest && profile.compatibilityClass === "UNVALIDATED")) return { ok: false, reason: profile.reason };
   if (!Number.isFinite(profile.checkedAt) || now - profile.checkedAt >= CODEX_COMPATIBILITY_MAX_AGE_MS || profile.checkedAt > now + 1000) return { ok: false, reason: "Codex security compatibility evidence is stale; refresh providers." };
   return { ok: true };
 }

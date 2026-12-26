@@ -56,7 +56,7 @@ struct InlineSecurityCard: View {
             if status == "running" { ProgressView().controlSize(.small) }
             VStack(alignment: .leading, spacing: 2) {
                 Text(run.isEmpty ? "Security round" : jsonStr(run, "activity")).font(.system(size: 12.5, weight: .semibold)).foregroundColor(BunnyPalette.text)
-                Text("\(jsonStr(run, "projectName")) · \(status.capitalized) · \(jsonInt(run, "activeMs") / 60_000) min of work").font(.system(size: 11)).foregroundColor(BunnyPalette.muted)
+                Text("\(jsonStr(run, "projectName")) · \(status.capitalized) · \(jsonInt(run, "activeMs") / 60_000) min of work\(TokenWords.used(run).isEmpty ? "" : " · " + TokenWords.used(run))").font(.system(size: 11)).foregroundColor(BunnyPalette.muted)
             }
             Spacer()
             if status == "paused" { command("Continue", "securityround.resume") }

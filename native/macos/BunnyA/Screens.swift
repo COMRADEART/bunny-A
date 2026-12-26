@@ -1305,6 +1305,11 @@ struct ApprovalsScreen: View {
                                     Text(diff).font(.system(size: 11, design: .monospaced)).frame(maxWidth: .infinity, alignment: .leading)
                                 }.frame(maxHeight: 280)
                             }
+                            if let problem = store.approvalProblem, problem.key == item.key {
+                                Label(problem.text, systemImage: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 12, weight: .semibold)).foregroundColor(BunnyPalette.warning)
+                                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                            }
                             HStack(spacing: 10) {
                                 if item.category == "action" && store.inspectedActionKey != item.key {
                                     Button("Inspect Action") { Task { await store.inspectAction(item) } }
@@ -1752,6 +1757,23 @@ struct ModelsScreen: View {
                             if res.ok { store.macEcosystem = jsonDict(res.data, "data") ?? res.data }
                         }
                     }.buttonStyle(GlassSecondaryButtonStyle())
+                }
+
+                if let use = store.tokenUse {
+                    GlassCard {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Tokens used").font(.system(size: 13, weight: .semibold)).foregroundColor(BunnyPalette.text)
+                            ForEach([("Today", "today"), ("Last 7 days", "week")], id: \.1) { title, key in
+                                let day = jsonDict(use, key) ?? [:]
+                                Text("\(title): \(TokenWords.short(TokenWords.total(day)))").font(.system(size: 12, weight: .semibold)).foregroundColor(BunnyPalette.text)
+                                ForEach(TokenWords.rows(day), id: \.name) { row in
+                                    Text("\(row.name): \(row.used)").font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted)
+                                }
+                            }
+                            Text("Counted when an answer ends. Answers you stop halfway are not included.").font(.system(size: 11)).foregroundColor(BunnyPalette.subtle)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
 
                 if !store.macEcosystem.isEmpty {

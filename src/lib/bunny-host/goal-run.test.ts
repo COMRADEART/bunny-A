@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addedTwice, checkFile, copiedEntry, entriesWanted, fitCode, fitText, lostEntries, onlyLooks, withoutRepeats, codeClues, fitHistory, GoalEngine, GOAL_FORMAT, joinReply, looseFind, mergeOutput, missingReferences, parseOutput, stitch, type GoalChat, type GoalDeps } from "./goal-run.server.ts";
+import { addedTwice, checkFile, copiedEntry, entriesWanted, fitCode, fitText, lostEntries, onlyLooks, withoutRepeats, codeClues, fitHistory, GoalEngine, GOAL_FORMAT, GOAL_SCHEMA, joinReply, looseFind, mergeOutput, missingReferences, parseOutput, stitch, type GoalChat, type GoalDeps } from "./goal-run.server.ts";
 
 const signalless = (text: string, truncated = false) => ({ text, truncated, outputTokens: 1, model: "fake" });
 const file = (name: string, body: string, notes = "") => `=== FILE: ${name} ===\n${body}\n=== END FILE ===\n${notes ? `=== NOTES ===\n${notes}\n=== END NOTES ===` : ""}`;
@@ -614,4 +614,27 @@ test("goal: a very long goal stays within its window, its limits and its state f
     assert.ok(statSync(join(r.dir, "goals.json")).size < 200_000);
     assert.equal(r.awake.now, 0);
   } finally { await r.clean(); }
+});
+
+test("goal: every answer counts towards its tokens, also one that was thrown away", async () => {
+  let steps = 0;
+  const used = (text: string, more: object = {}) => ({ text, truncated: false, promptTokens: 100, outputTokens: 10, model: "fake", looped: false, ...more });
+  const r = rig((ask) => ask.kind === "plan" ? used(plan("a")) as never : ask.kind === "review" ? used(verdict(true)) as never
+    : (++steps === 1 ? used("", { looped: true, outputTokens: 3_000 }) : used(file("a.js", "let ok = 1;"))) as never);
+  try {
+    const run = await r.until(r.engine.start({ goal: "make it" }).id, "completed");
+    const shown = r.engine.snapshot().runs[0]!, thrown = 1, plain = r.asks.filter((ask) => !/THIS STEP: Check:/.test(ask.prompt)).length - thrown, checks = r.asks.length - plain - thrown;
+    assert.equal(shown.outputTokens, 3_000 + plain * 10 + checks);
+    assert.equal(shown.inputTokens, (plain + thrown) * 100);
+    assert.equal(run.modelCalls, r.asks.length);
+  } finally { await r.clean(); }
+});
+
+test("goal: one from before reading was counted says so instead of showing too little", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bunny-goal-old-"));
+  const old = { id: "old", goal: "g", model: null, status: "completed", folder: "Goals/g", steps: [], notes: "", guidance: [], round: 1, activity: "Done", reason: null, modelUsed: "m", modelCalls: 5, outputTokens: 50, activeMs: 1, limitMs: 2, createdAt: 1, updatedAt: 1, finishedAt: 1 };
+  writeFileSync(join(dir, "goals.json"), JSON.stringify({ schema: GOAL_SCHEMA, runs: [old] }));
+  const r = rig(() => FINE, { dir });
+  try { assert.deepEqual([r.engine.snapshot().runs[0]!.inputTokens, r.engine.snapshot().runs[0]!.outputTokens], [null, 50]); }
+  finally { await r.clean(); }
 });
