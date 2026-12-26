@@ -13,9 +13,10 @@ import SwiftUI
     s.statusText = "Host credentials not found — start Bunny Host"
     for m in ["nomic-embed-text:latest", "bge-m3:latest", "all-minilm:l6-v2", "multilingual-e5-large:latest", "gte-large:latest", "hf.co/someone/bge-m3-GGUF:Q8_0", "paraphrase-multilingual:latest"] { precondition(ModelOption.comparesOnly(m), m) }
     for m in ["gemma3n:e4b", "nemotron-3.5-bolt:e4b", "qwen3.5:9b", "phi4-mini:latest", "hf.co/someone/Muse-30B-GGUF:Q4_K_M", "granite4:tiny-h"] { precondition(!ModelOption.comparesOnly(m), m) }
-    s.providers = [["id": "ollama", "local_or_cloud": "local", "models": ["bge-m3:latest", "qwen3.5:9b"]]]
+    let untouched = s.snapshot
+    s.snapshot["providers"] = [["id": "ollama", "local_or_cloud": "local", "models": ["bge-m3:latest", "qwen3.5:9b"]]]
     precondition(s.modelOptions.compactMap(\.model) == ["qwen3.5:9b"], "the picker offers only models that can answer")
-    s.providers = []
+    s.snapshot = untouched
     func capture(_ v: NSView, _ name: String) {
       RunLoop.main.run(until: Date().addingTimeInterval(0.16))
       v.layoutSubtreeIfNeeded()
