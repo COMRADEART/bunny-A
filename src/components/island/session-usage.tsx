@@ -39,7 +39,7 @@ export function SessionUsage() {
   const ledger = store.sessionLedger;
   const scheduler = store.scheduler;
   if (!ledger || !scheduler)
-    return <p className="caption">{store.viewer?.kind === "device" ? "Usage and scheduling are managed on the workstation (Windows Host)." : "Session usage needs the updated Bunny Host."}</p>;
+    return <p className="caption">{store.viewer?.kind === "device" ? "Usage and scheduling are managed on the workstation." : "Session usage needs the updated Bunny Host."}</p>;
   const nameOf = (slot: number | null) => {
     if (slot === null) return "Not owned by a Personal Agent";
     const config = store.personalAgents?.slots.find((row) => row.slot === slot);

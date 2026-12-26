@@ -16,7 +16,7 @@ export function ConnectedAccounts() {
     return (
       <section className="ai-card">
         <h3>AI accounts</h3>
-        <p>Account sign-in and permissions are managed on your Windows PC.</p>
+        <p>Account sign-in and permissions are managed on your computer.</p>
         {store.deviceConnections.map((row) => (
           <p key={`${row.catalog}:${row.mode}`}>
             <strong>{row.name}</strong> · {ACCOUNT_STATUS[row.status]} ·{" "}
@@ -229,7 +229,7 @@ function AccountCard({ entry, rows }: { entry: CatalogEntry; rows: ConnectionVie
             </button>
           ) : null}
           <p className="caption">
-            Encrypted with Windows DPAPI for this profile. Saving does not verify inference or
+            Encrypted for your account on this computer. Saving does not verify inference or
             enable billing. The field clears after use.
           </p>
         </div>
@@ -379,7 +379,7 @@ export function RoutingPrivacy() {
     snapshot = store.connections;
   const [message, setMessage] = useState("");
   if (!snapshot)
-    return <p className="caption">Routing privacy is managed on the Windows workstation.</p>;
+    return <p className="caption">Routing privacy is managed on the workstation.</p>;
   const policy = snapshot.policy;
   const update = (patch: Partial<RoutingPrivacyPolicy>) =>
     void store.connectionCommand(

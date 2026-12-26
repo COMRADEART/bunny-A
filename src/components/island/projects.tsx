@@ -8,7 +8,7 @@ import type {
   RegisteredProject,
 } from "@/lib/bunny-host/project-types";
 import { projectExecutable, projectPageRange, projectStatus, projectTags } from "./project-model";
-import { Empty, NAMES } from "./ui";
+import { Empty, NAMES, PageHeading } from "./ui";
 import "./projects.css";
 
 type Tab =
@@ -133,16 +133,10 @@ export function Projects() {
   };
   return (
     <div className="projects-workspace">
-      <div className="page-heading">
-        <div>
-          <p className="eyebrow">Projects</p>
-          <h1>{project?.name ?? "A home for your work."}</h1>
-          <p>
-            {selectedId
-              ? "Your workspace, its Agents, and the work they retain."
-              : "Organize existing folders and continue work with the right context."}
-          </p>
-        </div>
+      <PageHeading
+        title={project?.name ?? "Projects"}
+        detail={selectedId ? "Your workspace, its Agents, and the work they retain." : "Organize existing folders and continue work with the right context."}
+      >
         <button
           className="btn secondary"
           disabled={!online || busy}
@@ -151,7 +145,7 @@ export function Projects() {
           <Plus size={16} />
           Add project
         </button>
-      </div>
+      </PageHeading>
       {!online && (
         <p className="project-message" role="status">
           Connect to your workstation to load Projects and their history.

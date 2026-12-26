@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { PageHeading } from "./ui";
 import { useIsland } from "@/store/use-island";
 import { changeOpen, decisionView, findingGroups, findingLine, roundLine, SECURITY_TEAM, shownRound, type RoundView, type SecurityChange } from "./security-model";
 
@@ -44,13 +45,7 @@ export function SecurityRounds() {
 
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <p className="eyebrow">Security</p>
-          <h1>Security round</h1>
-          <p>Three agents look for weak spots in a copy of your project, and one fixes them there. The copy has no internet. Your project only changes when you say so.</p>
-        </div>
-      </div>
+      <PageHeading title="Security round" detail="Three agents look for weak spots in a copy of your project, and one fixes them there. The copy has no internet. Your project only changes when you say so." />
       {message ? <p className="caption" role="status">{message}</p> : null}
       <div className="us-layout">
         <aside className="t8-surface us-list" aria-label="Security rounds">

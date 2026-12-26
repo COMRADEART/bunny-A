@@ -96,8 +96,8 @@ export function Proactive({ phone = false }: { phone?: boolean }) {
         </ul>
       ) : null}
       {workstation ? (
-        <div className="actions" role="group" aria-label="Notification settings">
-          <label className="caption">
+        <div className="check-list" role="group" aria-label="Notification settings">
+          <label className="caption policy-row">
             <input type="checkbox" checked={quiet.enabled} disabled={!live}
               onChange={e => void store.ptaskCommand("proactive.prefs", { prefs: { ...snapshot.prefs, quietHours: { ...quiet, enabled: e.target.checked, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } } })} />{" "}
             Quiet hours {quiet.start}–{quiet.end} (notifications wait until they end)

@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Bell, ChevronRight, ShieldCheck } from "lucide-react";
 import { liveProviders, useIsland } from "@/store/use-island";
-import { NAMES, ProviderStatus } from "./ui";
+import { NAMES, PageHeading, ProviderStatus } from "./ui";
 import { Pairing } from "./phone";
 import { MissionSettings } from "./mission";
 import { AiModelsSettings } from "./ai-models";
@@ -50,22 +50,17 @@ function Setting({
  */
 export function Settings({
   initialGroup,
-  heading,
+  heading = { title: "Settings", detail: "How Bunny looks, what it may use, and what it tells you." },
 }: {
   initialGroup?: Group;
-  heading?: { eyebrow: string; title: string };
+  heading?: { title: string; detail: string };
 }) {
   const store = useIsland();
   const [group, setGroup] = useState<Group>(initialGroup ?? (store.accountFocus ? "AI & Models" : "Appearance"));
   const [notification, setNotification] = useState("");
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <p className="eyebrow">{heading?.eyebrow ?? "Settings"}</p>
-          <h1>{heading?.title ?? "Make Bunny feel like yours."}</h1>
-        </div>
-      </div>
+      <PageHeading {...heading} />
       {store.host !== "online" &&
       typeof window !== "undefined" &&
       ["127.0.0.1", "localhost"].includes(window.location.hostname) ? (

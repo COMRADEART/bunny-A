@@ -223,6 +223,8 @@
   width: auto;
   padding: var(--s2);
 }
+.bunny-app.t8-app .cx-open { gap: var(--s2); }
+.bunny-app.t8-app .cx-open span { display: none; }
 .bunny-app.t8-app .cx-section h3 {
   margin: 0 0 var(--s2);
   font-size: var(--text-xs);
@@ -504,6 +506,12 @@
    expanded content joins the split's own flow — a fixed drawer would cover the composer, the offline banner and the
    reopen controls over ~73% of a 390px viewport. The band mirrors phoneViewportProfile and premium.css's own bands. */
 @media (max-width: 767px), (max-height: 500px) and (min-width: 768px) {
+  /* The page has the whole width; the closed panel is one full-width button under it, where it also opens. */
+  .bunny-app.t8-app .workspace-split[data-cols] { grid-template-columns: minmax(0, 1fr); }
+  .bunny-app.t8-app .workspace-split > .cx-panel { margin: 0 var(--s4) var(--s5); }
+  .bunny-app.t8-app .workspace-split > .cx-panel[data-collapsed="true"] { position: static; }
+  .bunny-app.t8-app .cx-panel[data-collapsed="true"] .cx-open { display: flex; align-items: center; justify-content: center; width: 100%; }
+  .bunny-app.t8-app .cx-panel[data-collapsed="true"] .cx-open span { display: inline; }
   .bunny-app.t8-app .workspace-split > .cx-panel[data-collapsed="false"]:not(.ws-drawer) {
     position: static;
     grid-column: 1 / -1;

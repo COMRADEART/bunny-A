@@ -393,6 +393,18 @@ export function ProviderFacts({
     </>
   );
 }
+/** The one header every page has: its name as the menu has it, one line on what it is for, and its actions. */
+export function PageHeading({ title, detail, children }: { title: string; detail?: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="page-heading">
+      <div>
+        <h1>{title}</h1>
+        {detail ? <p>{detail}</p> : null}
+      </div>
+      {children}
+    </div>
+  );
+}
 export function Empty({
   title,
   detail,

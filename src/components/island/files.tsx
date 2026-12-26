@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, FileText, ShieldAlert } from "lucide-react";
 import { useIsland } from "@/store/use-island";
-import { Empty } from "./ui";
+import { Empty, PageHeading } from "./ui";
 import { artifactOpenState, artifactRows, bytesLabel, groupArtifacts, VERDICT_LABEL, type ArtifactRow } from "./files-model";
 
 /**
@@ -49,12 +49,7 @@ export function Files() {
 
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <h1>Files from your Missions</h1>
-          <p>Results your Host produced, grouped by what Bunny verified. Verified files open here.</p>
-        </div>
-      </div>
+      <PageHeading title="Files" detail="Results your Host produced, grouped by what Bunny verified. Verified files open here." />
       {!rows.length &&
         (store.missions ? (
           <Empty

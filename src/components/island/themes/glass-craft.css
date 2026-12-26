@@ -212,10 +212,13 @@
 }
 
 .bunny-app.t8-app[data-ui-theme="glass"] .island-status {
-  display: inline-flex;
+  display: inline-grid;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
-  gap: 8px;
+  column-gap: 8px;
 }
+.bunny-app.t8-app[data-ui-theme="glass"] .island-status > :not(strong, span) { grid-row: 1 / span 2; }
+.bunny-app.t8-app[data-ui-theme="glass"] .island-status > :is(strong, span) { grid-column: 2; justify-self: start; }
 
 .bunny-app.t8-app[data-ui-theme="glass"] .routing-headline {
   display: inline-flex;
