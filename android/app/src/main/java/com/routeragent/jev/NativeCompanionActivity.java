@@ -657,7 +657,7 @@ public final class NativeCompanionActivity extends Activity {
         snapshot=null;
         secure(true);
         LinearLayout body=page("Pair with Workstation");
-        add(body,text("Scan a QR code from your desktop, paste an invite, or enter the HTTPS address and one-time code. Credentials stay protected in Android Keystore.",14,MUTED),10);
+        add(body,text("Enter the HTTPS address and one-time code from Bunny on your computer, or paste an invite. Scanning the QR code opens your browser and pairs the browser, not this app. Credentials stay protected in Android Keystore.",14,MUTED),10);
         if(error!=null) banner(body,"Pairing notice",error,WARN,washWarn);
 
         final TextView inviteBanner=text("",12,SUCCESS);
