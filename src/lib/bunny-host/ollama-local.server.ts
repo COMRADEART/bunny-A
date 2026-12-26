@@ -12,6 +12,21 @@ export const onThisMachine = (base: string) => {
   try { return ["127.0.0.1", "localhost", "[::1]"].includes(new URL(base).hostname); } catch { return false; }
 };
 
+/**
+ * Whether this model runs on this computer, asked now: the Host's own list can be half a minute old, or from before Ollama
+ * started. A model Ollama does not list, and no answer, count as elsewhere.
+ */
+export async function runsOnThisMachine(base: string, model: string, signal: AbortSignal): Promise<boolean> {
+  if (!onThisMachine(base)) return false;
+  try {
+    const response = await fetch(`${base}/api/tags`, { signal: AbortSignal.any([signal, AbortSignal.timeout(4_000)]) });
+    if (!response.ok) return false;
+    const tags = ((await response.json()) as { models?: { name?: string; remote_host?: unknown; remote_model?: unknown }[] }).models ?? [];
+    const tag = tags.find((entry) => entry.name === model || entry.name === `${model}:latest`);
+    return !!tag && !isRemoteOllamaTag(tag);
+  } catch { signal.throwIfAborted(); return false; }
+}
+
 /** Local chat models this computer can hold with room left to work, smallest first. */
 export async function usableLocalModels(base: string, signal: AbortSignal, memory = totalmem()): Promise<{ name: string; size: number }[]> {
   if (!onThisMachine(base)) return [];
