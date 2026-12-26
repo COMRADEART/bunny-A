@@ -161,21 +161,21 @@ struct NotchContentView: View {
     }
 
     private var voiceInfo: (label: String, sfSymbol: String, avatar: String, color: Color) {
-        guard store.connected else { return ("Voice offline", "moon.zzz.fill", "idle", Color(red: 32/255, green: 32/255, blue: 49/255)) }
+        guard store.connected else { return ("Voice offline", "moon.zzz.fill", "idle", BunnyPalette.elevated) }
         let v = store.voiceState
         let open = jsonBool(v, "open")
         let st = jsonStr(v, "state", default: "IDLE").uppercased()
         let muted = jsonBool(v, "muted")
         let hasActive = store.notchChips.contains(where: { $0.isActive })
         if !open { return ("Voice off", "mic.fill", hasActive ? "processing" : "idle", BunnyPalette.elevated) }
-        if muted || st == "MUTED" { return ("Muted", "mic.slash.fill", "sleeping", Color(red: 32/255, green: 32/255, blue: 49/255)) }
+        if muted || st == "MUTED" { return ("Muted", "mic.slash.fill", "sleeping", BunnyPalette.elevated) }
         switch st {
         case "ARMING": return ("Mic starting", "mic.fill", "listening", Color(red: 40/255, green: 60/255, blue: 150/255))
         case "LISTENING": return ("Listening", "waveform", "listening", Color(red: 53/255, green: 80/255, blue: 214/255))
         case "TRANSCRIBING": return ("Recognizing", "ellipsis.bubble.fill", "thinking", Color(red: 53/255, green: 80/255, blue: 214/255))
         case "PROCESSING": return ("Thinking", "ellipsis.bubble.fill", "thinking", Color(red: 53/255, green: 80/255, blue: 214/255))
         case "SPEAKING": return ("Speaking", "speaker.wave.2.fill", "speaking", Color(red: 109/255, green: 79/255, blue: 224/255))
-        case "INTERRUPTED": return ("Interrupted", "pause.fill", "interrupted", Color(red: 32/255, green: 32/255, blue: 57/255))
+        case "INTERRUPTED": return ("Interrupted", "pause.fill", "interrupted", BunnyPalette.elevated)
         case "ERROR", "DEVICE_UNAVAILABLE": return ("Voice error", "exclamationmark.triangle.fill", "idle", Color(red: 78/255, green: 34/255, blue: 40/255))
         default: return ("Voice on", "mic.fill", hasActive ? "processing" : "idle", BunnyPalette.elevated)
         }

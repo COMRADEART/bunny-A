@@ -979,7 +979,7 @@ struct ChatScreen: View {
                 LinearGradient(
                     colors: msg.isUser
                         ? [BunnyPalette.action.opacity(0.20), BunnyPalette.elevated.opacity(0.58)]
-                        : [Color(red: 30/255, green: 30/255, blue: 51/255).opacity(0.72), Color(red: 20/255, green: 20/255, blue: 34/255).opacity(0.76)],
+                        : [BunnyPalette.elevated.opacity(0.72), BunnyPalette.sidebar.opacity(0.76)],
                     startPoint: .top,
                     endPoint: .bottom
                 )
@@ -1443,8 +1443,8 @@ struct ChatScreen: View {
             ZStack {
                 LinearGradient(
                     colors: [
-                        Color(red: 30/255, green: 30/255, blue: 51/255).opacity(0.82),
-                        Color(red: 18/255, green: 18/255, blue: 31/255).opacity(0.88),
+                        BunnyPalette.elevated.opacity(0.82),
+                        BunnyPalette.sidebar.opacity(0.88),
                     ],
                     startPoint: .top,
                     endPoint: .bottom

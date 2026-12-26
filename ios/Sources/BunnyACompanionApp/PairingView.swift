@@ -8,14 +8,14 @@ struct PairingView: View {
     @State private var address = ""
     @State private var pairCode = ""
 
-    private let obsidianBg = Color(red: 7/255, green: 9/255, blue: 15/255)
-    private let cardTop = Color(red: 24/255, green: 30/255, blue: 46/255).opacity(0.78)
-    private let cardBottom = Color(red: 14/255, green: 18/255, blue: 30/255).opacity(0.86)
-    private let fieldBg = Color(red: 10/255, green: 14/255, blue: 24/255).opacity(0.92)
-    private let accentGlow = Color(red: 124/255, green: 155/255, blue: 255/255)
-    private let actionBlue = Color(red: 77/255, green: 107/255, blue: 255/255)
-    private let positiveMint = Color(red: 52/255, green: 211/255, blue: 153/255)
-    private let negativeCoral = Color(red: 248/255, green: 113/255, blue: 113/255)
+    private let obsidianBg = CompanionPalette.bg
+    private let cardTop = CompanionPalette.cardTop.opacity(0.78)
+    private let cardBottom = CompanionPalette.cardBottom.opacity(0.86)
+    private let fieldBg = CompanionPalette.field.opacity(0.92)
+    private let accentGlow = CompanionPalette.glow
+    private let actionBlue = CompanionPalette.action
+    private let positiveMint = CompanionPalette.positive
+    private let negativeCoral = CompanionPalette.negative
 
     var body: some View {
         NavigationStack {
@@ -27,7 +27,7 @@ struct PairingView: View {
                         HStack(spacing: 12) {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(Color(red: 11/255, green: 15/255, blue: 26/255))
+                                    .fill(CompanionPalette.field)
                                 Image(systemName: "hare.fill")
                                     .font(.system(size: 24, weight: .semibold))
                                     .foregroundStyle(accentGlow)
@@ -47,16 +47,16 @@ struct PairingView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("BUNNY A COMPANION")
                                     .font(.caption2.monospaced().bold())
-                                    .foregroundStyle(Color(red: 152/255, green: 162/255, blue: 184/255))
+                                    .foregroundStyle(CompanionPalette.muted)
                                 Text("Pair with Workstation")
                                     .font(.title2.bold())
-                                    .foregroundStyle(Color(red: 240/255, green: 243/255, blue: 250/255))
+                                    .foregroundStyle(CompanionPalette.text)
                             }
                         }
 
                         Text("Scan a QR code from your desktop, paste an invite, or enter the HTTPS address and one-time code. Credentials stay strictly in Apple Keychain on this device.")
                             .font(.subheadline)
-                            .foregroundStyle(Color(red: 152/255, green: 162/255, blue: 184/255))
+                            .foregroundStyle(CompanionPalette.muted)
 
                         Button {
                             #if canImport(UIKit)
@@ -98,7 +98,7 @@ struct PairingView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("WORKSTATION HTTPS ADDRESS")
                                     .font(.caption2.monospaced().bold())
-                                    .foregroundStyle(Color(red: 152/255, green: 162/255, blue: 184/255))
+                                    .foregroundStyle(CompanionPalette.muted)
                                 TextField("https://your-workstation.example", text: $address)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled(true)
@@ -121,7 +121,7 @@ struct PairingView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("ONE-TIME 10-MINUTE PAIRING CODE")
                                     .font(.caption2.monospaced().bold())
-                                    .foregroundStyle(Color(red: 152/255, green: 162/255, blue: 184/255))
+                                    .foregroundStyle(CompanionPalette.muted)
                                 SecureField("Code shown on Workstation", text: $pairCode)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled(true)
@@ -174,7 +174,7 @@ struct PairingView: View {
                                     LinearGradient(colors: [Color.white.opacity(0.22), Color.clear], startPoint: .top, endPoint: .center)
                                 }
                             )
-                            .foregroundStyle(.white)
+                            .foregroundStyle(CompanionPalette.actionInk)
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.24), lineWidth: 1))
                         }

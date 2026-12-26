@@ -134,7 +134,7 @@ struct ResolvedNotchTheme {
 
         if config.notchTheme == "Orbit" {
             return ResolvedNotchTheme(
-                fill: Color(hex: "#29233E")!, fillEnd: BunnyPalette.sidebar,
+                fill: Color(hex: "#1A2540")!, fillEnd: BunnyPalette.sidebar,
                 stroke: BunnyPalette.glow, ink: BunnyPalette.text, muted: BunnyPalette.muted,
                 accent: BunnyPalette.action, accentInk: BunnyPalette.bg, glow: BunnyPalette.glow,
                 cornerRadius: isHorizontal ? 21 : 18, borderWidth: 1, sheenAlpha: 0.08,
@@ -482,20 +482,22 @@ struct ModelOption: Identifiable, Hashable {
 // MARK: - Theme Palette (Obsidian Dark Glass)
 
 enum BunnyPalette {
-    static let bg = Color(hex: "#101019")!
-    static let sidebar = Color(hex: "#151520")!
-    static let elevated = Color(hex: "#1B1B29")!
-    static let field = Color(hex: "#12121E")!
-    static let border = Color(red: 160/255, green: 175/255, blue: 230/255).opacity(0.14)
+    // The glass theme of src/lib/bunny-host/ui-theme.ts, dark. native-palette.test.ts fails when the two drift apart.
+    static let bg = Color(hex: "#0B0D12")!
+    static let sidebar = Color(hex: "#141824")!
+    static let elevated = Color(hex: "#22273A")!
+    static let field = Color(hex: "#0A0D16")!
+    static let border = Color(red: 160/255, green: 175/255, blue: 230/255).opacity(0.16)
     static let glassEdge = Color.white.opacity(0.14)
-    static let text = Color(hex: "#F4F3FF")!
-    static let muted = Color(hex: "#ACAEC7")!
-    static let subtle = Color(hex: "#9999B6")!
-    static let action = Color(hex: "#BBA2FF")!
-    static let glow = Color(hex: "#C2A9FF")!
-    static let positive = Color(red: 52/255, green: 211/255, blue: 153/255)   // #34D399
-    static let negative = Color(red: 248/255, green: 113/255, blue: 113/255)  // #F87171
-    static let warning = Color(red: 251/255, green: 191/255, blue: 36/255)    // #FBBF24
+    static let text = Color(hex: "#EEF1FA")!
+    static let muted = Color(hex: "#A6AFC3")!
+    static let subtle = Color(hex: "#A6AFC3")!
+    static let action = Color(hex: "#9AB6FF")!
+    static let actionInk = Color(hex: "#0B0D12")!
+    static let glow = Color(hex: "#B8CCFF")!
+    static let positive = Color(hex: "#8FD7B0")!
+    static let negative = Color(hex: "#FFB4B0")!
+    static let warning = Color(hex: "#F0CF8F")!
 }
 
 // MARK: - Bundled Character Art Loader

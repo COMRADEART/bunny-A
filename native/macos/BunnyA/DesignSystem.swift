@@ -264,7 +264,7 @@ struct AtmosphericWorkspaceBackdrop: View {
         ZStack {
             BunnyPalette.bg
             if !NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
-                RadialGradient(colors: [Color(hex: "#2C2147")!, .clear],
+                RadialGradient(colors: [Color(hex: "#1A2540")!, .clear],
                                center: UnitPoint(x: 0.43, y: 0), startRadius: 0, endRadius: 620)
             }
         }
@@ -467,11 +467,11 @@ struct GlassCard<Content: View>: View {
             .background(
                 ZStack {
                     if highContrast {
-                        Color(red: 17/255, green: 17/255, blue: 27/255)
+                        BunnyPalette.sidebar
                     } else if reduceTransparency {
                         BunnyPalette.elevated
                     } else {
-                        LinearGradient(colors: [Color(hex: "#242237")!, BunnyPalette.elevated],
+                        LinearGradient(colors: [BunnyPalette.elevated, BunnyPalette.elevated],
                                        startPoint: .topLeading, endPoint: .bottomTrailing)
                         if let tint = accentTint {
                             tint.opacity(0.05)
@@ -524,7 +524,7 @@ struct InsetGlassWellModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .background(Color(red: 14/255, green: 14/255, blue: 25/255).opacity(0.85))
+            .background(BunnyPalette.field.opacity(0.85))
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -572,7 +572,7 @@ struct GlassPillButtonStyle: ButtonStyle {
                     .fill(
                         active
                             ? baseTint.opacity(configuration.isPressed ? 0.95 : 0.80)
-                            : Color(red: 22/255, green: 22/255, blue: 38/255).opacity(configuration.isPressed ? 0.95 : 0.72)
+                            : BunnyPalette.sidebar.opacity(configuration.isPressed ? 0.95 : 0.72)
                     )
             )
             .overlay(
@@ -656,8 +656,8 @@ struct GlassSecondaryButtonStyle: ButtonStyle {
                         .fill(
                             LinearGradient(
                                 colors: [
-                                    Color(red: 34/255, green: 34/255, blue: 57/255).opacity(configuration.isPressed ? 0.96 : 0.76),
-                                    Color(red: 22/255, green: 22/255, blue: 36/255).opacity(configuration.isPressed ? 0.98 : 0.84),
+                                    BunnyPalette.elevated.opacity(configuration.isPressed ? 0.96 : 0.76),
+                                    BunnyPalette.sidebar.opacity(configuration.isPressed ? 0.98 : 0.84),
                                 ],
                                 startPoint: .top,
                                 endPoint: .bottom
@@ -732,7 +732,7 @@ struct GlassInputWellModifier: ViewModifier {
             .padding(.vertical, verticalPadding)
             .background(
                 ZStack {
-                    Color(red: 12/255, green: 12/255, blue: 20/255).opacity(0.92)
+                    BunnyPalette.field.opacity(0.92)
                     LinearGradient(
                         colors: [Color.black.opacity(0.28), Color.clear],
                         startPoint: .top,
@@ -793,7 +793,7 @@ struct SegmentedFieldDock<Option: Hashable>: View {
                             .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
                             .lineLimit(1)
                     }
-                    .foregroundColor(selected ? Color(red: 15/255, green: 15/255, blue: 23/255) : BunnyPalette.muted)
+                    .foregroundColor(selected ? BunnyPalette.actionInk : BunnyPalette.muted)
                     .padding(.horizontal, 11)
                     .padding(.vertical, 5.5)
                     .background(
@@ -807,7 +807,7 @@ struct SegmentedFieldDock<Option: Hashable>: View {
             }
         }
         .padding(3)
-        .background(Color(red: 13/255, green: 13/255, blue: 22/255).opacity(0.92))
+        .background(BunnyPalette.field.opacity(0.92))
         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -848,7 +848,7 @@ struct GlassCapabilityToggle: View {
                 Capsule().fill(
                     isOn
                         ? BunnyPalette.positive.opacity(0.14)
-                        : Color(red: 16/255, green: 16/255, blue: 28/255).opacity(0.85)
+                        : BunnyPalette.field.opacity(0.85)
                 )
             )
             .overlay(

@@ -44,7 +44,7 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         )
         mainWindow.title = "Bunny A — Local AI Workstation"
         mainWindow.titlebarAppearsTransparent = true
-        mainWindow.backgroundColor = NSColor(red: 16/255, green: 16/255, blue: 25/255, alpha: 1.0)
+        mainWindow.backgroundColor = NSColor(BunnyPalette.bg)
         mainWindow.contentViewController = hosting
         mainWindow.center()
         mainWindow.delegate = self

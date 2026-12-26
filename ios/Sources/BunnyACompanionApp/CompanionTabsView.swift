@@ -6,18 +6,20 @@ import BunnyCompanionCore
 // MARK: - Bunny-A iOS Liquid Glass & Precision Instrument Design System
 
 enum CompanionPalette {
-    static let bg = Color(red: 7/255, green: 9/255, blue: 15/255)
-    static let cardTop = Color(red: 26/255, green: 32/255, blue: 50/255)
-    static let cardBottom = Color(red: 14/255, green: 18/255, blue: 30/255)
-    static let field = Color(red: 10/255, green: 14/255, blue: 24/255)
+    // The glass theme of src/lib/bunny-host/ui-theme.ts, dark. native-palette.test.ts fails when the two drift apart.
+    static let bg = Color(red: 11/255, green: 13/255, blue: 18/255)
+    static let cardTop = Color(red: 34/255, green: 39/255, blue: 58/255)
+    static let cardBottom = Color(red: 20/255, green: 24/255, blue: 36/255)
+    static let field = Color(red: 10/255, green: 13/255, blue: 22/255)
     static let text = Color(red: 238/255, green: 241/255, blue: 250/255)
-    static let muted = Color(red: 154/255, green: 163/255, blue: 184/255)
-    static let subtle = Color(red: 107/255, green: 117/255, blue: 141/255)
-    static let action = Color(red: 77/255, green: 107/255, blue: 255/255)
-    static let glow = Color(red: 154/255, green: 182/255, blue: 255/255)
+    static let muted = Color(red: 166/255, green: 175/255, blue: 195/255)
+    static let subtle = Color(red: 166/255, green: 175/255, blue: 195/255)
+    static let action = Color(red: 154/255, green: 182/255, blue: 255/255)
+    static let actionInk = Color(red: 11/255, green: 13/255, blue: 18/255)
+    static let glow = Color(red: 184/255, green: 204/255, blue: 255/255)
     static let positive = Color(red: 143/255, green: 215/255, blue: 176/255)
     static let warning = Color(red: 240/255, green: 207/255, blue: 143/255)
-    static let negative = Color(red: 255/255, green: 164/255, blue: 168/255)
+    static let negative = Color(red: 255/255, green: 180/255, blue: 176/255)
 }
 
 struct CompanionAtmosphere: View {
@@ -252,7 +254,7 @@ struct CompanionGlassPrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.white)
+            .foregroundStyle(CompanionPalette.actionInk)
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
             .background(
