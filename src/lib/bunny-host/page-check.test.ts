@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { changedWords, tryPage } from "./page-check.server.ts";
+import { changedWords, tryPage, settled } from "./page-check.server.ts";
 
 // The first half of these tests is in model-lab.test.ts. Each opens real pages one after another, so two files take half the time side by side.
 const live = new AbortController().signal;
@@ -164,6 +164,66 @@ test("page check: a second form is filled in too, once the first has given it so
     assert.doesNotMatch(log, /from a list|Pressed "(Milk|Bread|Eggs)"/, "what was chosen with the form is not tried once more without it, where it rightly changes nothing");
   }
   assert.deepEqual(dead!.problems, ['Filling in the fields and pressing "Add expense" changes nothing on the page.']);
+});
+test("page check: who gets back how much is worked out, and said outright when the page shows something else", { skip, timeout: 60_000 }, async () => {
+  // As a model wrote it: no form, and the boxes of who takes part stand after the button. Their values are ids.
+  const costs = (share = "cost.a / cost.t.length", balances = true) => page(`<!doctype html><html><body><div><h2>People</h2><input id="n" placeholder="Name"><button id="p">Add person</button></div>
+    <div><h2>Add expense</h2><input id="d" placeholder="Description"><input id="a" type="number" min="0.01" step="0.01"><select id="w"></select><button id="e">Add expense</button><div>Split between: <span id="t"></span></div></div><div id="l"></div><div id="s"></div><script>
+    const people = JSON.parse(localStorage.people || "[]"), costs = JSON.parse(localStorage.costs || "[]"), name = (id) => people.find((one) => one.id === id).name;
+    const show = () => { localStorage.people = JSON.stringify(people); localStorage.costs = JSON.stringify(costs); w.innerHTML = people.map((one) => "<option value=" + one.id + ">" + one.name + "</option>").join("");
+      t.innerHTML = people.map((one, i) => "<label><input type=checkbox value=" + one.id + (i ? "" : " checked") + "> " + one.name + "</label>").join("");
+      l.innerHTML = costs.map((cost) => "<p>" + cost.d + " $" + cost.a.toFixed(2) + " paid by " + name(cost.w) + "</p>").join("");
+      if (${balances}) s.innerHTML = people.map((one) => { const sum = costs.reduce((all, cost) => all + (cost.w === one.id ? cost.a : 0) - (cost.t.includes(one.id) ? ${share} : 0), 0); return "<p>" + one.name + (sum < 0 ? " owes $" : " gets back $") + Math.abs(sum).toFixed(2) + "</p>"; }).join(""); };
+    p.onclick = () => { if (n.value) people.push({ id: "x" + people.length + "q7", name: n.value }); n.value = ""; show(); };
+    e.onclick = () => { const all = [...t.querySelectorAll("input:checked")].map((one) => one.value); if (!d.value || !+a.value || !all.length) return; costs.push({ d: d.value, a: +a.value, w: w.value, t: all }); d.value = a.value = ""; show(); };
+    show();</script></body></html>`);
+  const [good, wrong, silent] = (await Promise.all([costs(), costs("cost.a / people.length"), costs(undefined, false)].map((files) => tryPage(files, live)))).map((result) => result!.log.join("\n"));
+  for (const log of [good!, wrong!, silent!]) {
+    assert.match(log, /Typed Dinner, 15, Milk, ticked Milk, Bread and Eggs and pressed "Add expense"/, "boxes named like the list belong to the form, wherever they stand");
+    assert.match(log, /Typed Taxi, 16, Bread, ticked Milk and Bread and pressed "Add expense"/);
+    assert.doesNotMatch(log, /x\dq7/, "a box is called what stands next to it, not its id");
+  }
+  assert.match(good!, /Typed Dinner.*\[worked out from what was entered: Milk gets back 10\.00, Bread owes 5\.00, Eggs owes 5\.00; the page shows that\]/);
+  assert.match(good!, /Typed Taxi.*\[worked out from what was entered: Milk gets back 2\.00, Bread gets back 3\.00, Eggs owes 5\.00; the page shows that\]/);
+  assert.doesNotMatch(good!, /BUT/);
+  assert.match(wrong!, /Typed Taxi.*\[worked out from what was entered: Milk gets back 2\.00, Bread gets back 3\.00, Eggs owes 5\.00, BUT the page shows no 2\.00 and no 3\.00; it shows 4\.67 and 5\.67\]/);
+  assert.doesNotMatch(silent!, /worked out|BUT/, "a page that shows no balances yet is not blamed");
+});
+test("page check: a field with an example is filled in like it, and an entry is opened and its number doubled", { skip, timeout: 60_000 }, async () => {
+  // As a model wrote it: lines it cannot read are dropped without a word, and a recipe opens when its card is clicked.
+  const recipes = (field: string, again = "one.n * k / one.k") => page(`<!doctype html><html><body><form id="f"><input id="n" placeholder="Name" required><label>Servings <input id="k" type="number" min="1" required></label>${field}<button>Add recipe</button></form><div id="l"></div>
+    <section id="o" hidden><h2 id="h"></h2><label>Servings <input id="s" type="number" min="1"></label><ul id="u"></ul><button id="c">Close</button></section><button id="g">Shopping list</button><ol id="b"></ol><script>
+    let all = JSON.parse(localStorage.all || "[]"), open = null; const read = (text) => text.split("\\n").map((line) => /^([\\d.]+) (\\S+) (.+)$/.exec(line.trim())).filter(Boolean).map((m) => ({ n: +m[1], unit: m[2], what: m[3] }));
+    const show = () => { localStorage.all = JSON.stringify(all); l.innerHTML = ""; for (const one of all) { const card = document.createElement("div"); card.style.cursor = "pointer"; card.innerHTML = "<h3>" + one.name + "</h3><p>" + one.k + " servings</p>"; card.onclick = () => { open = one; s.value = one.k; h.textContent = one.name; o.hidden = false; detail(one.k); }; l.append(card); } };
+    const detail = (k) => { const at = open; u.innerHTML = at.list.map((it) => { const one = { n: it.n, k: at.k }; return "<li>" + (${again}) + " " + it.unit + " " + it.what + "</li>"; }).join(""); };
+    s.onchange = () => detail(+s.value); c.onclick = () => { o.hidden = true; }; f.onsubmit = (e) => { e.preventDefault(); all.push({ name: n.value, k: +k.value, list: read(t.value) }); f.reset(); show(); };
+    g.onclick = () => { const sum = {}; for (const one of all) for (const it of one.list) sum[it.unit + " " + it.what] = (sum[it.unit + " " + it.what] || 0) + it.n; b.innerHTML = Object.entries(sum).map(([key, n]) => "<li>" + n + " " + key + "</li>").join(""); }; show();
+  </script></body></html>`);
+  const [example, words, stuck] = (await Promise.all([recipes('<textarea id="t" placeholder="2 cups flour&#10;1 tsp salt" required></textarea>'), recipes('<label>Ingredients (one per line: amount unit name) <textarea id="t" required></textarea></label>'), recipes('<textarea id="t" placeholder="e.g. 2 cups flour&#10;1 tsp salt" required></textarea>', "one.n")].map((files) => tryPage(files, live)))).map((result) => result!.log.join("\n"));
+  assert.match(example!, /Typed Milk, 15, 2 cups flour \/ 1 tsp salt and pressed "Add recipe"/);
+  assert.match(example!, /Pressed "Shopping list" -> .*6 cups flour 3 tsp salt/, "the same things in several entries can be seen added up");
+  assert.match(example!, /Clicked "Milk" -> .*2 cups flour 1 tsp salt/);
+  assert.match(example!, /Changed "Servings" from 15 to 30, twice as much -> .*4 cups flour 2 tsp salt/);
+  assert.match(words!, /Typed Milk, 15, 200 g flour \/ 3 g salt and pressed "Add recipe"/);
+  assert.match(words!, /Changed "Servings" from 15 to 30, twice as much -> .*400 g flour 6 g salt/);
+  assert.match(stuck!, /Changed "Servings" from 15 to 30, twice as much -> .*2 cups flour 1 tsp salt/);
+});
+test("page check: a box is called by its label, not by the id it carries", { skip, timeout: 60_000 }, async () => {
+  const { log } = (await tryPage(page(`<!doctype html><html><body><label><input id="b" type="checkbox" value="x9q7"> Spicy</label><p id="r">mild</p><script>b.onchange = () => { r.textContent = b.checked ? "hot" : "mild"; };</script></body></html>`), live))!;
+  assert.match(log.join("\n"), /Pressed "Spicy" -> .*hot/);
+  assert.doesNotMatch(log.join("\n"), /x9q7/);
+});
+test("page check: a split is only called wrong when the page itself contradicts it", () => {
+  const people = ["Ann", "Ben", "Cem"], costs = [{ what: "Dinner", amount: 15, by: "Ann", among: people, people }, { what: "Taxi", amount: 16, by: "Ben", among: ["Ann", "Ben"], people }];
+  const list = "Dinner $15.00 Taxi $16.00 ";
+  assert.match(settled(costs, `${list}Ann +$2.00 Ben +$3.00 Cem -$5.00`), /the page shows that$/);
+  assert.match(settled(costs, "Dinner 15,00 € Taxi 16,00 € Ann bekommt 2,00 € Ben bekommt 3,00 € Cem zahlt 5,00 €"), /the page shows that$/);
+  assert.equal(settled(costs, `${list}Cem pays Ann $2.00 Cem pays Ben $3.00`), "", "who pays whom, without the sum of each");
+  assert.equal(settled(costs, `${list}Ben owes Ann $5.00 Cem owes Ann $5.00 Ann owes Ben $8.00`), "", "shares that were not set off against each other yet");
+  assert.equal(settled(costs, `${list}3 people, 2 payments`), "", "counting is not money");
+  assert.equal(settled(costs, "Dinner $15.00 Ann +$10.00 Ben -$5.00 Cem -$5.00"), "", "the page did not take the second one, so the sum here does not hold");
+  assert.match(settled(costs, `${list}Ann +$4.67 Ben +$5.67 Cem -$5.00`), /BUT the page shows no 2\.00 and no 3\.00; it shows 4\.67 and 5\.67$/);
+  assert.match(settled(costs, `${list}Ann -$13.00 Ben -$8.00 Cem -$5.00`), /BUT the page shows no 2\.00 and no 3\.00; it shows 13\.00$/, "what was paid is not counted");
 });
 test("page check: a page that only has a search is tried with it", { skip, timeout: 60_000 }, async () => {
   const { log } = (await tryPage(page(`<!doctype html><html><body><h1>Shops</h1><form id="f"><input id="q" type="search" placeholder="Search a town"><button>Look</button></form><p id="r"></p><script>f.onsubmit = (event) => { event.preventDefault(); r.textContent = "Shops in " + q.value; };</script></body></html>`), live))!;
