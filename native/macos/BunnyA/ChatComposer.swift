@@ -452,6 +452,9 @@ struct InlineSkyDiveCard: View {
                 Text("\(alt) ft · \(status.uppercased()) · \(doneTracks)/\(totalTracks) tracks")
                     .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                     .foregroundColor(status == "completed" ? BunnyPalette.positive : Color(red: 0.35, green: 0.78, blue: 1.0))
+                Text("From the model's memory, no sources read")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(BunnyPalette.muted)
             }
             Spacer()
             Button("Open Dossier") {

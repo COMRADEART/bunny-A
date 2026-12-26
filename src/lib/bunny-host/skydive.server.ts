@@ -9,12 +9,13 @@ import { dirname } from "node:path";
  *   30,000 ft (HORIZON)   -> Frame scope, unknowns, and specialist dive tracks
  *   15,000 ft (FREEFALL)  -> Run focused specialist tracks (customizable)
  *    5,000 ft (CANOPY)    -> Cross-check findings, flag contradictions & confidence
- *        0 ft (TOUCHDOWN) -> Synthesize final Ground-Truth Briefing (+ optional SkyDrive archive)
+ *        0 ft (TOUCHDOWN) -> Write the briefing (+ optional SkyDrive archive)
  *
  * Honesty invariants:
  * - Never invents progress or synthetic answers: every altitude layer records exact Host model output & timing.
  * - Interrupted runs after a Host restart recover explicitly as "interrupted", never "completed".
  * - Cancellation stops the dive cleanly between or during active model runs.
+ * - A dive reads no sources. Every step is told so, and the briefing says it was written from memory.
  */
 
 export const SKYDIVE_SCHEMA = "bunny.skydive.v1" as const;
@@ -104,6 +105,8 @@ export type SkyDiveModelRequest = {
 export type SkyDiveModelResult = {
   ok: boolean;
   output: string;
+  /** The model ran into its length limit, so the output may end in the middle of a sentence. */
+  cut?: boolean;
   model: string | null;
   provider: string | null;
   error?: string | null;
@@ -144,6 +147,16 @@ export function parseSkyDivePreset(raw: unknown): SkyDivePreset {
   return "research";
 }
 
+/** The text up to its last finished sentence; all of it when there is none. */
+export function wholeSentences(text: string): string {
+  let end = 0;
+  for (const stop of text.matchAll(/[.!?][)\]"'”*_`]*(?=\s|$)/g)) {
+    const line = text.slice(text.lastIndexOf("\n", stop.index) + 1, stop.index);
+    if (!/^\s*\d+$/.test(line)) end = stop.index + stop[0].length;
+  }
+  return (end ? text.slice(0, end) : text).trim();
+}
+
 export function slugifyTopic(topic: string): string {
   const s = topic
     .toLowerCase()
@@ -176,6 +189,7 @@ export function renderSkyDiveMarkdown(dive: SkyDiveRecord): string {
     `- **Preset:** \`${dive.preset}\``,
     `- **Status:** \`${dive.status}\` (Altitude: ${dive.altitude.toLocaleString()} ft)`,
     `- **Local Only:** ${dive.localOnly ? "Yes" : "No"}`,
+    "- **Sources:** None. Written from the model's memory; check what you act on.",
     `- **Created:** ${new Date(dive.createdAt).toISOString()}`,
     dive.finishedAt ? `- **Completed:** ${new Date(dive.finishedAt).toISOString()}` : "",
     "",
@@ -211,6 +225,9 @@ function writeJsonAtomic(filePath: string, data: unknown): void {
 }
 
 export const MAX_RUNNING_DIVES = 3;
+
+/** A dive cannot look anything up. Told so, the local model stops inventing exact figures and names what to check instead. */
+const FROM_MEMORY = `You have no sources and cannot look anything up: this is written from memory. Write only what you are sure of. Give no measurements, percentages, prices, dates or version numbers from memory. Where one matters, write "Look up:" and what to look up.`;
 
 export class SkyDiveEngine {
   private readonly deps: SkyDiveEngineDeps;
@@ -445,7 +462,7 @@ export class SkyDiveEngine {
     }
 
     stage.state = "completed";
-    stage.output = res.output.trim();
+    stage.output = res.cut ? wholeSentences(res.output) : res.output.trim();
     dive.updatedAt = end;
     this.save();
     return true;
@@ -461,7 +478,8 @@ export class SkyDiveEngine {
         `Topic: ${dive.topic}`,
         `Preset: ${dive.preset}`,
         `Upcoming specialist tracks: ${trackNames}`,
-        `Produce a crisp 5-bullet high-altitude framing: core objective, key constraints, primary unknowns, and what each track should verify. Be concise and concrete.`,
+        FROM_MEMORY,
+        `Produce a crisp 5-bullet high-altitude framing: core objective, key constraints, primary unknowns, and what each track should verify. At most 120 words.`,
       ].join("\n");
 
       const okHorizon = await this.runStage(dive, dive.horizon, horizonPrompt, signal);
@@ -480,7 +498,8 @@ export class SkyDiveEngine {
           `Topic: ${dive.topic}`,
           `Track Focus: ${track.focus}`,
           `Horizon Framing:\n${dive.horizon.output.slice(0, 1200)}`,
-          `Provide a sharp, concrete, evidence-minded deep dive for ONLY this track in 4-6 concise bullets.`,
+          FROM_MEMORY,
+          `Explain ONLY this track in 4-6 concrete bullets. At most 170 words.`,
         ].join("\n\n");
         const okTrack = await this.runStage(dive, track, trackPrompt, signal);
         if (!okTrack && (signal.aborted || dive.status !== "running")) return;
@@ -501,7 +520,8 @@ export class SkyDiveEngine {
         `You are Bunny SkyDive at 5,000 ft (Canopy Cross-Check).`,
         `Topic: ${dive.topic}`,
         `Specialist Track Reports:\n${trackDigest}`,
-        `Identify: (1) highest-confidence agreements, (2) contradictions or blind spots across tracks, and (3) top 2 risks to verify before acting. Keep it crisp.`,
+        FROM_MEMORY,
+        `Identify: (1) highest-confidence agreements, (2) contradictions or blind spots across tracks, and (3) top 2 risks to verify before acting. At most 150 words.`,
       ].join("\n\n");
       const okCanopy = await this.runStage(dive, dive.canopy, canopyPrompt, signal);
       if (!okCanopy) {
@@ -517,7 +537,8 @@ export class SkyDiveEngine {
         `Topic: ${dive.topic}`,
         `Cross-Check Findings:\n${dive.canopy.output.slice(0, 1800)}`,
         `Track Highlights:\n${trackDigest.slice(0, 2600)}`,
-        `Write the final Ground-Truth Briefing with: 1) Executive Answer (2-3 sentences), 2) Key Findings (3-5 bullets), 3) Concrete Next Steps (3 numbered steps).`,
+        FROM_MEMORY,
+        `Write the final briefing with: 1) Executive Answer (2-3 sentences), 2) Key Findings (3-5 bullets), 3) Concrete Next Steps (3 numbered steps). At most 220 words.`,
       ].join("\n\n");
       const okTouchdown = await this.runStage(dive, dive.touchdown, touchdownPrompt, signal);
       if (!okTouchdown) {

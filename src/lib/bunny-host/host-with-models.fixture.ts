@@ -17,6 +17,13 @@ const modelProbes = {
   codexLaunch: () => null, codexCatalog: async () => ({ model: "none", models: [], limited: false, usageRead: false }),
 };
 
+/** A reply in plain words, for `decide`; `length` says that the model ran into its limit. */
+export class Words {
+  text: string;
+  reason: "stop" | "length";
+  constructor(text: string, reason: "stop" | "length" = "stop") { this.text = text; this.reason = reason; }
+}
+
 /** `decide` is what the local model answers to a question with a fixed form; a chat message is answered with "Fine.". */
 export async function hostWithModels(decide: (asked: string, body: Body) => unknown) {
   const directory = mkdtempSync(join(tmpdir(), "bunny-host-models-")), root = join(directory, "project");
@@ -31,7 +38,8 @@ export async function hostWithModels(decide: (asked: string, body: Body) => unkn
       const body = JSON.parse(text) as Body, said = body.messages.at(-1).content as string;
       if (body.stream) return res.end(`${JSON.stringify({ message: { content: "Fine." }, done: true })}\n`);
       asked.push(said);
-      res.end(JSON.stringify({ message: { content: JSON.stringify(decide(said, body)) } }));
+      const reply = decide(said, body);
+      res.end(JSON.stringify(reply instanceof Words ? { message: { content: reply.text }, done_reason: reply.reason } : { message: { content: JSON.stringify(reply) } }));
     });
   });
   await new Promise<void>((done) => ollama.listen(0, "127.0.0.1", done));

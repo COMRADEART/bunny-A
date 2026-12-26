@@ -263,7 +263,7 @@ struct SkyDiveScreen: View {
                         VStack(spacing: 6) {
                             if dives.isEmpty {
                                 GlassCard {
-                                    Text("No SkyDives yet. Enter any topic above to drop from 30,000 ft to a Ground-Truth Briefing.")
+                                    Text("No SkyDives yet. Enter any topic above to get a briefing in four steps. It is written from the model's memory; no sources are read.")
                                         .font(.system(size: 12)).foregroundColor(BunnyPalette.muted)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
