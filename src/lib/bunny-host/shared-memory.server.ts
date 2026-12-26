@@ -5,7 +5,7 @@ import { rank, render, withoutOverruled, words, type LotusMemory } from "./lotus
 
 /** One vector per text, or null when this computer cannot make them right now. */
 export type Embed = (texts: string[], timeoutMs: number) => Promise<number[][] | null>;
-export type Destination = { /** The model that will read the entries runs on this computer. */ here: boolean; /** Work, not a question: rules that fit only loosely matter too. */ work?: boolean };
+export type Destination = { /** The model that will read the entries runs on this computer. */ here: boolean; /** Work, not a question: rules that fit only loosely matter too. */ work?: boolean; /** Entries of the work's category: they come first, at most eight. */ first?: ReadonlySet<string> };
 
 /**
  * Measured with nomic-embed-text: at 0.50 a question gets 50 of 53 right notes, and about four it does not need. A missed
@@ -82,17 +82,27 @@ export class SharedMemory {
   /** `prepare` or `index` where nobody waits. */
   later(text?: string) { (text === undefined ? this.index() : this.prepare(text)).catch(() => undefined); }
 
-  now(text: string, { here, work }: Destination, most = work ? MOST_WORK : MOST): LotusMemory[] {
+  now(text: string, { here, work, first }: Destination, most = work ? MOST_WORK : MOST): LotusMemory[] {
+    const all = withoutOverruled(this.lotus.list(["shared"])).filter((memory) => here || !memory.localOnly);
+    if (first?.size) {
+      const own = this.fitting(all.filter((memory) => first.has(memory.id)), text, true);
+      const chosen = [...own, ...all.filter((memory) => first.has(memory.id) && !own.includes(memory))].slice(0, MOST_WORK);
+      return [...chosen, ...this.fitting(all.filter((memory) => !chosen.includes(memory)), text, work).slice(0, most)];
+    }
+    return this.fitting(all, text, work).slice(0, most);
+  }
+
+  /** The entries that fit, the closest first. */
+  private fitting(entries: readonly LotusMemory[], text: string, work?: boolean): LotusMemory[] {
     const key = question(text);
     if (!asksSomething(key)) return [];
-    const entries = withoutOverruled(this.lotus.list(["shared"])).filter((memory) => here || !memory.localOnly);
     const asked = this.asked.get(key);
     if (!asked) this.later(text);
     const vectors = asked ? this.lotus.vectors("shared") : new Map<string, Float32Array>();
     const found = entries.flatMap((memory) => { const vector = vectors.get(memory.id); return vector ? [{ memory, score: alike(asked!, vector) }] : []; })
       .filter((row) => work || row.score >= ALIKE).sort((a, b) => b.score - a.score).map((row) => row.memory);
     // Entries without a vector yet, or all of them without the search model.
-    return [...found, ...byWords(entries.filter((memory) => !vectors.has(memory.id)), key)].slice(0, most);
+    return [...found, ...byWords(entries.filter((memory) => !vectors.has(memory.id)), key)];
   }
 
   async find(text: string, to: Destination, most?: number): Promise<LotusMemory[]> {

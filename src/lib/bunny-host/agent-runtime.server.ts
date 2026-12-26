@@ -548,7 +548,7 @@ export class AgentRuntime {
     const agent = this.coordinatorFor(missionId);
     if (!agent) return;
     if (this.store.agentFlags(agent.id).stopped) return;
-    const run = this.store.latestRun(agent.id);
+    const run = this.store.latestRun(agent.id) ?? this.followMission(agent);
     if (!run || run.endedAt !== null) return;
     if (event.type === "agent.capability_selected" || event.type === "agent.application_handoff") {
       const detail = JSON.parse(event.detail) as { stepId?: string };
@@ -586,6 +586,25 @@ export class AgentRuntime {
     }
     this.captureBoundaries(agent, run, event.type, event.taskId);
     this.deriveTransition(agent);
+  }
+
+  /**
+   * A prepared Agent whose Mission was approved or stopped on the Mission itself (the Mac's Approvals and chat do that).
+   * Without this it stayed "not started" for good: nobody saw it work, and it took one of the active places forever.
+   */
+  private followMission(agent: AgentProfile): AgentRun | null {
+    const state = this.mission(agent).state;
+    if (state === "stopped") {
+      const now = Date.now();
+      this.saveProfile({ ...agent, stoppedAt: now, updatedAt: now }, "STOPPED", { ...this.store.agentFlags(agent.id), stopped: true });
+      this.emitLifecycle("agent.stopped", agent, "STOP_REQUESTED", null);
+      return null;
+    }
+    if (state !== "running") return null;
+    const run = this.openRun(agent.id, null, null);
+    this.transition(agent, "RUNNING", run);
+    this.emitLifecycle("agent.started", agent, null, run.id);
+    return run;
   }
 
   /** §8 checkpoint boundaries, captured on canonical mission events. Refs are canonical rows only. */
