@@ -6,6 +6,7 @@ import type { TaskManager } from "../bunny-host/manager.server.ts";
 import type { HostEvent } from "../bunny-host/contracts.ts";
 import type { Mode, OrchTask, ProviderId, TaskConstraints, VerifySpec } from "../orch/types.ts";
 import { codexMissionExclusion } from "../orch/compatibility.ts";
+import { workTitle } from "../orch/work-title.ts";
 import { ArtifactStore } from "./artifacts.server.ts";
 import { agenticFingerprint, agenticOperationDigest, agenticScopeViolation, capabilityOperation, DESKTOP_GRANT_MAX_USES, DESKTOP_GRANT_TTL_MS, DESKTOP_REQUIRED, desktopGrantViolation, envelopeFrom, derivedEnvelope, derivedScopeViolations, isRemoteEnvelope, isTrustedLocalActor, matches, MODE_BUDGET, classifyDeviceWrite, PHONE_SAFE_CLASSES, providerScopeViolation, providerSessionAuthority, REMOTE_SESSION_CEILING, remoteExecutionRefusal, redactReviewListing, DEVICE_REVIEW_REASON, remoteSessionViolation, runsCode, scopeFor, scopeViolation, sessionOperation, taskViolation, type DesktopGrantContext,
 } from "./authorization.server.ts";
@@ -712,7 +713,7 @@ export class MissionManager {
       ...((input.modelSelection ?? ownerDirective(objective)) ? { modelSelection: SelectionSchema.parse(input.modelSelection ?? ownerDirective(objective)) } : {}),
       ...(team ? { team } : {}),
       id: crypto.randomUUID(),
-      title: (input.title?.trim() || objective.split("\n")[0]).slice(0, 80),
+      title: (input.title?.trim() || workTitle(objective)).slice(0, 80),
       objective,
       request: input.objective,
       projectId: project?.id ?? null,
