@@ -185,7 +185,7 @@ struct TasksHubScreen: View {
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
-            .background(Color(red: 14/255, green: 14/255, blue: 25/255).opacity(0.76))
+            .background(BunnyPalette.field.opacity(0.76))
             Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
 
             switch store.tasksSubTab {
@@ -887,7 +887,7 @@ struct SettingsHubScreen: View {
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
-            .background(Color(red: 14/255, green: 14/255, blue: 25/255).opacity(0.76))
+            .background(BunnyPalette.field.opacity(0.76))
             Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
 
             switch store.settingsSubTab {
@@ -940,7 +940,7 @@ struct AgentsScreen: View {
                                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                                         .fill(
                                             RadialGradient(
-                                                colors: [Color(red: 30/255, green: 30/255, blue: 44/255), Color(red: 11/255, green: 11/255, blue: 14/255)],
+                                                colors: [BunnyPalette.elevated, BunnyPalette.field],
                                                 center: UnitPoint(x: 0.5, y: 0.35),
                                                 startRadius: 2,
                                                 endRadius: 34
@@ -1392,7 +1392,7 @@ struct VoiceScreen: View {
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .fill(
                                 RadialGradient(
-                                    colors: [Color(red: 26/255, green: 26/255, blue: 47/255), Color(red: 10/255, green: 10/255, blue: 15/255)],
+                                    colors: [BunnyPalette.elevated, BunnyPalette.field],
                                     center: .center,
                                     startRadius: 4,
                                     endRadius: 56

@@ -1146,7 +1146,7 @@ struct SkydiveAnnotationOverlayView: View {
                             .foregroundColor(.white)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 2)
-                            .background(Color(red: 10/255, green: 10/255, blue: 15/255).opacity(0.92))
+                            .background(BunnyPalette.field.opacity(0.92))
                             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).stroke(cursorColor.opacity(0.65), lineWidth: 0.8))
                             .offset(x: 28, y: 18)
@@ -1256,7 +1256,7 @@ struct SkydiveAnnotationOverlayView: View {
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 4.5)
-        .background(Color(red: 10/255, green: 10/255, blue: 16/255).opacity(0.95))
+        .background(BunnyPalette.field.opacity(0.95))
         .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -1392,7 +1392,7 @@ struct SkydiveFloatingHudView: View {
                 // Black Liquid Glass HUD shell (legible over bright white pages & dark editors alike)
                 LinearGradient(
                     colors: [
-                        Color(hex: "#29233E")!,
+                        Color(hex: "#1A2540")!,
                         BunnyPalette.elevated,
                     ],
                     startPoint: .top,
@@ -1450,7 +1450,7 @@ struct SkydiveFloatingHudView: View {
                 modePill(id: "act", label: "Act", tint: BunnyPalette.warning)
             }
             .padding(2.5)
-            .background(Color(red: 13/255, green: 13/255, blue: 21/255).opacity(0.95))
+            .background(BunnyPalette.field.opacity(0.95))
             .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 8.5, style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
 
@@ -1461,7 +1461,7 @@ struct SkydiveFloatingHudView: View {
                 tempoPill(id: "fast", label: "Fast")
             }
             .padding(2.5)
-            .background(Color(red: 13/255, green: 13/255, blue: 21/255).opacity(0.95))
+            .background(BunnyPalette.field.opacity(0.95))
             .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 8.5, style: .continuous).strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
 
@@ -1563,7 +1563,7 @@ struct SkydiveFloatingHudView: View {
         } label: {
             Text(label)
                 .font(.system(size: 10.5, weight: .semibold))
-                .foregroundColor(active ? Color(red: 13/255, green: 13/255, blue: 21/255) : BunnyPalette.muted)
+                .foregroundColor(active ? BunnyPalette.actionInk : BunnyPalette.muted)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3.5)
                 .background(active ? tint : Color.clear)

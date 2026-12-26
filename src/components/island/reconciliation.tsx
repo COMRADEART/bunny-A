@@ -39,7 +39,7 @@ export function ReconciliationReview() {
       </p>
       {!owner && (
         <p className="rc-device" role="note">
-          <ShieldCheck size={16} aria-hidden="true" /> Only the workstation owner can decide. Open Bunny-A on your Windows PC to review.
+          <ShieldCheck size={16} aria-hidden="true" /> Only the workstation owner can decide. Open Bunny-A on that computer to review.
         </p>
       )}
       <div className="rc-list">

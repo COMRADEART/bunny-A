@@ -31,7 +31,7 @@ export function RoutingImprovement() {
   const [draft, setDraft] = useState<LearningWeights>({ historyWeight: 1, latencyWeight: 0, perTaskType: true });
   const learning = store.routingLearning;
   if (!learning)
-    return <p className="caption">{store.viewer?.kind === "device" ? "Routing improvement is decided on the workstation (Windows Host)." : "Routing improvement needs the updated Bunny Host."}</p>;
+    return <p className="caption">{store.viewer?.kind === "device" ? "Routing improvement is decided on the workstation." : "Routing improvement needs the updated Bunny Host."}</p>;
   const disabled = busy || !store.canAct();
   const send = async (action: string, data: Record<string, unknown>, done: string) => {
     setBusy(true);

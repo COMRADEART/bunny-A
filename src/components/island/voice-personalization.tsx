@@ -30,7 +30,7 @@ function usePersonalization() {
 }
 
 const unavailable = (kind: string | undefined) =>
-  kind === "device" ? "Voice preferences are set on the workstation (Windows Host)." : "Voice preferences need the updated Bunny Host.";
+  kind === "device" ? "Voice preferences are set on the workstation." : "Voice preferences need the updated Bunny Host.";
 
 /**
  * M-A-3 T13.3 Gate G (§21): Settings → Voice. How Bunny and each Personal Agent answer by voice, which installed voice

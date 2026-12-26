@@ -23,7 +23,7 @@ export function AgentConversation() {
     return (
       <section className="t8-section" aria-labelledby="talk-title">
         <h2 id="talk-title">Talk to your Agents</h2>
-        <p className="caption">Conversations with your Personal Agents stay on your Windows PC.</p>
+        <p className="caption">Conversations with your Personal Agents stay on your own computer.</p>
       </section>
     );
   }

@@ -76,8 +76,9 @@ export function ContextPanel({
     // The owner's collapsed rail: it never demotes (it is already the collapsed form) and keeps its re-open control.
     return (
       <aside className="cx-panel" id="bunny-context-panel" data-collapsed="true" aria-label="Context panel">
-        <button ref={toggleRef} className="icon-button" type="button" onClick={toggle} aria-label="Context panel" aria-expanded={false} aria-controls="bunny-context-panel">
+        <button ref={toggleRef} className="icon-button cx-open" type="button" onClick={toggle} aria-label="Context panel" aria-expanded={false} aria-controls="bunny-context-panel">
           <PanelRightOpen size={18} />
+          <span>Context</span>
         </button>
       </aside>
     );

@@ -26,7 +26,7 @@ artifacts/branding-before-bunny-a/
 
 # Generated build output and local preservation archives
 .output/
-.vercel/output/
+.vercel/
 artifacts/checkpoints/
 native/voice/vendor/
 
@@ -45,10 +45,11 @@ __pycache__/
 *.py[cod]
 
 # MA4-S2-T2 connector test folders (outside %LOCALAPPDATA%, which cannot be granted)
-.tmp-s2t2/
 .tmp-*/
 
 # Files that Android Studio and Swift make on this computer
 android/.idea/
 *.iml
 ios/.build/
+.DS_Store
+.node_modules.lock

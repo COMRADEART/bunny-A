@@ -48,6 +48,7 @@ import {
   ProviderFacts,
   ProviderMark,
   ProviderStatus,
+  PageHeading,
 } from "./ui";
 import { Approval, TaskDetail } from "./task";
 import { TaskRow, Notifications } from "./desktop";
@@ -193,6 +194,9 @@ export function Island() {
   // The demoted widget drawer starts closed on every demotion: on narrow windows the context drawer is already open
   // on the shared edge, so "one drawer on the edge, one above it" is a deliberate ask, never a surprise.
   const [widgetsDrawerOpen, setWidgetsDrawerOpen] = useState(false);
+  // Set after mount: the server does not know which keyboard the reader has.
+  const [searchKey, setSearchKey] = useState("Ctrl K");
+  useEffect(() => { if (/Mac/.test(navigator.platform)) setSearchKey("⌘ K"); }, []);
   const widgetToggleRef = useRef<HTMLButtonElement>(null);
   const widgetsDrawerRef = useRef<HTMLDivElement>(null);
   const widgetSidebar = widgetLayout === "sidebar";
@@ -401,8 +405,8 @@ export function Island() {
                 ? `${CONNECTION_LABEL[connection]} · ${freshness}`
                 : CONNECTION_LABEL[connection]}
             </span>
-            <button type="button" className="quiet-button" aria-keyshortcuts="Control+K" onClick={() => setPaletteOpen(true)}>
-              Search <kbd>Ctrl K</kbd>
+            <button type="button" className="quiet-button" aria-keyshortcuts="Control+K Meta+K" onClick={() => setPaletteOpen(true)}>
+              Search <kbd>{searchKey}</kbd>
             </button>
             <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
             <button type="button" className="quiet-button" aria-pressed={focus} onClick={() => setFocus(!focus)}>
@@ -462,11 +466,11 @@ export function Island() {
             ) : page === "routing" ? (
               // E5B F06: Settings-embedded capabilities become real destinations — the same Settings
               // surface, anchored to the group that holds the routing controls.
-              <Settings key={page} initialGroup="AI & Models" heading={{ eyebrow: "Routing", title: "How Bunny picks a model for each Task." }} />
+              <Settings key={page} initialGroup="AI & Models" heading={{ title: "Routing", detail: "How Bunny picks a model for each Task." }} />
             ) : page === "providers" ? (
-              <Settings key={page} initialGroup="Providers" heading={{ eyebrow: "Providers", title: "The model services this Host can use." }} />
+              <Settings key={page} initialGroup="Providers" heading={{ title: "Providers", detail: "The model services this Host can use." }} />
             ) : page === "safety" ? (
-              <Settings key={page} initialGroup="Privacy and permissions" heading={{ eyebrow: "Safety", title: "What Bunny may do, and what always waits for you." }} />
+              <Settings key={page} initialGroup="Privacy and permissions" heading={{ title: "Safety", detail: "What Bunny may do, and what always waits for you." }} />
             ) : page === "accounts" ? (
               <ConnectedAccountsWorkspace />
             ) : page === "automations" ? (
@@ -494,7 +498,8 @@ export function Island() {
             ) : (
               <ChatHome now={now} setup={<Onboarding onOpenDevices={() => store.setSheet("devices")} />} />
             )}
-            {widgetLayout === "board" && page !== "widgets" && <WidgetSurface mode="board" page={page} openers={widgetOpeners} />}
+            {/* The board belongs to Home. Under every page it only repeated what the Context panel shows. */}
+            {widgetLayout === "board" && active === "chat" && <WidgetSurface mode="board" page={page} openers={widgetOpeners} />}
           </main>
           {widgetSidebar && placements.widgets === "inline" && <WidgetSurface mode="sidebar" page={page} openers={widgetOpeners} />}
           {widgetSidebar && placements.widgets === "drawer" && page !== "design-preview" && (
@@ -614,13 +619,7 @@ function ConnectionBanner({ freshness }: { freshness: string }) {
 function AutomationsWorkspace() {
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <p className="eyebrow">Automation / Proactive</p>
-          <h1>Automations</h1>
-          <p>Goals, schedules and monitors the Host runs; anything consequential still waits for your approval.</p>
-        </div>
-      </div>
+      <PageHeading title="Automations" detail="Goals, schedules and monitors the Host runs; anything consequential still waits for your approval." />
       <Proactive />
     </>
   );
@@ -633,13 +632,7 @@ function AutomationsWorkspace() {
 function ConnectedAccountsWorkspace() {
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <p className="eyebrow">Accounts</p>
-          <h1>Connected accounts</h1>
-          <p>Model provider sign-in, plan and permission controls on this Host. There are no email, calendar or document connections to manage.</p>
-        </div>
-      </div>
+      <PageHeading title="Connected accounts" detail="Model provider sign-in, plan and permission controls on this Host. There are no email, calendar or document connections to manage." />
       <ConnectedAccounts />
     </>
   );
@@ -652,12 +645,7 @@ function ModelsWorkspace() {
     value == null ? "UNKNOWN" : value ? "Supported" : "Not supported";
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <p className="eyebrow">Discovery & usage truth</p>
-          <h1>Models</h1>
-          <p>Capabilities from discovery. Usage from supported observations.</p>
-        </div>
+      <PageHeading title="Models" detail="Capabilities from discovery. Usage from supported observations.">
         <button
           className="btn secondary"
           disabled={busy || store.host !== "online"}
@@ -675,7 +663,7 @@ function ModelsWorkspace() {
           <RefreshCw size={16} />
           {busy ? "Refreshing…" : isDevice(store.viewer) ? "Refresh" : "Refresh discovery"}
         </button>
-      </div>
+      </PageHeading>
       <div className="models-list">
         {providers.map((provider) => {
           const catalogue = store.modelCapabilities?.providers.find(
@@ -808,13 +796,7 @@ function ActivityWorkspace({ now }: { now: number }) {
   );
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <p className="eyebrow">Canonical execution history</p>
-          <h1>Activity</h1>
-          <p>Actual operations, permission boundaries and verification outcomes.</p>
-        </div>
-      </div>
+      <PageHeading title="Activity" detail="Actual operations, permission boundaries and verification outcomes." />
       <div className="activity-filters">
         {choice("project", "Project", store.projects)}
         {choice("agent", "Agent", store.agents?.agents ?? [])}
@@ -914,13 +896,7 @@ function DevicesWorkspace() {
   const ownEnding = viewer?.kind === "device" ? pairingEnding({ createdAt: viewer.pairedAt, expiresAt: viewer.expiresAt }, now) : null;
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <p className="eyebrow">Trusted connections</p>
-          <h1>Devices</h1>
-          <p>Which devices can reach {viewer?.kind === "device" ? "your PC" : "this PC"}, and what each one may do.</p>
-        </div>
-      </div>
+      <PageHeading title="Devices" detail={<>Which devices can reach {viewer?.kind === "device" ? "your PC" : "this PC"}, and what each one may do.</>} />
       <section className="t8-surface current-device">
         <Smartphone size={22} />
         <div>

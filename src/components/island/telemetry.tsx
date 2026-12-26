@@ -1,17 +1,8 @@
-import {
-  Activity,
-  Cpu,
-  Gauge,
-  HardDrive,
-  Monitor,
-  Network,
-  Square,
-  Thermometer,
-} from "lucide-react";
+import { Activity, Cpu, Gauge, HardDrive, Monitor, Network } from "lucide-react";
 import { Area, AreaChart, ResponsiveContainer, XAxis, YAxis } from "recharts";
 import { useIsland } from "@/store/use-island";
-import { bytes, percent, recentSamples, isLocalGeneration, thermalReadingFor } from "./ui-model";
-import { NAMES } from "./ui";
+import { bytes, percent, recentSamples } from "./ui-model";
+import { PageHeading } from "./ui";
 
 export function Sparkline({
   data,
@@ -63,17 +54,13 @@ export function Telemetry({ compact = false }: { compact?: boolean }) {
       : null;
   return (
     <section className={`telemetry ${compact ? "compact" : ""}`}>
-      <div className="section-heading">
-        <div>
-          <p className="eyebrow">System</p>
-          <h2>{compact ? "This workstation" : "A little room to breathe."}</h2>
-        </div>
+      <PageHeading title="Telemetry" detail="What this computer is doing right now, as the Host measures it.">
         <span className="caption">
           {sample
             ? `${store.host !== "online" ? "Last reading · " : ""}${new Date(sample.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`
             : "Awaiting Host"}
         </span>
-      </div>
+      </PageHeading>
       {store.host !== "online" ? (
         <p className="offline-note">Workstation unreachable. Saved readings are not live.</p>
       ) : null}
@@ -220,50 +207,6 @@ export function Telemetry({ compact = false }: { compact?: boolean }) {
       ) : (
         <p className="caption">Last 120 seconds · gaps mean unavailable.</p>
       )}
-    </section>
-  );
-}
-export function thermalReading() {
-  const store = useIsland.getState();
-  return thermalReadingFor(store.samples, store.host, store.cpuWarn, store.gpuWarn, Date.now());
-}
-export function ThermalWarning({
-  reading,
-  onContinue,
-}: {
-  reading: { name: string; temperature: number };
-  onContinue: () => void;
-}) {
-  const store = useIsland();
-  const local = store.tasks.filter(isLocalGeneration);
-  return (
-    <section className="thermal-warning">
-      <div className="section-heading">
-        <Thermometer size={20} />
-        <p className="eyebrow">Thermal warning</p>
-      </div>
-      <h2>{reading.name}</h2>
-      <strong className="thermal-value">{reading.temperature}°C</strong>
-      {local.length ? (
-        <p>
-          {NAMES.ollama} · {local[0].model || "Model unavailable"}
-          <small>Local Ollama generation is active</small>
-        </p>
-      ) : (
-        <p>Temperature is above your warning threshold.</p>
-      )}
-      <div className="actions">
-        <button className="btn secondary" onClick={onContinue}>
-          Continue
-        </button>
-        {local.map((task) => (
-          <button className="btn danger" key={task.id} onClick={() => void store.stop(task.id)}>
-            <Square size={14} />
-            Stop{local.length > 1 ? ` ${task.title}` : " task"}
-          </button>
-        ))}
-      </div>
-      <p className="caption">No task will be stopped without your action.</p>
     </section>
   );
 }

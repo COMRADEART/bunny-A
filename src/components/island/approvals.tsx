@@ -1,6 +1,6 @@
 import { ChevronRight, ShieldCheck } from "lucide-react";
 import { useIsland } from "@/store/use-island";
-import { Empty } from "./ui";
+import { Empty, PageHeading } from "./ui";
 import { answerableHere, approvalCount, pendingApprovalItems, type ApprovalItem } from "./approvals-model";
 import { ReconciliationReview, useReconcileItems } from "./reconciliation";
 
@@ -26,23 +26,17 @@ export function Approvals() {
 
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <p className="eyebrow">Approvals</p>
-          <h1>
-            {items.length > 0
-              ? `${approvalCount(items)} waiting for you`
-              : paused > 0
-                ? "Review needed"
-                : known
-                  ? "Nothing needs you"
-                  : "Approvals are loading"}
-          </h1>
-          <p>
+      <PageHeading
+        title="Approvals"
+        detail={
+          <>
+            <strong role="status">
+              {items.length > 0 ? `${approvalCount(items)} waiting for you.` : paused > 0 ? "Review needed." : known ? "Nothing needs you." : "Approvals are loading."}
+            </strong>{" "}
             Asks wait on your Host until you answer them. Closing this window doesn&apos;t stop a Mission.
-          </p>
-        </div>
-      </div>
+          </>
+        }
+      />
       <ReconciliationReview />
       {!known && (
         <Empty title="Approvals are loading." detail="The Host has not sent its asks yet. Nothing is approved while this is loading." headingLevel={2} />
@@ -60,7 +54,7 @@ export function Approvals() {
           <Empty title="No approvals waiting." detail="When a Task, Mission or Agent needs your decision, it appears here." headingLevel={2} />
         )}
       </section>
-      <p className="caption">
+      <p className="caption control-caption">
         <ShieldCheck size={13} /> Answers are recorded by your Host. Nothing is approved until the Host confirms it.
       </p>
     </>

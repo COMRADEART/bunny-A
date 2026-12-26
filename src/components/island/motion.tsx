@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import {
   Check,
   ChevronRight,
@@ -269,33 +269,6 @@ export function ProviderComparison({
       ))}
       <p className="caption">Bars compare routing scores. They are not success probabilities.</p>
     </section>
-  );
-}
-
-export function ActivitySpark({ task, now }: { task: OrchTask; now: number }) {
-  const events = useIsland((s) => s.events).filter(
-    (e) =>
-      e.taskId === task.id &&
-      e.type.startsWith("agent.") &&
-      !/thinking|reasoning|output/i.test(e.type) &&
-      e.at <= now &&
-      e.at > now - 30000,
-  );
-  const counts = Array.from(
-    { length: 6 },
-    (_, i) =>
-      events.filter((e) => e.at > now - 30000 + i * 5000 && e.at <= now - 25000 + i * 5000).length,
-  );
-  const peak = Math.max(1, ...counts);
-  return (
-    <svg
-      className="activity-spark"
-      viewBox="0 0 54 18"
-      role="img"
-      aria-label={`${events.length} recorded agent actions in the last 30 seconds`}
-    >
-      <polyline points={counts.map((n, i) => `${i * 10 + 2},${16 - (n / peak) * 13}`).join(" ")} />
-    </svg>
   );
 }
 
@@ -586,85 +559,3 @@ export function TaskReplay({ task }: { task: OrchTask }) {
   );
 }
 
-export function IslandNotifications({
-  now,
-  onOpen,
-}: {
-  now: number;
-  onOpen: (taskId: string | null) => void;
-}) {
-  const events = useIsland((s) => s.events);
-  const tasks = useIsland((s) => s.tasks);
-  const seeded = useRef(false);
-  const last = useRef(0);
-  const [notifications, setNotifications] = useState<typeof events>([]);
-  const [expanded, setExpanded] = useState(true);
-  useEffect(() => {
-    if (!events.length) return;
-    const latest = Math.max(...events.map((e) => e.sequence));
-    if (!seeded.current) {
-      seeded.current = true;
-      last.current = latest;
-      return;
-    }
-    const fresh = events.filter(
-      (e) =>
-        e.sequence > last.current &&
-        [
-          "approval.required",
-          "task.completed",
-          "task.failed",
-          "thermal.warning",
-          "agent.waiting_for_input",
-          "agent.waiting_for_approval",
-        ].includes(e.type),
-    );
-    last.current = latest;
-    if (fresh.length) {
-      setNotifications((n) => [...n, ...fresh].slice(-8));
-      setExpanded(true);
-    }
-  }, [events]);
-  const notification = notifications.at(-1);
-  if (!notification) return null;
-  if (!expanded || now - notification.at > 10000)
-    return (
-      <button
-        className="island-notification-indicator"
-        aria-label={`${notifications.length} Bunny notifications`}
-        onClick={() => {
-          onOpen(notification.taskId);
-          setNotifications([]);
-        }}
-      >
-        <Radio size={12} />
-        {notifications.length}
-      </button>
-    );
-  const task = tasks.find((t) => t.id === notification.taskId);
-  const detail = task?.title ?? activityDetail(notification.type, notification.detail, task);
-  return (
-    <div className="island-notification" role="status">
-      <button
-        onClick={() => {
-          onOpen(notification.taskId);
-          setNotifications([]);
-        }}
-      >
-        <span className="presence-dot" />
-        <span>
-          {notification.type === "thermal.warning"
-            ? detail
-            : `${activityLabel(notification.type)} · ${detail}`}
-        </span>
-      </button>
-      <button
-        className="icon-button"
-        aria-label="Collapse notification"
-        onClick={() => setExpanded(false)}
-      >
-        <X size={13} />
-      </button>
-    </div>
-  );
-}

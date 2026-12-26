@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { liveProviders, useIsland } from "@/store/use-island";
-import { NAMES, Empty } from "./ui";
+import { NAMES, Empty, PageHeading } from "./ui";
 import { TaskRow } from "./desktop";
 import { PersistentTasks } from "./ptasks";
 import { Proactive } from "./proactive";
@@ -31,7 +31,7 @@ import {
 const ONBOARDING_CACHE = "bunny-a.onboarding.v2";
 const STAGE_COPY: Record<(typeof GUIDED_ONBOARDING_STAGE_IDS)[number], { title: string; body: string }> = {
   welcome: { title: "Welcome to Bunny-A", body: "Bunny-A is your personal companion. You ask, Bunny recommends, and work starts only when you allow it." },
-  "local-architecture": { title: "It runs on this computer", body: "The Host on this Windows PC is the authority. A phone can watch. It is not a second workstation, and nothing here turns on cloud inference." },
+  "local-architecture": { title: "It runs on this computer", body: "The Host on this computer is the authority. A phone can watch. It is not a second workstation, and nothing here turns on cloud inference." },
   preferences: { title: "What should Bunny call you?", body: "A name and language are optional. They stay on this Host." },
   "local-model-readiness": { title: "Local model", body: "Bunny only offers a local model this Host can see right now. A name from an old setup is not enough." },
   "model-selection": { title: "Choose a local model", body: "Pick one model from the list the Host reported. You can change it later in Models." },
@@ -126,7 +126,8 @@ export function IslandStatus({ now }: { now: number }) {
     <p className="island-status" role="status" data-island={presence.state}>
       {orbState ? <ThinkingOrb state={orbState} size={20} theme="auto" aria-hidden="true" /> : null}
       <strong>{presence.title}</strong>
-      <span>{presence.detail}</span>
+      {/* "Idle" is not followed by "Status: Idle": the second line is there only when it adds something. */}
+      {presence.detail === `Status: ${presence.title}` ? null : <span>{presence.detail}</span>}
     </p>
   );
 }
@@ -223,15 +224,11 @@ export function TasksHome({ now }: { now: number }) {
   const store = useIsland();
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <h1>Tasks</h1>
-          <p>Requests this Host accepted. Open one for its result and full history.</p>
-        </div>
+      <PageHeading title="Tasks" detail="Requests this Host accepted. Open one for its result and full history.">
         <button type="button" className="btn secondary" onClick={() => store.setSheet("activity")}>
           Execution history
         </button>
-      </div>
+      </PageHeading>
       <div className="task-list t8-surface">
         {store.tasks.slice(0, 40).map((task) => (
           <TaskRow key={task.id} task={task} now={now} />
@@ -259,15 +256,11 @@ export function AgentsHome({ now }: { now: number }) {
   const assigned = slots.filter((slot) => slot.agentId);
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <h1>Agents</h1>
-          <p>Your four Personal Agents, as the Host last reported them. Names and looks don&apos;t change what an Agent may do.</p>
-        </div>
+      <PageHeading title="Agents" detail="Your four Personal Agents, as the Host last reported them. Names and looks don't change what an Agent may do.">
         <button type="button" className="btn secondary" onClick={() => store.setSheet("studio")}>
           Open Studio
         </button>
-      </div>
+      </PageHeading>
       {!store.personalAgents ? (
         <Empty title="Agents are unavailable." detail="Personal Agents appear when the Host connects. Nothing here is a sample agent." headingLevel={2} />
       ) : (
@@ -307,12 +300,7 @@ export function TeamsHome() {
   const teams = teamPanels(store.agents, store.missions?.missions ?? []);
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <h1>Agentic teams</h1>
-          <p>Teams the Host has formed. Internal members are listed by role.</p>
-        </div>
-      </div>
+      <PageHeading title="Agentic teams" detail="Teams the Host has formed. Internal members are listed by role." />
       {teams.length ? <TeamsSection teams={teams} /> : <Empty title="No agent teams." detail="A team appears when a Mission has a coordinator and a team view from the Host." />}
     </>
   );
@@ -328,12 +316,7 @@ export function CharactersHome({ now }: { now: number }) {
   const editable = store.viewer?.kind === "workstation" && hostLive(store.connection, now || Date.now());
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <h1>Characters</h1>
-          <p>{mode.caption}</p>
-        </div>
-      </div>
+      <PageHeading title="Characters" detail={mode.caption} />
       {!slot ? (
         <Empty title="No characters to show." detail="Character looks attach to Personal Agent slots. They appear when the Host sends those slots." />
       ) : (
@@ -365,12 +348,7 @@ export function StudioHome() {
 export function WidgetsPage({ openers }: { openers: WidgetOpeners }) {
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <h1>Widgets</h1>
-          <p>Cards show Host facts only. Apply saves the layout to the Host; unapplied edits stay on this page.</p>
-        </div>
-      </div>
+      <PageHeading title="Widgets" detail="The cards on Home. They show Host facts only; Apply saves the layout, and edits you have not applied stay on this page." />
       <WidgetSurface mode="board" page="settings" openers={openers} />
     </>
   );

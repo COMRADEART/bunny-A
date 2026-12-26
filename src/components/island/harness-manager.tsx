@@ -27,7 +27,7 @@ export function HarnessManager() {
   const [confirm, setConfirm] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   if (!store.harnesses)
-    return <p className="caption">{store.viewer?.kind === "device" ? "Harnesses are managed on the workstation (Windows Host)." : "The Harness Manager needs the updated Bunny Host."}</p>;
+    return <p className="caption">{store.viewer?.kind === "device" ? "Harnesses are managed on the workstation." : "The Harness Manager needs the updated Bunny Host."}</p>;
   const act = async (id: string, action: string, done: string) => {
     setBusy(id);
     setStatus((rows) => ({ ...rows, [id]: "" }));
