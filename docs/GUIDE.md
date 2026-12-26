@@ -174,7 +174,7 @@ One shared memory for the chat, every task, every Mission and all four agents. W
 
 - **Add something:** type `/remember Export: always GLB` in the chat, or fill in a name and a text under Memory. Passwords and keys are refused.
 - **How it is used:** before a request starts, Bunny looks for entries that fit its meaning and adds at most six of them. It prefers one note too many to a missed one. The chat shows them as `Memory: …`. A request that needs none stays as you typed it.
-- **Stays on this Mac:** an entry with this mark is only given to models that run on this computer, never to Claude, Codex or another cloud model.
+- **Stays on this Mac:** an entry with this mark is only given to models that run on this computer, never to Claude, Codex or another cloud model. An answer that a local model wrote with it is ordinary text: if you send that answer on, it goes along.
 - **Only for one agent:** choose an agent instead of *Every agent*.
 - **Find, forget:** *Find* shows what an agent would be given for a question. *Forget* deletes an entry for good.
 - **Search by meaning** needs the small model `nomic-embed-text` (`ollama pull nomic-embed-text`). Without it Bunny only finds entries that share words with the request.
