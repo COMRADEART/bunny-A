@@ -773,17 +773,17 @@ async function openHost(
                 model: chosenModel,
                 stream: false,
                 think,
-                options: { num_predict: thinks ? 1_900 : 380, temperature: 0.35 },
+                options: { num_predict: thinks ? 2_400 : 900, temperature: 0.35 }, // the prompts ask for far less; this only stops a runaway
                 messages: [{ role: "user", content: prompt }],
               }),
               signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
             });
             if (chatRes.ok) {
-              const data = (await chatRes.json()) as { message?: { content?: string }; model?: string; prompt_eval_count?: number; eval_count?: number };
+              const data = (await chatRes.json()) as { message?: { content?: string }; model?: string; done_reason?: string; prompt_eval_count?: number; eval_count?: number };
               tokenUse.add("skydive", data.prompt_eval_count, data.eval_count);
               const content = (data.message?.content ?? "").trim();
               if (content) {
-                return { ok: true, output: content, model: data.model ?? chosenModel, provider: "ollama", error: null };
+                return { ok: true, output: content, cut: data.done_reason === "length", model: data.model ?? chosenModel, provider: "ollama", error: null };
               }
             }
           }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SkyDiveEngine, renderSkyDiveMarkdown } from "./skydive.server.ts";
+import { SkyDiveEngine, renderSkyDiveMarkdown, wholeSentences } from "./skydive.server.ts";
 import { SkyDriveVault } from "./skydrive.server.ts";
 
 async function waitFor(pred: () => boolean, ms = 3000) {
@@ -106,6 +106,55 @@ test("SkyDive cancellation stops cleanly and Host restart recovers running dives
     const recovered = restarted.get("crashed-1");
     assert.equal(recovered?.status, "interrupted");
     assert.match(recovered?.error ?? "", /Host restarted/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("SkyDive has no sources, so every step is told so and the briefing says so", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bunny-skydive-memory-"));
+  try {
+    const prompts: string[] = [];
+    const engine = new SkyDiveEngine({
+      stateFile: join(dir, "skydive.json"),
+      runModel: async ({ prompt }) => {
+        prompts.push(prompt);
+        return { ok: true, output: "A step.", model: "qwen3.5:9b", provider: "ollama" };
+      },
+    });
+    const dive = engine.start({ topic: "Which filament suits outdoor parts", preset: "research" });
+    await waitFor(() => engine.get(dive.id)?.status === "completed");
+
+    assert.equal(prompts.length, 6); // horizon, three tracks, cross-check, briefing
+    for (const prompt of prompts) {
+      assert.match(prompt, /You have no sources and cannot look anything up/);
+      assert.match(prompt, /no measurements, percentages, prices, dates or version numbers/i);
+      assert.doesNotMatch(prompt, /ground.?truth|evidence-minded/i);
+      assert.match(prompt, /At most \d+ words\./);
+    }
+    const text = renderSkyDiveMarkdown(engine.get(dive.id)!);
+    assert.match(text, /\*\*Sources:\*\* None\. Written from the model's memory/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a step that ran into the length limit ends with its last whole sentence", async () => {
+  assert.equal(wholeSentences("- One is done.\n- Two is (also) done!\n- Three is not do"), "- One is done.\n- Two is (also) done!");
+  assert.equal(wholeSentences("Steps:\n1. Insulate first.\n2. Ask an instal"), "Steps:\n1. Insulate first.", "a list number is no sentence");
+  assert.equal(wholeSentences("**Use ASA.** It lasts, and PETG v1.2 is"), "**Use ASA.**", "a version number is no sentence end");
+  assert.equal(wholeSentences("no sentence in here at all"), "no sentence in here at all", "better something than nothing");
+
+  const dir = mkdtempSync(join(tmpdir(), "bunny-skydive-cut-"));
+  try {
+    const engine = new SkyDiveEngine({
+      stateFile: join(dir, "skydive.json"),
+      runModel: async ({ prompt }) => ({ ok: true, output: "It is done. It was cut", cut: prompt.includes("0 ft (Touchdown"), model: "qwen3.5:9b", provider: "ollama" }),
+    });
+    const dive = engine.start({ topic: "Cut", preset: "research" });
+    await waitFor(() => engine.get(dive.id)?.status === "completed");
+    assert.equal(engine.get(dive.id)!.touchdown.output, "It is done.");
+    assert.equal(engine.get(dive.id)!.horizon.output, "It is done. It was cut", "only a step that was cut is shortened");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -29,7 +29,7 @@ after you add a key for it and allow it.
 Open **Chat (`⌘1`)** to talk with **Bunny (Main)** or any of the 4 Personal Agents (**Gada**, **Spear**, **Vishnu Chakra**, **Sword**).
 
 ### Execution Modes (Pills above the input box)
-- **`Auto`** (default) — Just type. Bunny answers a question, starts research when several sources are needed, or prepares work as a **Mission**; work never runs before you approve it. A model on this Mac decides, never a cloud model. A button under the newest message goes the other way: **Make it a Mission** or **Just answer**. A follow-up such as "make it blue" takes your last question and its answer along, and the card says so.
+- **`Auto`** (default) — Just type. Bunny answers a question, starts a SkyDive when a question needs a thorough report, or prepares work as a **Mission**; work never runs before you approve it. A model on this Mac decides, never a cloud model. A button under the newest message goes the other way: **Make it a Mission** or **Just answer**. A follow-up such as "make it blue" takes your last question and its answer along, and the card says so.
 - **`Ask`** — Fast multi-turn local streaming answers with rich Markdown, headings, lists, and syntax code blocks (each code block has **Copy** and **Save to SkyDrive** buttons).
 - **`Plan`** — Generates a structured architecture & step-by-step plan (`Goal`, `Architecture & Files`, `Step-by-Step Plan`, `Verification & Risks`) without touching files. When finished, click **Turn Plan into Mission** or **Save Plan to SkyDrive**.
 - **`Build`** — Drafts a structured autonomous **Mission** targeting a registered project. Expand **Task Spec** to add **Acceptance Criteria** and a **Verify Command** (e.g., `npm test`). An inline live Mission card appears directly in Chat.
@@ -130,6 +130,8 @@ Open **Tasks (`⌘2`) → SkyDive** (or type `/skydive <topic>` in Chat).
 3. Click **🪂 Launch SkyDive**. Bunny descends through all 4 altitudes:
    - **30,000 ft** Horizon Scan → **15,000 ft** Specialist Tracks → **5,000 ft** Canopy Cross-Check → **0 ft** Touchdown Briefing.
 4. Finished briefings auto-archive to **`~/BunnySkyDrive/SkyDive/`** — click **Open in SkyDrive** or **Copy Briefing**.
+
+A SkyDive reads no sources: the model writes from memory, and the briefing says so. Exact figures are left out; where one matters, it says what to look up.
 
 ---
 
