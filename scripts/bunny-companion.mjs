@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { allowedOrigins, requestAllowed } from "../install/manifest.mjs";
+import { allowedOrigins, PAGE_HEADERS, requestAllowed } from "../install/manifest.mjs";
 import { developmentStateDirectory } from "../src/lib/bunny-host/state-paths.server.ts";
 
 const PORT = 8084;
@@ -38,11 +38,10 @@ async function origins() {
 }
 await origins();
 const { middleware } = await import(entry);
-const HEADERS = { "x-frame-options": "DENY", "content-security-policy": "frame-ancestors 'none'", "referrer-policy": "no-referrer" };
 const server = createServer(async (req, res) => {
   res.on("error", () => res.destroy());
   try {
-    for (const [name, value] of Object.entries(HEADERS)) res.setHeader(name, value);
+    for (const [name, value] of Object.entries(PAGE_HEADERS)) res.setHeader(name, value);
     if (!requestAllowed(req.headers, req.method ?? "GET", await origins())) { res.writeHead(403); res.end("Bunny-A origin refused."); return; }
     await middleware(req, res);
   } catch (error) {
