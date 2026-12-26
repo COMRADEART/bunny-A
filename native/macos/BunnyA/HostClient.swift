@@ -1350,8 +1350,12 @@ final class AppStore: ObservableObject {
         let res = await sendCommand("research.get", data: ["id": id])
         if res.ok { takeResearch(jsonDict(res.data, "data") ?? [:]) }
     }
+    /// "Local only" may have been switched on after the parts were shown, so the start says how it stands now.
+    func researchOrder(_ id: String, leaveOut: [Int] = []) -> [String: Any] {
+        ["id": id, "localOnly": localOnly].merging(leaveOut.isEmpty ? [:] : ["leaveOut": leaveOut]) { $1 }
+    }
     func researchCommand(_ action: String, _ id: String, leaveOut: [Int] = []) async {
-        let res = await sendCommand(action, data: leaveOut.isEmpty ? ["id": id] : ["id": id, "leaveOut": leaveOut])
+        let res = await sendCommand(action, data: researchOrder(id, leaveOut: leaveOut))
         if res.ok { takeResearch(jsonDict(res.data, "data") ?? [:]) } else { showToast(res.error ?? "That did not work.") }
         await refreshState()
     }

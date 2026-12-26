@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { safeUrl } from "../bunny-missions/capabilities/browser-network.server.ts";
-import { findQuote, type PageReader } from "./quote-check.server.ts";
+import { quoteOnPage, type PageReader } from "./quote-check.server.ts";
 import { askLocal, type Exchange, type LocalModel } from "./request-need.server.ts";
 
 /**
@@ -95,11 +95,11 @@ Search the web and find up to ${PER_PART} statements that answer it. Prefer the 
 Your last message is JSON and nothing else:
 {"findings":[{"statement":"one sentence, in the language of the question","url":"address of the page you opened","title":"title of that page","quote":"6 to 18 words from that page that prove the statement"}]}
 
-When you open a page, ask for its exact words on the question. Copy a quote sign by sign, also its numbers: it is looked up on the page, and a statement whose quote is not there is thrown away. If you find nothing reliable, send {"findings":[]}.`;
+When you open a page, ask for its exact words on the question. Copy a quote sign by sign, also its numbers, as one passage with nothing left out: it is looked up on the page, and a statement whose quote is not there is thrown away. If you find nothing reliable, send {"findings":[]}.`;
 
 const writePrompt = (research: Research) => `Question: ${research.question}
 
-Findings. Each quote was looked up on its page and stands there:
+Findings. Each quote was looked up and is the sentence that stands on the page. The statement in front of it is what somebody made of it; when the two differ, go by the quote:
 ${research.findings.filter((row) => row.checked).map((row) => `[${row.n}] ${row.statement} (${new URL(row.url).hostname}: "${row.quote}")`).join("\n")}
 ${research.parts.some((part) => part.state === "failed") ? `\nThere is no result for:\n${research.parts.filter((part) => part.state === "failed").map((part) => `- ${part.question}`).join("\n")}\n` : ""}
 Write the answer in the language of the question, for somebody who wants to understand it or decide. The first statement answers the question. At most 12 statements of one or two short sentences, without headings. Use only the findings, and give the numbers of those a statement rests on. Say so when findings contradict each other. When they do not answer the question or a part of it, say that in a statement with no sources.
@@ -153,6 +153,8 @@ export class ResearchDesk {
   private db: DatabaseSync;
   private tools: ResearchTools;
   private active: { id: string; ending: AbortController; runs: Set<ResearchRun> } | null = null;
+  /** Ends when the last research has closed its browser. */
+  private last: Promise<void> = Promise.resolve();
 
   constructor(db: DatabaseSync, tools: ResearchTools) {
     this.db = db;
@@ -201,8 +203,8 @@ export class ResearchDesk {
     Object.assign(research, { status: "searching", startedAt: Date.now() });
     for (const part of research.parts) part.state = "searching";
     this.save(research);
-    void this.course(research, active).catch((error: unknown) => {
-      if (!active.ending.signal.aborted) this.end(research, { status: "failed", error: error instanceof Error ? error.message : "The research failed." });
+    this.last = this.course(research, active).catch((error: unknown) => {
+      if (!active.ending.signal.aborted) this.end(research, { status: "failed", error: (error instanceof Error && words(error.message, 300)) || "The research failed." });
     }).finally(() => { if (this.active === active) this.active = null; });
     return research;
   }
@@ -215,7 +217,12 @@ export class ResearchDesk {
     return this.end(research, { status: "stopped" });
   }
   /** The Host is closing. What runs is ended; the next start marks it as interrupted. */
-  close() { if (this.active) this.halt(this.active.id); }
+  async close(): Promise<void> {
+    if (this.active) this.halt(this.active.id);
+    let late: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([this.last, new Promise<void>((done) => { late = setTimeout(done, 5_000); })]);
+    clearTimeout(late);
+  }
 
   private halt(id: string) {
     if (this.active?.id !== id) return;
@@ -228,7 +235,7 @@ export class ResearchDesk {
   private async run(active: NonNullable<ResearchDesk["active"]>, research: Research, tools: "web" | "none", prompt: string, ms: number) {
     let run: ResearchRun;
     try { run = this.tools.run(tools, prompt, ms); }
-    catch (error) { return { ok: false, output: "", error: error instanceof Error ? error.message : "It could not be started." }; }
+    catch (error) { return { ok: false, output: "", error: (error instanceof Error && words(error.message, 300)) || "It could not be started." }; }
     active.runs.add(run);
     // The Host gives a run that it starts again after an error its whole time again; a research does not wait for that.
     let late = false;
@@ -237,7 +244,7 @@ export class ResearchDesk {
     try {
       const result = await run.done;
       research.tokens += result.tokens;
-      return late && !result.ok ? { ...result, error: `It took longer than ${ms / 60_000} minutes.` } : result;
+      return { ...result, error: late && !result.ok ? `It took longer than ${ms / 60_000} minutes.` : words(result.error, 300) || null };
     } finally { clearTimeout(end); active.runs.delete(run); }
   }
 
@@ -280,7 +287,11 @@ export class ResearchDesk {
         const rows = research.findings.filter((row) => row.url === url);
         try {
           const page = await reader.read(url, signal);
-          for (const row of rows) Object.assign(row, findQuote(page.text, row.quote) ? { checked: true, title: words(page.title, 200) || row.title } : { why: page.text.length < SCANT ? "the page showed almost no text" : "the quote is not on the page" });
+          for (const row of rows) {
+            // What the owner and the writer read is the page's own sentence, not what the search made of it.
+            const said = quoteOnPage(page.text, row.quote, url);
+            Object.assign(row, said ? { checked: true, quote: words(said, 1_100), title: words(page.title, 200) || row.title } : { why: page.text.length < SCANT ? "the page showed almost no text" : "the quote is not on the page" });
+          }
         } catch (error) {
           for (const row of rows) row.why = signal.aborted ? "there was no time left to check it" : `the page could not be read (${words(error instanceof Error ? error.message.split("\n")[0] : "", 160) || "unknown reason"})`;
         }

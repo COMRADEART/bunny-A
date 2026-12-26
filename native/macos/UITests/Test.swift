@@ -356,6 +356,12 @@ import SwiftUI
     precondition(s.researchLeftOut["planned"] == [1])
     s.leaveOut(1, of: "planned", false)
     precondition(s.researchLeftOut["planned"] == [])
+    let wasLocal = s.localOnly
+    s.localOnly = true
+    precondition(jsonBool(s.researchOrder("r1"), "localOnly") && s.researchOrder("r1")["leaveOut"] == nil, "the start says that everything has to stay here")
+    s.localOnly = false
+    precondition(!jsonBool(s.researchOrder("r1", leaveOut: [1]), "localOnly") && s.researchOrder("r1", leaveOut: [1])["leaveOut"] as? [Int] == [1])
+    s.localOnly = wasLocal
     // The finished answer becomes the text of its own message, and a model later gets it as material, not as an order.
     let chatBefore = s.chatMessages
     s.chatMessages = [ChatMessage(speaker: "You", isUser: true, text: "Which?"), ChatMessage(speaker: "Bunny Research", isUser: false, text: "", linkedResearchId: "r1", asked: "Which?"), ChatMessage(speaker: "Bunny", isUser: false, text: "Later")]

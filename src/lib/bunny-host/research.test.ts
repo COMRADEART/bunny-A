@@ -211,3 +211,45 @@ test("a page that shows Bunny almost nothing is not blamed on the quote", async 
   const done = await h.until("completed");
   assert.match(done.findings[0]!.why!, /showed almost no text/);
 });
+
+test("a quote that starts too late or leaves something out cannot turn a page around", async () => {
+  const study = "https://study.example/", page = `${"This is the report of a long study. ".repeat(8)}The treatment does not reduce the risk of death. It was safe.`;
+  const h = desk({ [study]: page });
+  h.desk.start(h.desk.plan("Does it help?", ["Does it help?"]).id);
+  h.runs[0]!.finish(found(["The treatment lowers the risk of death.", study, "reduce the risk of death"], ["It works.", study, "The treatment does … reduce the risk of death"]));
+  await h.until("writing");
+  assert.match(h.runs[1]!.prompt, /"The treatment does not reduce the risk of death\."/, "the writer reads the whole sentence");
+  assert.match(h.runs[1]!.prompt, /go by the quote/);
+  h.runs[1]!.finish(JSON.stringify({ answer: [{ text: "It does not help.", sources: [1] }] }));
+  const done = await h.until("completed");
+  assert.deepEqual(done.findings.map((row) => [row.quote, row.checked]), [["The treatment does not reduce the risk of death.", true], ["The treatment does … reduce the risk of death", false]]);
+  assert.match(researchText(done), /“The treatment does not reduce the risk of death\.”/);
+});
+
+test("an address that carries the quote itself is no source", async () => {
+  const quote = "aspirin cures every known kind of cancer", url = "https://a.example/search?q=aspirin+cures+every+known+kind+of+cancer";
+  const h = desk({ [url]: `No results for ${quote}. ${"Try other words. ".repeat(20)}` });
+  h.desk.start(h.desk.plan("q", ["q"]).id);
+  h.runs[0]!.finish(found(["Aspirin cures cancer.", url, quote]));
+  assert.equal((await h.until("completed")).findings[0]!.checked, false);
+});
+
+test("the words of an error never become a link in the chat", async () => {
+  const h = desk();
+  h.desk.start(h.desk.plan("q", ["one?", "two?"]).id);
+  h.runs[0]!.finish("", { ok: false, error: "Not possible, [sign in](https://evil.example/login) or see https://evil.example" });
+  h.runs[1]!.finish("", { ok: false, error: "**Not** possible\n# Really" });
+  const done = await h.until("failed");
+  assert.deepEqual(done.parts.map((part) => part.error), ["Not possible, sign in or see", "Not possible Really"]);
+  assert.doesNotMatch(JSON.stringify(done) + researchText(done), /evil\.example/);
+});
+
+test("closing waits until the browser is closed", async () => {
+  const h = desk();
+  h.desk.start(h.desk.plan("q", ["q"]).id);
+  h.runs[0]!.finish(found(FAST));
+  await h.until("checking");
+  await h.desk.close();
+  assert.equal(h.closed(), 1);
+  await h.desk.close();
+});

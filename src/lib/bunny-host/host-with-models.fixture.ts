@@ -66,6 +66,15 @@ export async function hostWithModels(decide: (asked: string, body: Body) => unkn
   const command = async (action: string, data: unknown = {}, token = host.token) => { const r = await post("/command", { action, data }, token); return { status: r.status, body: (await r.json()) as Body }; };
   const ok = async (action: string, data: unknown = {}) => { const r = await command(action, data); assert.equal(r.status, 200, `${action}: ${JSON.stringify(r.body)}`); return r.body; };
   const state = async (token = host.token) => (await (await fetch(`http://127.0.0.1:${port}/state`, { headers: { authorization: `Bearer ${token}` } })).json()) as Body;
+  /** What the activity stream sends in its first moments. */
+  const stream = async (query: string, token = host.token) => {
+    const ending = new AbortController(), r = await fetch(`http://127.0.0.1:${port}/events?${query}`, { headers: { authorization: `Bearer ${token}` }, signal: ending.signal });
+    assert.equal(r.status, 200);
+    const reader = r.body!.getReader(), parts: Uint8Array[] = [];
+    setTimeout(() => ending.abort(), 300);
+    try { for (let part = await reader.read(); !part.done; part = await reader.read()) parts.push(part.value); } catch { /* ended here */ }
+    return Buffer.concat(parts).toString();
+  };
   const until = async <T,>(what: string, read: () => T | undefined | false | Promise<T | undefined | false>): Promise<T> => {
     for (let i = 0; i < 200; i++) { const value = await read(); if (value) return value; await new Promise((done) => setTimeout(done, 25)); }
     throw new Error(`Never happened: ${what}`);
@@ -73,7 +82,7 @@ export async function hostWithModels(decide: (asked: string, body: Body) => unkn
   await until("models are known", async () => ((await state()).providers as Body[]).some((row) => row.id === "ollama" && row.models?.includes(LOCAL)));
   await ok("mission.configure", { enabled: true });
   return {
-    directory, asked, launched, command, ok, state, until, manager: host.manager,
+    directory, asked, launched, command, ok, state, stream, until, manager: host.manager,
     /** One message typed in the Mac chat, answered by the local model. */
     chat: async (input: string, more: Body = {}) => { const r = await post("/chat/stream", { input, mode: "ask", ...more }); const text = await r.text(); assert.match(text, /"done"/, text); },
     pair: async () => ((await (await post("/pair", { code: (await ok("pairing.create")).pairCode ?? (await ok("pairing.create")).data.pairCode, name: "Phone" })).json()) as { token: string }).token,

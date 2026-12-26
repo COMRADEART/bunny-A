@@ -21,7 +21,7 @@ function servedFromReceipt(detail: string): { name: string; digest: string | nul
 }
 import { composeTeam } from "./ma4/coordinator.ts";
 import { EventEmitter } from "node:events";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { canTransition } from "../orch/machine.ts";
@@ -410,6 +410,7 @@ export class TaskManager {
       detached.push(id);
       void result;
     }));
+    if (this.empty) { try { rmSync(this.empty, { recursive: true, force: true }); } catch { /* the system clears its temporary folder */ } }
     this.shutdownState = "complete";
     return { stopped, detached, timersCleared };
   }

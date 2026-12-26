@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import test from "node:test";
 import { hostWithModels, type Body } from "./host-with-models.fixture.ts";
 
@@ -74,6 +75,9 @@ test("without Claude, or when everything has to stay here, there is no web resea
     assert.equal((await here.command("research.plan", { question: "" })).status, 400);
     assert.equal((await here.command("research.start", { id: "nobody" })).status, 404);
     const { data: { research } } = await here.ok("research.plan", { question: "Compare databases" });
+    const kept = await here.command("research.start", { id: research.id, localOnly: true });
+    assert.equal(kept.status, 409, "Local only was switched on after the question was split");
+    assert.match(kept.body.error, /on this Mac/);
     await here.ok("scheduler.priority", { priority: "local_only" });
     assert.match((await here.ok("research.plan", { question: "Compare databases" })).data.unavailable, /on this Mac/);
     assert.equal((await here.command("research.start", { id: research.id })).status, 409, "the setting changed after the question was split");
@@ -101,9 +105,41 @@ test("a phone cannot plan, start, stop or read a research", async () => {
     const run = await h.until("a search runs", () => h.launched[0]);
     assert.doesNotMatch(JSON.stringify(await h.state(phone)), /Which database|WebSearch/);
     assert.match(JSON.stringify((await h.state()).tasks), /Which database/);
-    const read = await h.command("session.get", { id: run.task.id }, phone);
-    assert.doesNotMatch(JSON.stringify(read.body), /Which database/);
+    // It cannot learn their ids, neither from the state nor from the activity stream, and knowing one does not help either.
+    assert.ok(!JSON.stringify(await h.state(phone)).includes(run.task.id));
+    assert.ok(JSON.stringify((await h.state()).events).includes(run.task.id));
+    assert.ok(!(await h.stream("after=0", phone)).includes(run.task.id));
+    assert.equal(await h.stream(`after=0&task=${run.task.id}`, phone), "");
+    assert.ok((await h.stream("after=0")).includes(run.task.id));
+    for (const [action, data] of [["session.get", {}], ["task.feedback", { value: "positive" }], ["stop", {}], ["approve", {}], ["input", { input: "x" }]] as const) {
+      const refused = await h.command(action, { id: run.task.id, ...data }, phone);
+      assert.equal(refused.status, 400, `${action} ${JSON.stringify(refused.body).slice(0, 200)}`);
+      assert.match(refused.body.code, /WORKSTATION_REQUIRED/, action);
+      assert.doesNotMatch(JSON.stringify(refused.body), /Which database/, action);
+    }
+    assert.equal(h.manager.db.get(run.task.id).state, "running", "it goes on");
+    assert.equal((await h.command("session.get", { id: run.task.id })).status, 200, "the owner still can");
   } finally { await h.close(); }
+});
+
+test("closing Bunny during a research leaves no browser and no folder behind", async () => {
+  let reading = false, closed = false;
+  const h = await boot({ pages: () => ({
+    read: (_url: string, signal: AbortSignal) => new Promise((_, fail) => { reading = true; signal.addEventListener("abort", () => fail(new Error("stopped"))); }),
+    close: async () => { await new Promise((next) => setTimeout(next, 50)); closed = true; },
+  }) });
+  let folder = "";
+  try {
+    const { data: { research } } = await h.ok("research.plan", { question: "Compare databases" });
+    await h.ok("research.start", { id: research.id });
+    await h.until("both searches run", () => h.launched.length === 2);
+    folder = h.launched[0]!.task.cwd!;
+    assert.ok(existsSync(folder));
+    for (const run of h.launched) run.finish({ ok: true, output: FINDINGS });
+    await h.until("a page is read", () => reading);
+  } finally { await h.close(); }
+  assert.equal(closed, true);
+  assert.equal(existsSync(folder), false);
 });
 
 test("an earlier answer written with a private entry is not used to split a question", async () => {

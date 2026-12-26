@@ -429,6 +429,8 @@ const TERMINAL_TASK = new Set(["completed", "failed", "stopped"]);
 export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipal, presence: DevicePresence): HostSnapshot {
   // The runs of a research say what the owner looks up; that stays on the workstation, like the research itself.
   const tasks = snapshot.tasks.filter((task) => !task.tools);
+  const hidden = new Set(snapshot.tasks.filter((task) => task.tools).map((task) => task.id));
+  const shown = (row: { taskId?: string | null }) => !row.taskId || !hidden.has(row.taskId);
   const active = tasks.filter((task) => !TERMINAL_TASK.has(task.state));
   const recent = tasks
     .filter((task) => TERMINAL_TASK.has(task.state))
@@ -451,6 +453,7 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
     sharedMemory: undefined,
     // What the owner looks up stays on the workstation.
     research: undefined,
+    events: snapshot.events.filter(shown),
     devices: (snapshot.devices ?? [])
       .filter((device) => device.id === principal.id)
       .map((device) => ({ ...device, expiresAt: principal.expiresAt, lastSeenAt: presence.lastSeen(principal.id) })),
@@ -462,16 +465,16 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
       executable: null,
       evidence: [],
       ...(provider.activeSessions
-        ? { activeSessions: provider.activeSessions.map((session) => ({ ...session, providerSessionId: null, pid: null })) }
+        ? { activeSessions: provider.activeSessions.filter(shown).map((session) => ({ ...session, providerSessionId: null, pid: null })) }
         : {}),
     })),
     presentation: snapshot.presentation
-      ? { ...snapshot.presentation, tasks: snapshot.presentation.tasks?.filter((task) => kept.has(task.id)) }
+      ? { ...snapshot.presentation, tasks: snapshot.presentation.tasks?.filter((task) => kept.has(task.id)), activities: snapshot.presentation.activities?.filter(shown) }
       : snapshot.presentation,
     // M-A-3 T11: a paired device sees team structure and Host verdicts; Reviewer model text, planner-echoed rejection
     // text, the user's revision note, fixture origins, folder paths and file locations stay on the workstation.
     missions: snapshot.missions
-      ? { ...snapshot.missions, missions: snapshot.missions.missions.map((mission) => mission.team || mission.teamView ? deviceTeamMission(mission) : mission) }
+      ? { ...snapshot.missions, inbox: snapshot.missions.inbox?.filter(shown), missions: snapshot.missions.missions.map((mission) => mission.team || mission.teamView ? deviceTeamMission(mission) : mission) }
       : snapshot.missions,
     agents: snapshot.agents
       ? {

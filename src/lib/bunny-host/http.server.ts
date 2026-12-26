@@ -1863,8 +1863,8 @@ async function openHost(
         const taskId = path.searchParams.get("task");
         // ?task=<id> streams one task's normalized events (the Host-side streamEvents for that session).
         const read = (from: number) => {
-          const events = taskId ? db.taskEvents(taskId, from) : db.events(from);
-          return device ? events.map((event) => ({ ...event, detail: publicEventDetail(event.type) })) : events;
+          if (device) return db.deviceEvents(taskId, from).map((event) => ({ ...event, detail: publicEventDetail(event.type) }));
+          return taskId ? db.taskEvents(taskId, from) : db.events(from);
         };
         // Device identity, revocation and expiry are checked for every delivery, including an already-open
         // stream; revocation also closes the device's open streams at once (DeviceStreams).
@@ -2055,6 +2055,9 @@ async function openHost(
       // M-A-3 T9: default-deny paired-device role, checked before anything is read or dispatched.
       if (device) assertDeviceAction(action);
       const data = record(input.data ?? {});
+      // Whatever a phone may do with a task, it never does it with a run of a research, also when it knows its id.
+      if (device && Object.values(data).some((value) => typeof value === "string" && value.length <= 200 && db.ofResearch(value)))
+        throw new WorkstationRequiredError("Research on the web stays on the workstation.");
       // A view from another Host or an earlier epoch never drives a command; nothing below executes.
       if (input.expect !== undefined) {
         const expect = record(input.expect);
@@ -3182,7 +3185,7 @@ async function openHost(
             const id = String(data.id ?? "").slice(0, 100), known = research.get(id);
             if (!known) throw new CodedRefusal("NOT_FOUND", "This research no longer exists.", 404);
             if (action === "research.start") {
-              const unavailable = noResearch(false);
+              const unavailable = noResearch(data.localOnly === true);
               if (unavailable) throw new CodedRefusal("RESEARCH_UNAVAILABLE", unavailable, 409);
               try { research.start(id, Array.isArray(data.leaveOut) ? data.leaveOut.map(Number) : []); } catch (error) { throw new CodedRefusal("RESEARCH_REFUSED", error instanceof Error ? error.message : "The research could not be started.", 409); }
             } else if (action === "research.stop") research.stop(id);
@@ -3874,7 +3877,7 @@ async function openHost(
         await voice.close().catch(() => undefined);
         // MA4-S2-T1: running task steps stop and are handed to recovery with their durable state intact.
         await modelLab.stop().catch(() => undefined);
-        research.close();
+        await research.close().catch(() => undefined);
         manager.bus.off("event", learnFromWork);
         await Promise.all([sorting, looking]);
         await Promise.all([goals.close(), securityRounds.close()]).catch(() => undefined); // the step in progress runs again after the restart
