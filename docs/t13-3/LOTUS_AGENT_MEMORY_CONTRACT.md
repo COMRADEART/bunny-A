@@ -116,7 +116,7 @@ notes are shown but edited only through the Host commands.
 under "From memory:". Replies are Host facts, not model output.
 
 Model prompts read one scope only: `shared` (since 2026-12-25, see
-`docs/superpowers/specs/2026-12-25-shared-memory-design.md`). `SharedMemory` picks at most four entries, `render`
+`docs/superpowers/specs/2026-12-25-shared-memory-design.md`). `SharedMemory` picks at most six entries, `render`
 words them, and they stand in front of the request: in the workstation chat, in the owner's own tasks and in the
 steps of their Missions. `TaskManager.forAdapter` decides this for every start, so an entry marked `local_only`
 never reaches a model that runs elsewhere, also after a reroute. An Agent's own scope still reaches no model prompt.

@@ -1551,7 +1551,9 @@ final class AppStore: ObservableObject {
                                 let ok = jsonBool(a, "ok")
                                 let lines = jsonInt(a, "lines")
                                 return ok ? "\(ref) (\(lines)L)" : "\(ref) (!)"
-                            } + jsonArray(obj, "memory").map { "Memory: " + jsonStr($0, "key") }
+                            }
+                            let known = jsonArray(obj, "memory").map { jsonStr($0, "key") }
+                            if !known.isEmpty { resolvedAttachmentLabels.append("Memory: " + known.joined(separator: ", ")) }
                             if placeholderIdx < self.chatMessages.count {
                                 self.chatMessages[placeholderIdx].attachments = resolvedAttachmentLabels
                                 self.chatMessages[placeholderIdx].meta = "ollama · \(streamModel) · streaming…"

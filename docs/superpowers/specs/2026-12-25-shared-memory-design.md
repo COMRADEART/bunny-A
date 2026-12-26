@@ -17,7 +17,7 @@ four agents has private notes, and the main chat and normal tasks never read the
   summaries stay with their agent, and Project notes stay inside their Project.
 - **Search by meaning.** `nomic-embed-text` on this Mac turns entries and questions into vectors. They are kept next to the entry and deleted with it. Without
   the model, or if Ollama is on another machine, the word search answers.
-- **Few entries.** At most four, each at least 0.56 similar and within 0.05 of the best. Messages without content words ("thanks") read nothing.
+- **Few entries.** At most six, each at least 0.50 similar. A missed note costs more than an extra one of about 30 tokens. Messages without content words ("thanks") read nothing.
 - **"Stays on this Mac".** A marked entry never goes to a cloud model. This is decided when a task starts, and again if it moves to another model. If Bunny
   cannot tell where a model runs, it counts as cloud. The steps of a Mission read each other's results, so a Mission gets marked entries only if all of it stays on
   this Mac.
@@ -37,7 +37,9 @@ four agents has private notes, and the main chat and normal tasks never read the
 
 - Measured here on 24 notes and 24 questions in other words: the right note was among the first three 6 times with word search, 23 times by meaning.
   Mixing both put it first 12 times, meaning alone 19 times. One question takes about 6 ms, the first after a pause about 0.3 s.
-- With the limits above: right note given 21 of 24 times. The limits were chosen on these same questions, so a second set checked them: 15 of 20, and none of
-  12 unrelated questions got a note. Word search found none of those 20. Thirteen other rules were tried on both sets and none was clearly better.
+- The first limits (at least 0.56, close to the best, at most four) looked good on those 24 questions, but found 15 of 20 in a second set and 4 of 9 in a third.
+  In a try with a real model they dropped a nut allergy from a question about a birthday cake, because another note fitted better.
+- With the limits above: 50 of 53 right notes over all three sets, about 3.6 notes per question that it did not need, and 19 of 35 unrelated questions got some.
+  The limit was chosen on these same questions, so real use may do a little worse. Word search found none of the 20 in the second set.
 - The search model needs 323 MB and stays loaded beside the largest chat model here (21 GB).
 - Published: false shared facts were repeated 97-99 % of the time (arXiv 2609.30813, summary read), so agents may not add facts by themselves.

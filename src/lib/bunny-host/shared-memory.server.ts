@@ -7,10 +7,10 @@ export type Embed = (texts: string[], timeoutMs: number) => Promise<number[][] |
 export type Destination = { /** The model that will read the entries runs on this computer. */ here: boolean };
 
 /**
- * Measured on 2026-12-25 with nomic-embed-text: right notes start around 0.56, unrelated questions end there. `NEAR` keeps
- * the second best only if it is almost as good. See docs/superpowers/specs/2026-12-25-shared-memory-design.md.
+ * Measured with nomic-embed-text: at 0.50 a question gets 50 of 53 right notes, and about four it does not need. A missed
+ * allergy is worse than an unused note of 30 tokens. See docs/superpowers/specs/2026-12-25-shared-memory-design.md.
  */
-const ALIKE = 0.56, NEAR = 0.05, MOST = 4;
+const ALIKE = 0.5, MOST = 6;
 const MODEL = "nomic-embed-text";
 const QUESTION_MS = 1_500, ENTRIES_MS = 30_000, BATCH = 32, REMEMBERED = 50;
 
@@ -88,10 +88,9 @@ export class SharedMemory {
     if (!asked) this.later(text);
     const vectors = asked ? this.lotus.vectors("shared") : new Map<string, Float32Array>();
     const found = entries.flatMap((memory) => { const vector = vectors.get(memory.id); return vector ? [{ memory, score: alike(asked!, vector) }] : []; })
-      .filter((row) => row.score >= ALIKE).sort((a, b) => b.score - a.score);
-    const best = found.filter((row) => row.score >= found[0]!.score - NEAR).map((row) => row.memory);
+      .filter((row) => row.score >= ALIKE).sort((a, b) => b.score - a.score).map((row) => row.memory);
     // Entries without a vector yet, or all of them without the search model.
-    return [...best, ...byWords(entries.filter((memory) => !vectors.has(memory.id)), key)].slice(0, most);
+    return [...found, ...byWords(entries.filter((memory) => !vectors.has(memory.id)), key)].slice(0, most);
   }
 
   async find(text: string, to: Destination, most = MOST): Promise<LotusMemory[]> {

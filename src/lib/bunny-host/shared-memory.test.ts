@@ -156,3 +156,14 @@ test("an entry added while others are being read is found by its meaning right a
     assert.equal(env.lotus.vectors("shared").size, 2);
   } finally { env.cleanup(); }
 });
+
+test("an allergy is handed over although another entry fits the question better", async () => {
+  const env = store();
+  try {
+    say(env.lotus, "Surprise", "birthday: a telescope"); say(env.lotus, "Allergies", "birthday person cannot eat hazelnuts"); say(env.lotus, "Export", "Always GLB");
+    // The similarities nomic-embed-text really gave for "Suggest one cake for Mira's birthday": 0.73, 0.63 and 0.40.
+    const at = (similar: number) => [similar, Math.sqrt(1 - similar * similar)];
+    const memory = new SharedMemory(env.lotus, async (texts) => texts.map((x) => x.startsWith("search_query") ? [1, 0] : /telescope/.test(x) ? at(0.73) : /hazelnuts/.test(x) ? at(0.63) : at(0.4)));
+    assert.deepEqual(keys(await memory.find("Suggest one cake for the birthday", { here: true })), ["Surprise", "Allergies"]);
+  } finally { env.cleanup(); }
+});
