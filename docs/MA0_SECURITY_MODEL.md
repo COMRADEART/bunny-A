@@ -64,6 +64,19 @@ Direct capability/skill working directories must be plain absolute, existing dir
 
 Executable pinning prevents a different same-basename path or a changed PATH from inheriting an envelope's terminal trust. It does not hash installed binaries or their libraries; replacement at the same canonical path by a workstation-level actor is a residual limitation.
 
+## Research on the web
+
+A research run reads pages that anybody can write, so it is separated from everything it could harm (`research.server.ts`, `OrchTask.tools`).
+
+- **Only the Host makes one.** `tools` is not accepted from HTTP bodies, Missions, Agents or devices. `research.*` commands need the workstation; a device neither sees nor starts a research.
+- **A search has two tools:** `WebSearch` and `WebFetch`. No files, no shell, no MCP servers, no settings or hooks of the owner, a system prompt of its own, an empty working folder with a neutral name. The writer has no tools at all. Only Claude Code has a checked way to be limited like this; every other adapter refuses such a task.
+- **What it is told:** its part of the question. Never the shared memory, a project, or a chat that used a private entry.
+- **What comes back is text.** Replies are read in one fixed form. Links, pictures, addresses and markup are removed; the Host builds links itself, and only to pages it has checked. Later models get the answer marked as material from web pages.
+- **Quotes are checked without a model,** in Bunny's isolated browser with a throwaway profile and the usual refusal of private addresses. A statement whose quote is not on its page never reaches the writer. A PDF is loaded by the same browser and read by the Mac's own PDF reader in a process that has no network, writes nothing and cannot open files in the home folder; at most 40 MB, 15 seconds. A website that refuses programs (401, 403, 429, 451) is not tried another way.
+- **Limits:** the owner's tap starts it; at most four searches at once, one research at a time, ten minutes, no retry as an ordinary task. The billing rules for Claude runs apply unchanged.
+
+What stays possible: a page can state something false, and a search can carry the words of the question to the search engine.
+
 ## Remote devices
 
 Unchanged authentication (paired, hashed, revocable device token). Mission actions a device may call: `mission.create` (no explicit graphs), `mission.get`, `mission.approve`, `mission.start`, `mission.respond`, `mission.stop`, `inbox.ack`. Workstation-only: `mission.configure`, `mission.retry`, `mission.replan/plan`, all `capability.*`, `skill.*`, `trigger.*`. A phone approves exactly the persisted requested scope; caller-supplied roots/session authority are ignored. Serialized HTTP approvals and remote audit provenance are tested in `capabilities.test.ts`; no provider is started by that test.

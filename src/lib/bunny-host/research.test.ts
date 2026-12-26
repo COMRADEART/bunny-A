@@ -1,0 +1,213 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { ResearchDesk, readFindings, readAnswer, researchText, plain, splitQuestion, type ResearchTools } from "./research.server.ts";
+
+type Run = { tools: "web" | "none"; prompt: string; ms: number; stopped: boolean; finish: (output: string, more?: { ok?: boolean; error?: string }) => void };
+const PAGES: Record<string, string> = {
+  "https://sqlite.org/fast.html": "SQLite reads and writes small blobs 35% faster than the file system does." + " There is more on this page.".repeat(9),
+  "https://pouch.example/": "PouchDB syncs with any server that speaks the CouchDB protocol." + " There is more on this page.".repeat(9),
+};
+const found = (...rows: [string, string, string][]) => JSON.stringify({ findings: rows.map(([statement, url, quote]) => ({ statement, url, quote, title: "A page" })) });
+const FAST = ["SQLite is faster than files for small blobs.", "https://sqlite.org/fast.html", "writes small blobs 35% faster"] as [string, string, string];
+const SYNC = ["PouchDB syncs with CouchDB servers.", "https://pouch.example/", "syncs with any server that speaks the CouchDB protocol"] as [string, string, string];
+
+function desk(pages = PAGES, database = new DatabaseSync(":memory:")) {
+  const runs: Run[] = [];
+  let closed = 0, reading = 0, most = 0;
+  const tools: ResearchTools = {
+    run(tools, prompt, ms) {
+      let done!: (value: { ok: boolean; output: string; error: string | null; tokens: number }) => void;
+      const run: Run = { tools, prompt, ms, stopped: false, finish: (output, more = {}) => done({ ok: true, error: null, output, tokens: 1_000, ...more }) };
+      runs.push(run);
+      return { done: new Promise((resolve) => (done = resolve)), stop: () => { run.stopped = true; done({ ok: false, output: "", error: "Stopped.", tokens: 10 }); } };
+    },
+    reader: () => ({
+      read: async (url, signal) => {
+        most = Math.max(most, ++reading);
+        await new Promise((next) => setTimeout(next, 5));
+        reading--;
+        signal.throwIfAborted();
+        if (!(url in pages)) throw new Error("The page answered 404.");
+        return { title: "A page", text: pages[url]! };
+      },
+      close: async () => { closed++; },
+    }),
+    changed: () => undefined,
+  };
+  const desk = new ResearchDesk(database, tools);
+  const until = async (status: string) => { for (let i = 0; i < 400; i++) { const now = desk.list()[0]!; if (now.status === status) return now; await new Promise((next) => setTimeout(next, 5)); } throw new Error(`stayed ${desk.list()[0]!.status}, not ${status}`); };
+  return { desk, runs, until, database, closed: () => closed, most: () => most };
+}
+
+test("parts are searched at the same time, quotes are checked, and one run without web access writes from what was checked", async () => {
+  const h = desk();
+  const plan = h.desk.plan("Which database works offline?", ["What is fast on one device?", "What syncs later?"]);
+  assert.equal(plan.status, "planned");
+  assert.equal(h.runs.length, 0, "nothing starts before the owner says so");
+  h.desk.start(plan.id);
+  assert.deepEqual(h.runs.map((run) => run.tools), ["web", "web"]);
+  assert.match(h.runs[0]!.prompt, /What is fast on one device\?/);
+  assert.doesNotMatch(h.runs[0]!.prompt, /What syncs later/, "a search does not see the other part");
+  h.runs[1]!.finish(`I looked around.\n\`\`\`json\n${found(SYNC, ["PouchDB is 90% faster.", "https://pouch.example/", "PouchDB is 90% faster than all others"])}\n\`\`\``);
+  h.runs[0]!.finish(found(FAST));
+  await h.until("writing");
+  const writer = h.runs[2]!;
+  assert.equal(writer.tools, "none");
+  assert.match(writer.prompt, /35% faster/);
+  assert.doesNotMatch(writer.prompt, /90% faster/, "a statement that was not checked never reaches the writer");
+  writer.finish(JSON.stringify({ answer: [{ text: "Use SQLite on the device.", sources: [1] }, { text: "Add PouchDB for syncing.", sources: [2, 99] }, { text: "I like blue.", sources: [] }] }));
+  const done = await h.until("completed");
+  assert.deepEqual(done.answer, [{ text: "Use SQLite on the device.", sources: [1] }, { text: "Add PouchDB for syncing.", sources: [2] }, { text: "I like blue.", sources: [] }]);
+  assert.equal(done.findings.find((row) => /90%/.test(row.statement))!.checked, false);
+  assert.match(done.findings.find((row) => /90%/.test(row.statement))!.why!, /not on the page/);
+  assert.equal(done.tokens, 3_000);
+  assert.equal(h.closed(), 1, "the browser is closed");
+  assert.ok(h.runs.slice(0, 2).every((run) => run.ms <= 6 * 60_000) && writer.ms <= 3 * 60_000);
+  const text = researchText(done);
+  assert.match(text, /Use SQLite on the device\. \[\\\[1\\\]\]\(https:\/\/sqlite\.org\/fast\.html\)/);
+  assert.match(text, /could not be checked[\s\S]*PouchDB is 90% faster/i);
+});
+
+test("nothing that could be checked: no answer is written, and it says why", async () => {
+  const h = desk();
+  h.desk.start(h.desk.plan("q", ["q"]).id);
+  h.runs[0]!.finish(found(["A", "https://gone.example/", "this page does not exist any more"]));
+  const done = await h.until("completed");
+  assert.equal(h.runs.length, 1);
+  assert.deepEqual(done.answer, []);
+  assert.match(done.findings[0]!.why!, /404/);
+  assert.match(done.error!, /nothing .*checked/i);
+});
+
+test("one failed search does not stop the others; when all fail, it says the reason", async () => {
+  const h = desk();
+  h.desk.start(h.desk.plan("q", ["a", "b"]).id);
+  h.runs[0]!.finish("", { ok: false, error: "usage limit reached" });
+  h.runs[1]!.finish(found(FAST));
+  await h.until("writing");
+  assert.match(h.runs[2]!.prompt, /no result[\s\S]*\ba\b/i);
+  h.runs[2]!.finish("I would rather write prose.");
+  const done = await h.until("completed");
+  assert.deepEqual(done.answer, [{ text: FAST[0], sources: [1] }], "without a usable text the checked statements themselves are the answer");
+  assert.equal(done.parts[0]!.state, "failed");
+  const all = desk();
+  all.desk.start(all.desk.plan("q", ["a", "b"]).id);
+  for (const run of all.runs) run.finish("", { ok: false, error: "usage limit reached" });
+  assert.match((await all.until("failed")).error!, /usage limit reached/);
+});
+
+test("Stop ends every stage at once, and a stopped research stays stopped", async () => {
+  for (const stage of ["planned", "searching", "checking", "writing"]) {
+    const h = desk();
+    const { id } = h.desk.plan("q", ["a", "b"]);
+    if (stage !== "planned") h.desk.start(id);
+    if (stage === "checking" || stage === "writing") for (const run of h.runs) run.finish(found(FAST));
+    if (stage !== "planned") await h.until(stage);
+    h.desk.stop(id);
+    assert.equal(h.desk.get(id)!.status, "stopped", stage);
+    if (stage === "searching") assert.ok(h.runs.every((run) => run.stopped));
+    if (stage === "writing") assert.ok(h.runs[2]!.stopped);
+    await new Promise((next) => setTimeout(next, 40));
+    assert.equal(h.desk.get(id)!.status, "stopped", stage);
+    assert.equal(h.closed(), stage === "checking" || stage === "writing" ? 1 : 0, stage);
+    assert.throws(() => h.desk.start(id), /not waiting/i);
+  }
+});
+
+test("one research at a time, at most four parts, and nothing runs on after a restart", async () => {
+  const h = desk();
+  const first = h.desk.plan("q", ["a", "b", "c", "d", "e"]);
+  assert.equal(first.parts.length, 4);
+  h.desk.start(first.id);
+  const second = h.desk.plan("r", ["r"]);
+  assert.throws(() => h.desk.start(second.id), /already running/i);
+  const later = desk(PAGES, h.database);
+  assert.equal(later.desk.get(first.id)!.status, "interrupted");
+  assert.equal(later.desk.get(second.id)!.status, "planned");
+  assert.throws(() => later.desk.start("nobody"), /no longer exists/i);
+});
+
+test("the owner can leave out parts before the start, but not all of them", () => {
+  const h = desk();
+  const { id } = h.desk.plan("q", ["a", "b", "c"]);
+  assert.throws(() => h.desk.start(id, [0, 1, 2]), /at least one/i);
+  assert.equal(h.desk.get(id)!.status, "planned");
+  assert.deepEqual(h.desk.start(id, [1]).parts.map((part) => part.question), ["a", "c"]);
+  assert.equal(h.runs.length, 2);
+  h.desk.stop(id);
+});
+
+test("the question is split by the model on this computer; without a usable reply it stays whole", async () => {
+  const said: unknown[] = [];
+  const asked: string[] = [];
+  const server = createServer((req, res) => { let text = ""; req.on("data", (part) => (text += part)); req.on("end", () => { asked.push(JSON.parse(text).messages.at(-1).content); res.end(JSON.stringify({ message: { content: JSON.stringify(said.shift()) } })); }); });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const at = { base: `http://127.0.0.1:${(server.address() as { port: number }).port}`, model: "small:7b", context: null, signal: AbortSignal.timeout(10_000) };
+  const split = (reply: unknown, before: { owner: string; bunny: string } | null = null) => { said.push(reply); return splitQuestion({ ...at, question: "Compare A and B", before }); };
+  try {
+    assert.deepEqual(await split({ parts: ["How is A?", "How is B?", "How is A?", " "] }), ["How is A?", "How is B?"]);
+    assert.deepEqual(await split({ parts: ["Something else entirely?"] }), ["Compare A and B"], "one part is the owner's own words");
+    assert.deepEqual(await split({ parts: ["Compare Netlify and Vercel"] }, { owner: "Where to host?", bunny: "Netlify or Vercel" }), ["Compare Netlify and Vercel"]);
+    assert.match(asked.at(-1)!, /Netlify or Vercel/);
+    for (const bad of [{}, { parts: "x" }, null, { parts: [] }]) assert.deepEqual(await split(bad), ["Compare A and B"]);
+    assert.deepEqual(await splitQuestion({ ...at, model: null, question: "Compare A and B", before: null }), ["Compare A and B"]);
+  } finally { server.closeAllConnections(); server.close(); }
+});
+
+test("pages are read once, at most four at a time", async () => {
+  const pages = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`https://s${i}.example/`, `Number ${i} is what this page says about it.`]));
+  const h = desk(pages);
+  h.desk.start(h.desk.plan("q", ["a", "b"]).id);
+  const rows = Object.keys(pages).map((url, i) => [`S${i}`, url, `Number ${i} is what this page says`] as [string, string, string]);
+  h.runs[0]!.finish(found(...rows.slice(0, 5), rows[0]!));
+  h.runs[1]!.finish(found(...rows.slice(3)));
+  const now = await h.until("writing");
+  assert.equal(now.findings.length, 9, "the same statement from two parts counts once");
+  assert.ok(h.most() <= 4);
+  h.desk.stop(now.id);
+});
+
+test("text from pages and models is only text: no links, pictures, code or made-up addresses", () => {
+  assert.equal(plain("See [this](https://evil.example/?q=1) ![x](https://evil.example/p.png) now"), "See this now");
+  assert.equal(plain("Go to https://evil.example/a?b=c or www.evil.example, <a href='x'>click</a>\n\n# Big `code`"), "Go to or click Big code");
+  assert.equal(plain("[a][1]\n[1]: https://evil.example"), "a");
+  assert.equal(plain("5 * 3 is 15 and a_b stays"), "5 * 3 is 15 and a_b stays");
+  const rows = readFindings(JSON.stringify({ findings: [
+    { statement: "ok", url: "https://a.example/x", quote: "q q q q", title: "[t](https://evil.example)" },
+    { statement: "private", url: "http://127.0.0.1:43119/state", quote: "q" }, { statement: "script", url: "javascript:alert(1)", quote: "q" },
+    { statement: "login", url: "https://me:secret@a.example/", quote: "q" }, { statement: "", url: "https://a.example/", quote: "q" }, { statement: 5 }, null, "x",
+  ] }))!;
+  assert.deepEqual(rows, [{ statement: "ok", url: "https://a.example/x", quote: "q q q q", title: "t" }]);
+});
+
+test("the fixed form is found inside other words, and prose is not mistaken for it", () => {
+  assert.equal(readFindings("no form here {\"other\": 1}"), null);
+  assert.deepEqual(readFindings("{\"findings\": []}"), []);
+  assert.equal(readFindings(`first {"findings":[]} then ${found(["a } \" {", "https://a.example/", "q"]).replace("}]}", "}]} end")}`)!.length, 1);
+  assert.equal(readFindings("{\"findings\":[{\"statement\":\"cut"), null);
+  assert.deepEqual(readAnswer(`{"answer":[{"text":"t","sources":["2",2,1.5,-1,1]},{"text":""},7]}`), [{ text: "t", sources: [2, 1] }]);
+});
+
+test("a run that is started again after an error gets no extra time", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const h = desk(), settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+  h.desk.start(h.desk.plan("What is fast on one device?", ["What is fast on one device?"]).id);
+  t.mock.timers.tick(6 * 60_000 - 1);
+  await settle();
+  assert.equal(h.runs[0]!.stopped, false);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(h.runs[0]!.stopped, true);
+  assert.equal(h.desk.list()[0]!.status, "failed");
+  assert.match(h.desk.list()[0]!.error!, /longer than 6 minutes/);
+});
+
+test("a page that shows Bunny almost nothing is not blamed on the quote", async () => {
+  const h = desk({ "https://forum.example/": "You've been blocked by network security. File a ticket below." });
+  h.desk.start(h.desk.plan("What do people say?", ["What do people say?"]).id);
+  h.runs[0]!.finish(found(["People like it.", "https://forum.example/", "most of the people here like it a lot"]));
+  const done = await h.until("completed");
+  assert.match(done.findings[0]!.why!, /showed almost no text/);
+});

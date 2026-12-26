@@ -749,6 +749,7 @@ private let SLASH_PALETTE: [SlashCommandItem] = [
     SlashCommandItem(id: "/models", usage: "/models", desc: "See and test which local model is best at what", fill: "/models", mode: nil),
     SlashCommandItem(id: "/plan", usage: "/plan <goal>", desc: "Step-by-step architecture & verification plan", fill: "/plan ", mode: .plan),
     SlashCommandItem(id: "/build", usage: "/build <objective>", desc: "Create structured autonomous Mission", fill: "/build ", mode: .build),
+    SlashCommandItem(id: "/research", usage: "/research <question>", desc: "Look it up on the web, with quotes checked on their pages", fill: "/research ", mode: nil),
     SlashCommandItem(id: "/skydive", usage: "/skydive <topic>", desc: "Launch 30k ft → 0 ft multi-altitude SkyDive", fill: "/skydive ", mode: .skydive),
     SlashCommandItem(id: "/noca", usage: "/noca <goal>", desc: "Plan observation-bound NOCA computer-agent run", fill: "/noca ", mode: nil),
     SlashCommandItem(id: "/review", usage: "/review <@file or code>", desc: "Staff-engineer bug, security & patch audit", fill: "/review ", mode: .ask),
@@ -1025,6 +1026,10 @@ struct ChatScreen: View {
             }
             if let did = msg.linkedSkyDiveId {
                 InlineSkyDiveCard(diveId: did, store: store)
+            }
+            if let note = msg.note { Text(note).font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted).fixedSize(horizontal: false, vertical: true) }
+            if msg.linkedResearchId != nil {
+                InlineResearchCard(message: msg, newest: store.chatMessages.last?.id == msg.id && !store.chatSending, store: store)
             }
             if store.chatMessages.last?.id == msg.id && !msg.isStreaming && !store.chatSending {
                 OtherWay(message: msg, store: store)

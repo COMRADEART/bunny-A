@@ -427,8 +427,10 @@ const TERMINAL_TASK = new Set(["completed", "failed", "stopped"]);
  * row, bounded task history, and no local process, folder or executable facts.
  */
 export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipal, presence: DevicePresence): HostSnapshot {
-  const active = snapshot.tasks.filter((task) => !TERMINAL_TASK.has(task.state));
-  const recent = snapshot.tasks
+  // The runs of a research say what the owner looks up; that stays on the workstation, like the research itself.
+  const tasks = snapshot.tasks.filter((task) => !task.tools);
+  const active = tasks.filter((task) => !TERMINAL_TASK.has(task.state));
+  const recent = tasks
     .filter((task) => TERMINAL_TASK.has(task.state))
     .sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))
     .slice(0, DEVICE_TASK_HISTORY);
@@ -447,10 +449,12 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
     security: undefined,
     tokenUse: undefined,
     sharedMemory: undefined,
+    // What the owner looks up stays on the workstation.
+    research: undefined,
     devices: (snapshot.devices ?? [])
       .filter((device) => device.id === principal.id)
       .map((device) => ({ ...device, expiresAt: principal.expiresAt, lastSeenAt: presence.lastSeen(principal.id) })),
-    tasks: snapshot.tasks
+    tasks: tasks
       .filter((task) => kept.has(task.id))
       .map((task) => deviceTask(task)),
     providers: snapshot.providers.map((provider) => ({

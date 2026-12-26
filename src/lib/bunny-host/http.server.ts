@@ -88,6 +88,9 @@ import { NocaError, NocaRuntime } from "./noca/runtime.server.ts";
 import type { NocaProfile } from "./noca/types.ts";
 import { COMPOSER_COMMANDS, prepareComposerPrompt, type ComposerMode } from "./composer.server.ts";
 import { chooseCategory, decideNeed, leansOnChat, readExchange, type LocalModel } from "./request-need.server.ts";
+import { eligibility as providerProblem } from "./router.ts";
+import { pageReader, type PageReader } from "./quote-check.server.ts";
+import { ResearchDesk, researchText, splitQuestion, type ResearchRun } from "./research.server.ts";
 import { SuggestionStore, findLesson, findStatement, type Suggestion } from "./suggestions.server.ts";
 import { CategoryStore, readCategory, type CategoryInput } from "./categories.server.ts";
 import { SPOKEN_CHAT_INSTRUCTION, VoiceSessionManager, type ListenSource, type InterruptSource } from "./voice/voice-session.server.ts";
@@ -403,6 +406,8 @@ type HostOptions = {
     connected?: ConnectedOptions;
     /** MA4-S2-T3 test-only proactive seams (recorded synthetic sources, a fake clock, a short idle sleep). Never reachable from HTTP. */
     proactive?: Partial<Pick<ProactiveDeps, "sources" | "now" | "maxSleepMs">>;
+    /** Test-only: what a research reads instead of the web. Never reachable from HTTP. */
+    pages?: () => PageReader;
     /** Sandbox phase 1 test-only agent box seams (a fake wsl.exe spawner and probe). Never reachable from HTTP. */
     boxes?: Partial<Pick<BoxDeps, "spawner" | "launcher" | "availability">>;
 };
@@ -684,7 +689,46 @@ async function openHost(
     return { base, model, context: (await localContextTokens(base, model, signal)) ?? 8_192 };
   };
   const tokenUse = new TokenUse(join(dataDirectory, "token-use.json"));
-  manager.onTokens = (usage) => tokenUse.add("task", usage.inputTokens, usage.outputTokens);
+  const researchTokens = new Map<string, number>();
+  manager.onTokens = (usage, task) => {
+    tokenUse.add(task.tools ? "research" : "task", usage.inputTokens, usage.outputTokens);
+    if (task.tools) researchTokens.set(task.id, (researchTokens.get(task.id) ?? 0) + usage.inputTokens + usage.outputTokens);
+  };
+  /** One run of a research. The owner's tap on "Search the web" approved it: it can only search and read pages, or has no tools. */
+  const researchRun = (tools: "web" | "none", prompt: string, ms: number): ResearchRun => {
+    const { id } = manager.submit({ prompt, mode: "balanced", tools, constraints: { maxRuntimeMs: ms } });
+    const done = new Promise<Awaited<ResearchRun["done"]>>((resolve) => {
+      // "done" is announced before the manager saves the terminal record; read it on the next tick.
+      const off = manager.onTaskOutput(id, (event) => { if ("done" in event) { off(); setImmediate(() => {
+        let ended: OrchTask | null = null, why: string | null = null;
+        try {
+          ended = manager.db.get(id);
+          // A run that Bunny ended itself, for example over its billing, has its reason only in its history.
+          why = ended.error ?? (ended.state === "stopped" ? manager.db.taskEvents(id).filter((event) => event.type === "task.stopped").at(-1)?.detail.split(/(?<=\.)\s/)[0] ?? null : null);
+        } catch { /* the Host is closing */ }
+        const tokens = researchTokens.get(id) ?? 0;
+        researchTokens.delete(id);
+        resolve({ ok: ended?.state === "completed", output: ended?.output ?? "", error: why, tokens });
+      }); } });
+    });
+    const stop = () => void manager.stop(id, "The research was stopped.").catch(() => undefined);
+    try { manager.approve(id); } catch (error) { stop(); throw error; }
+    return { done, stop };
+  };
+  const research = new ResearchDesk(db.db, {
+    run: researchRun,
+    reader: options.pages ?? (() => pageReader()),
+    changed: (row) => manager.emit(db.event("research.changed", null, `Research is ${row.status}.`)),
+  });
+  /** Why there can be no web research now, in words for the owner; null when it can start. */
+  const noResearch = (localOnly: boolean): string | null => {
+    if (localOnly || manager.routingPriority === "local_only") return "Everything has to stay on this Mac, so nothing is looked up on the web.";
+    const claude = manager.live().find((provider) => provider.id === "claude");
+    const reason = claude ? providerProblem(claude, {}) : "Claude is not installed.";
+    if (reason) return `Searching the web needs Claude. ${reason}`;
+    const allowed = manager.connections.evaluate({ kind: "advice", provider: "claude", model: null, projectId: null, origin: "workstation", route: null });
+    return allowed.ok ? null : `Searching the web needs Claude. ${allowed.reason}`;
+  };
   const localChat = (kind: TokenKind): GoalChat => async ({ model: requested, messages, schema, maxTokens, signal, temperature = 0.4 }) => {
     const { base, model, context } = await goalModel(requested, signal);
     const reply = await streamLocalChat({ base, model, messages, format: schema, signal, options: { num_ctx: context, num_predict: maxTokens, temperature, presence_penalty: 0 } });
@@ -1286,6 +1330,7 @@ async function openHost(
       security: securityRounds.snapshot(),
       modelLab: modelLab.snapshot(),
       tokenUse: tokenUse.snapshot(),
+      research: research.snapshot(),
       sharedMemory: { total: lotus.count("shared"), byMeaning: sharedMemory.byMeaning, entries: (() => { const of = categories.notes(); return lotus.list(["shared"]).slice(0, 200).map((note) => (of.has(note.id) ? { ...note, category: of.get(note.id) } : note)); })(), categories: categories.list(), suggestions: suggestions.open(), work: categories.missions((canonical.missions?.missions ?? []).map((mission) => mission.id)) },
       noca: noca.snapshot(),
       personalAgentContext: (() => {
@@ -2066,6 +2111,7 @@ async function openHost(
         "goalrun.stop",
         "goalrun.pause",
         "securityround.stop",
+        "research.stop",
         "modellab.stop",
         "live_skydive.stop",
         "live_skydive.status",
@@ -3116,6 +3162,34 @@ async function openHost(
             extra = { data: await decideNeed({ text: input, before: readExchange(data.before, true), ...(await sorter(chosen, stopped.signal)) }) };
             break;
           }
+          case "research.plan": {
+            if (!local) throw new WorkstationRequiredError("Research on the web can only be started on the workstation.");
+            const question = typeof data.question === "string" ? data.question.trim().slice(0, 2_000) : "";
+            if (!question) throw new CodedRefusal("INVALID_INPUT", "Enter a question.", 400);
+            const unavailable = noResearch(data.localOnly === true);
+            if (unavailable) { extra = { data: { research: null, unavailable } }; break; }
+            const stopped = new AbortController();
+            res.once("close", () => stopped.abort());
+            // Split on this computer. An exchange written with a private entry is left out, because the parts go to the web.
+            const parts = await splitQuestion({ question, before: leansOnChat(question) ? readExchange(data.before, false) : null, ...(await sorter(null, stopped.signal)) });
+            extra = { data: { research: research.plan(question, parts), unavailable: null } };
+            break;
+          }
+          case "research.start":
+          case "research.stop":
+          case "research.get": {
+            if (!local) throw new WorkstationRequiredError("Research on the web stays on the workstation.");
+            const id = String(data.id ?? "").slice(0, 100), known = research.get(id);
+            if (!known) throw new CodedRefusal("NOT_FOUND", "This research no longer exists.", 404);
+            if (action === "research.start") {
+              const unavailable = noResearch(false);
+              if (unavailable) throw new CodedRefusal("RESEARCH_UNAVAILABLE", unavailable, 409);
+              try { research.start(id, Array.isArray(data.leaveOut) ? data.leaveOut.map(Number) : []); } catch (error) { throw new CodedRefusal("RESEARCH_REFUSED", error instanceof Error ? error.message : "The research could not be started.", 409); }
+            } else if (action === "research.stop") research.stop(id);
+            const now = research.get(id)!;
+            extra = { data: { research: now, text: researchText(now) } };
+            break;
+          }
           case "composer.prepare": {
             const rawText = typeof data.input === "string" ? data.input : "";
             const rawMode = typeof data.mode === "string" ? data.mode.toLowerCase() : "ask";
@@ -3800,6 +3874,7 @@ async function openHost(
         await voice.close().catch(() => undefined);
         // MA4-S2-T1: running task steps stop and are handed to recovery with their durable state intact.
         await modelLab.stop().catch(() => undefined);
+        research.close();
         manager.bus.off("event", learnFromWork);
         await Promise.all([sorting, looking]);
         await Promise.all([goals.close(), securityRounds.close()]).catch(() => undefined); // the step in progress runs again after the restart

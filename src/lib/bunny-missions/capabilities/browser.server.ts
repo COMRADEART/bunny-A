@@ -14,7 +14,7 @@ type PwPage = {
   locator(selector: string): PwLocator; getByRole(role: string, options?: { name?: string }): PwLocator; getByText(text: string): PwLocator; getByLabel(text: string): PwLocator; getByPlaceholder(text: string): PwLocator;
   screenshot(options: { path: string; fullPage: boolean }): Promise<unknown>;
   waitForLoadState(state: string, options: { timeout: number }): Promise<void>;
-  waitForEvent(event: "download", options: { timeout: number }): Promise<{ suggestedFilename(): string; saveAs(path: string): Promise<void>; url(): string }>;
+  waitForEvent(event: "download", options: { timeout: number }): Promise<{ suggestedFilename(): string; saveAs(path: string): Promise<void>; cancel(): Promise<void>; url(): string }>;
 };
 type PwLocator = { first(): PwLocator; click(options: { timeout: number }): Promise<void>; fill(text: string, options: { timeout: number }): Promise<void>; press(key: string, options: { timeout: number }): Promise<void>; waitFor(options: { timeout: number; state?: string }): Promise<void>; allInnerTexts(): Promise<string[]>; evaluateAll<T>(fn: (nodes: Element[], arg: string | null) => T, arg: string | null): Promise<T>; count(): Promise<number> };
 type PwContext = { pages(): PwPage[]; newPage(): Promise<PwPage>; close(): Promise<void>; routeWebSocket(pattern: string, handler: (route: { close(): void }) => void): Promise<void>; route(pattern: string, handler: (route: { request(): { url(): string; method(): string }; abort(reason?: string): Promise<void>; continue(): Promise<void> }) => Promise<void>): Promise<void> };

@@ -5,7 +5,7 @@ import { dirname } from "node:path";
  * How many tokens Bunny used, per day and by what used them. Counted when an answer ends, from what the model reported.
  * An answer that was cut off reports nothing and is not guessed at. Only numbers are kept, never text.
  */
-export type TokenKind = "chat" | "goal" | "security" | "skydive" | "live" | "test" | "task";
+export type TokenKind = "chat" | "goal" | "security" | "skydive" | "live" | "test" | "task" | "research";
 export type TokenSum = { read: number; written: number; answers: number };
 export type TokenDay = TokenSum & { by: Partial<Record<TokenKind, TokenSum>> };
 export type TokenUseSnapshot = { today: TokenDay; week: TokenDay };

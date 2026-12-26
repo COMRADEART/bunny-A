@@ -645,11 +645,15 @@ final class AppStore: ObservableObject {
     @Published var goalNotes: [String: String] = [:]
     @Published var securityProjects: [[String: Any]] = []
     /// What each finished round would change, once the owner asked to see it.
+    /// Whole researches by their id, and the parts the owner left out before the start.
+    @Published var researchRuns: [String: [String: Any]] = [:]
+    @Published var researchLeftOut: [String: Set<Int>] = [:]
     @Published var securityChanges: [String: [[String: Any]]] = [:]
     @Published var securityConflicts: [String: [[String: Any]]] = [:]
     var modelLab: [String: Any] { jsonDict(snapshot, "modelLab") ?? [:] }
     /// Tokens used today and over seven days; nil with a Host that does not count them yet.
     var tokenUse: [String: Any]? { jsonDict(snapshot, "tokenUse") }
+    var researchList: [[String: Any]] { jsonArray(snapshot, "research") }
     var goalRuns: [[String: Any]] { jsonArray(jsonDict(snapshot, "goals") ?? [:], "runs") }
     var nocaRuns: [[String: Any]] { jsonArray(jsonDict(snapshot, "noca") ?? [:], "runs") }
 
@@ -1239,7 +1243,7 @@ final class AppStore: ObservableObject {
         }
         let earlier = chatMessages.dropLast().suffix(10)
             .filter { !$0.text.isEmpty && $0.linkedGoalId == nil && $0.showsModels == nil && $0.showsSecurity == nil && $0.linkedMissionId == nil && $0.linkedSkyDiveId == nil }
-            .map { "\($0.isUser ? "Owner" : "Bunny"): \($0.text)" }.joined(separator: "\n\n")
+            .map { "\($0.isUser ? "Owner" : "Bunny"): \($0.forModel)" }.joined(separator: "\n\n")
         var data: [String: Any] = ["goal": goal]
         if !earlier.isEmpty { data["seed"] = String(earlier.suffix(100_000)) }
         // Goals run on this Mac only. A cloud choice in the model menu falls back to the automatic local one.
@@ -1291,27 +1295,75 @@ final class AppStore: ObservableObject {
     private func lastExchange() -> [String: Any]? {
         guard let answer = chatMessages.lastIndex(where: { !$0.isUser && !$0.text.isEmpty && $0.showsModels == nil && $0.showsSecurity == nil }),
               let question = chatMessages[..<answer].last(where: { $0.isUser }) else { return nil }
-        return ["owner": question.text, "bunny": chatMessages[answer].text, "private": chatMessages[answer].usedPrivateNotes == true]
+        return ["owner": question.text, "bunny": chatMessages[answer].forModel, "private": chatMessages[answer].usedPrivateNotes == true]
     }
 
     /// What a request typed in Auto needs. The Host asks a model on this Mac, never a cloud model; without a decision it is a question.
     /// Nil when the owner pressed Stop.
     private func decideNeed(_ request: String, before: [String: Any]?) async -> (need: RequestNeed, sure: Bool)? {
-        let waiting = ChatMessage(speaker: "Bunny", isUser: false, text: "", meta: "Reading your request…", isStreaming: true)
-        chatMessages.append(waiting)
-        chatStreamTick += 1
         var data: [String: Any] = ["input": request]
         if let before { data["before"] = before }
         if let model = modelOptions.first(where: { $0.id == selectedModelId })?.model { data["model"] = model }
+        guard let result = await waitInChat("Reading your request…", "chat.decide", data) else { return nil }
+        guard result.ok, let said = jsonDict(result.data, "data"), let need = RequestNeed(rawValue: jsonStr(said, "needs")) else { return (.answer, true) }
+        return (need, jsonStr(said, "by") != "words")
+    }
+
+    /// A command the owner waits for in the chat and can stop; nil when they did.
+    private func waitInChat(_ words: String, _ action: String, _ data: [String: Any]) async -> CommandResult? {
+        let waiting = ChatMessage(speaker: "Bunny", isUser: false, text: "", meta: words, isStreaming: true)
+        chatMessages.append(waiting)
+        chatStreamTick += 1
         var result: CommandResult? = nil
-        let task = Task { result = await sendCommand("chat.decide", data: data, longTimeout: true) }
+        let task = Task { result = await sendCommand(action, data: data, longTimeout: true) }
         chatStreamTask = task
         await task.value
         chatStreamTask = nil
         chatMessages.removeAll { $0.id == waiting.id }
-        if task.isCancelled { return nil }
-        guard let result, result.ok, let said = jsonDict(result.data, "data"), let need = RequestNeed(rawValue: jsonStr(said, "needs")) else { return (.answer, true) }
-        return (need, jsonStr(said, "by") != "words")
+        return task.isCancelled ? nil : result
+    }
+    private func sayStopped(_ attachments: [String]) {
+        composerAttachments = attachments
+        chatMessages.append(ChatMessage(speaker: "Bunny", isUser: false, text: "Stopped.", meta: "Stopped"))
+    }
+
+    // MARK: Research on the web
+
+    private enum ResearchPlan { case offered, stopped, unavailable(String) }
+    /// Splits the question on this Mac and shows the parts. Nothing is looked up before the owner taps "Search the web".
+    private func planResearch(_ question: String, asked: String, before: [String: Any]?, localOnly: Bool) async -> ResearchPlan {
+        var data: [String: Any] = ["question": question, "localOnly": localOnly]
+        if let before { data["before"] = before }
+        guard let result = await waitInChat("Preparing the search…", "research.plan", data) else { return .stopped }
+        let said = jsonDict(result.data, "data") ?? [:]
+        guard result.ok, let row = jsonDict(said, "research") else { return .unavailable(result.ok ? jsonStr(said, "unavailable") : result.error ?? "The search could not be prepared.") }
+        researchRuns[jsonStr(row, "id")] = row
+        chatMessages.append(ChatMessage(speaker: "Bunny Research", isUser: false, text: "", meta: "Research", linkedResearchId: jsonStr(row, "id"), asked: asked))
+        await refreshState()
+        return .offered
+    }
+    func leaveOut(_ part: Int, of id: String, _ out: Bool) {
+        if out { researchLeftOut[id, default: []].insert(part) } else { researchLeftOut[id]?.remove(part) }
+    }
+    func loadResearch(_ id: String) async {
+        guard !id.isEmpty else { return }
+        let res = await sendCommand("research.get", data: ["id": id])
+        if res.ok { takeResearch(jsonDict(res.data, "data") ?? [:]) }
+    }
+    func researchCommand(_ action: String, _ id: String, leaveOut: [Int] = []) async {
+        let res = await sendCommand(action, data: leaveOut.isEmpty ? ["id": id] : ["id": id, "leaveOut": leaveOut])
+        if res.ok { takeResearch(jsonDict(res.data, "data") ?? [:]) } else { showToast(res.error ?? "That did not work.") }
+        await refreshState()
+    }
+    /// The finished answer becomes the text of its message, so that it is kept, copied and referred to like any other.
+    func takeResearch(_ data: [String: Any]) {
+        guard let row = jsonDict(data, "research") else { return }
+        let id = jsonStr(row, "id"), text = jsonStr(data, "text")
+        researchRuns[id] = row
+        if jsonStr(row, "status") == "completed", let at = chatMessages.firstIndex(where: { $0.linkedResearchId == id }), chatMessages[at].text != text {
+            chatMessages[at].text = text
+            chatStreamTick += 1
+        }
     }
 
     /// Bunny only answered, but the owner wants it done: the same words become a Mission, with the answer as material.
@@ -1327,6 +1379,7 @@ final class AppStore: ObservableObject {
         let stopped: CommandResult?
         if let mission = message.linkedMissionId { stopped = await sendCommand("mission.stop", data: ["id": mission]) }
         else if let dive = message.linkedSkyDiveId { stopped = await sendCommand("skydive.cancel", data: ["id": dive]) }
+        else if let research = message.linkedResearchId { stopped = await sendCommand("research.stop", data: ["id": research]) }
         else { stopped = nil }
         if let stopped, !stopped.ok { showToast("It could not be stopped: \(stopped.error ?? "unknown error")"); return }
         composerAttachments = chatMessages.last(where: { $0.isUser })?.attachments ?? []
@@ -1409,6 +1462,11 @@ final class AppStore: ObservableObject {
             return
         }
 
+        if trimmed.lowercased() == "/research" {
+            chatMessages.append(ChatMessage(speaker: "Bunny", isUser: false, text: "Write your question after /research, for example: /research Which database works offline and syncs later?"))
+            return
+        }
+
         // /category -> what belongs together, and which agent does it
         if trimmed.lowercased() == "/category" || trimmed.lowercased().hasPrefix("/category ") {
             chatMessages.append(ChatMessage(speaker: "Bunny", isUser: false, text: await categoryReply(String(trimmed.dropFirst(9)).trimmingCharacters(in: .whitespacesAndNewlines))))
@@ -1419,6 +1477,7 @@ final class AppStore: ObservableObject {
         // Resolve effective mode from leading slash command or active pill
         var effectiveMode = forced ?? composerMode
         var bodyText = trimmed
+        var onTheWeb = false
         let lower = trimmed.lowercased()
         if lower.hasPrefix("/plan ") || lower == "/plan" {
             effectiveMode = .plan
@@ -1438,6 +1497,10 @@ final class AppStore: ObservableObject {
             bodyText = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
         } else if lower.hasPrefix("/ask ") {
             effectiveMode = .ask
+        } else if lower.hasPrefix("/research ") {
+            effectiveMode = .ask
+            onTheWeb = true
+            bodyText = String(trimmed.dropFirst(9)).trimmingCharacters(in: .whitespacesAndNewlines)
         } else if lower.hasPrefix("/review ") || lower.hasPrefix("/fix ") || lower.hasPrefix("/explain ") {
             effectiveMode = .ask
         }
@@ -1473,16 +1536,22 @@ final class AppStore: ObservableObject {
         // 0. Auto -> find out what the request needs. A plain question is not worth a button for the other way.
         var decided: RequestNeed? = nil
         if inAuto {
-            guard let decision = await decideNeed(trimmed, before: before) else {
-                composerAttachments = currentAttachments
-                chatMessages.append(ChatMessage(speaker: "Bunny", isUser: false, text: "Stopped.", meta: "Stopped"))
-                return
-            }
+            guard let decision = await decideNeed(trimmed, before: before) else { return sayStopped(currentAttachments) }
             effectiveMode = decision.need.mode
-            decided = decision.sure ? decision.need : nil
+            onTheWeb = decision.need == .research
+            decided = decision.sure && !onTheWeb ? decision.need : nil
             if let mine = chatMessages.lastIndex(where: { $0.isUser }) {
                 chatMessages[mine].mode = effectiveMode
-                chatMessages[mine].meta = effectiveMode.label.uppercased()
+                chatMessages[mine].meta = onTheWeb ? "RESEARCH" : effectiveMode.label.uppercased()
+            }
+        }
+        // Research -> show what would be looked up. When it cannot be, the answer comes from memory and says so.
+        var note: String? = nil
+        if onTheWeb {
+            switch await planResearch(bodyText, asked: bodyText, before: before, localOnly: localOnly) {
+            case .offered: return
+            case .stopped: return sayStopped(currentAttachments)
+            case .unavailable(let why): note = "\(why) This answer comes from the model's memory, without sources."
             }
         }
 
@@ -1610,20 +1679,21 @@ final class AppStore: ObservableObject {
                 mode: effectiveMode,
                 isStreaming: true,
                 decided: decided,
-                asked: decided == nil ? nil : trimmed
+                asked: decided == nil ? nil : trimmed,
+                note: note
             ))
             chatStreamTick += 1
 
             // Build bounded multi-turn conversation history (exclude current turn & placeholder)
             let historySlice = chatMessages.dropLast(2).suffix(10).compactMap { msg -> [String: Any]? in
-                let t = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !t.isEmpty, msg.linkedMissionId == nil, msg.linkedSkyDiveId == nil, msg.linkedGoalId == nil, msg.showsModels == nil, msg.showsSecurity == nil else { return nil }
+                let t = msg.forModel.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !msg.text.isEmpty, !t.isEmpty, msg.linkedMissionId == nil, msg.linkedSkyDiveId == nil, msg.linkedGoalId == nil, msg.showsModels == nil, msg.showsSecurity == nil else { return nil }
                 // Sent whole: the Host fits the history to the model and keeps how each answer ended, which "continue" needs.
                 return ["role": msg.isUser ? "user" : "assistant", "content": String(t.prefix(100_000)), "private": msg.usedPrivateNotes == true]
             }
 
             var reqBody: [String: Any] = [
-                "input": trimmed,
+                "input": onTheWeb ? bodyText : trimmed,
                 "mode": effectiveMode.rawValue,
                 "attachments": currentAttachments,
                 "think": composerThink,
@@ -1795,7 +1865,7 @@ final class AppStore: ObservableObject {
 
         // 5. Canonical Host submit fallback (cloud providers or fallback when Ollama unavailable)
         var payload: [String: Any] = [
-            "prompt": trimmed,
+            "prompt": onTheWeb ? bodyText : trimmed,
             "mode": "fast",
             "override": opt?.provider ?? "auto"
         ]
@@ -1828,7 +1898,8 @@ final class AppStore: ObservableObject {
             mode: effectiveMode,
             isStreaming: true,
             decided: decided,
-            asked: decided == nil ? nil : trimmed
+            asked: decided == nil ? nil : trimmed,
+            note: note
         ))
 
         let deadline = Date().addingTimeInterval(180)

@@ -31,7 +31,7 @@ When a newer Mac app was installed while Bunny is open, a line at the top says s
 Open **Chat (`⌘1`)** to talk with **Bunny (Main)** or any of the 4 Personal Agents (**Gada**, **Spear**, **Vishnu Chakra**, **Sword**).
 
 ### Execution Modes (Pills above the input box)
-- **`Auto`** (default) — Just type. Bunny answers a question, starts a SkyDive when a question needs a thorough report, or prepares work as a **Mission**; work never runs before you approve it. A model on this Mac decides, never a cloud model. A button under the newest message goes the other way: **Make it a Mission** or **Just answer**. A follow-up such as "make it blue" takes your last question and its answer along, and the card says so.
+- **`Auto`** (default) — Just type. Bunny answers a question, offers to look it up on the web when it needs sources (see [Research](#research-answers-with-checked-sources)), or prepares work as a **Mission**; work never runs before you approve it. A model on this Mac decides, never a cloud model. A button under the newest message goes the other way: **Make it a Mission** or **Just answer**. A follow-up such as "make it blue" takes your last question and its answer along, and the card says so.
 - **`Ask`** — Fast multi-turn local streaming answers with rich Markdown, headings, lists, and syntax code blocks (each code block has **Copy** and **Save to SkyDrive** buttons).
 - **`Plan`** — Generates a structured architecture & step-by-step plan (`Goal`, `Architecture & Files`, `Step-by-Step Plan`, `Verification & Risks`) without touching files. When finished, click **Turn Plan into Mission** or **Save Plan to SkyDrive**.
 - **`Build`** — Drafts a structured autonomous **Mission** targeting a registered project. Expand **Task Spec** to add **Acceptance Criteria** and a **Verify Command** (e.g., `npm test`). An inline live Mission card appears directly in Chat.
@@ -49,6 +49,7 @@ Type `/` in the input box to see them.
 | `/models` | Shows and tests which local model is best at what |
 | `/plan` | Writes a step-by-step plan and touches nothing |
 | `/build` | Drafts a Mission for a project; also `/task`, `/do`, `/mission` |
+| `/research <question>` | Looks a question up on the web and checks every quote (see [Research](#research-answers-with-checked-sources)) |
 | `/skydive` | Starts a research dive; also `/dive` |
 | `/noca` | Plans a computer-agent run |
 | `/review` | Looks for bugs and security problems in a file or code |
@@ -115,6 +116,23 @@ Press **`Control + Space`** anywhere on your Mac (or click **Live Skydive (⌃Sp
 - **Destructive Action Confirmation:** In `Act` mode, any delete, send, submit, payment, or password action pauses automatically and shows an **Approve Once / Reject** banner before executing.
 - **Driver's Seat Override:** Moving your physical mouse in `Act` mode immediately stops the agent.
 - **Instant Kill Switch:** Press **`Esc + Esc`** within 0.9 s (or click **Stop**) at any time.
+
+---
+
+## Research: answers with checked sources
+
+Ask in **Auto** for something that needs sources ("Compare SQLite and PouchDB for an offline app, with sources"), or type `/research <question>`. This is in the Mac app, and needs Claude Code with your Claude plan.
+
+1. **A card shows the parts.** A model on this Mac splits the question, up to four parts. Untick a part you do not need: each one uses some of your Claude allowance. Nothing is looked up yet.
+2. **Search the web** starts it. One Claude run for each part, all at the same time. These runs can search and read web pages and do nothing else: no files, no commands, no memory, none of your projects.
+3. **Bunny checks every quote itself.** It opens each page in its own browser and looks for the quoted words. No model decides that. On a Mac it reads PDFs too. Some websites do not let programs read them (many newspapers, for example): Bunny does not get around that, and lists those quotes as not checked.
+4. **The answer.** One more Claude run, without web access, writes it from the checked quotes only. Every statement has the number of its source, or says that it has none. What could not be checked is listed at the end with the reason.
+
+**Just answer** skips the search: the answer then comes from the model's memory. **Stop** ends everything at once. One research runs at a time, for at most ten minutes.
+
+What leaves this Mac: the question and its parts, to Claude and from there to the web search. With **Local only**, or when everything has to stay on this Mac, nothing is looked up, and the answer says that it has no sources. An earlier answer that used a private note is never used to split a question.
+
+A checked quote stands on its page. That does not mean that the page is right, so look at who wrote it.
 
 ---
 

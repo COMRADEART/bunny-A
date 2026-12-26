@@ -21,7 +21,8 @@ function servedFromReceipt(detail: string): { name: string; digest: string | nul
 }
 import { composeTeam } from "./ma4/coordinator.ts";
 import { EventEmitter } from "node:events";
-import { appendFileSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { canTransition } from "../orch/machine.ts";
 import type { Mode, OrchTask, Project, ProviderId, ProviderLive, TaskState, HostSample, TaskProgress, TokenUsage, ProcessInfo, ProviderExecutionScope, TaskConstraints, RouteDecision ,
@@ -117,7 +118,7 @@ export class TaskManager {
   /** What the owner's model test measured; the Host connects it. */
   localScores: () => readonly LocalScore[] = () => [];
   /** Told what each finished attempt used, when its provider reported it. */
-  onTokens: (usage: TokenUsage) => void = () => undefined;
+  onTokens: (usage: TokenUsage, task: OrchTask) => void = () => undefined;
   /** What the shared memory adds to one run; `here` says its model runs on this computer. The Host connects it. */
   taskMemory: (task: OrchTask, here: boolean) => string = () => "";
   /**
@@ -1261,7 +1262,13 @@ export class TaskManager {
   ): OrchTask {
     if (this.shutdownState !== "open") throw new Error("Host is shutting down; new tasks are refused.");
     this.containment.assertAccepting("tasks");
-    if (!delegated) {
+    if (input.tools) {
+      if (delegated || input.projectId || input.constraints?.workingDirectory) throw new Error("A research run gets no project folder.");
+      if (input.override && !["auto", "claude"].includes(input.override)) throw new Error("Only Claude can run research.");
+      // Built anew: nothing else a caller passes along, such as the shared memory, may reach a run that reads web pages.
+      input = { prompt: input.prompt, mode: input.mode, tools: input.tools, constraints: input.constraints, routingPrompt: "Answer a question with sources.", override: "claude", executionScope: { access: "read" } };
+    }
+    if (!delegated && !input.tools) {
       const directive = ownerDirective(input.prompt);
       if (directive && !directive.task && Object.keys(directive.agents).length) throw new Error("Agent-level model instructions require a bounded Mission with those roles; no model was selected.");
       const pin = directive?.task;
@@ -1331,6 +1338,7 @@ export class TaskManager {
         );
       cwd = folder;
     }
+    if (input.tools) cwd = this.emptyFolder();
     const live = this.live();
     const policy = this.policy.active();
     let decision: RouteDecision;
@@ -1516,6 +1524,7 @@ export class TaskManager {
     if (executionScope) task.executionScope = executionScope;
     if (input.routingPrompt !== undefined) task.routingPrompt = input.routingPrompt;
     if (input.memory) task.memory = true;
+    if (input.tools) task.tools = input.tools;
     if (task.executionPlan && (task.executionPlan.complexity === "C2" || task.executionPlan.complexity === "C3")) {
       const proposal = this.buildDraftProposal(task, routingText);
       task.proposal = proposal;
@@ -1733,6 +1742,12 @@ export class TaskManager {
       "Spoken question admitted as a local tool-free generation.",
     );
   }
+  private empty: string | null = null;
+  /** Where a research run starts. Its path is told to the model, so it is empty and its name says nothing about the owner. */
+  private emptyFolder(): string {
+    if (!this.empty || !existsSync(this.empty)) this.empty = realpathSync(mkdtempSync(join(tmpdir(), "bunny-research-")));
+    return this.empty;
+  }
   approve(id: string, by = "workstation"): OrchTask {
     // M-A-3 T9R (DEV-01): a device approved a tool-free route; no launch-time or recovery reroute may leave it.
     // Only an approval that can still launch changes the marker; a refused duplicate approve leaves it intact.
@@ -1759,6 +1774,7 @@ export class TaskManager {
   reconcile(id: string, resolution: unknown, by: string): { task: OrchTask; retry: OrchTask | null } {
     const task = this.db.get(id);
     if (task.mission) throw new CommandRefusedError("A Mission's task is reconciled through its Mission.");
+    if (task.tools && resolution === "retry") throw new CommandRefusedError("This was one part of a research. Start the research again instead.");
     if (!["failed", "stopped"].includes(task.state) || !task.reconciliation?.required) throw new CommandRefusedError("This task has no uncertain outcome waiting for reconciliation.");
     if (resolution !== "retry" && resolution !== "close") throw new CommandRefusedError("Resolution must be retry or close.");
     // A retry never runs beside a process of the original that may still be alive (this Host's or one from before a restart).
@@ -2363,7 +2379,7 @@ export class TaskManager {
         }[] = [];
         for (;;) {
           const result = await session.done;
-          if (reportedUsage && reportedUsage !== countedUsage) this.onTokens(countedUsage = reportedUsage);
+          if (reportedUsage && reportedUsage !== countedUsage) this.onTokens(countedUsage = reportedUsage, this.db.get(id));
           if(connectionReservation!==null){
             this.connections.settle(connectionReservation,result.ok);
             this.sessionLedger.settle(connectionReservation,result.ok,this.db.get(id),reportedUsage!==settledUsage?reportedUsage:null);
