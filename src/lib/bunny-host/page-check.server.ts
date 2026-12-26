@@ -251,8 +251,40 @@ export function settled(costs: readonly Cost[], text: string): string {
   return strange.length && missing.length * 2 >= once(owing).length ? `${said}, BUT the page shows no ${missing.join(" and no ")}; it shows ${strange.slice(0, 4).join(" and ")}` : "";
 }
 
+const dayAfter = (day: string, days: number) => new Date(Date.parse(`${day}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+const linesOf = (page: Page) => page.evaluate(() => document.body.innerText.split("\n").map((line) => line.replace(/\s+/g, " ").trim()).filter(Boolean)).catch(() => [] as string[]);
+/** What a page works out while one fills it in, such as a price, is often gone once the form is sent. */
+const saidBefore = (earlier: readonly string[], now: readonly string[]) => { const fresh = now.filter((line) => !earlier.includes(line)).join(" "); return fresh ? `before that the page said: ${clip(fresh, 120)}` : ""; };
+
+/**
+ * A stay, a rental, a holiday: something to choose and two dates. Whether it can be taken twice for one day, again from
+ * the day it is free, or backwards shows only when that is tried; a page that asks for it was accepted without.
+ */
+async function tryDates(page: Page, first: readonly string[], note: (action: string, state?: string) => Promise<void>, moreTime: () => void) {
+  const from = first[0]!, tries = [["Tea", dayAfter(from, 1), dayAfter(from, 3), "the same choice as in the first entry for days that overlap with it"], ["Rice", first[1]!, dayAfter(first[1]!, 2), "the same choice as in the first entry from the day on that one ends"], ["Soup", dayAfter(from, 9), dayAfter(from, 7), "the second date before the first"]] as const;
+  for (const [name, start, end, what] of tries) {
+    if (!await markForm(page, [])) return;
+    const own = (kind: string) => page.locator(`${kind}:not([data-bunny-other]):visible`), dates = own("input[type=date]"), texts = own("input[type=text], input:not([type]), textarea"), list = page.locator("select[data-bunny-part]:visible");
+    if (await dates.count() !== 2 || !await texts.count() || await list.count() !== 1) return;
+    const before = await linesOf(page);
+    const chosen = await list.evaluate((item: HTMLSelectElement) => [...item.options].find((option) => !option.disabled && option.value)?.label ?? "").catch(() => "");
+    const filled = [await list.selectOption({ label: chosen }, { timeout: 1_000 }).then(() => true, () => false)];
+    for (const text of await texts.all()) filled.push(await text.fill(name, { timeout: 1_000 }).then(() => true, () => false));
+    for (const [i, value] of [start, end].entries()) filled.push(await dates.nth(i).fill(value, { timeout: 1_000 }).then(() => true, () => false));
+    if (filled.includes(false)) return;
+    const button = page.locator("[data-bunny-send]").first(), label = clip((await button.innerText({ timeout: 500 }).catch(() => "")).trim() || "send", 30), told = saidBefore(before, await linesOf(page));
+    // The fields may refuse it themselves; then the browser sends nothing, and shows that only in a bubble of its own.
+    const refused = await dates.first().evaluate((item: HTMLInputElement) => (item.form && !item.form.noValidate && !item.form.checkValidity() ? [...item.form.elements].map((one) => (one as HTMLInputElement).validationMessage).find(Boolean) ?? "" : "")).catch(() => "");
+    await button.click({ timeout: 1_000 }).catch(() => undefined);
+    await page.waitForTimeout(200);
+    const there = (await linesOf(page)).some((line) => new RegExp(`\\b${name}\\b`).test(line));
+    await note(`Typed ${start} to ${end}, ${name}, ${chosen}, ${what}, and pressed "${label}"`, [told, refused ? `the browser refused it: ${clip(refused, 90)}` : "", there ? `"${name}" is on the page now` : `"${name}" is not on the page`].filter(Boolean).join("] ["));
+    moreTime();
+  }
+}
+
 /** Types something sensible in every visible field and sends the form. Says so when that has no effect at all. */
-async function fillIn(page: Page, turn: number, done: readonly string[] = []): Promise<{ label: string; typed: string; words: string[]; cost: Cost | null; send: () => Promise<void> } | null> {
+async function fillIn(page: Page, turn: number, done: readonly string[] = []): Promise<{ label: string; typed: string; words: string[]; dates: string[]; cost: Cost | null; send: () => Promise<void> } | null> {
   const fields = page.locator("input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=reset]):not([type=file]):not([type=range]):not([type=color]):not([type=hidden]):not([data-bunny-search]), textarea");
   let last = null;
   await searchWords(page); // anything typed there would hide what the page lists from all that follows
@@ -260,7 +292,7 @@ async function fillIn(page: Page, turn: number, done: readonly string[] = []): P
   // target of an entry that was there before, the page was blamed for the change and "repaired" twice.
   const chosen = await markForm(page, done);
   if (done.length && !chosen) return null;
-  const typed: string[] = [], words: string[] = [], amounts: number[] = [], lists: { chosen: string; options: string[] }[] = [], numbers = [40, 15, 3];
+  const typed: string[] = [], words: string[] = [], amounts: number[] = [], dates: string[] = [], lists: { chosen: string; options: string[] }[] = [], numbers = [40, 15, 3];
   // Different words in one entry: with the same one twice, nobody sees which of them the page shows.
   const several = (done.length ? [["Dinner", "Lunch", "Cake"], ["Taxi", "Bus", "Train"], ["Tickets", "Cinema", "Museum"]] : [["Milk", "Milch", "Latte"], ["Bread", "Brot", "Pane"], ["Eggs", "Eier", "Uova"]])[turn % 3]!;
   for (const field of (await fields.all()).slice(0, 8)) {
@@ -281,8 +313,10 @@ async function fillIn(page: Page, turn: number, done: readonly string[] = []): P
     const day = min > plain ? min.slice(0, 10) : max && max < plain ? max.slice(0, 10) : plain;
     // Different numbers, so that a sum of them can be seen to be right or wrong.
     const number = Math.min(Math.max(numbers[typed.length % 3]! + turn, Number(min || -Infinity)), Number(max || Infinity));
-    const value = example || (({ number: String(number), email: "ann@example.com", url: "https://example.com", date: day, time: "10:30", month: day.slice(0, 7), week: "2030-W03", "datetime-local": `${day}T23:30`, tel: "5550100" } as Record<string, string>)[type] ?? (type === "password" ? several[0]! : several[words.length % 3]!));
-    if (await field.fill(value, { timeout: 1_000 }).then(() => true, () => false)) { last = field; typed.push(value.replace(/\n/g, " / ")); if (type === "number") amounts.push(Number(value)); if (several.includes(value) && type !== "password") words.push(value); }
+    // Two dates in one form are a beginning and an end: two days apart, or a page rightly refuses them.
+    const later = type === "date" && dates[0] ? dayAfter(dates[0], 2) : "", until = later && !(max && later > max) ? later : day;
+    const value = example || (({ number: String(number), email: "ann@example.com", url: "https://example.com", date: until, time: "10:30", month: day.slice(0, 7), week: "2030-W03", "datetime-local": `${day}T23:30`, tel: "5550100" } as Record<string, string>)[type] ?? (type === "password" ? several[0]! : several[words.length % 3]!));
+    if (await field.fill(value, { timeout: 1_000 }).then(() => true, () => false)) { last = field; typed.push(value.replace(/\n/g, " / ")); if (type === "number") amounts.push(Number(value)); if (type === "date") dates.push(value); if (several.includes(value) && type !== "password") words.push(value); }
   }
   if (!last) return null;
   const own = (kind: string) => (chosen ? `${kind}[data-bunny-part]` : `form ${kind}`), radios = own("input[type=radio]");
@@ -325,7 +359,7 @@ async function fillIn(page: Page, turn: number, done: readonly string[] = []): P
     : page.locator("button, input[type=button]").filter({ hasText: /^\W*(add|save|create|submit|send|calculate|convert)\b/i }).first();
   if (!valid || !(await button.isVisible().catch(() => false))) return null;
   const label = clip(((await button.innerText().catch(() => "")) || (await button.getAttribute("value").catch(() => "")) || "send").trim(), 30);
-  return { label, typed: typed.join(", "), words, cost, send: async () => { await button.click({ timeout: 1_000 }).catch(() => undefined); await page.waitForTimeout(200); } };
+  return { label, typed: typed.join(", "), words, dates, cost, send: async () => { await button.click({ timeout: 1_000 }).catch(() => undefined); await page.waitForTimeout(200); } };
 }
 
 /**
@@ -996,20 +1030,21 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
   };
   await note(started ? `Opened and pressed "${started}"` : "Opened");
   const senders: string[] = [];
-  let sent = false, entry = "";
+  let sent = false, entry = "", dates: string[] = [];
   const pairs: [string, string][] = [], costs: Cost[] = [];
   const send = async (turn: number, judge = false, done: readonly string[] = []) => {
-    const before = await shown(page), earlier = events(), form = await fillIn(page, turn, done);
+    const before = await shown(page), lines = await linesOf(page), earlier = events(), form = await fillIn(page, turn, done);
     if (!form) return;
+    if (!turn && !done.length) dates = form.dates;
     sent = true;
     if (!senders.includes(form.label)) senders.push(form.label);
     if (!done.length) entry ||= form.words[0] ?? "";
     if (!done.length && form.words.length === 2) pairs.push([form.words[0]!, form.words[1]!]);
     // Filling in may itself have changed the page, as in a search that answers while typing.
-    const reacted = await shown(page) !== before;
+    const reacted = await shown(page) !== before, told = reacted ? saidBefore(lines, await linesOf(page)) : "";
     await form.send();
     if (form.cost) costs.push(form.cost);
-    await note(`Typed ${form.typed} and pressed "${form.label}"`, form.cost ? settled(costs, await page.evaluate(() => document.body.innerText).catch(() => "")) : "");
+    await note(`Typed ${form.typed} and pressed "${form.label}"`, [told, form.cost ? settled(costs, await page.evaluate(() => document.body.innerText).catch(() => "")) : ""].filter(Boolean).join("] ["));
     if (judge && !reacted && events() === earlier && await shown(page) === before) add(`Filling in the fields and pressing "${form.label}" changes nothing on the page.`);
   };
   await send(0, true); // judged once: saving the same thing again rightly changes nothing
@@ -1025,6 +1060,7 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
     moreTime();
     await send(1, false, done);
   }
+  if (sent && dates.length === 2) await tryDates(page, dates, note, moreTime);
   if (sent) await changeNumber(page, senders, note);
   const days = await tryDays(page, note);
   const words = await searchWords(page), search = page.locator("[data-bunny-search]").first();
