@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { BrowserCapability } from "../bunny-missions/capabilities/browser.server.ts";
@@ -61,7 +61,10 @@ export function pageReader(options: { allowLoopback?: boolean } = {}): PageReade
   let open: { browser: BrowserCapability; folder: string } | null = null;
   const browser = () => {
     if (!open) {
-      const folder = mkdtempSync(join(tmpdir(), "bunny-pages-"));
+      const folder = mkdtempSync(join(tmpdir(), "bunny-pages-")), profile = join(folder, "browser-profile", "Default");
+      // An installed Chrome or Edge shows a PDF in a viewer of its own, where its text cannot be read. Here it is a file, as in the bundled browser.
+      mkdirSync(profile, { recursive: true });
+      writeFileSync(join(profile, "Preferences"), JSON.stringify({ plugins: { always_open_pdf_externally: true } }));
       open = { folder, browser: new BrowserCapability(folder, { allowLoopback: options.allowLoopback }) };
     }
     return open.browser;
