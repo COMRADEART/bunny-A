@@ -520,6 +520,11 @@ struct ModelOption: Identifiable, Hashable {
     let provider: String
     let model: String?
     let isLocal: Bool
+
+    /// A model that only compares texts cannot answer. The Host has the same rule (`isEmbeddingModel` in router.ts).
+    static func comparesOnly(_ model: String) -> Bool {
+        model.range(of: "embed|(^|[/_-])(bge|gte|e5|minilm|paraphrase-multilingual)($|[:_-])", options: [.regularExpression, .caseInsensitive]) != nil
+    }
 }
 
 // MARK: - Theme Palette (Obsidian Dark Glass)

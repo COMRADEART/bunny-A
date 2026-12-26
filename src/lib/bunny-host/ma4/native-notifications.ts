@@ -5,6 +5,7 @@
  *   summaries, accurate pending-approval wording, revocation & offline suppression, no unapproved remote push relay).
  * - T5-E: Paired-device diagnostics & management projection with zero credential/token leakage.
  */
+import { isEmbeddingModel } from "../router.ts";
 
 export const GUIDED_ONBOARDING_STAGE_IDS = [
   "welcome",
@@ -110,7 +111,7 @@ export function evaluateLocalModelReadiness(input: {
   remoteModels?: readonly string[];
 }): LocalModelReadinessReport {
   const remoteSet = new Set(input.remoteModels ?? []);
-  const runnableLocalModels = input.models.filter((m) => !remoteSet.has(m) && !m.endsWith(":cloud"));
+  const runnableLocalModels = input.models.filter((m) => !remoteSet.has(m) && !m.endsWith(":cloud") && !isEmbeddingModel(m));
   const blockedRemoteModels = input.models.filter((m) => remoteSet.has(m) || m.endsWith(":cloud"));
   if (!input.ollamaAvailable) {
     return {
@@ -127,7 +128,7 @@ export function evaluateLocalModelReadiness(input: {
       runnableLocalModels: [],
       blockedRemoteModels,
       ready: false,
-      userGuidance: "Ollama is running, but no local model is installed yet. Install a local model such as qwen2.5-coder:7b in Models.",
+      userGuidance: "Ollama is running, but no local model that can answer is installed yet. Install a local model such as qwen2.5-coder:7b in Models.",
     };
   }
   return {
