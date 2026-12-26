@@ -189,6 +189,11 @@ test("page check: who gets back how much is worked out, and said outright when t
   assert.match(wrong!, /Typed Taxi.*\[worked out from what was entered: Milk gets back 2\.00, Bread gets back 3\.00, Eggs owes 5\.00, BUT the page shows no 2\.00 and no 3\.00; it shows 4\.67 and 5\.67\]/);
   assert.doesNotMatch(silent!, /worked out|BUT/, "a page that shows no balances yet is not blamed");
 });
+test("page check: a box is called by its label, not by the id it carries", { skip, timeout: 60_000 }, async () => {
+  const { log } = (await tryPage(page(`<!doctype html><html><body><label><input id="b" type="checkbox" value="x9q7"> Spicy</label><p id="r">mild</p><script>b.onchange = () => { r.textContent = b.checked ? "hot" : "mild"; };</script></body></html>`), live))!;
+  assert.match(log.join("\n"), /Pressed "Spicy" -> .*hot/);
+  assert.doesNotMatch(log.join("\n"), /x9q7/);
+});
 test("page check: a split is only called wrong when the page itself contradicts it", () => {
   const people = ["Ann", "Ben", "Cem"], costs = [{ what: "Dinner", amount: 15, by: "Ann", among: people, people }, { what: "Taxi", amount: 16, by: "Ben", among: ["Ann", "Ben"], people }];
   const list = "Dinner $15.00 Taxi $16.00 ";
