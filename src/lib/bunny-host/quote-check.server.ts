@@ -71,8 +71,8 @@ function inAddress(url: string, quote: string): boolean {
  * the "not" between them. `url` is the address of the page.
  */
 export function quoteOnPage(page: string, quote: string, url = ""): string | null {
-  const whole = quote.replace(/^[\s\p{Pi}\p{Pf}"'[]*(?:…|\.{3})\]?|\[?(?:…|\.{3})[\s\p{Pi}\p{Pf}"'\]]*$/gu, ""), asked = pieces(whole);
-  if (/…|\.{3}/.test(whole) || asked.length < FEWEST || asked.map((piece) => piece.text).join(" ").length < 15 || inAddress(url, quote)) return null;
+  const asked = pieces(quote);
+  if (asked.length < FEWEST || asked.map((piece) => piece.text).join(" ").length < 15 || inAddress(url, quote)) return null;
   const text = pieces(page);
   for (let at = 0; at <= text.length - asked.length; at++)
     if (asked.every((piece, i) => text[at + i]!.text === piece.text)) return sentence(page, text[at]!.from, text[at + asked.length - 1]!.to);
@@ -128,14 +128,12 @@ export function pageReader(options: { allowLoopback?: boolean } = {}): PageReade
     async read(url, signal) {
       signal.throwIfAborted();
       const address = safeUrl(url, options.allowLoopback).toString();
-      const started = await browser().ensure();
-      signal.throwIfAborted();
-      const page = await started.newPage();
+      const page = await (await browser().ensure()).newPage();
       const stop = () => void page.close().catch(() => undefined);
       signal.addEventListener("abort", stop, { once: true });
       const saved = page.waitForEvent("download", { timeout: 25_000 }).catch(() => null);
       try {
-        signal.throwIfAborted();
+        signal.throwIfAborted(); // Stop came while the browser was starting, before anything listened for it
         const answer = await page.goto(address, { waitUntil: "domcontentloaded", timeout: 20_000 }).catch((error: unknown) => { if (/Download is starting/.test(String(error))) return "file" as const; throw error; });
         if (answer === "file") return { title: "", text: await fileText(await saved, signal) };
         if (answer && REFUSED.includes(answer.status())) throw new Error("The website does not let programs read it.");
