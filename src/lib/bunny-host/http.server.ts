@@ -27,7 +27,7 @@ import type { EventEmitter } from "node:events";
 import { stopOwnedChildren } from "./owned-processes.server.ts";
 import { dashboardSnapshot, publicEventDetail, projectHostActivity } from "./presentation.ts";
 import { releaseIdentity } from "./release-identity.server.ts";
-import { AGENT_ACTIONS, AgentRuntime, agentCommand } from "./agent-runtime.server.ts";
+import { AGENT_ACTIONS, AGENT_LIMITS, AgentRuntime, agentCommand } from "./agent-runtime.server.ts";
 import { PersistentTaskRuntime, type RuntimeDeps } from "./ma4/task-runtime.server.ts";
 import { TaskStore } from "./ma4/task-store.server.ts";
 import { probeMacLocalEcosystem, runBunnyCliPlan } from "./macos-local-bridge.server.ts";
@@ -41,7 +41,7 @@ import { LocalBetaFeedbackStore, buildOperationalHealthSummary, type BetaFeedbac
 import { decideStoredNotification, readOnboarding, saveNotificationPrefs, saveOnboarding } from "./ma4/owner-product.server.ts";
 import { isRemoteEnvelope, isTrustedLocalActor } from "../bunny-missions/authorization.server.ts";
 import { VOICE_ACTIONS, VOICE_SAFE_ACTIONS, type VoiceSnapshot } from "./voice/voice-protocol.ts";
-import { SLOT_IDS, clean, isUserFacingAgent, projectPersonalAgents, type SlotId } from "./personal-agents.ts";
+import { SLOT_IDS, WEAPON_LABEL, clean, isUserFacingAgent, projectPersonalAgents, type SlotId } from "./personal-agents.ts";
 import { WorkerStore } from "./workers.server.ts";
 import { HarnessStore, probeHarness } from "./harnesses.server.ts";
 import { HARNESS_SCHEMA, harnessViews, judgeHarness } from "./harnesses.ts";
@@ -88,7 +88,8 @@ import { NocaStaleStateError } from "./noca/observations.server.ts";
 import { NocaError, NocaRuntime } from "./noca/runtime.server.ts";
 import type { NocaProfile } from "./noca/types.ts";
 import { COMPOSER_COMMANDS, prepareComposerPrompt, type ComposerMode } from "./composer.server.ts";
-import { decideNeed, leansOnChat, readExchange } from "./request-need.server.ts";
+import { chooseCategory, decideNeed, leansOnChat, readExchange } from "./request-need.server.ts";
+import { CategoryStore, readCategory, type CategoryInput } from "./categories.server.ts";
 import { SPOKEN_CHAT_INSTRUCTION, VoiceSessionManager, type ListenSource, type InterruptSource } from "./voice/voice-session.server.ts";
 import { VoicePersonalizationStore } from "./voice/voice-personalization.server.ts";
 import { CharacterAppearanceStore } from "./character-style.server.ts";
@@ -617,6 +618,30 @@ async function openHost(
   lotus.shareOwnerNotes();
   const sharedMemory = new SharedMemory(lotus, localEmbed);
   sharedMemory.later();
+  const categories = new CategoryStore(db);
+  /** The local chat model that sorts requests and notes. Never a cloud model. */
+  const sorter = async (chosen: string | null, signal: AbortSignal) => {
+    const base = ollamaBaseUrl();
+    const model = await selectOllamaModel({ base, requested: chosen, localOnly: true, signal }).then((choice) => choice.model, () => null);
+    return { base, model, context: model ? await localContextTokens(base, model, signal) : null, signal };
+  };
+  const sortingStops = new AbortController();
+  let sorting: Promise<void> | null = null;
+  /** Gives every note that nobody looked at a category, one after the other. What the owner chose is left alone. */
+  const sortNotes = () => { sorting ??= (async () => {
+    const tried = new Set<string>();
+    for (;;) {
+      const list = categories.list(), notes = lotus.list(["shared"]);
+      const id = list.length ? categories.unsorted(notes.map((note) => note.id)).find((one) => !tried.has(one)) : undefined;
+      const note = notes.find((one) => one.id === id);
+      if (!note) return;
+      tried.add(note.id);
+      const found = await chooseCategory({ text: `${note.key}: ${note.value}`, note: true, before: null, categories: list, ...(await sorter(null, sortingStops.signal)) });
+      if (found === undefined) return;
+      // Meanwhile the owner may have chosen, or removed the category or the note.
+      if (lotus.get(note.id) && categories.unsorted([note.id]).length && (found === null || categories.find(found))) { categories.file(note.id, found); manager.emit(db.event("category.sorted", null, "A note was given its category.")); }
+    }
+  })().catch(() => undefined).finally(() => { sorting = null; }); };
   // Bunny SkyDrive: local-first private cloud vault hosted on this workstation (synced across paired devices via HTTPS).
   const skyDrive = new SkyDriveVault(skyDriveRootFor({ data: dataDirectory, installed: paths.installed, explicit: !!(options.dataDirectory ?? process.env.BUNNY_HOST_DATA_DIRECTORY) }));
   const runSkyDrive = <T>(fn: () => T): T => {
@@ -1035,7 +1060,7 @@ async function openHost(
   const missionQuestion = (missionId: string): { text: string; allHere: boolean } | null => {
     const mission = missions.mission(missionId);
     const envelope = mission.authorizationId ? missions.store.authorization(mission.authorizationId) : null;
-    return !envelope || isRemoteEnvelope(envelope) || !["workstation", "voice:workstation"].includes(mission.origin) || missions.agentic.forMission(missionId) || workerStore.byChild(missionId)
+    return !envelope || isRemoteEnvelope(envelope) || !["workstation", "voice:workstation", "agent:workstation"].includes(mission.origin) || missions.agentic.forMission(missionId) || workerStore.byChild(missionId)
       ? null
       : { text: mission.objective, allHere: envelope.providers.localOnly };
   };
@@ -1043,13 +1068,40 @@ async function openHost(
   /** An answer written with an entry that stays on this computer is not sent on to a hosted model with the rest of the chat. */
   const historyFor = (model: string, history: readonly { role: string; content: string; private: boolean }[]) => history.filter((row) => !row.private || chatRunsHere(model)).map(({ role, content }) => ({ role, content }));
   const chatRunsHere = (model: string) => onThisMachine(ollamaBaseUrl()) && runsLocally(manager.live().find((provider) => provider.id === "ollama"), model);
+  /** A new piece of work for one Personal Agent. Its character shows it, unless what it shows now is not finished yet. */
+  const giveWork = async (slot: SlotId, work: Record<string, unknown>, actor: string) => {
+    const before = new Set(agents.snapshot().agents.map((agent) => agent.id));
+    // agent.create admits synchronously inside agentCommand; diffing before the await leaves no gap for another create.
+    const admitted = agentCommand(agents, "agent.create", work, actor);
+    const now = agents.snapshot().agents, created = now.find((agent) => !before.has(agent.id) && isUserFacingAgent(agent));
+    const result = await admitted;
+    if (!created) throw new Error("The Agent was admitted but could not be identified for ownership.");
+    recordOwner(created.id, slot, actor);
+    const config = manager.personalAgents, shown = now.find((agent) => agent.id === config.slots.find((row) => row.slot === slot)?.agentId);
+    if (!shown || ["COMPLETED", "FAILED", "STOPPED"].includes(shown.state))
+      manager.configurePersonalAgents(
+        config.slots.map((row) => (row.slot === slot ? { ...row, agentId: created.id, active: true } : row)),
+        config.revision,
+        new Set(now.filter(isUserFacingAgent).map((agent) => agent.id)),
+      );
+    return { result, created };
+  };
+  /** What the owner told this agent alone. Its conversation and its own guesses never go along: the work may run in the cloud. */
+  const ownNotes = (slot: SlotId | null, text: string): LotusMemory[] => {
+    const notes = slot === null ? [] : lotus.list([`agent:${slot}`]).filter((note) => note.trust === "user" && note.provenance.startsWith("user:"));
+    const fitting = rank(notes, text, Date.now(), 8);
+    return [...fitting, ...notes.filter((note) => !fitting.includes(note))].slice(0, 8);
+  };
   manager.taskMemory = (task, here) => {
     // A Mission's steps read each other's results, so a private entry needs a Mission that stays here as a whole.
     const question = task.mission ? missionQuestion(task.mission.missionId) : task.memory ? { text: task.routingPrompt ?? task.prompt, allHere: true } : null;
     if (!question || task.executionPlan?.complexity === "C1") return "";
-    const entries = sharedMemory.now(question.text, { here: here && question.allHere && onThisMachine(ollamaBaseUrl()), work: !!task.mission });
+    const category = task.mission ? categories.ofMission(task.mission.missionId) : null;
+    const first = category ? new Set([...categories.notes()].filter(([, id]) => id === category.id).map(([note]) => note)) : undefined;
+    const entries = [...ownNotes(task.mission ? slotForMission(task.mission.missionId) : null, question.text),
+      ...sharedMemory.now(question.text, { here: here && question.allHere && onThisMachine(ollamaBaseUrl()), work: !!task.mission, first })];
     // The number only: phones see a task's events, never what is remembered.
-    if (entries.length) manager.emit(db.event("memory.used", task.id, `${entries.length} ${entries.length === 1 ? "entry" : "entries"} from the shared memory went along.`));
+    if (entries.length) manager.emit(db.event("memory.used", task.id, `${entries.length} ${entries.length === 1 ? "entry" : "entries"} from the memory went along.`));
     return memoryBlock(entries);
   };
   missions.missionPromptFacts = (missionId) => workerStore.byChild(missionId)?.context ?? [];
@@ -1205,7 +1257,7 @@ async function openHost(
       security: securityRounds.snapshot(),
       modelLab: modelLab.snapshot(),
       tokenUse: tokenUse.snapshot(),
-      sharedMemory: { total: lotus.count("shared"), byMeaning: sharedMemory.byMeaning, entries: lotus.list(["shared"]).slice(0, 200) },
+      sharedMemory: { total: lotus.count("shared"), byMeaning: sharedMemory.byMeaning, entries: (() => { const of = categories.notes(); return lotus.list(["shared"]).slice(0, 200).map((note) => (of.has(note.id) ? { ...note, category: of.get(note.id) } : note)); })(), categories: categories.list(), work: categories.missions((canonical.missions?.missions ?? []).map((mission) => mission.id)) },
       noca: noca.snapshot(),
       personalAgentContext: (() => {
         const byId = new Map((canonical.agents?.agents ?? []).map((agent) => [agent.id, agent]));
@@ -2112,7 +2164,13 @@ async function openHost(
           try { goal = missions.mission(String(data.id)).objective; } catch { /* the command itself says what is wrong with the id */ }
           await sharedMemory.prepare(goal);
         }
-        extra = await missionCommand(missions, input.action, data, { local, actor });
+        const category = local && input.action === "mission.create" && typeof data.categoryId === "string" ? categories.find(data.categoryId) : null;
+        // The category's agent does the work. With every place taken Bunny coordinates it itself, so a category never holds work up.
+        if (category?.slot && agents.store.countActive() < AGENT_LIMITS.maxActiveAgents) {
+          const { created } = await giveWork(category.slot, data, actor);
+          extra = { mission: missions.mission(created.missionId!) };
+        } else extra = await missionCommand(missions, input.action, data, { local, actor });
+        if (category) categories.setMission((extra as { mission: { id: string } }).mission.id, category.id);
       }
       else if (typeof input.action === "string" && input.action.startsWith("project.")) {
         try {
@@ -2335,21 +2393,8 @@ async function openHost(
             if (!local) throw new WorkstationRequiredError("Giving work to a Personal Agent requires the workstation (Windows Host).");
             const slot = refused(() => parseSlot(data.slot));
             const { slot: _slot, ...createData } = data;
-            const before = new Set(agents.snapshot().agents.map((agent) => agent.id));
-            // agent.create admits synchronously inside agentCommand; diffing before the await leaves no gap for another create.
-            const admitted = agentCommand(agents, "agent.create", createData, actor);
-            const created = agents.snapshot().agents.find((agent) => !before.has(agent.id) && isUserFacingAgent(agent));
-            extra = await admitted;
-            if (!created) throw new Error("The Agent was admitted but could not be identified for ownership.");
-            recordOwner(created.id, slot, actor);
-            const config = manager.personalAgents;
-            if (!config.slots.find((row) => row.slot === slot)?.agentId)
-              manager.configurePersonalAgents(
-                config.slots.map((row) => (row.slot === slot ? { ...row, agentId: created.id, active: true } : row)),
-                config.revision,
-                new Set(agents.snapshot().agents.filter(isUserFacingAgent).map((agent) => agent.id)),
-              );
-            extra = { ...extra, data: { agentId: created.id, slot } };
+            const { result, created } = await giveWork(slot, createData, actor);
+            extra = { ...result, data: { agentId: created.id, slot, missionId: created.missionId } };
             break;
           }
           case "personal_agent.assign": {
@@ -2499,7 +2544,7 @@ async function openHost(
                 Date.now(),
               ),
             );
-            if (scope === "shared") sharedMemory.later();
+            if (scope === "shared") { sharedMemory.later(); sortNotes(); }
             manager.emit(db.event("lotus.remembered", null, `${duplicate ? "Refreshed" : "Saved"} a ${memory.layer} memory in ${scope}.`));
             extra = { data: { memory, duplicate } };
             break;
@@ -2532,6 +2577,7 @@ async function openHost(
             const id = String(data.id ?? "").slice(0, 100);
             const scope = lotus.get(id)?.scope;
             if (!lotus.forget(id)) throw new CommandRefusedError("That memory no longer exists.");
+            categories.release(id);
             manager.emit(db.event("lotus.forgotten", null, `Forgot a memory in ${scope}, with every earlier revision.`));
             break;
           }
@@ -2989,6 +3035,27 @@ async function openHost(
             };
             break;
           }
+          case "category.save":
+          case "category.forget":
+          case "category.note": {
+            if (!local) throw new WorkstationRequiredError("Categories are kept on the workstation.");
+            const saved = refused(() => {
+              if (input.action === "category.forget") return categories.forget(String(data.name ?? data.id ?? "").slice(0, 100));
+              if (input.action === "category.note") {
+                const id = String(data.id ?? "").slice(0, 100);
+                if (lotus.get(id)?.scope !== "shared") throw new Error("That note no longer exists.");
+                categories.file(id, typeof data.category === "string" ? data.category.slice(0, 100) : null, true);
+                return null;
+              }
+              const agentNames = manager.personalAgents.slots.map((row) => ({ slot: row.slot, names: [WEAPON_LABEL[row.weapon], row.weapon, row.displayName].filter(Boolean) }));
+              return categories.save(typeof data.text === "string" ? readCategory(data.text, agentNames)
+                : { name: String(data.name ?? ""), ...(typeof data.about === "string" ? { about: data.about } : {}), ...(data.slot === undefined ? {} : { slot: data.slot === null ? null : parseSlot(data.slot) }) } satisfies CategoryInput, Date.now());
+            });
+            if (input.action !== "category.note") sortNotes();
+            manager.emit(db.event("category.changed", null, "The categories changed."));
+            extra = { data: { category: saved, categories: categories.list() } };
+            break;
+          }
           case "chat.decide": {
             if (!local) throw new WorkstationRequiredError("Deciding what a request needs requires workstation access.");
             const input = typeof data.input === "string" ? data.input.trim() : "";
@@ -2998,10 +3065,7 @@ async function openHost(
             const chosen = manager.live().find((row) => row.id === "ollama")?.models?.includes(wanted) && chatRunsHere(wanted) ? wanted : null;
             const stopped = new AbortController();
             res.once("close", () => stopped.abort());
-            const base = ollamaBaseUrl();
-            const model = await selectOllamaModel({ base, requested: chosen, localOnly: true, signal: stopped.signal }).then((choice) => choice.model, () => null);
-            const context = model ? await localContextTokens(base, model, stopped.signal) : null;
-            extra = { data: await decideNeed({ text: input, before: readExchange(data.before, true), base, model, context, signal: stopped.signal }) };
+            extra = { data: await decideNeed({ text: input, before: readExchange(data.before, true), ...(await sorter(chosen, stopped.signal)) }) };
             break;
           }
           case "composer.prepare": {
@@ -3020,9 +3084,15 @@ async function openHost(
               projects,
               skyDrive,
             });
+            // The category is found on this computer, so it may read the chat that only sometimes goes along with the work.
+            const list = local && prepared.mode === "build" ? categories.list() : [];
+            const chosen = list.length ? await chooseCategory({ text: prepared.cleanPrompt, before: readExchange(data.before, true), categories: list, ...(await sorter(null, AbortSignal.timeout(30_000))) }).catch(() => null) : null;
+            const found = list.find((row) => row.id === chosen), owner = found?.slot ? manager.personalAgents.slots.find((row) => row.slot === found.slot) : undefined;
+            const category = found ? { id: found.id, name: found.name, slot: found.slot, agent: owner ? personalAgentName(owner.weapon, owner.displayName) : null } : null;
             extra = {
               data: {
                 ...prepared,
+                category,
                 attachments: prepared.attachments.map(({ content: _omit, ...meta }) => meta),
               },
             };
@@ -3668,6 +3738,7 @@ async function openHost(
   const close = () => {
     if (closed) return closed;
     closing = true;
+    sortingStops.abort();
     for (const loop of loops) loop.stop();
     missions.deactivate();
     closed = (async () => {
@@ -3678,6 +3749,7 @@ async function openHost(
         await voice.close().catch(() => undefined);
         // MA4-S2-T1: running task steps stop and are handed to recovery with their durable state intact.
         await modelLab.stop().catch(() => undefined);
+        await sorting;
         await Promise.all([goals.close(), securityRounds.close()]).catch(() => undefined); // the step in progress runs again after the restart
         await proactive.close().catch(() => undefined);
         await ptasks.close().catch(error => { taskCleanupErrors.push(error); });

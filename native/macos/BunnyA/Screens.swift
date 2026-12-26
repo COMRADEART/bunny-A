@@ -1657,7 +1657,7 @@ struct LotusScreen: View {
                         Text("Remember something").font(.headline)
                         Text(store.lotusLayer == "shared"
                              ? "The chat, every task and all four agents read this. A question gets up to six notes that fit, a Mission the eight closest."
-                             : "Only this agent reads these notes. Choose Every agent to share one.")
+                             : "Only this agent is given these notes, also when Claude or Codex does its work. Choose Every agent to share one.")
                             .font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted)
                         HStack(spacing: 8) {
                             Picker("Scope", selection: $store.lotusLayer) {
@@ -1687,6 +1687,8 @@ struct LotusScreen: View {
                         }
                     }
                 }
+
+                if store.lotusLayer == "shared" { CategoriesCard(store: store) }
 
                 GlassCard {
                     VStack(alignment: .leading, spacing: 8) {
@@ -1723,6 +1725,14 @@ struct LotusScreen: View {
                                 }
                                 Spacer()
                                 if store.lotusLayer == "shared" {
+                                    if !store.categories.isEmpty {
+                                        Picker("Category", selection: Binding(get: { jsonStr(m, "category") }, set: { chosen in
+                                            Task { _ = await store.sendCommand("category.note", data: ["id": mid, "category": chosen.isEmpty ? NSNull() : chosen]); await store.refreshState() }
+                                        })) {
+                                            Text("No category").tag("")
+                                            ForEach(store.categories.map { (id: jsonStr($0, "id"), name: jsonStr($0, "name")) }, id: \.id) { Text($0.name).tag($0.id) }
+                                        }.labelsHidden().frame(width: 130)
+                                    }
                                     Button(stays ? "Let cloud models read it" : "Keep on this Mac") {
                                         Task { _ = await store.sendCommand("lotus.private", data: ["id": mid, "localOnly": !stays]); await store.refreshState() }
                                     }
@@ -1737,6 +1747,54 @@ struct LotusScreen: View {
                 }
             }
             .padding(18)
+        }
+    }
+}
+
+/// What belongs together, which agent does it, and how many notes go with it.
+struct CategoriesCard: View {
+    @ObservedObject var store: AppStore
+    private func send(_ action: String, _ data: [String: Any], done: String) {
+        Task {
+            let res = await store.sendCommand(action, data: data)
+            store.showToast(res.ok ? done : "Error: \(res.error ?? "failed")")
+            if res.ok && data["text"] != nil { store.categoryText = "" }
+            await store.refreshState()
+        }
+    }
+
+    var body: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Categories").font(.headline)
+                Text("Work from the chat is prepared for the agent of its category, with the notes that belong to it. Bunny sorts both by itself, on this Mac.")
+                    .font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted)
+                HStack(spacing: 8) {
+                    TextField("3D for Gada: models and scenes in Blender", text: $store.categoryText).glassInputWell()
+                    Button("Save") { send("category.save", ["text": store.categoryText], done: "Category saved") }
+                        .buttonStyle(GlassPrimaryButtonStyle())
+                        .disabled(store.categoryText.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                ForEach(store.categories.map { (id: jsonStr($0, "id"), row: $0) }, id: \.id) { item in
+                    let notes = store.lotusMemories.filter { jsonStr($0, "category") == item.id }.count
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(jsonStr(item.row, "name")).font(.system(size: 12.5, weight: .semibold))
+                            Text((jsonStr(item.row, "about").isEmpty ? "" : jsonStr(item.row, "about") + " · ") + (notes == 1 ? "1 note" : "\(notes) notes"))
+                                .font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted)
+                        }
+                        Spacer()
+                        Picker("Agent", selection: Binding(get: { jsonInt(item.row, "slot") }, set: { slot in
+                            send("category.save", ["name": jsonStr(item.row, "name"), "slot": slot == 0 ? NSNull() : slot], done: "Category saved")
+                        })) {
+                            Text("No agent").tag(0)
+                            ForEach(1...4, id: \.self) { Text(store.agentName($0)).tag($0) }
+                        }.labelsHidden().frame(width: 130)
+                        Button("Remove") { send("category.forget", ["name": item.id], done: "Category removed. Its notes stay.") }.tint(BunnyPalette.negative)
+                    }
+                    .padding(8).background(BunnyPalette.field).cornerRadius(8)
+                }
+            }
         }
     }
 }

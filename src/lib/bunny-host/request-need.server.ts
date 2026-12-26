@@ -1,3 +1,5 @@
+import type { Category } from "./categories.server.ts";
+
 /**
  * What a request typed into the one chat needs: a reply, work on this computer, or research. The owner should not have to
  * choose a mode first. An answer too many does no harm, so every doubt ends in an answer; work never runs before the owner
@@ -39,33 +41,57 @@ const RULES = `You sort requests to an assistant on the owner's computer. You ne
 If the owner agrees to work that was offered or described before ("yes, do it"), it is work.`;
 const cut = (text: string) => (text.length > 600 ? `${text.slice(0, 300)} … ${text.slice(-300)}` : text);
 
+interface Question { text: string; before: Exchange | null; base: string; model: string | null; context: number | null; signal: AbortSignal; patience?: number; /** An entry of the memory, not something the owner asks for. */ note?: boolean }
+/** One of `choices`, or undefined without a usable reply. Rejects only when `signal` stops it. */
+async function choose<T extends string>(input: Question, rules: string, field: string, choices: readonly T[], leans: boolean): Promise<T | undefined> {
+  if (!input.model) return undefined;
+  const text = input.text.trim(), tag = input.note ? "note" : "request";
+  const chat = leans ? `<chat_before>\nOwner: ${cut(input.before!.owner)}\nAssistant: ${cut(input.before!.bunny)}\n</chat_before>\n\n` : "";
+  try {
+    const response = await fetch(`${input.base}/api/chat`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: input.model, stream: false, think: false,
+        format: { type: "object", properties: { [field]: { type: "string", enum: choices } }, required: [field] },
+        options: { temperature: 0, num_predict: 40, ...(input.context ? { num_ctx: input.context } : {}) },
+        messages: [{ role: "system", content: rules }, { role: "user", content: `${chat}<${tag}>\n${text.length > 2_000 ? `${text.slice(0, 1_000)} … ${text.slice(-1_000)}` : text}\n</${tag}>` }],
+      }),
+      signal: AbortSignal.any([input.signal, AbortSignal.timeout(input.patience ?? PATIENCE)]),
+    });
+    const said = (JSON.parse(((await response.json()) as { message?: { content?: string } }).message?.content ?? "") as Record<string, T> | null)?.[field];
+    return said !== undefined && choices.includes(said) ? said : undefined;
+  } catch { input.signal.throwIfAborted(); return undefined; }
+}
+
 /**
  * Asks the local chat model, with a short prompt of its own: behind a long chat the same question took 5 s instead of 0.6,
  * and the chat stays in the model's memory either way. A request that stands on its own is judged without the chat, which
  * only confused the model. Rejects only when `signal` stops it.
  */
-export async function decideNeed(input: { text: string; before: Exchange | null; base: string; model: string | null; context: number | null; signal: AbortSignal; patience?: number }): Promise<Decision> {
-  const text = input.text.trim(), leans = !!input.before && leansOnChat(text);
-  if (needsNoModel(text)) return { needs: "answer", by: "words", leans };
-  if (input.model) {
-    try {
-      const chat = leans ? `<chat_before>\nOwner: ${cut(input.before!.owner)}\nAssistant: ${cut(input.before!.bunny)}\n</chat_before>\n\n` : "";
-      const response = await fetch(`${input.base}/api/chat`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          model: input.model, stream: false, think: false,
-          format: { type: "object", properties: { needs: { type: "string", enum: NEEDS } }, required: ["needs"] },
-          options: { temperature: 0, num_predict: 30, ...(input.context ? { num_ctx: input.context } : {}) },
-          messages: [{ role: "system", content: RULES }, { role: "user", content: `${chat}<request>\n${text.length > 2_000 ? `${text.slice(0, 1_000)} … ${text.slice(-1_000)}` : text}\n</request>` }],
-        }),
-        signal: AbortSignal.any([input.signal, AbortSignal.timeout(input.patience ?? PATIENCE)]),
-      });
-      const said = JSON.parse(((await response.json()) as { message?: { content?: string } }).message?.content ?? "") as { needs?: Need } | null;
-      if (said?.needs && NEEDS.includes(said.needs)) return { needs: said.needs, by: "model", leans };
-    } catch { input.signal.throwIfAborted(); }
-  }
-  return { needs: "answer", by: "unsure", leans };
+export async function decideNeed(input: Question): Promise<Decision> {
+  const leans = !!input.before && leansOnChat(input.text);
+  if (needsNoModel(input.text)) return { needs: "answer", by: "words", leans };
+  const needs = await choose(input, RULES, "needs", NEEDS, leans);
+  return needs ? { needs, by: "model", leans } : { needs: "answer", by: "unsure", leans };
+}
+
+/**
+ * The category a request or a note belongs to: its id, null when none fits, undefined when nobody could say. A question of
+ * its own: asked together with `decideNeed` both answers got worse (17 of 20 instead of 26 of 26 and 23 of 26).
+ */
+export async function chooseCategory(input: Question & { categories: readonly Category[] }): Promise<string | null | undefined> {
+  if (!input.categories.length) return null;
+  // Notes asked like requests: 40 of 47 sorted right; asked for the field that needs them: 43.
+  const rules = `${input.note ? `You file the owner's notes under their fields of work. A note is a rule or a fact that somebody working in a field has to know.
+
+Choose the field in which this note is needed, also when it uses other words than the description. Choose "none" when it is needed in every field or in none of them.`
+    : `You file requests under the owner's fields of work. You never answer them.
+
+Choose the field whose subject the request is about, also when it uses other words than the description. Choose "none" when no field is about its subject.`}
+${input.categories.map((row) => `- ${row.name}${row.about ? `: ${row.about}` : ""}`).join("\n")}`;
+  const name = await choose({ patience: 10_000, ...input }, rules, "field", [...input.categories.map((row) => row.name), "none"], !!input.before && leansOnChat(input.text));
+  return name === undefined ? undefined : input.categories.find((row) => row.name === name)?.id ?? null;
 }
 
 /** The last exchange as the app sends it. An answer written with a private entry counts only where everything stays on this computer. */

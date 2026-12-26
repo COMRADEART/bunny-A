@@ -343,6 +343,10 @@ struct InlineMissionCard: View {
                     .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                     .foregroundColor(BunnyPalette.muted)
             }
+            if let category = store.categoryLabel(mission: missionId) {
+                Text(category).font(.system(size: 11, weight: .semibold)).foregroundColor(BunnyPalette.text).lineLimit(1)
+                    .padding(.horizontal, 8).padding(.vertical, 3).background(BunnyPalette.glow.opacity(0.18)).clipShape(Capsule())
+            }
             Spacer()
             if state == "waiting_for_approval" {
                 Button("Review & Approve") {
@@ -727,6 +731,7 @@ private let SLASH_PALETTE: [SlashCommandItem] = [
     SlashCommandItem(id: "/fix", usage: "/fix <bug or error>", desc: "Root cause + minimal diff + verify command", fill: "/fix ", mode: .ask),
     SlashCommandItem(id: "/explain", usage: "/explain <@file or topic>", desc: "Concise architectural walkthrough", fill: "/explain ", mode: .ask),
     SlashCommandItem(id: "/remember", usage: "/remember <note>", desc: "Tell the chat and every agent something for good", fill: "/remember ", mode: nil),
+    SlashCommandItem(id: "/category", usage: "/category <name> for <agent>: <what belongs to it>", desc: "Work and notes that belong together, and the agent that does it", fill: "/category ", mode: nil),
     SlashCommandItem(id: "/clear", usage: "/clear", desc: "Start a new chat (this one stays in Chats)", fill: "/clear", mode: nil),
 ]
 

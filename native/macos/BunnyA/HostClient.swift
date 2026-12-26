@@ -570,6 +570,38 @@ final class AppStore: ObservableObject {
         }
     }
 
+    var categories: [[String: Any]] { jsonArray(sharedMemory, "categories") }
+    /// The name an agent answers to: the owner's own, or its weapon's.
+    func agentName(_ slot: Int) -> String {
+        guard (1...4).contains(slot) else { return "" }
+        let own = personalAgentSlots.first(where: { jsonInt($0, "slot") == slot }).map { jsonStr($0, "displayName") } ?? ""
+        return own.isEmpty ? ["Gada", "Spear", "Chakra", "Sword"][slot - 1] : own
+    }
+    /// "3D · Gada", or "3D" when no agent has it.
+    func categoryLabel(_ category: [String: Any]) -> String {
+        let agent = agentName(jsonInt(category, "slot"))
+        return jsonStr(category, "name") + (agent.isEmpty ? "" : " · " + agent)
+    }
+    func categoryLabel(mission id: String) -> String? {
+        let category = jsonStr(jsonDict(sharedMemory, "work") ?? [:], id)
+        return categories.first(where: { !category.isEmpty && jsonStr($0, "id") == category }).map { categoryLabel($0) }
+    }
+
+    /// What `/category` answers: the list, or what became of the category that was typed.
+    private func categoryReply(_ typed: String) async -> String {
+        let example = "/category 3D for Gada: models and scenes in Blender"
+        if typed.isEmpty {
+            if categories.isEmpty { return "You have no categories yet. Make one like this:\n\n`\(example)`" }
+            return categories.map { "- **\(categoryLabel($0))**" + (jsonStr($0, "about").isEmpty ? "" : ": \(jsonStr($0, "about"))") }.joined(separator: "\n") + "\n\nRemove one with `/category forget <name>`."
+        }
+        let gone = typed.lowercased().hasPrefix("forget ")
+        let res = await sendCommand(gone ? "category.forget" : "category.save", data: gone ? ["name": String(typed.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)] : ["text": typed])
+        guard res.ok, let saved = jsonDict(jsonDict(res.data, "data") ?? [:], "category") else { return "Not changed: \(res.error ?? "the Host did not answer")" }
+        if gone { return "Removed the category **\(jsonStr(saved, "name"))**. Its notes are still in the memory." }
+        let agent = agentName(jsonInt(saved, "slot"))
+        return "Category **\(categoryLabel(saved))** is ready. Work that belongs to it is " + (agent.isEmpty ? "prepared with its notes. To give it an agent, type for example `/category \(jsonStr(saved, "name")) for Gada`." : "prepared for \(agent), with its notes. Nothing runs before you approve it.")
+    }
+
     func recallMemory() async {
         let layer = lotusLayer, query = lotusQuery
         let res = await sendCommand("lotus.recall", data: layer == "shared" ? ["scope": layer, "query": query] : ["slot": lotusSlot, "query": query])
@@ -579,6 +611,8 @@ final class AppStore: ObservableObject {
     }
     var skyDriveSummary: [String: Any] { jsonDict(snapshot, "skydrive") ?? [:] }
     var skyDiveDives: [[String: Any]] { jsonArray(jsonDict(snapshot, "skydive") ?? [:], "dives") }
+    /// A category being typed on the Memory page.
+    @Published var categoryText = ""
     /// Unsent notes, by goal.
     @Published var goalNotes: [String: String] = [:]
     @Published var securityProjects: [[String: Any]] = []
@@ -1347,6 +1381,13 @@ final class AppStore: ObservableObject {
             return
         }
 
+        // /category -> what belongs together, and which agent does it
+        if trimmed.lowercased() == "/category" || trimmed.lowercased().hasPrefix("/category ") {
+            chatMessages.append(ChatMessage(speaker: "Bunny", isUser: false, text: await categoryReply(String(trimmed.dropFirst(9)).trimmingCharacters(in: .whitespacesAndNewlines))))
+            await refreshState()
+            return
+        }
+
         // Resolve effective mode from leading slash command or active pill
         var effectiveMode = forced ?? composerMode
         var bodyText = trimmed
@@ -1492,12 +1533,14 @@ final class AppStore: ObservableObject {
                 .map { jsonBool($0, "ok") ? jsonStr($0, "ref") : "\(jsonStr($0, "ref")) (not attached)" }
                 + (jsonBool(prepPayload, "withChat") ? ["Goes along: your last question and its answer"] : [])
 
+            let category = jsonDict(prepPayload, "category") ?? [:]
             var missionPayload: [String: Any] = [
                 "objective": enrichedObjective,
                 "mode": "fast",
                 "localOnly": localOnly,
             ]
             if !composerProjectId.isEmpty { missionPayload["projectId"] = composerProjectId }
+            if !category.isEmpty { missionPayload["categoryId"] = jsonStr(category, "id") }
 
             let res = await sendCommand("mission.create", data: missionPayload)
             if res.ok {
