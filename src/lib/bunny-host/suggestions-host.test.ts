@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { hostWithModels, type Body } from "./host-with-models.fixture.ts";
+import { LOTUS_LIMITS } from "./lotus.ts";
 
 /** Learning at the real Host: a sentence worth keeping is suggested after the answer or the work, and only Keep makes it a note. */
 
@@ -30,6 +33,25 @@ test("a rule said in the chat is suggested, and becomes a note only with Keep", 
     assert.deepEqual(state.sharedMemory.entries.map((row: Body) => [row.value, row.trust, !!row.localOnly]), [["always export as GLB, never FBX", "user", false]]);
     assert.notEqual((await h.command("suggestion.keep", { id: one.id })).status, 200);
   } finally { await h.close(); }
+});
+
+test("a suggestion that cannot be saved stays open", async () => {
+  const h = await boot(), db = new DatabaseSync(join(h.directory, "host.sqlite"));
+  try {
+    await h.chat("always export as GLB, never FBX");
+    const one = await first(h);
+    const add = db.prepare("INSERT INTO lotus_memories(id,scope,layer,key,value,trust,provenance,sources,hash,revision,created_at,updated_at) VALUES(?,'shared','central',?,'x','user','user:test','[]',?,1,1,1)");
+    db.exec("BEGIN");
+    for (let i = 0; i < LOTUS_LIMITS.shared; i++) add.run(`full-${i}`, `note ${i}`, `hash-${i}`);
+    db.exec("COMMIT");
+    const refused = await h.command("suggestion.keep", { id: one.id });
+    assert.notEqual(refused.status, 200);
+    assert.match(JSON.stringify(refused.body), /full/);
+    assert.deepEqual(open(await h.state()).map((row) => row.text), ["always export as GLB, never FBX"]);
+    await h.ok("lotus.forget", { id: "full-0" });
+    await h.ok("suggestion.keep", { id: one.id });
+    assert.deepEqual(open(await h.state()), []);
+  } finally { db.close(); await h.close(); }
 });
 
 test("what is dropped stays away, and Local only makes a note that stays here", async () => {

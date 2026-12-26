@@ -83,11 +83,13 @@ export class SuggestionStore {
     for (const old of this.open().slice(MOST_SUGGESTIONS)) this.db.prepare("DELETE FROM suggestions WHERE id=?").run(old.id);
     return { id, ...input, createdAt: now };
   }
-  /** Kept or dropped: either way it is answered. */
-  close(id: string): Suggestion {
+  require(id: string): Suggestion {
     const found = this.open().find((row) => row.id === id);
     if (!found) throw new Error("This suggestion no longer exists.");
-    this.db.prepare("UPDATE suggestions SET open=0, text='' WHERE id=?").run(id);
     return found;
+  }
+  /** Kept or dropped: either way it is answered. */
+  close(id: string) {
+    this.db.prepare("UPDATE suggestions SET open=0, text='' WHERE id=?").run(id);
   }
 }

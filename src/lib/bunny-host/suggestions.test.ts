@@ -61,7 +61,7 @@ test("a suggestion is made once, dropped for good, and there are never too many"
     store.close(first.id);
     assert.deepEqual(store.open(), []);
     assert.equal(store.add({ text: "Always GLB", missionId: null, about: null, localOnly: false }, 3), null, "dropped is dropped");
-    assert.throws(() => store.close(first.id), /no longer/);
+    assert.throws(() => store.require(first.id), /no longer/);
     for (let i = 0; i < MOST_SUGGESTIONS + 3; i++) store.add({ text: `Rule number ${i}`, missionId: "m", about: "Work", localOnly: true }, 10 + i);
     const open = store.open();
     assert.equal(open.length, MOST_SUGGESTIONS);

@@ -64,7 +64,7 @@ export async function hostWithModels(decide: (asked: string, body: Body) => unkn
   await until("models are known", async () => ((await state()).providers as Body[]).some((row) => row.id === "ollama" && row.models?.includes(LOCAL)));
   await ok("mission.configure", { enabled: true });
   return {
-    asked, launched, command, ok, state, until,
+    directory, asked, launched, command, ok, state, until,
     /** One message typed in the Mac chat, answered by the local model. */
     chat: async (input: string, more: Body = {}) => { const r = await post("/chat/stream", { input, mode: "ask", ...more }); const text = await r.text(); assert.match(text, /"done"/, text); },
     pair: async () => ((await (await post("/pair", { code: (await ok("pairing.create")).pairCode ?? (await ok("pairing.create")).data.pairCode, name: "Phone" })).json()) as { token: string }).token,

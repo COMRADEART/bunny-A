@@ -1066,9 +1066,9 @@ async function openHost(
       ? null
       : { text: mission.objective, allHere: envelope.providers.localOnly };
   };
-  /** Whether a chat model runs on this computer. Unknown counts as elsewhere. */
   /** An answer written with an entry that stays on this computer is not sent on to a hosted model with the rest of the chat. */
   const historyFor = (model: string, history: readonly { role: string; content: string; private: boolean }[]) => history.filter((row) => !row.private || chatRunsHere(model)).map(({ role, content }) => ({ role, content }));
+  /** Whether a chat model runs on this computer. Unknown counts as elsewhere. */
   const chatRunsHere = (model: string) => onThisMachine(ollamaBaseUrl()) && runsLocally(manager.live().find((provider) => provider.id === "ollama"), model);
   /**
    * Looks for something worth remembering after the answer or the work is there. One at a time, behind every question that
@@ -3071,7 +3071,7 @@ async function openHost(
           case "suggestion.keep":
           case "suggestion.drop": {
             if (!local) throw new WorkstationRequiredError("The memory is kept on the workstation.");
-            const one = refused(() => suggestions.close(String(data.id ?? "").slice(0, 100)));
+            const one = refused(() => suggestions.require(String(data.id ?? "").slice(0, 100)));
             if (input.action === "suggestion.keep") {
               const { key, value } = one.about ? { key: one.about, value: one.text } : noteFrom(one.text);
               const { memory } = refused(() => lotus.write({ scope: "shared", layer: "central", key: key.slice(0, 120), value, trust: "user", provenance: "user:kept-suggestion", ...(one.localOnly ? { localOnly: true } : {}) }, Date.now()));
@@ -3080,6 +3080,8 @@ async function openHost(
               sharedMemory.later(); sortNotes();
               extra = { data: { memory } };
             }
+            // Only now: a note that could not be saved, for example in a full memory, leaves the suggestion open.
+            suggestions.close(one.id);
             manager.emit(db.event(input.action === "suggestion.keep" ? "lotus.remembered" : "suggestion.dropped", null, input.action === "suggestion.keep" ? "Kept a suggestion in the shared memory." : "Dropped a suggestion."));
             break;
           }
