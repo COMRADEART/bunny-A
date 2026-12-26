@@ -36,7 +36,7 @@ export function leansOnChat(text: string): boolean {
 const KINDS = ["answer", "told", "work", "research"] as const;
 const RULES = `You sort requests to an assistant on the owner's computer. You never answer them.
 
-- answer: a reply in the chat is enough: questions, explanations, advice, ideas, short texts, small talk.
+- answer: a reply in the chat is enough: questions, explanations, advice, ideas, small talk, and texts written for the owner to read or send, like an email, a poem or a translation.
 - told: the owner only tells something and asks for nothing: a fact, a rule, a preference, a correction.
 - work: something on the owner's computer must be made or changed: files, code, apps, games, websites, 3D models, settings, folders; also something broken that should be repaired.
 - research: many sources must be read and compared, or the owner asks for sources, studies or a thorough report.
