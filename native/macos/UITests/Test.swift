@@ -87,6 +87,15 @@ import SwiftUI
     s.chatMessages = [ChatMessage(speaker: "You", isUser: true, text: "suggest a name for the app", meta: "ASK"),
                       ChatMessage(speaker: "Bunny", isUser: false, text: "Lantern.", decided: .answer, asked: "suggest a name for the app")]
     capture(w.contentView!, "auto-answer")
+    // Worth remembering: only what came up since the last message, at most two; the rest waits on the Memory page.
+    let now = Date().timeIntervalSince1970 * 1000
+    let worth: [[String: Any]] = [["id": "s1", "text": "always export as GLB, never FBX", "createdAt": now + 2000], ["id": "s2", "text": "The printer listens on port 9100, not 631.", "about": "Repair the printer script", "localOnly": true, "createdAt": now + 1000],
+                                  ["id": "s3", "text": "a third one", "createdAt": now + 500], ["id": "s4", "text": "from an earlier chat", "createdAt": now - 9_000_000]]
+    s.snapshot["sharedMemory"] = ["suggestions": worth]
+    precondition(s.suggestions.count == 4 && s.chatSuggestions.map { $0["id"] as? String } == ["s1", "s2"])
+    capture(w.contentView!, "suggestion-chat")
+    s.snapshot["sharedMemory"] = nil
+    precondition(s.chatSuggestions.isEmpty)
     // Chats saved by an earlier version have none of the newer fields.
     var old = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(s.chatMessages[1])) as! [String: Any]
     for key in ["decided", "asked", "usedPrivateNotes"] { old[key] = nil }
@@ -202,7 +211,7 @@ import SwiftUI
     precondition(s.lotusLayer == "shared" && s.lotusMemories.count == 2)
     s.selectedTab = .memory
     capture(w.contentView!, "memory-shared")
-    s.snapshot["sharedMemory"] = ["total": 2, "byMeaning": true, "categories": kinds, "entries": [["id": "a", "key": "Export", "value": "Always GLB", "category": "c1"], ["id": "b", "key": "Private mesh", "value": "The dragon is a birthday surprise", "localOnly": true]]]
+    s.snapshot["sharedMemory"] = ["total": 2, "byMeaning": true, "categories": kinds, "suggestions": worth, "entries": [["id": "a", "key": "Export", "value": "Always GLB", "category": "c1"], ["id": "b", "key": "Private mesh", "value": "The dragon is a birthday surprise", "localOnly": true]]]
     capture(w.contentView!, "memory-categories")
     s.selectedTab = .chat
     s.lotusLayer = "agent:1"

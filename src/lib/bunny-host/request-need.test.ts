@@ -56,6 +56,13 @@ test("without a usable decision the request is answered in the chat", async () =
   assert.equal((await decideNeed({ text: "build a snake game", before: null, base: "http://127.0.0.1:9", model: null, context: null, signal })).by, "unsure");
 });
 
+test("what the owner only tells is answered in the chat, not turned into work", async () => {
+  const env = await ollama((body) => (body.format.properties.needs.enum.includes("told") ? '{"needs":"told"}' : '{"needs":"work"}'));
+  try {
+    assert.deepEqual(await decideNeed({ text: "The client is called Okafor GmbH, not AG.", before: null, base: env.base, model: "m", context: null, signal }), { needs: "answer", by: "model", leans: false });
+  } finally { env.close(); }
+});
+
 test("a stopped request does not turn into an answer", async () => {
   const env = await ollama(() => null), stop = new AbortController();
   try {

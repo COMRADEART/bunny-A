@@ -1688,6 +1688,16 @@ struct LotusScreen: View {
                     }
                 }
 
+                if store.lotusLayer == "shared" && !store.suggestions.isEmpty {
+                    GlassCard {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Worth remembering?").font(.headline)
+                            Text("Sentences from your chat and from finished work. No agent reads them before you keep them.")
+                                .font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted)
+                            ForEach(store.suggestions.map { (id: jsonStr($0, "id"), row: $0) }, id: \.id) { SuggestionRow(suggestion: $0.row, store: store) }
+                        }
+                    }
+                }
                 if store.lotusLayer == "shared" { CategoriesCard(store: store) }
 
                 GlassCard {

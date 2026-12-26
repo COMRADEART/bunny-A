@@ -571,6 +571,18 @@ final class AppStore: ObservableObject {
     }
 
     var categories: [[String: Any]] { jsonArray(sharedMemory, "categories") }
+    /// Sentences worth remembering, the newest first. Nothing reads them before Keep.
+    var suggestions: [[String: Any]] { jsonArray(sharedMemory, "suggestions") }
+    /// Those that came up since the owner's last message here: at most two, the rest waits on the Memory page.
+    var chatSuggestions: [[String: Any]] {
+        guard let mine = chatMessages.last(where: { $0.isUser }) else { return [] }
+        return Array(suggestions.filter { jsonDouble($0, "createdAt") >= mine.timestamp.timeIntervalSince1970 * 1000 }.prefix(2))
+    }
+    func answerSuggestion(_ id: String, keep: Bool) async {
+        let res = await sendCommand(keep ? "suggestion.keep" : "suggestion.drop", data: ["id": id])
+        showToast(res.ok ? (keep ? "Remembered" : "Dropped") : "Error: \(res.error ?? "failed")")
+        await refreshState()
+    }
     /// The name an agent answers to: the owner's own, or its weapon's.
     func agentName(_ slot: Int) -> String {
         guard (1...4).contains(slot) else { return "" }

@@ -39,7 +39,7 @@ async function boot() {
       if (req.url === "/api/embed") return res.end(JSON.stringify({ embeddings: (JSON.parse(text) as { input: string[] }).input.map(direction) }));
       if (req.url !== "/api/chat") return res.end("{}");
       const body = JSON.parse(text) as Body;
-      asked.push(body);
+      if (!body.format) asked.push(body); // what Bunny asks for itself, in a fixed form, is not a chat message
       res.end(`${JSON.stringify({ model: body.model, message: { content: "fine" }, done: true })}\n`);
     });
   });

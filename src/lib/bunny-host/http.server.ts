@@ -88,7 +88,8 @@ import { NocaStaleStateError } from "./noca/observations.server.ts";
 import { NocaError, NocaRuntime } from "./noca/runtime.server.ts";
 import type { NocaProfile } from "./noca/types.ts";
 import { COMPOSER_COMMANDS, prepareComposerPrompt, type ComposerMode } from "./composer.server.ts";
-import { chooseCategory, decideNeed, leansOnChat, readExchange } from "./request-need.server.ts";
+import { chooseCategory, decideNeed, leansOnChat, readExchange, type LocalModel } from "./request-need.server.ts";
+import { SuggestionStore, findLesson, findStatement, type Suggestion } from "./suggestions.server.ts";
 import { CategoryStore, readCategory, type CategoryInput } from "./categories.server.ts";
 import { SPOKEN_CHAT_INSTRUCTION, VoiceSessionManager, type ListenSource, type InterruptSource } from "./voice/voice-session.server.ts";
 import { VoicePersonalizationStore } from "./voice/voice-personalization.server.ts";
@@ -626,6 +627,7 @@ async function openHost(
     return { base, model, context: model ? await localContextTokens(base, model, signal) : null, signal };
   };
   const sortingStops = new AbortController();
+  const suggestions = new SuggestionStore(db);
   let sorting: Promise<void> | null = null;
   /** Gives every note that nobody looked at a category, one after the other. What the owner chose is left alone. */
   const sortNotes = () => { sorting ??= (async () => {
@@ -1068,6 +1070,36 @@ async function openHost(
   /** An answer written with an entry that stays on this computer is not sent on to a hosted model with the rest of the chat. */
   const historyFor = (model: string, history: readonly { role: string; content: string; private: boolean }[]) => history.filter((row) => !row.private || chatRunsHere(model)).map(({ role, content }) => ({ role, content }));
   const chatRunsHere = (model: string) => onThisMachine(ollamaBaseUrl()) && runsLocally(manager.live().find((provider) => provider.id === "ollama"), model);
+  /**
+   * Looks for something worth remembering after the answer or the work is there. One at a time, behind every question that
+   * waits for the local model; what cannot be looked at soon is left out.
+   */
+  let looking: Promise<void> = Promise.resolve(), toLookAt = 0;
+  const suggestLater = (about: Omit<Suggestion, "id" | "text" | "createdAt">, find: (model: LocalModel) => Promise<string | null>) => {
+    if (toLookAt >= 10) return;
+    toLookAt++;
+    looking = looking.then(async () => {
+      sortingStops.signal.throwIfAborted();
+      const release = await localInference.acquire(`suggest-${Date.now()}`, "background", sortingStops.signal);
+      try {
+        const text = await find(await sorter(null, sortingStops.signal));
+        if (text && !lotus.list(["shared"]).some((note) => note.value.toLowerCase() === text.toLowerCase()) && suggestions.add({ ...about, text }, Date.now()))
+          manager.emit(db.event("memory.suggested", null, "Bunny suggests something to remember."));
+      } finally { release(); }
+    }).catch(() => undefined).finally(() => { toLookAt--; });
+  };
+  const learnFromChat = (typed: string, localOnly: boolean) => suggestLater({ missionId: null, about: null, localOnly }, (model) => findStatement(typed, model));
+  const learnFromWork = (event: { type: string; missionId?: string | null }) => {
+    if (event.type !== "mission.completed" || !event.missionId) return;
+    const id = event.missionId;
+    suggestLater({ missionId: id, about: missions.mission(id).title, localOnly: missionQuestion(id)?.allHere ?? true }, async (model) => {
+      const question = missionQuestion(id);
+      if (!question) return null;
+      const report = missions.store.steps(id).flatMap((step) => step.result?.artifactIds ?? []).map((artifact) => missions.artifacts.get(artifact)).filter(({ artifact }) => artifact.location.kind === "inline").map(({ body }) => String(body ?? "")).join("\n\n");
+      return findLesson(question.text, report, model);
+    });
+  };
+  manager.bus.on("event", learnFromWork);
   /** A new piece of work for one Personal Agent. Its character shows it, unless what it shows now is not finished yet. */
   const giveWork = async (slot: SlotId, work: Record<string, unknown>, actor: string) => {
     const before = new Set(agents.snapshot().agents.map((agent) => agent.id));
@@ -1257,7 +1289,7 @@ async function openHost(
       security: securityRounds.snapshot(),
       modelLab: modelLab.snapshot(),
       tokenUse: tokenUse.snapshot(),
-      sharedMemory: { total: lotus.count("shared"), byMeaning: sharedMemory.byMeaning, entries: (() => { const of = categories.notes(); return lotus.list(["shared"]).slice(0, 200).map((note) => (of.has(note.id) ? { ...note, category: of.get(note.id) } : note)); })(), categories: categories.list(), work: categories.missions((canonical.missions?.missions ?? []).map((mission) => mission.id)) },
+      sharedMemory: { total: lotus.count("shared"), byMeaning: sharedMemory.byMeaning, entries: (() => { const of = categories.notes(); return lotus.list(["shared"]).slice(0, 200).map((note) => (of.has(note.id) ? { ...note, category: of.get(note.id) } : note)); })(), categories: categories.list(), suggestions: suggestions.open(), work: categories.missions((canonical.missions?.missions ?? []).map((mission) => mission.id)) },
       noca: noca.snapshot(),
       personalAgentContext: (() => {
         const byId = new Map((canonical.agents?.agents ?? []).map((agent) => [agent.id, agent]));
@@ -1957,6 +1989,7 @@ async function openHost(
             outputTokens,
           });
           res.end();
+          learnFromChat(rawText, input.localOnly === true);
         } catch (err) {
           if (!controller.signal.aborted) {
             emitLine({ type: "error", error: err instanceof Error ? err.message : "Streaming chat failed." });
@@ -3035,6 +3068,21 @@ async function openHost(
             };
             break;
           }
+          case "suggestion.keep":
+          case "suggestion.drop": {
+            if (!local) throw new WorkstationRequiredError("The memory is kept on the workstation.");
+            const one = refused(() => suggestions.close(String(data.id ?? "").slice(0, 100)));
+            if (input.action === "suggestion.keep") {
+              const { key, value } = one.about ? { key: one.about, value: one.text } : noteFrom(one.text);
+              const { memory } = refused(() => lotus.write({ scope: "shared", layer: "central", key: key.slice(0, 120), value, trust: "user", provenance: "user:kept-suggestion", ...(one.localOnly ? { localOnly: true } : {}) }, Date.now()));
+              const category = one.missionId ? categories.ofMission(one.missionId) : null;
+              if (category) categories.file(memory.id, category.id, true);
+              sharedMemory.later(); sortNotes();
+              extra = { data: { memory } };
+            }
+            manager.emit(db.event(input.action === "suggestion.keep" ? "lotus.remembered" : "suggestion.dropped", null, input.action === "suggestion.keep" ? "Kept a suggestion in the shared memory." : "Dropped a suggestion."));
+            break;
+          }
           case "category.save":
           case "category.forget":
           case "category.note": {
@@ -3096,6 +3144,7 @@ async function openHost(
                 attachments: prepared.attachments.map(({ content: _omit, ...meta }) => meta),
               },
             };
+            if (local && prepared.mode === "build") learnFromChat(rawText, data.localOnly === true);
             break;
           }
           case "chat.respond": {
@@ -3170,6 +3219,7 @@ async function openHost(
                 taskBrief: prepared.taskBrief,
               },
             };
+            if (local) learnFromChat(rawText, data.localOnly === true);
             break;
           }
           case "worker.propose": {
@@ -3749,7 +3799,8 @@ async function openHost(
         await voice.close().catch(() => undefined);
         // MA4-S2-T1: running task steps stop and are handed to recovery with their durable state intact.
         await modelLab.stop().catch(() => undefined);
-        await sorting;
+        manager.bus.off("event", learnFromWork);
+        await Promise.all([sorting, looking]);
         await Promise.all([goals.close(), securityRounds.close()]).catch(() => undefined); // the step in progress runs again after the restart
         await proactive.close().catch(() => undefined);
         await ptasks.close().catch(error => { taskCleanupErrors.push(error); });

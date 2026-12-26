@@ -10,7 +10,6 @@ export interface Decision { needs: Need; /** Who decided: the words alone, the l
 /** The last question and its answer. */
 export interface Exchange { owner: string; bunny: string; /** Written with an entry that stays on this computer. */ private?: boolean }
 
-const NEEDS: readonly Need[] = ["answer", "work", "research"];
 /** A model that has to be loaded first takes this long; the answer would have had to wait for it as well. */
 const PATIENCE = 30_000;
 
@@ -33,35 +32,44 @@ export function leansOnChat(text: string): boolean {
   return said.split(/\s+/).length <= 2 || /\b(?:it|its|that|this|these|those|them|they|one|ones|same|again|instead|above|previous|earlier|before|yes|also|too|continue|shorter|longer|more|other)\b/i.test(said);
 }
 
+// "told" is a kind of its own: described under "answer" it turned 13 of 148 known requests into work, on its own only one.
+const KINDS = ["answer", "told", "work", "research"] as const;
 const RULES = `You sort requests to an assistant on the owner's computer. You never answer them.
 
 - answer: a reply in the chat is enough: questions, explanations, advice, ideas, short texts, small talk.
+- told: the owner only tells something and asks for nothing: a fact, a rule, a preference, a correction.
 - work: something on the owner's computer must be made or changed: files, code, apps, games, websites, 3D models, settings, folders; also something broken that should be repaired.
 - research: many sources must be read and compared, or the owner asks for sources, studies or a thorough report.
 If the owner agrees to work that was offered or described before ("yes, do it"), it is work.`;
 const cut = (text: string) => (text.length > 600 ? `${text.slice(0, 300)} … ${text.slice(-300)}` : text);
 
-interface Question { text: string; before: Exchange | null; base: string; model: string | null; context: number | null; signal: AbortSignal; patience?: number; /** An entry of the memory, not something the owner asks for. */ note?: boolean }
-/** One of `choices`, or undefined without a usable reply. Rejects only when `signal` stops it. */
-async function choose<T extends string>(input: Question, rules: string, field: string, choices: readonly T[], leans: boolean): Promise<T | undefined> {
-  if (!input.model) return undefined;
-  const text = input.text.trim(), tag = input.note ? "note" : "request";
-  const chat = leans ? `<chat_before>\nOwner: ${cut(input.before!.owner)}\nAssistant: ${cut(input.before!.bunny)}\n</chat_before>\n\n` : "";
+export interface LocalModel { base: string; model: string | null; context: number | null; signal: AbortSignal; patience?: number }
+interface Question extends LocalModel { text: string; before: Exchange | null; /** An entry of the memory, not something the owner asks for. */ note?: boolean }
+
+/** The local model's reply in a fixed form, or undefined without a usable one. Rejects only when `signal` stops it. */
+export async function askLocal<T>(at: LocalModel, rules: string, content: string, format: object, most: number): Promise<T | undefined> {
+  if (!at.model) return undefined;
   try {
-    const response = await fetch(`${input.base}/api/chat`, {
+    const response = await fetch(`${at.base}/api/chat`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        model: input.model, stream: false, think: false,
-        format: { type: "object", properties: { [field]: { type: "string", enum: choices } }, required: [field] },
-        options: { temperature: 0, num_predict: 40, ...(input.context ? { num_ctx: input.context } : {}) },
-        messages: [{ role: "system", content: rules }, { role: "user", content: `${chat}<${tag}>\n${text.length > 2_000 ? `${text.slice(0, 1_000)} … ${text.slice(-1_000)}` : text}\n</${tag}>` }],
+        model: at.model, stream: false, think: false, format,
+        options: { temperature: 0, num_predict: most, ...(at.context ? { num_ctx: at.context } : {}) },
+        messages: [{ role: "system", content: rules }, { role: "user", content }],
       }),
-      signal: AbortSignal.any([input.signal, AbortSignal.timeout(input.patience ?? PATIENCE)]),
+      signal: AbortSignal.any([at.signal, AbortSignal.timeout(at.patience ?? PATIENCE)]),
     });
-    const said = (JSON.parse(((await response.json()) as { message?: { content?: string } }).message?.content ?? "") as Record<string, T> | null)?.[field];
-    return said !== undefined && choices.includes(said) ? said : undefined;
-  } catch { input.signal.throwIfAborted(); return undefined; }
+    return (JSON.parse(((await response.json()) as { message?: { content?: string } }).message?.content ?? "") as T | null) ?? undefined;
+  } catch { at.signal.throwIfAborted(); return undefined; }
+}
+/** One of `choices`, or undefined without a usable reply. */
+async function choose<T extends string>(input: Question, rules: string, field: string, choices: readonly T[], leans: boolean): Promise<T | undefined> {
+  const text = input.text.trim(), tag = input.note ? "note" : "request";
+  const chat = leans ? `<chat_before>\nOwner: ${cut(input.before!.owner)}\nAssistant: ${cut(input.before!.bunny)}\n</chat_before>\n\n` : "";
+  const content = `${chat}<${tag}>\n${text.length > 2_000 ? `${text.slice(0, 1_000)} … ${text.slice(-1_000)}` : text}\n</${tag}>`;
+  const said = (await askLocal<Record<string, T>>(input, rules, content, { type: "object", properties: { [field]: { type: "string", enum: choices } }, required: [field] }, 40))?.[field];
+  return said !== undefined && choices.includes(said) ? said : undefined;
 }
 
 /**
@@ -72,7 +80,7 @@ async function choose<T extends string>(input: Question, rules: string, field: s
 export async function decideNeed(input: Question): Promise<Decision> {
   const leans = !!input.before && leansOnChat(input.text);
   if (needsNoModel(input.text)) return { needs: "answer", by: "words", leans };
-  const needs = await choose(input, RULES, "needs", NEEDS, leans);
+  const said = await choose(input, RULES, "needs", KINDS, leans), needs = said === "told" ? "answer" : said;
   return needs ? { needs, by: "model", leans } : { needs: "answer", by: "unsure", leans };
 }
 
