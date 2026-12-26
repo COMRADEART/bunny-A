@@ -1,4 +1,5 @@
 import { isTrustedLocalActor } from "../bunny-missions/authorization.server.ts";
+import { workTitle } from "../orch/work-title.ts";
 import type { PersistentTaskRuntime } from "./ma4/task-runtime.server.ts";
 import type { ConnectedActions } from "./ma4/connected-actions.server.ts";
 import { TaskSpecSchema, EnvelopeSchema, validateTask } from "./ma4/task-runtime.ts";
@@ -1461,7 +1462,7 @@ export class TaskManager {
       ...(delegated
         ? { mission: { missionId: delegated.missionId, stepId: delegated.stepId } }
         : {}),
-      title: input.prompt.trim().split("\n")[0].slice(0, 80),
+      title: workTitle(input.prompt),
       ...(input.submittedBy ? { submittedBy: input.submittedBy } : {}),
       prompt: input.prompt,
       mode: input.mode,

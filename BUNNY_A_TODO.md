@@ -38,6 +38,7 @@ Bunny's code:
   now refuses code from other sites. An installed phone page is called Bunny-A and has Bunny's icon.
 - **Approving a Codex request works on a Mac.** A check meant for Missions also stopped normal requests, and no Codex on a Mac passes it. Missions are as
   strict as before. An approval that does not go through now says why, on the request itself.
+- **Missions and tasks are named after what was asked**, not "<context>" or "Execute this approved plan:".
 - **Tokens used** are shown for today, for each goal and for each security round.
 - **Goals** open the pages they write, use them, and repair what is wrong. They survive a restart and wait out trouble with Ollama.
 - **Security rounds** in the Mac app, the browser and the Windows app: look, apply, undo.
