@@ -88,6 +88,7 @@ import { NocaStaleStateError } from "./noca/observations.server.ts";
 import { NocaError, NocaRuntime } from "./noca/runtime.server.ts";
 import type { NocaProfile } from "./noca/types.ts";
 import { COMPOSER_COMMANDS, prepareComposerPrompt, type ComposerMode } from "./composer.server.ts";
+import { decideNeed, leansOnChat, readExchange } from "./request-need.server.ts";
 import { SPOKEN_CHAT_INSTRUCTION, VoiceSessionManager, type ListenSource, type InterruptSource } from "./voice/voice-session.server.ts";
 import { VoicePersonalizationStore } from "./voice/voice-personalization.server.ts";
 import { CharacterAppearanceStore } from "./character-style.server.ts";
@@ -1039,6 +1040,8 @@ async function openHost(
       : { text: mission.objective, allHere: envelope.providers.localOnly };
   };
   /** Whether a chat model runs on this computer. Unknown counts as elsewhere. */
+  /** An answer written with an entry that stays on this computer is not sent on to a hosted model with the rest of the chat. */
+  const historyFor = (model: string, history: readonly { role: string; content: string; private: boolean }[]) => history.filter((row) => !row.private || chatRunsHere(model)).map(({ role, content }) => ({ role, content }));
   const chatRunsHere = (model: string) => onThisMachine(ollamaBaseUrl()) && runsLocally(manager.live().find((provider) => provider.id === "ollama"), model);
   manager.taskMemory = (task, here) => {
     // A Mission's steps read each other's results, so a private entry needs a Mission that stays here as a whole.
@@ -1779,9 +1782,9 @@ async function openHost(
         const thinkEnabled = input.think === true;
         const historyRaw = Array.isArray(input.history) ? input.history : [];
         const boundedHistory = historyRaw
-          .filter((h): h is { role?: unknown; content?: unknown } => !!h && typeof h === "object")
+          .filter((h): h is { role?: unknown; content?: unknown; private?: unknown } => !!h && typeof h === "object")
           .slice(-12)
-          .map((h) => ({ role: h.role === "assistant" ? "assistant" : "user", content: typeof h.content === "string" ? h.content : "" }))
+          .map((h) => ({ role: h.role === "assistant" ? "assistant" : "user", content: typeof h.content === "string" ? h.content : "", private: h.private === true }))
           .filter((h) => h.content.trim().length > 0);
 
         const controller = new AbortController();
@@ -1832,7 +1835,7 @@ async function openHost(
               options: { temperature: prepared.mode === "plan" ? 0.25 : 0.35, ...(context ? { num_ctx: context } : {}) },
               messages: [
                 { role: "system", content: finalSystemPrompt },
-                ...fitHistory(boundedHistory, historyRoom(context, finalSystemPrompt.length + question.length)),
+                ...fitHistory(historyFor(chosenModel, boundedHistory), historyRoom(context, finalSystemPrompt.length + question.length)),
                 { role: "user", content: question },
               ],
             }),
@@ -2986,6 +2989,21 @@ async function openHost(
             };
             break;
           }
+          case "chat.decide": {
+            if (!local) throw new WorkstationRequiredError("Deciding what a request needs requires workstation access.");
+            const input = typeof data.input === "string" ? data.input.trim() : "";
+            if (!input) throw new CodedRefusal("INVALID_INPUT", "Message cannot be empty.", 400);
+            // The model that would answer decides, when it runs here: it is loaded anyway. Otherwise the usual local one. Never a cloud model.
+            const wanted = typeof data.model === "string" ? data.model.trim() : "";
+            const chosen = manager.live().find((row) => row.id === "ollama")?.models?.includes(wanted) && chatRunsHere(wanted) ? wanted : null;
+            const stopped = new AbortController();
+            res.once("close", () => stopped.abort());
+            const base = ollamaBaseUrl();
+            const model = await selectOllamaModel({ base, requested: chosen, localOnly: true, signal: stopped.signal }).then((choice) => choice.model, () => null);
+            const context = model ? await localContextTokens(base, model, stopped.signal) : null;
+            extra = { data: await decideNeed({ text: input, before: readExchange(data.before, true), base, model, context, signal: stopped.signal }) };
+            break;
+          }
           case "composer.prepare": {
             const rawText = typeof data.input === "string" ? data.input : "";
             const rawMode = typeof data.mode === "string" ? data.mode.toLowerCase() : "ask";
@@ -2998,6 +3016,7 @@ async function openHost(
               extraRefs: Array.isArray(data.attachments) ? data.attachments.filter((x): x is string => typeof x === "string") : [],
               acceptanceCriteria: Array.isArray(data.acceptanceCriteria) ? data.acceptanceCriteria.filter((x): x is string => typeof x === "string") : [],
               verifyCommand: typeof data.verifyCommand === "string" ? data.verifyCommand : null,
+              before: data.useBefore === true || leansOnChat(rawText) ? readExchange(data.before, data.localOnly === true) : null,
               projects,
               skyDrive,
             });
@@ -3030,9 +3049,9 @@ async function openHost(
             const thinkEnabled = data.think === true;
             const historyRaw = Array.isArray(data.history) ? data.history : [];
             const boundedHistory = historyRaw
-              .filter((h): h is { role?: unknown; content?: unknown } => !!h && typeof h === "object")
+              .filter((h): h is { role?: unknown; content?: unknown; private?: unknown } => !!h && typeof h === "object")
               .slice(-12)
-              .map((h) => ({ role: h.role === "assistant" ? "assistant" : "user", content: typeof h.content === "string" ? h.content : "" }))
+              .map((h) => ({ role: h.role === "assistant" ? "assistant" : "user", content: typeof h.content === "string" ? h.content : "", private: h.private === true }))
               .filter((h) => h.content.trim().length > 0);
             const startedAt = Date.now();
             // A paired phone only ever reaches models on this computer (deviceMayLaunch), whatever it asks for.
@@ -3052,7 +3071,7 @@ async function openHost(
                 options: { temperature: prepared.mode === "plan" ? 0.25 : 0.35, ...(context ? { num_ctx: context } : {}) },
                 messages: [
                   { role: "system", content: prepared.systemPrompt },
-                  ...fitHistory(boundedHistory, historyRoom(context, prepared.systemPrompt.length + question.length)),
+                  ...fitHistory(historyFor(chosenModel, boundedHistory), historyRoom(context, prepared.systemPrompt.length + question.length)),
                   { role: "user", content: question },
                 ],
               }),

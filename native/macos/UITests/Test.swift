@@ -72,6 +72,18 @@ import SwiftUI
     s.chatMessages = [ChatMessage(speaker: "You", isUser: true, text: "How is sync testing going?"),
                       ChatMessage(speaker: "Bunny", isUser: false, text: "Three of five steps are complete.")]
     capture(w.contentView!, "orbit-conversation")
+    // Auto: work waits for approval and can still become an answer; an answer can become work.
+    s.chatMessages = [ChatMessage(speaker: "You", isUser: true, text: "write tests for the sync", meta: "BUILD", mode: .build),
+                      ChatMessage(speaker: "Agent Coordinator", isUser: false, text: "I prepared this as work: **Sync tests**. Nothing runs before you approve it.", mode: .build,
+                                  attachments: ["Goes along: your last question and its answer"], linkedMissionId: "test-plan", decided: .work, asked: "write tests for the sync")]
+    capture(w.contentView!, "auto-work")
+    s.chatMessages = [ChatMessage(speaker: "You", isUser: true, text: "suggest a name for the app", meta: "ASK"),
+                      ChatMessage(speaker: "Bunny", isUser: false, text: "Lantern.", decided: .answer, asked: "suggest a name for the app")]
+    capture(w.contentView!, "auto-answer")
+    // Chats saved by an earlier version have none of the newer fields.
+    var old = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(s.chatMessages[1])) as! [String: Any]
+    for key in ["decided", "asked", "usedPrivateNotes"] { old[key] = nil }
+    precondition(try! JSONDecoder().decode(ChatMessage.self, from: JSONSerialization.data(withJSONObject: old)).text == "Lantern.")
     s.chatMessages = []
     s.selectedTab = .tasks
     s.tasksSubTab = .agents
