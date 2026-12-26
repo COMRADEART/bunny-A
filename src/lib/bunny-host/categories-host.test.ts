@@ -89,10 +89,12 @@ test("work in a category goes to its agent, with the notes of the category and o
 
     const prepared = (await h.ok("composer.prepare", { input: "Build a lighthouse and save it", mode: "build" })).data;
     assert.deepEqual(prepared.category, { id: category.id, name: "3D", slot: 1, agent: "Gada" });
-    const { data } = await h.ok("personal_agent.delegate", { slot: 1, categoryId: category.id, objective: prepared.enrichedPrompt, localOnly: false });
-    assert.ok(data.missionId);
+    const { mission } = await h.ok("mission.create", { categoryId: category.id, objective: prepared.enrichedPrompt, mode: "fast", localOnly: false });
+    const data = { missionId: mission.id as string };
     const waiting = (await h.state()).missions.missions.find((row: Body) => row.id === data.missionId);
     assert.equal(waiting.state, "waiting_for_approval");
+    assert.equal(waiting.steps.length, 1, "as fast as without an agent");
+    assert.deepEqual((await h.state()).sharedMemory.work, { [mission.id]: category.id });
     assert.equal(h.launched.length, 0, "nothing runs before approval");
     await h.ok("mission.approve", { id: data.missionId, start: true });
     const run = await h.until("the Mission starts", () => h.launched[0]);
@@ -132,6 +134,44 @@ test("the owner's own choice for a note stays, and phones neither see nor change
     for (const [action, data] of [["category.save", { text: "X" }], ["category.forget", { name: "3D" }], ["category.note", { id: memory.id, category: null }]] as const) assert.notEqual((await h.command(action, data, phone)).status, 200, action);
     await h.ok("category.forget", { name: "shop" });
     await h.until("its note is sorted again", async () => entries(await h.state()).Export === three.id);
+  } finally { await h.close(); }
+});
+
+test("an agent takes work as long as a Mission's", async () => {
+  const h = await boot();
+  try {
+    const long = `Build a lighthouse. ${"Keep the light. ".repeat(480)}`.slice(0, 7_900);
+    assert.equal((await h.command("personal_agent.delegate", { slot: 2, objective: long, localOnly: false })).status, 200);
+    assert.equal((await h.command("personal_agent.delegate", { slot: 2, objective: "x".repeat(8_001), localOnly: false })).status, 400);
+  } finally { await h.close(); }
+});
+
+test("an agent's character shows its new work once the old work is over", async () => {
+  const h = await boot();
+  try {
+    const { data: { category } } = await h.ok("category.save", { text: "3D for Gada: models" });
+    const work = async (what: string) => (await h.ok("mission.create", { categoryId: category.id, objective: `Build ${what}`, mode: "fast", localOnly: false })).mission.id as string;
+    const shown = async () => (await h.state()).personalAgents.slots.find((row: Body) => row.slot === 1).agent?.missionId;
+    const first = await work("a lighthouse"), second = await work("a harbour");
+    assert.equal(await shown(), first, "it stays with what is not finished");
+    await h.ok("mission.stop", { id: first });
+    const third = await work("a boat");
+    assert.equal(await shown(), third);
+    assert.notEqual(second, third);
+  } finally { await h.close(); }
+});
+
+test("when every agent's place is taken, work is prepared without one", async () => {
+  const h = await boot();
+  try {
+    const { data: { category } } = await h.ok("category.save", { text: "3D for Gada: models" });
+    for (let i = 0; i < 11; i++) {
+      const { mission } = await h.ok("mission.create", { categoryId: category.id, objective: `Build lighthouse ${i}`, mode: "fast", localOnly: false });
+      assert.equal(mission.state, "waiting_for_approval");
+    }
+    const state = await h.state();
+    assert.equal(state.agents.agents.length, 10);
+    assert.equal(Object.values(state.sharedMemory.work).filter((id) => id === category.id).length, 11);
   } finally { await h.close(); }
 });
 

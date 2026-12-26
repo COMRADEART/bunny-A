@@ -27,7 +27,7 @@ import type { EventEmitter } from "node:events";
 import { stopOwnedChildren } from "./owned-processes.server.ts";
 import { dashboardSnapshot, publicEventDetail, projectHostActivity } from "./presentation.ts";
 import { releaseIdentity } from "./release-identity.server.ts";
-import { AGENT_ACTIONS, AgentRuntime, agentCommand } from "./agent-runtime.server.ts";
+import { AGENT_ACTIONS, AGENT_LIMITS, AgentRuntime, agentCommand } from "./agent-runtime.server.ts";
 import { PersistentTaskRuntime, type RuntimeDeps } from "./ma4/task-runtime.server.ts";
 import { TaskStore } from "./ma4/task-store.server.ts";
 import { probeMacLocalEcosystem, runBunnyCliPlan } from "./macos-local-bridge.server.ts";
@@ -636,7 +636,7 @@ async function openHost(
       const note = notes.find((one) => one.id === id);
       if (!note) return;
       tried.add(note.id);
-      const found = await chooseCategory({ text: `${note.key}: ${note.value}`, before: null, categories: list, ...(await sorter(null, sortingStops.signal)) });
+      const found = await chooseCategory({ text: `${note.key}: ${note.value}`, note: true, before: null, categories: list, ...(await sorter(null, sortingStops.signal)) });
       if (found === undefined) return;
       // Meanwhile the owner may have chosen, or removed the category or the note.
       if (lotus.get(note.id) && categories.unsorted([note.id]).length && (found === null || categories.find(found))) { categories.file(note.id, found); manager.emit(db.event("category.sorted", null, "A note was given its category.")); }
@@ -1068,6 +1068,24 @@ async function openHost(
   /** An answer written with an entry that stays on this computer is not sent on to a hosted model with the rest of the chat. */
   const historyFor = (model: string, history: readonly { role: string; content: string; private: boolean }[]) => history.filter((row) => !row.private || chatRunsHere(model)).map(({ role, content }) => ({ role, content }));
   const chatRunsHere = (model: string) => onThisMachine(ollamaBaseUrl()) && runsLocally(manager.live().find((provider) => provider.id === "ollama"), model);
+  /** A new piece of work for one Personal Agent. Its character shows it, unless what it shows now is not finished yet. */
+  const giveWork = async (slot: SlotId, work: Record<string, unknown>, actor: string) => {
+    const before = new Set(agents.snapshot().agents.map((agent) => agent.id));
+    // agent.create admits synchronously inside agentCommand; diffing before the await leaves no gap for another create.
+    const admitted = agentCommand(agents, "agent.create", work, actor);
+    const now = agents.snapshot().agents, created = now.find((agent) => !before.has(agent.id) && isUserFacingAgent(agent));
+    const result = await admitted;
+    if (!created) throw new Error("The Agent was admitted but could not be identified for ownership.");
+    recordOwner(created.id, slot, actor);
+    const config = manager.personalAgents, shown = now.find((agent) => agent.id === config.slots.find((row) => row.slot === slot)?.agentId);
+    if (!shown || ["COMPLETED", "FAILED", "STOPPED"].includes(shown.state))
+      manager.configurePersonalAgents(
+        config.slots.map((row) => (row.slot === slot ? { ...row, agentId: created.id, active: true } : row)),
+        config.revision,
+        new Set(now.filter(isUserFacingAgent).map((agent) => agent.id)),
+      );
+    return { result, created };
+  };
   /** What the owner told this agent alone. Its conversation and its own guesses never go along: the work may run in the cloud. */
   const ownNotes = (slot: SlotId | null, text: string): LotusMemory[] => {
     const notes = slot === null ? [] : lotus.list([`agent:${slot}`]).filter((note) => note.trust === "user" && note.provenance.startsWith("user:"));
@@ -1239,7 +1257,7 @@ async function openHost(
       security: securityRounds.snapshot(),
       modelLab: modelLab.snapshot(),
       tokenUse: tokenUse.snapshot(),
-      sharedMemory: { total: lotus.count("shared"), byMeaning: sharedMemory.byMeaning, entries: (() => { const of = categories.notes(); return lotus.list(["shared"]).slice(0, 200).map((note) => (of.has(note.id) ? { ...note, category: of.get(note.id) } : note)); })(), categories: categories.list() },
+      sharedMemory: { total: lotus.count("shared"), byMeaning: sharedMemory.byMeaning, entries: (() => { const of = categories.notes(); return lotus.list(["shared"]).slice(0, 200).map((note) => (of.has(note.id) ? { ...note, category: of.get(note.id) } : note)); })(), categories: categories.list(), work: categories.missions((canonical.missions?.missions ?? []).map((mission) => mission.id)) },
       noca: noca.snapshot(),
       personalAgentContext: (() => {
         const byId = new Map((canonical.agents?.agents ?? []).map((agent) => [agent.id, agent]));
@@ -2146,8 +2164,13 @@ async function openHost(
           try { goal = missions.mission(String(data.id)).objective; } catch { /* the command itself says what is wrong with the id */ }
           await sharedMemory.prepare(goal);
         }
-        extra = await missionCommand(missions, input.action, data, { local, actor });
-        if (local && input.action === "mission.create" && typeof data.categoryId === "string" && categories.find(data.categoryId)) categories.setMission((extra as { mission: { id: string } }).mission.id, data.categoryId);
+        const category = local && input.action === "mission.create" && typeof data.categoryId === "string" ? categories.find(data.categoryId) : null;
+        // The category's agent does the work. With every place taken Bunny coordinates it itself, so a category never holds work up.
+        if (category?.slot && agents.store.countActive() < AGENT_LIMITS.maxActiveAgents) {
+          const { created } = await giveWork(category.slot, data, actor);
+          extra = { mission: missions.mission(created.missionId!) };
+        } else extra = await missionCommand(missions, input.action, data, { local, actor });
+        if (category) categories.setMission((extra as { mission: { id: string } }).mission.id, category.id);
       }
       else if (typeof input.action === "string" && input.action.startsWith("project.")) {
         try {
@@ -2370,22 +2393,8 @@ async function openHost(
             if (!local) throw new WorkstationRequiredError("Giving work to a Personal Agent requires the workstation (Windows Host).");
             const slot = refused(() => parseSlot(data.slot));
             const { slot: _slot, ...createData } = data;
-            const before = new Set(agents.snapshot().agents.map((agent) => agent.id));
-            // agent.create admits synchronously inside agentCommand; diffing before the await leaves no gap for another create.
-            const admitted = agentCommand(agents, "agent.create", createData, actor);
-            const created = agents.snapshot().agents.find((agent) => !before.has(agent.id) && isUserFacingAgent(agent));
-            extra = await admitted;
-            if (!created) throw new Error("The Agent was admitted but could not be identified for ownership.");
-            recordOwner(created.id, slot, actor);
-            const config = manager.personalAgents;
-            if (!config.slots.find((row) => row.slot === slot)?.agentId)
-              manager.configurePersonalAgents(
-                config.slots.map((row) => (row.slot === slot ? { ...row, agentId: created.id, active: true } : row)),
-                config.revision,
-                new Set(agents.snapshot().agents.filter(isUserFacingAgent).map((agent) => agent.id)),
-              );
-            if (created.missionId && typeof data.categoryId === "string" && categories.find(data.categoryId)) categories.setMission(created.missionId, data.categoryId);
-            extra = { ...extra, data: { agentId: created.id, slot, missionId: created.missionId } };
+            const { result, created } = await giveWork(slot, createData, actor);
+            extra = { ...result, data: { agentId: created.id, slot, missionId: created.missionId } };
             break;
           }
           case "personal_agent.assign": {
@@ -3035,7 +3044,7 @@ async function openHost(
               if (input.action === "category.note") {
                 const id = String(data.id ?? "").slice(0, 100);
                 if (lotus.get(id)?.scope !== "shared") throw new Error("That note no longer exists.");
-                categories.file(id, typeof data.category === "string" ? data.category.slice(0, 100) : null);
+                categories.file(id, typeof data.category === "string" ? data.category.slice(0, 100) : null, true);
                 return null;
               }
               const agentNames = manager.personalAgents.slots.map((row) => ({ slot: row.slot, names: [WEAPON_LABEL[row.weapon], row.weapon, row.displayName].filter(Boolean) }));

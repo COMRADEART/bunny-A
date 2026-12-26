@@ -53,6 +53,7 @@ Type `/` in the input box to see them.
 | `/fix` | Finds the cause of an error, with a small change and a check |
 | `/explain` | Explains a file or an idea |
 | `/remember <note>` | Tells the chat and every agent something for good |
+| `/category <name> for <agent>: <what belongs to it>` | Work and notes that belong together, and the agent that does it |
 | `/clear` | Starts a new chat; the old one stays in Chats |
 
 ### `@` Context Attachments (Type `@` or click **Attach**)
@@ -176,7 +177,13 @@ One shared memory for the chat, every task, every Mission and all four agents. W
 - **Add something:** type `/remember Export: always GLB` in the chat, or fill in a name and a text under Memory. Passwords and keys are refused.
 - **How it is used:** before a request starts, Bunny looks for entries that fit its meaning and adds at most six of them. It prefers one note too many to a missed one. A Mission gets the eight closest, because a rule can matter for work that hardly mentions it. The chat shows them as `Memory: …`. A request that needs none stays as you typed it.
 - **Stays on this Mac:** an entry with this mark is only given to models that run on this computer, never to Claude, Codex or another cloud model. Bunny also does not pass on an answer that a local model wrote with it. Text that you copy yourself, or a plan that you turn into a Mission, does go along.
-- **Only for one agent:** choose an agent instead of *Every agent*.
+- **Only for one agent:** choose an agent instead of *Every agent*. Only that agent is given the note, also when Claude or Codex does its work.
+- **Categories:** type `/category 3D for Gada: models and scenes in Blender`, or use the Memory page. The agent and the description may be left out.
+  - Work from the chat finds its category by itself. Its card then says, for example, `3D · Gada`: Gada does the work and is given the notes of that category. Nothing runs before you approve it.
+  - Notes are sorted by themselves too. Under Memory you can put a note somewhere else; your choice stays.
+  - The same name again changes a category, `/category` lists them, `/category forget 3D` removes one. Its notes stay in the memory.
+  - A model on this Mac sorts, never a cloud model. It is sometimes wrong (3 of 26 requests and 4 of 47 notes when we measured it); then a Mission only gets fewer fitting notes or another agent.
+  - Work that an agent does can be approved on the Mac only, not on a phone.
 - **Find, forget:** *Find* shows what an agent would be given for a question. *Forget* deletes an entry for good.
 - **Search by meaning** needs the small model `nomic-embed-text` (`ollama pull nomic-embed-text`). Without it Bunny only finds entries that share words with the request.
 

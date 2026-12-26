@@ -77,6 +77,13 @@ import SwiftUI
                       ChatMessage(speaker: "Agent Coordinator", isUser: false, text: "I prepared this as work: **Sync tests**. Nothing runs before you approve it.", mode: .build,
                                   attachments: ["Goes along: your last question and its answer"], linkedMissionId: "test-plan", decided: .work, asked: "write tests for the sync")]
     capture(w.contentView!, "auto-work")
+    // Work in a category says which one, and who does it.
+    precondition(s.categoryLabel(mission: "test-plan") == nil)
+    let kinds: [[String: Any]] = [["id": "c1", "name": "3D", "about": "models and scenes in Blender", "slot": 1], ["id": "c2", "name": "Shop", "about": ""]]
+    s.snapshot["sharedMemory"] = ["categories": kinds, "work": ["test-plan": "c1", "test-run": "c2", "gone": "c9"]]
+    precondition(s.categoryLabel(mission: "test-plan") == "3D · Gada" && s.categoryLabel(mission: "test-run") == "Shop" && s.categoryLabel(mission: "gone") == nil && s.categoryLabel(mission: "other") == nil)
+    capture(w.contentView!, "category-work")
+    s.snapshot["sharedMemory"] = nil
     s.chatMessages = [ChatMessage(speaker: "You", isUser: true, text: "suggest a name for the app", meta: "ASK"),
                       ChatMessage(speaker: "Bunny", isUser: false, text: "Lantern.", decided: .answer, asked: "suggest a name for the app")]
     capture(w.contentView!, "auto-answer")
@@ -195,6 +202,8 @@ import SwiftUI
     precondition(s.lotusLayer == "shared" && s.lotusMemories.count == 2)
     s.selectedTab = .memory
     capture(w.contentView!, "memory-shared")
+    s.snapshot["sharedMemory"] = ["total": 2, "byMeaning": true, "categories": kinds, "entries": [["id": "a", "key": "Export", "value": "Always GLB", "category": "c1"], ["id": "b", "key": "Private mesh", "value": "The dragon is a birthday surprise", "localOnly": true]]]
+    capture(w.contentView!, "memory-categories")
     s.selectedTab = .chat
     s.lotusLayer = "agent:1"
     precondition(s.lotusMemories.first?["key"] as? String == "one")

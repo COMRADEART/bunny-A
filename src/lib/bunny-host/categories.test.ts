@@ -49,6 +49,11 @@ test("notes are sorted once, and again when the categories change", () => {
     const home = env.categories.save({ name: "Home" }, 2);
     assert.deepEqual(env.categories.unsorted(ids), ["b", "c"], "what fitted nowhere may fit the new one");
     env.categories.file("b", home.id);
+    env.categories.file("c", null, true);
+    env.categories.save({ name: "Garden" }, 3); env.categories.forget("Garden");
+    assert.deepEqual(env.categories.unsorted(ids), [], "the owner's own \"no category\" stays");
+    assert.equal(env.categories.notes().has("c"), false);
+    env.categories.release("c");
     env.categories.setMission("m", home.id);
     assert.equal(env.categories.ofMission("m")?.name, "Home");
     env.categories.forget("home");
@@ -69,6 +74,10 @@ test("the local model may only answer with a category or none", async () => {
     assert.equal(await ask(), "1");
     assert.deepEqual(asked[0]!.format.properties.field.enum, ["3D", "Shop", "none"]);
     assert.match(asked[0]!.messages[0].content, /- 3D: models\n- Shop$/m);
+    assert.match(asked[0]!.messages[1].content, /^<request>/);
+    assert.equal(await ask({ text: "Polygons: under 20,000", note: true }), "1");
+    assert.match(asked[1]!.messages[1].content, /^<note>\nPolygons: under 20,000\n<\/note>$/, "a note is asked for as what somebody has to know");
+    assert.match(asked[1]!.messages[0].content, /note is needed/);
     said = '{"field":"none"}'; assert.equal(await ask(), null);
     said = '{"field":"Garden"}'; assert.equal(await ask(), undefined, "not a decision");
     assert.equal(await ask({ model: null }), undefined);

@@ -101,6 +101,9 @@ dropped by `prune`, which runs at every Host start.
 | `lotus.correct` | `id, value` | User correction with a new revision | `lotus.corrected` |
 | `lotus.promote` | `id, layer` | User promotion | `lotus.promoted` |
 | `lotus.private` | `id, localOnly` | Marks a shared entry "stays on this Mac", or takes the mark away | `lotus.private` |
+| `category.save` | `text` ("3D for Gada: models"), or `name, about?, slot?` | Creates or changes a category (at most 12); `slot: null` takes its agent away | `category.changed` |
+| `category.forget` | `name` or `id` | Removes a category; its notes stay and are sorted again | `category.changed` |
+| `category.note` | `id, category` (or null) | The owner's own choice for a shared entry; Bunny does not sort it again | `category.changed` |
 | `lotus.forget` | `id` | Delete the memory and all its revisions | `lotus.forgotten` |
 | `lotus.export` | `scope` | `{schema: "bunny-a.lotus.v1", scope, exportedAt, memories}` with no internal hash | — |
 | `lotus.share` | `slot, projectId, ids[≤20]` | Scoped handoff copies into the Project | `lotus.shared` |

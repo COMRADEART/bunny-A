@@ -24,6 +24,12 @@ The local chat model gets the names and descriptions and may only reply with one
 
 No local model, no answer within 10 seconds, or no category: the Mission is prepared as before.
 
+Notes are asked for in their own words ("in which field is this note needed?"): 43 of 47 right, against 40 when asked like a request. The gain came from one of the
+two sets only; on the other both had 20 of 23. A note in the wrong place is still found when it is close to the work.
+
+With an agent, `mission.create` hands the Mission to it with the plan the chat asked for ("fast"); an agent's Missions used to get two or three steps instead of one.
+When all ten agent places are taken, Bunny coordinates the Mission itself: a category never holds work up.
+
 ## Rules
 
 - At most 12 categories: they are part of every question to the model.
@@ -32,6 +38,7 @@ No local model, no answer within 10 seconds, or no category: the Mission is prep
 - Team Missions, child workers and Missions with a standing permission (agentic) are given no memory, as before.
 - Removing a category deletes no note: its notes are sorted again.
 - Phones neither see nor change categories.
+- An agent's Missions can be approved on the Mac only, as before. So a Mission with an agent cannot be approved from a phone; one without can.
 
 ## Not in this step
 

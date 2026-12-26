@@ -36,7 +36,7 @@ export class CategoryStore {
   private host: HostDatabase;
   constructor(host: HostDatabase) {
     this.host = host;
-    // `category_notes`: no row means nobody looked at the note yet, an empty category that none fits.
+    // `category_notes`: no row means nobody looked at the note yet, an empty category that none fits, "-" that the owner wants none.
     host.db.exec(`
       CREATE TABLE IF NOT EXISTS categories(id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, about TEXT NOT NULL, slot INTEGER, created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS category_notes(memory_id TEXT PRIMARY KEY, category_id TEXT NOT NULL);
@@ -70,21 +70,26 @@ export class CategoryStore {
     return gone;
   }
 
-  file(memoryId: string, category: string | null): void {
-    const id = category === null ? "" : this.require(category).id;
+  file(memoryId: string, category: string | null, byOwner = false): void {
+    const id = category === null ? (byOwner ? "-" : "") : this.require(category).id;
     this.db.prepare("INSERT INTO category_notes(memory_id,category_id) VALUES(?,?) ON CONFLICT(memory_id) DO UPDATE SET category_id=excluded.category_id").run(memoryId, id);
   }
   /** Note to category, for the notes that have one. */
-  notes(): Map<string, string> { return new Map((this.db.prepare("SELECT memory_id,category_id FROM category_notes WHERE category_id<>''").all() as { memory_id: string; category_id: string }[]).map((row) => [row.memory_id, row.category_id])); }
+  notes(): Map<string, string> { return new Map((this.db.prepare("SELECT memory_id,category_id FROM category_notes WHERE category_id NOT IN ('','-')").all() as { memory_id: string; category_id: string }[]).map((row) => [row.memory_id, row.category_id])); }
   unsorted(memoryIds: readonly string[]): string[] {
     const seen = new Set((this.db.prepare("SELECT memory_id FROM category_notes").all() as { memory_id: string }[]).map((row) => row.memory_id));
     return memoryIds.filter((id) => !seen.has(id));
   }
-  /** The note is gone, or says something else now. */
+  /** The note is gone. */
   release(memoryId: string): void { this.db.prepare("DELETE FROM category_notes WHERE memory_id=?").run(memoryId); }
 
   setMission(missionId: string, category: string): void {
     this.db.prepare("INSERT INTO category_missions(mission_id,category_id) VALUES(?,?) ON CONFLICT(mission_id) DO UPDATE SET category_id=excluded.category_id").run(missionId, this.require(category).id);
+  }
+  /** Mission to category, for those of these Missions that have one. */
+  missions(ids: readonly string[]): Record<string, string> {
+    const wanted = new Set(ids);
+    return Object.fromEntries((this.db.prepare("SELECT mission_id,category_id FROM category_missions").all() as { mission_id: string; category_id: string }[]).filter((row) => wanted.has(row.mission_id)).map((row) => [row.mission_id, row.category_id]));
   }
   ofMission(missionId: string): Category | null {
     const row = this.db.prepare("SELECT category_id FROM category_missions WHERE mission_id=?").get(missionId) as { category_id: string } | undefined;

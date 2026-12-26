@@ -41,11 +41,11 @@ const RULES = `You sort requests to an assistant on the owner's computer. You ne
 If the owner agrees to work that was offered or described before ("yes, do it"), it is work.`;
 const cut = (text: string) => (text.length > 600 ? `${text.slice(0, 300)} … ${text.slice(-300)}` : text);
 
-interface Question { text: string; before: Exchange | null; base: string; model: string | null; context: number | null; signal: AbortSignal; patience?: number }
+interface Question { text: string; before: Exchange | null; base: string; model: string | null; context: number | null; signal: AbortSignal; patience?: number; /** An entry of the memory, not something the owner asks for. */ note?: boolean }
 /** One of `choices`, or undefined without a usable reply. Rejects only when `signal` stops it. */
 async function choose<T extends string>(input: Question, rules: string, field: string, choices: readonly T[], leans: boolean): Promise<T | undefined> {
   if (!input.model) return undefined;
-  const text = input.text.trim();
+  const text = input.text.trim(), tag = input.note ? "note" : "request";
   const chat = leans ? `<chat_before>\nOwner: ${cut(input.before!.owner)}\nAssistant: ${cut(input.before!.bunny)}\n</chat_before>\n\n` : "";
   try {
     const response = await fetch(`${input.base}/api/chat`, {
@@ -55,7 +55,7 @@ async function choose<T extends string>(input: Question, rules: string, field: s
         model: input.model, stream: false, think: false,
         format: { type: "object", properties: { [field]: { type: "string", enum: choices } }, required: [field] },
         options: { temperature: 0, num_predict: 40, ...(input.context ? { num_ctx: input.context } : {}) },
-        messages: [{ role: "system", content: rules }, { role: "user", content: `${chat}<request>\n${text.length > 2_000 ? `${text.slice(0, 1_000)} … ${text.slice(-1_000)}` : text}\n</request>` }],
+        messages: [{ role: "system", content: rules }, { role: "user", content: `${chat}<${tag}>\n${text.length > 2_000 ? `${text.slice(0, 1_000)} … ${text.slice(-1_000)}` : text}\n</${tag}>` }],
       }),
       signal: AbortSignal.any([input.signal, AbortSignal.timeout(input.patience ?? PATIENCE)]),
     });
@@ -82,9 +82,13 @@ export async function decideNeed(input: Question): Promise<Decision> {
  */
 export async function chooseCategory(input: Question & { categories: readonly Category[] }): Promise<string | null | undefined> {
   if (!input.categories.length) return null;
-  const rules = `You file requests and notes under the owner's fields of work. You never answer them.
+  // Notes asked like requests: 40 of 47 sorted right; asked for the field that needs them: 43.
+  const rules = `${input.note ? `You file the owner's notes under their fields of work. A note is a rule or a fact that somebody working in a field has to know.
 
-Choose the field whose subject the text is about, also when it uses other words than the description. Choose "none" when no field is about its subject.
+Choose the field in which this note is needed, also when it uses other words than the description. Choose "none" when it is needed in every field or in none of them.`
+    : `You file requests under the owner's fields of work. You never answer them.
+
+Choose the field whose subject the request is about, also when it uses other words than the description. Choose "none" when no field is about its subject.`}
 ${input.categories.map((row) => `- ${row.name}${row.about ? `: ${row.about}` : ""}`).join("\n")}`;
   const name = await choose({ patience: 10_000, ...input }, rules, "field", [...input.categories.map((row) => row.name), "none"], !!input.before && leansOnChat(input.text));
   return name === undefined ? undefined : input.categories.find((row) => row.name === name)?.id ?? null;

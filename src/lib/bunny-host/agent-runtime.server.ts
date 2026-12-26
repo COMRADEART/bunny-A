@@ -116,7 +116,7 @@ export class AgentRuntime {
     }, actor: string,
   ): AgentSnapshot {
     this.missions.requireEnabled();
-    if (typeof input.objective !== "string" || !input.objective.trim() || input.objective.length > 4000) throw new CommandRefusedError("An agent needs a non-empty objective of at most 4000 characters.",
+    if (typeof input.objective !== "string" || !input.objective.trim() || input.objective.length > 8000) throw new CommandRefusedError("An agent needs a non-empty objective of at most 8000 characters.",
       );
     if ((input as { team?: unknown }).team !== undefined && (input as { team?: unknown }).team !== null) return this.createTeam(input as Parameters<AgentRuntime["createTeam"]>[0], actor);
     if (this.store.countActive() >= AGENT_LIMITS.maxActiveAgents) throw new CommandRefusedError(`Only ${AGENT_LIMITS.maxActiveAgents} agents may be active at once.`,
@@ -129,7 +129,7 @@ export class AgentRuntime {
     const mission = this.missions.create({
       objective: input.objective,
       title: input.title === undefined ? undefined : String(input.title).slice(0, 200),
-      mode: "balanced",
+      mode: input.mode === "fast" ? "fast" : "balanced",
       projectId: input.projectId == null ? null : String(input.projectId),
       steps: input.steps,
       modelSelection: input.modelSelection,
