@@ -189,6 +189,25 @@ test("page check: who gets back how much is worked out, and said outright when t
   assert.match(wrong!, /Typed Taxi.*\[worked out from what was entered: Milk gets back 2\.00, Bread gets back 3\.00, Eggs owes 5\.00, BUT the page shows no 2\.00 and no 3\.00; it shows 4\.67 and 5\.67\]/);
   assert.doesNotMatch(silent!, /worked out|BUT/, "a page that shows no balances yet is not blamed");
 });
+test("page check: a field with an example is filled in like it, and an entry is opened and its number doubled", { skip, timeout: 60_000 }, async () => {
+  // As a model wrote it: lines it cannot read are dropped without a word, and a recipe opens when its card is clicked.
+  const recipes = (field: string, again = "one.n * k / one.k") => page(`<!doctype html><html><body><form id="f"><input id="n" placeholder="Name" required><label>Servings <input id="k" type="number" min="1" required></label>${field}<button>Add recipe</button></form><div id="l"></div>
+    <section id="o" hidden><h2 id="h"></h2><label>Servings <input id="s" type="number" min="1"></label><ul id="u"></ul><button id="c">Close</button></section><button id="g">Shopping list</button><ol id="b"></ol><script>
+    let all = JSON.parse(localStorage.all || "[]"), open = null; const read = (text) => text.split("\\n").map((line) => /^([\\d.]+) (\\S+) (.+)$/.exec(line.trim())).filter(Boolean).map((m) => ({ n: +m[1], unit: m[2], what: m[3] }));
+    const show = () => { localStorage.all = JSON.stringify(all); l.innerHTML = ""; for (const one of all) { const card = document.createElement("div"); card.style.cursor = "pointer"; card.innerHTML = "<h3>" + one.name + "</h3><p>" + one.k + " servings</p>"; card.onclick = () => { open = one; s.value = one.k; h.textContent = one.name; o.hidden = false; detail(one.k); }; l.append(card); } };
+    const detail = (k) => { const at = open; u.innerHTML = at.list.map((it) => { const one = { n: it.n, k: at.k }; return "<li>" + (${again}) + " " + it.unit + " " + it.what + "</li>"; }).join(""); };
+    s.onchange = () => detail(+s.value); c.onclick = () => { o.hidden = true; }; f.onsubmit = (e) => { e.preventDefault(); all.push({ name: n.value, k: +k.value, list: read(t.value) }); f.reset(); show(); };
+    g.onclick = () => { const sum = {}; for (const one of all) for (const it of one.list) sum[it.unit + " " + it.what] = (sum[it.unit + " " + it.what] || 0) + it.n; b.innerHTML = Object.entries(sum).map(([key, n]) => "<li>" + n + " " + key + "</li>").join(""); }; show();
+  </script></body></html>`);
+  const [example, words, stuck] = (await Promise.all([recipes('<textarea id="t" placeholder="2 cups flour&#10;1 tsp salt" required></textarea>'), recipes('<label>Ingredients (one per line: amount unit name) <textarea id="t" required></textarea></label>'), recipes('<textarea id="t" placeholder="e.g. 2 cups flour&#10;1 tsp salt" required></textarea>', "one.n")].map((files) => tryPage(files, live)))).map((result) => result!.log.join("\n"));
+  assert.match(example!, /Typed Milk, 15, 2 cups flour \/ 1 tsp salt and pressed "Add recipe"/);
+  assert.match(example!, /Pressed "Shopping list" -> .*6 cups flour 3 tsp salt/, "the same things in several entries can be seen added up");
+  assert.match(example!, /Clicked "Milk" -> .*2 cups flour 1 tsp salt/);
+  assert.match(example!, /Changed "Servings" from 15 to 30, twice as much -> .*4 cups flour 2 tsp salt/);
+  assert.match(words!, /Typed Milk, 15, 200 g flour \/ 3 g salt and pressed "Add recipe"/);
+  assert.match(words!, /Changed "Servings" from 15 to 30, twice as much -> .*400 g flour 6 g salt/);
+  assert.match(stuck!, /Changed "Servings" from 15 to 30, twice as much -> .*2 cups flour 1 tsp salt/);
+});
 test("page check: a box is called by its label, not by the id it carries", { skip, timeout: 60_000 }, async () => {
   const { log } = (await tryPage(page(`<!doctype html><html><body><label><input id="b" type="checkbox" value="x9q7"> Spicy</label><p id="r">mild</p><script>b.onchange = () => { r.textContent = b.checked ? "hot" : "mild"; };</script></body></html>`), live))!;
   assert.match(log.join("\n"), /Pressed "Spicy" -> .*hot/);

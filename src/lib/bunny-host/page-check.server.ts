@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import type { BrowserContext, Page } from "playwright";
+import type { BrowserContext, Locator, Page } from "playwright";
 
 /**
  * Opens a page a model wrote and uses it as a person would: load, press the start button, press keys.
@@ -265,7 +265,15 @@ async function fillIn(page: Page, turn: number, done: readonly string[] = []): P
   const several = (done.length ? [["Dinner", "Lunch", "Cake"], ["Taxi", "Bus", "Train"], ["Tickets", "Cinema", "Museum"]] : [["Milk", "Milch", "Latte"], ["Bread", "Brot", "Pane"], ["Eggs", "Eier", "Uova"]])[turn % 3]!;
   for (const field of (await fields.all()).slice(0, 8)) {
     if (!(await field.isVisible().catch(() => false)) || !(await field.isEditable().catch(() => false)) || await field.getAttribute("data-bunny-other") !== null) continue;
-    const [type, min, max, filled] = await field.evaluate((item: HTMLInputElement) => [item.type, item.min, item.max, item.value] as const);
+    const [type, min, max, filled, example] = await field.evaluate((item: HTMLInputElement) => {
+      if (item.tagName !== "TEXTAREA") return [item.type, item.min, item.max, item.value, ""] as const;
+      // What does not look like the page's own example it may rightly drop: a recipe with "Milch" for its ingredients
+      // stayed without any, and the list that adds them up was "repaired" twice.
+      const lines = item.placeholder.replace(/^\s*(e\.?\s?g\.?|for example|example)[\s:,]*/i, "").split("\n").map((line) => line.trim()).filter((line) => line && !line.endsWith(":"));
+      const shown = lines.length > 1 || lines.length < item.placeholder.split("\n").length || /^\d/.test(lines[0] ?? "") || /^\s*(e\.?\s?g\b|(for )?example)/i.test(item.placeholder);
+      const asked = `${item.labels?.[0]?.innerText ?? ""} ${item.ariaLabel ?? ""} ${item.placeholder}`;
+      return [item.type, "", "", item.value, lines.length && shown ? lines.slice(0, 4).join("\n") : !/\b(per|each|a|every) line\b/i.test(asked) ? "" : /\b(amount|quantity|number|qty)/i.test(asked) ? "200 g flour\n3 g salt" : "flour\nsalt"] as const;
+    });
     // A page that fills in today wants it left: entries of another month may rightly not be shown.
     if (filled && ["date", "month", "week", "time", "datetime-local"].includes(type)) { last ??= field; continue; }
     const now = new Date(), next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1), near = next.getMonth() === now.getMonth() ? next : now;
@@ -273,8 +281,8 @@ async function fillIn(page: Page, turn: number, done: readonly string[] = []): P
     const day = min > plain ? min.slice(0, 10) : max && max < plain ? max.slice(0, 10) : plain;
     // Different numbers, so that a sum of them can be seen to be right or wrong.
     const number = Math.min(Math.max(numbers[typed.length % 3]! + turn, Number(min || -Infinity)), Number(max || Infinity));
-    const value = ({ number: String(number), email: "ann@example.com", url: "https://example.com", date: day, time: "10:30", month: day.slice(0, 7), week: "2030-W03", "datetime-local": `${day}T23:30`, tel: "5550100" } as Record<string, string>)[type] ?? (type === "password" ? several[0]! : several[words.length % 3]!);
-    if (await field.fill(value, { timeout: 1_000 }).then(() => true, () => false)) { last = field; typed.push(value); if (type === "number") amounts.push(Number(value)); if (several.includes(value) && type !== "password") words.push(value); }
+    const value = example || (({ number: String(number), email: "ann@example.com", url: "https://example.com", date: day, time: "10:30", month: day.slice(0, 7), week: "2030-W03", "datetime-local": `${day}T23:30`, tel: "5550100" } as Record<string, string>)[type] ?? (type === "password" ? several[0]! : several[words.length % 3]!));
+    if (await field.fill(value, { timeout: 1_000 }).then(() => true, () => false)) { last = field; typed.push(value.replace(/\n/g, " / ")); if (type === "number") amounts.push(Number(value)); if (several.includes(value) && type !== "password") words.push(value); }
   }
   if (!last) return null;
   const own = (kind: string) => (chosen ? `${kind}[data-bunny-part]` : `form ${kind}`), radios = own("input[type=radio]");
@@ -623,11 +631,44 @@ async function changeNumber(page: Page, done: readonly string[], note: (action: 
     const name = item.ariaLabel || item.labels?.[0]?.innerText || item.title || item.placeholder || "number";
     return to <= high ? { from, to: String(to), name: name.trim().slice(0, 40) } : null;
   }, null, { timeout: 500 }).catch(() => null);
-  if (!found || !await field.fill(found.to, { timeout: 1_000 }).then(() => true, () => false)) return;
+  if (!found || !await enter(page, field, found.to)) return;
+  await note(`Changed "${found.name}" ${found.from ? `from ${found.from} ` : ""}to ${found.to}`);
+}
+
+/** Puts a new value in a field that no button sends. */
+async function enter(page: Page, field: Locator, value: string): Promise<boolean> {
+  if (!await field.fill(value, { timeout: 1_000 }).then(() => true, () => false)) return false;
   await field.press("Enter", { timeout: 500 }).catch(() => undefined);
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur()).catch(() => undefined); // some save only then
   await page.waitForTimeout(100);
-  await note(`Changed "${found.name}" ${found.from ? `from ${found.from} ` : ""}to ${found.to}`);
+  return true;
+}
+
+/**
+ * Opens an entry that has no button for it, only a hand for a pointer, and doubles a number that comes up with it: how
+ * a recipe is worked out for twice as many people can be read at a glance.
+ */
+async function openEntry(page: Page, word: string, note: (action: string) => Promise<void>) {
+  const before = await shown(page);
+  const found = await page.evaluate((word) => {
+    for (const name of document.querySelectorAll<HTMLElement>("body *")) {
+      if (name.children.length || name.textContent?.trim() !== word || !name.checkVisibility() || getComputedStyle(name).cursor !== "pointer" || name.closest("a, button, label, summary, select, [role=button]")) continue;
+      document.querySelectorAll<HTMLInputElement>("input[type=number]").forEach((item) => { if (item.checkVisibility()) item.setAttribute("data-bunny-seen", ""); });
+      name.setAttribute("data-bunny-entry", "");
+      return true;
+    }
+    return false;
+  }, word).catch(() => false);
+  if (!found || !await tap(page, "[data-bunny-entry]")) return;
+  await page.waitForTimeout(200);
+  if (await shown(page) === before) return;
+  await note(`Clicked "${word}"`);
+  const field = page.locator("input[type=number]:not([data-bunny-seen]):visible").first();
+  const number = await field.evaluate((item: HTMLInputElement) => {
+    const from = Number(item.value), name = item.ariaLabel || item.labels?.[0]?.innerText || item.title || item.placeholder || "number";
+    return from > 0 && !item.readOnly && !item.disabled && (item.max === "" || from * 2 <= Number(item.max)) ? { from, name: name.trim().slice(0, 40) } : null;
+  }, null, { timeout: 500 }).catch(() => null);
+  if (number && await enter(page, field, String(number.from * 2))) await note(`Changed "${number.name}" from ${number.from} to ${number.from * 2}, twice as much`);
 }
 
 /**
@@ -953,13 +994,14 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
   };
   await note(started ? `Opened and pressed "${started}"` : "Opened");
   const senders: string[] = [];
-  let sent = false;
+  let sent = false, entry = "";
   const pairs: [string, string][] = [], costs: Cost[] = [];
   const send = async (turn: number, judge = false, done: readonly string[] = []) => {
     const before = await shown(page), earlier = events(), form = await fillIn(page, turn, done);
     if (!form) return;
     sent = true;
     if (!senders.includes(form.label)) senders.push(form.label);
+    if (!done.length) entry ||= form.words[0] ?? "";
     if (!done.length && form.words.length === 2) pairs.push([form.words[0]!, form.words[1]!]);
     // Filling in may itself have changed the page, as in a search that answers while typing.
     const reacted = await shown(page) !== before;
@@ -1095,6 +1137,7 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
     } else if (untouched !== undefined) await playOn(untouched);
   }
   if (!board) await tryClock(page, note, add, moreTime);
+  if (entry && !board && !quiz.length) await openEntry(page, entry, note);
   const used = new Set<string>();
   for (let i = 0; i < 16; i++) {
     if (senders.length > 1) await markForm(page, senders);
