@@ -1647,34 +1647,43 @@ struct LotusScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                GlassChapterHeader(index: "05", eyebrow: "Personal Agent Context", title: "Lotus Memory (\(store.lotusMemories.count))")
-                OrbitSummary(items: [("Stored memories", String(store.lotusMemories.count)),
-                                     ("Selected scope", store.lotusLayer), ("Projects", String(store.projects.count))],
+                GlassChapterHeader(index: "05", eyebrow: "What your agents know", title: "Memory")
+                OrbitSummary(items: [("Known by every agent", String(jsonInt(store.sharedMemory, "total"))),
+                                     ("Shown below", String(store.lotusMemories.count)), ("Projects", String(store.projects.count))],
                              available: store.connected)
 
                 GlassCard {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Remember Note").font(.headline)
+                        Text("Remember something").font(.headline)
+                        Text(store.lotusLayer == "shared"
+                             ? "The chat, every task and all four agents read this. A question gets up to six notes that fit, a Mission the eight closest."
+                             : "Only this agent reads these notes. Choose Every agent to share one.")
+                            .font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted)
                         HStack(spacing: 8) {
                             Picker("Scope", selection: $store.lotusLayer) {
-                                Text("Gada (agent:1)").tag("agent:1")
-                                Text("Spear (agent:2)").tag("agent:2")
-                                Text("Chakra (agent:3)").tag("agent:3")
-                                Text("Sword (agent:4)").tag("agent:4")
+                                Text("Every agent").tag("shared")
+                                Text("Only Gada").tag("agent:1")
+                                Text("Only Spear").tag("agent:2")
+                                Text("Only Chakra").tag("agent:3")
+                                Text("Only Sword").tag("agent:4")
                             }.labelsHidden().frame(width: 145)
-                            TextField("Key", text: $store.lotusKey).glassInputWell()
-                            TextField("Value", text: $store.lotusValue).glassInputWell()
+                            TextField("Name", text: $store.lotusKey).glassInputWell()
+                            TextField("What to remember", text: $store.lotusValue).glassInputWell()
                             Button("Remember") {
                                 Task {
-                                    let sc = store.lotusLayer.hasPrefix("agent:") ? store.lotusLayer : "agent:1"
-                                    let res = await store.sendCommand("lotus.remember", data: ["scope": sc, "layer": "central", "key": store.lotusKey, "value": store.lotusValue, "origin": "user"])
-                                    store.showToast(res.ok ? "Saved to Lotus Memory" : "Error: \(res.error ?? "failed")")
-                                    if res.ok { store.lotusKey = ""; store.lotusValue = "" }
+                                    let sc = store.lotusLayer, stays = sc == "shared" && store.lotusLocalOnly
+                                    let res = await store.sendCommand("lotus.remember", data: ["scope": sc, "layer": "central", "key": store.lotusKey, "value": store.lotusValue, "origin": "user", "localOnly": stays])
+                                    store.showToast(res.ok ? "Remembered" : "Error: \(res.error ?? "failed")")
+                                    if res.ok { store.lotusKey = ""; store.lotusValue = ""; store.lotusLocalOnly = false }
                                     await store.refreshState()
                                 }
                             }
                             .buttonStyle(GlassPrimaryButtonStyle())
                             .disabled(store.lotusKey.isEmpty || store.lotusValue.isEmpty)
+                        }
+                        if store.lotusLayer == "shared" {
+                            Toggle("Stays on this Mac: never given to Claude, Codex or another cloud model", isOn: $store.lotusLocalOnly)
+                                .toggleStyle(.checkbox).font(.system(size: 11.5))
                         }
                     }
                 }
@@ -1682,15 +1691,19 @@ struct LotusScreen: View {
                 GlassCard {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 8) {
-                            TextField("Search / recall memory…", text: $store.lotusQuery).glassInputWell()
+                            TextField("Ask in your own words, as an agent would…", text: $store.lotusQuery).glassInputWell()
                                 .onChange(of: store.lotusQuery) { store.lotusRecallResult = "" }
-                            Button("Recall") {
+                            Button("Find") {
                                 Task {
                                     await store.recallMemory()
                                 }
                             }
                             .buttonStyle(GlassSecondaryButtonStyle())
                             .disabled(store.lotusQuery.isEmpty)
+                        }
+                        if store.lotusLayer == "shared" && !jsonBool(store.sharedMemory, "byMeaning", default: true) {
+                            Text("Bunny finds entries only by exact words now: the search model does not answer. Start Ollama, or install it with: ollama pull nomic-embed-text")
+                                .font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted).textSelection(.enabled)
                         }
                         if !store.lotusRecallResult.isEmpty {
                             Text(store.lotusRecallResult).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
@@ -1700,15 +1713,20 @@ struct LotusScreen: View {
 
                 GlassCard {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Stored memories · " + store.lotusLayer).frame(maxWidth: .infinity, alignment: .leading).font(.headline)
+                        Text(store.lotusLayer == "shared" ? "What every agent knows" : "What only this agent knows").frame(maxWidth: .infinity, alignment: .leading).font(.headline)
                         ForEach(Array(store.lotusMemories.enumerated()), id: \.offset) { _, m in
-                            let mid = jsonStr(m, "id")
+                            let mid = jsonStr(m, "id"), stays = jsonBool(m, "localOnly")
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("\(jsonStr(m, "key")) [\(jsonStr(m, "layer"))]").font(.system(size: 12.5, weight: .semibold))
+                                    Text(jsonStr(m, "key") + (stays ? " · stays on this Mac" : "")).font(.system(size: 12.5, weight: .semibold))
                                     Text(jsonStr(m, "value")).font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted)
                                 }
                                 Spacer()
+                                if store.lotusLayer == "shared" {
+                                    Button(stays ? "Let cloud models read it" : "Keep on this Mac") {
+                                        Task { _ = await store.sendCommand("lotus.private", data: ["id": mid, "localOnly": !stays]); await store.refreshState() }
+                                    }
+                                }
                                 Button("Forget") {
                                     Task { _ = await store.sendCommand("lotus.forget", data: ["id": mid]); await store.refreshState() }
                                 }.tint(BunnyPalette.negative)

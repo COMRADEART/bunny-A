@@ -25,6 +25,7 @@ Bunny's code:
 
 | What | Decision |
 |---|---|
+| One shared memory | Step 1 built: the chat, tasks and Missions read it, found by meaning. Next: the chat picks the agent, categories by typing, learning from tasks that worked, several agents for research. Design: `docs/superpowers/specs/2026-12-25-shared-memory-design.md`. |
 | Background jobs | Not built (2026-12-25). Automations and Goals already cover scheduled and long work. |
 | `llama-server` instead of Ollama | Not used. Same model and text: 44.0 tokens a second against Ollama's 48.8, and it cannot load `inkling-2-mini`. |
 | Gemini as a fallback | Not possible for now. Bunny can check a Google key but cannot run work on Gemini. |

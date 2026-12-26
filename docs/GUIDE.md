@@ -51,6 +51,7 @@ Type `/` in the input box to see them.
 | `/review` | Looks for bugs and security problems in a file or code |
 | `/fix` | Finds the cause of an error, with a small change and a check |
 | `/explain` | Explains a file or an idea |
+| `/remember <note>` | Tells the chat and every agent something for good |
 | `/clear` | Starts a new chat; the old one stays in Chats |
 
 ### `@` Context Attachments (Type `@` or click **Attach**)
@@ -169,11 +170,16 @@ Your private local-first file vault stored at **`~/BunnySkyDrive/`** (synced acr
 
 ## Memory (`⌘5`)
 
-Bunny-A's structured, trust-tiered persistent memory across 4 layers (`central` durable facts · `inner` verified knowledge · `outer` recent context · `bud` raw notes):
+One shared memory for the chat, every task, every Mission and all four agents. What you tell Bunny once, they all know.
 
-- **Remember:** Pick a scope (`agent:1`–`agent:4` or `project:<id>`), enter a key & value, and save. Secret-like credentials are automatically rejected.
-- **Recall:** Query any agent's memory to see exactly what facts are retrieved and their trust provenance (`user`, `host`, `model`, `untrusted`).
-- **Correct / Promote / Forget:** Edit or remove any memory entry; full revision history is kept in SQLite.
+- **Add something:** type `/remember Export: always GLB` in the chat, or fill in a name and a text under Memory. Passwords and keys are refused.
+- **How it is used:** before a request starts, Bunny looks for entries that fit its meaning and adds at most six of them. It prefers one note too many to a missed one. A Mission gets the eight closest, because a rule can matter for work that hardly mentions it. The chat shows them as `Memory: …`. A request that needs none stays as you typed it.
+- **Stays on this Mac:** an entry with this mark is only given to models that run on this computer, never to Claude, Codex or another cloud model. An answer that a local model wrote with it is ordinary text: if you send that answer on, it goes along.
+- **Only for one agent:** choose an agent instead of *Every agent*.
+- **Find, forget:** *Find* shows what an agent would be given for a question. *Forget* deletes an entry for good.
+- **Search by meaning** needs the small model `nomic-embed-text` (`ollama pull nomic-embed-text`). Without it Bunny only finds entries that share words with the request.
+
+Phones cannot see or use the memory. Team Missions, workers and Goals do not read it yet.
 
 ---
 

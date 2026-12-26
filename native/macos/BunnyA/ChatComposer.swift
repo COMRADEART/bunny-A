@@ -697,6 +697,7 @@ private let SLASH_PALETTE: [SlashCommandItem] = [
     SlashCommandItem(id: "/review", usage: "/review <@file or code>", desc: "Staff-engineer bug, security & patch audit", fill: "/review ", mode: .ask),
     SlashCommandItem(id: "/fix", usage: "/fix <bug or error>", desc: "Root cause + minimal diff + verify command", fill: "/fix ", mode: .ask),
     SlashCommandItem(id: "/explain", usage: "/explain <@file or topic>", desc: "Concise architectural walkthrough", fill: "/explain ", mode: .ask),
+    SlashCommandItem(id: "/remember", usage: "/remember <note>", desc: "Tell the chat and every agent something for good", fill: "/remember ", mode: nil),
     SlashCommandItem(id: "/clear", usage: "/clear", desc: "Start a new chat (this one stays in Chats)", fill: "/clear", mode: nil),
 ]
 
@@ -872,7 +873,7 @@ struct ChatScreen: View {
                     HStack(spacing: 6) {
                         ForEach(msg.attachments, id: \.self) { ref in
                             HStack(spacing: 4) {
-                                Image(systemName: ref.hasPrefix("@skydrive:") ? "externaldrive.fill" : (ref.hasPrefix("@project:") ? "folder.fill" : "doc.text.fill"))
+                                Image(systemName: ref.hasPrefix("@skydrive:") ? "externaldrive.fill" : (ref.hasPrefix("@project:") ? "folder.fill" : (ref.hasPrefix("Memory: ") ? "brain" : "doc.text.fill")))
                                     .font(.system(size: 9.5))
                                 Text(ref)
                                     .font(.system(size: 10.5, design: .monospaced))

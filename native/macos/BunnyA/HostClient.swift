@@ -97,11 +97,12 @@ final class AppStore: ObservableObject {
     @Published var voiceTextTurn: String = ""
     @Published var historyDetailText: String = "Select a finished task or mission to inspect its canonical Host record."
     @Published var selectedUncertainPtaskId: String? = nil
-    @Published var lotusLayer: String = "agent:1" {
+    @Published var lotusLayer: String = "shared" {
         didSet { if oldValue != lotusLayer { lotusRecallResult = "" } }
     }
     @Published var lotusKey: String = ""
     @Published var lotusValue: String = ""
+    @Published var lotusLocalOnly = false
     @Published var lotusQuery: String = ""
     @Published var lotusRecallResult: String = ""
     @Published var selectedMissionId: String? = nil
@@ -557,7 +558,9 @@ final class AppStore: ObservableObject {
     var projects: [[String: Any]] { jsonArray(snapshot, "projects") }
     var lotusSlot: Int { Int(lotusLayer.split(separator: ":").last ?? "") ?? 1 }
 
+    var sharedMemory: [String: Any] { jsonDict(snapshot, "sharedMemory") ?? [:] }
     var lotusMemories: [[String: Any]] {
+        if lotusLayer == "shared" { return jsonArray(sharedMemory, "entries") }
         let slots = jsonArray(jsonDict(snapshot, "personalAgentContext") ?? [:], "slots")
         if let slot = slots.first(where: { jsonInt($0, "slot") == lotusSlot }) {
             return jsonArray(slot, "memories")
@@ -568,9 +571,9 @@ final class AppStore: ObservableObject {
     }
 
     func recallMemory() async {
-        let slot = lotusSlot, query = lotusQuery
-        let res = await sendCommand("lotus.recall", data: ["slot": slot, "query": query])
-        guard slot == lotusSlot, query == lotusQuery else { return }
+        let layer = lotusLayer, query = lotusQuery
+        let res = await sendCommand("lotus.recall", data: layer == "shared" ? ["scope": layer, "query": query] : ["slot": lotusSlot, "query": query])
+        guard layer == lotusLayer, query == lotusQuery else { return }
         let lines = jsonDict(res.data, "data")?["lines"] as? [String] ?? []
         lotusRecallResult = res.ok ? (lines.isEmpty ? "No matching memories" : lines.joined(separator: "\n")) : (res.error ?? "Recall failed")
     }
@@ -1279,6 +1282,22 @@ final class AppStore: ObservableObject {
             return
         }
 
+        // /remember -> one entry in the memory every agent reads
+        if trimmed.lowercased() == "/remember" || trimmed.lowercased().hasPrefix("/remember ") {
+            let note = String(trimmed.dropFirst(9)).trimmingCharacters(in: .whitespacesAndNewlines)
+            var reply = "Type what every agent should know after /remember, for example: /remember Export: always GLB"
+            if !note.isEmpty {
+                let res = await sendCommand("lotus.remember", data: ["scope": "shared", "text": note])
+                let saved = jsonDict(jsonDict(res.data, "data") ?? [:], "memory") ?? [:]
+                reply = res.ok
+                    ? "Remembered: \(jsonStr(saved, "value")). The chat and every agent can use it, also Claude and Codex. To keep it on this Mac only, mark it in Memory."
+                    : "Not remembered: \(res.error ?? "the Host did not answer")"
+            }
+            chatMessages.append(ChatMessage(speaker: "Bunny", isUser: false, text: reply))
+            await refreshState()
+            return
+        }
+
         // Resolve effective mode from leading slash command or active pill
         var effectiveMode = composerMode
         var bodyText = trimmed
@@ -1533,6 +1552,8 @@ final class AppStore: ObservableObject {
                                 let lines = jsonInt(a, "lines")
                                 return ok ? "\(ref) (\(lines)L)" : "\(ref) (!)"
                             }
+                            let known = jsonArray(obj, "memory").map { jsonStr($0, "key") }
+                            if !known.isEmpty { resolvedAttachmentLabels.append("Memory: " + known.joined(separator: ", ")) }
                             if placeholderIdx < self.chatMessages.count {
                                 self.chatMessages[placeholderIdx].attachments = resolvedAttachmentLabels
                                 self.chatMessages[placeholderIdx].meta = "ollama · \(streamModel) · streaming…"

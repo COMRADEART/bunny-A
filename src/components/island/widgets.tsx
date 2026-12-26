@@ -354,7 +354,7 @@ function WidgetBody({ id, preference, openers }: { id: CoreWidgetId; preference:
       projectId,
       agentName: viewer === "device" ? null : slot?.displayName ?? null,
       projectName: viewer === "device" || !projectId ? null : store.projects.find((project) => project.id === projectId)?.name ?? null,
-      memories: viewer === "device" ? null : context ? context.memories.map((memory) => ({ id: memory.id, scope: memory.scope, layer: memory.layer, trust: memory.trust, updatedAt: memory.updatedAt })) : null,
+      memories: viewer === "device" ? null : context ? [...(store.sharedMemory?.entries ?? []), ...context.memories].map((memory) => ({ id: memory.id, scope: memory.scope, layer: memory.layer, trust: memory.trust, updatedAt: memory.updatedAt })) : null,
     });
     return (
       <div className="wd-body">

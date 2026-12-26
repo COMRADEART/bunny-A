@@ -8,6 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { HostDatabase } from "./persistence.server.ts";
 import { TaskManager, type ManagerOptions } from "./manager.server.ts";
 import { API_KEY_SHAPE } from "./jev-secrets.server.ts";
+import { runsLocally } from "./router.ts";
 import { sampleHost } from "../orch/telemetry.server.ts";
 import { localInference } from "../orch/local-inference.ts";
 import { validateVerifySpec, verifyTask } from "./verification.server.ts";
@@ -38,7 +39,7 @@ import { ProactiveEngine, type ProactiveDeps } from "./ma4/proactive.server.ts";
 import { PROACTIVE_ACTIONS, PROACTIVE_SAFE_ACTIONS, proactiveCommand } from "./ma4/proactive-commands.server.ts";
 import { LocalBetaFeedbackStore, buildOperationalHealthSummary, type BetaFeedbackCategory } from "./ma4/diagnostics-feedback.ts";
 import { decideStoredNotification, readOnboarding, saveNotificationPrefs, saveOnboarding } from "./ma4/owner-product.server.ts";
-import { isTrustedLocalActor } from "../bunny-missions/authorization.server.ts";
+import { isRemoteEnvelope, isTrustedLocalActor } from "../bunny-missions/authorization.server.ts";
 import { VOICE_ACTIONS, VOICE_SAFE_ACTIONS, type VoiceSnapshot } from "./voice/voice-protocol.ts";
 import { SLOT_IDS, clean, isUserFacingAgent, projectPersonalAgents, type SlotId } from "./personal-agents.ts";
 import { WorkerStore } from "./workers.server.ts";
@@ -69,9 +70,10 @@ import type { JsonValue } from "../bunny-missions/types.ts";
 import { PersonalAgentContextStore } from "./personal-agent-context.server.ts";
 import { PERSONAL_AGENT_CONTEXT_SCHEMA, answerFromOwnFacts, cleanTurn, parseIdentity, parseSlot, personalAgentName, validateProfile, type ConversationTurn } from "./personal-agent-context.ts";
 import { LotusStore } from "./lotus.server.ts";
-import { parseLayer, parseScope, rank, render, type LotusMemory, type LotusScope } from "./lotus.ts";
+import { noteFrom, parseLayer, parseScope, rank, render, withoutOverruled, type LotusMemory, type LotusScope } from "./lotus.ts";
+import { localEmbed, memoryBlock, SharedMemory, withMemory } from "./shared-memory.server.ts";
 import { SkyDriveError, SKYDRIVE_MAX_FILE_BYTES, SkyDriveVault, skyDriveRootFor } from "./skydrive.server.ts";
-import { ollamaBaseUrl, CHAT_IDLE_MS, idleAbort, selectOllamaModel, usableLocalModels, leastThinking } from "./ollama-local.server.ts";
+import { ollamaBaseUrl, onThisMachine, CHAT_IDLE_MS, idleAbort, selectOllamaModel, usableLocalModels, leastThinking } from "./ollama-local.server.ts";
 import { remoteReadiness } from "./remote-readiness.server.ts";
 import { parseSectionTags, stateDelta, STATE_SECTIONS_HEADER } from "./state-delta.ts";
 import { MAX_RUNNING_DIVES, SkyDiveEngine } from "./skydive.server.ts";
@@ -611,6 +613,9 @@ async function openHost(
   // M-A-3 T13.3 Gate C: Lotus memory. Every read names its scopes, and the Host derives them from ownership; a request never does.
   const lotus = new LotusStore(db);
   lotus.prune(Date.now());
+  lotus.shareOwnerNotes();
+  const sharedMemory = new SharedMemory(lotus, localEmbed);
+  sharedMemory.later();
   // Bunny SkyDrive: local-first private cloud vault hosted on this workstation (synced across paired devices via HTTPS).
   const skyDrive = new SkyDriveVault(skyDriveRootFor({ data: dataDirectory, installed: paths.installed, explicit: !!(options.dataDirectory ?? process.env.BUNNY_HOST_DATA_DIRECTORY) }));
   const runSkyDrive = <T>(fn: () => T): T => {
@@ -856,12 +861,15 @@ async function openHost(
    * minimum slice a child worker receives — and only when the Agent owns a Mission there.
    */
   const recall = (slot: SlotId, query: string, limit: number, projectId: string | null = null): LotusMemory[] => {
+    // Every Agent also reads the shared memory; a child worker gets its Project's slice and nothing else.
+    const common = projectId ? [] : sharedMemory.now(query, { here: true }, limit);
     const facts = ownFacts(slot);
     if (projectId && !facts.missions.some((mission) => mission.projectId === projectId))
       throw new CommandRefusedError("This Personal Agent has no Mission in that Project, so it cannot read its memory.");
     const scopes: LotusScope[] = projectId ? [`project:${projectId}`] : memoryScopes(slot);
     const inScope = projectId ? facts.missions.filter((mission) => mission.projectId === projectId) : facts.missions;
-    return rank([...lotus.list(scopes), ...missionFacts(slot, inScope)], query, Date.now(), limit);
+    const own = rank([...lotus.list(scopes), ...missionFacts(slot, inScope)], query, Date.now(), limit);
+    return withoutOverruled([...common, ...own]).slice(0, limit);
   };
   /** Session compaction: turns that fall out of retention are folded into the Agent's versioned "Earlier conversation". */
   const compactTurns = (slot: SlotId, dropped: readonly ConversationTurn[], name: string) => {
@@ -1022,6 +1030,25 @@ async function openHost(
     const parent = workerStore.byChild(missionId)?.parentMissionId;
     return agents.blockedForMission(parent ?? missionId) || (!!parent && parentReconciling(parent));
   };
+  /** What a Mission asks the shared memory. Null for a phone's Mission, and for team steps and workers: they have their own fixed input. */
+  const missionQuestion = (missionId: string): { text: string; allHere: boolean } | null => {
+    const mission = missions.mission(missionId);
+    const envelope = mission.authorizationId ? missions.store.authorization(mission.authorizationId) : null;
+    return !envelope || isRemoteEnvelope(envelope) || !["workstation", "voice:workstation"].includes(mission.origin) || missions.agentic.forMission(missionId) || workerStore.byChild(missionId)
+      ? null
+      : { text: mission.objective, allHere: envelope.providers.localOnly };
+  };
+  /** Whether a chat model runs on this computer. Unknown counts as elsewhere. */
+  const chatRunsHere = (model: string) => onThisMachine(ollamaBaseUrl()) && runsLocally(manager.live().find((provider) => provider.id === "ollama"), model);
+  manager.taskMemory = (task, here) => {
+    // A Mission's steps read each other's results, so a private entry needs a Mission that stays here as a whole.
+    const question = task.mission ? missionQuestion(task.mission.missionId) : task.memory ? { text: task.routingPrompt ?? task.prompt, allHere: true } : null;
+    if (!question || task.executionPlan?.complexity === "C1") return "";
+    const entries = sharedMemory.now(question.text, { here: here && question.allHere && onThisMachine(ollamaBaseUrl()), work: !!task.mission });
+    // The number only: phones see a task's events, never what is remembered.
+    if (entries.length) manager.emit(db.event("memory.used", task.id, `${entries.length} ${entries.length === 1 ? "entry" : "entries"} from the shared memory went along.`));
+    return memoryBlock(entries);
+  };
   missions.missionPromptFacts = (missionId) => workerStore.byChild(missionId)?.context ?? [];
   // M-A-3 T14: a parent completes only once its workers have reported; only Host-verified workers count as verified.
   missions.missionDelegated = (missionId) => {
@@ -1175,6 +1202,7 @@ async function openHost(
       security: securityRounds.snapshot(),
       modelLab: modelLab.snapshot(),
       tokenUse: tokenUse.snapshot(),
+      sharedMemory: { total: lotus.count("shared"), byMeaning: sharedMemory.byMeaning, entries: lotus.list(["shared"]).slice(0, 200) },
       noca: noca.snapshot(),
       personalAgentContext: (() => {
         const byId = new Map((canonical.agents?.agents ?? []).map((agent) => [agent.id, agent]));
@@ -1453,7 +1481,7 @@ async function openHost(
     chat: {
       submit: (prompt, routingPrompt) => {
         // Local, tool-free routing only: a voice turn never reaches a hosted or tool-capable route on its own.
-        const task = manager.submit({ prompt, routingPrompt, mode: "fast", override: "auto", constraints: { localOnly: true, offlineOnly: true } });
+        const task = manager.submit({ prompt, routingPrompt, memory: true, mode: "fast", override: "auto", constraints: { localOnly: true, offlineOnly: true } });
         const remoteModels = manager.live().find((entry) => entry.id === task.provider)?.remoteModels;
         return {
           taskId: task.id,
@@ -1771,8 +1799,11 @@ async function openHost(
           const finalSystemPrompt = speakerPersona
             ? `${prepared.systemPrompt}\n\n${speakerPersona}`
             : prepared.systemPrompt;
+          const remembered = await sharedMemory.find(rawText, { here: chatRunsHere(chosenModel) });
+          const question = withMemory(remembered, prepared.enrichedPrompt);
           emitLine({
             type: "meta",
+            memory: remembered.map(({ id, key, localOnly }) => ({ id, key, ...(localOnly ? { localOnly } : {}) })),
             mode: prepared.mode,
             slashCommand: prepared.slashCommand,
             model: chosenModel,
@@ -1801,8 +1832,8 @@ async function openHost(
               options: { temperature: prepared.mode === "plan" ? 0.25 : 0.35, ...(context ? { num_ctx: context } : {}) },
               messages: [
                 { role: "system", content: finalSystemPrompt },
-                ...fitHistory(boundedHistory, historyRoom(context, finalSystemPrompt.length + prepared.enrichedPrompt.length)),
-                { role: "user", content: prepared.enrichedPrompt },
+                ...fitHistory(boundedHistory, historyRoom(context, finalSystemPrompt.length + question.length)),
+                { role: "user", content: question },
               ],
             }),
             signal: AbortSignal.any([controller.signal, idle.signal]),
@@ -2072,6 +2103,12 @@ async function openHost(
             : String(data.id ?? "");
           if (target && workerStore.isWorkerMission(target)) throw new WorkstationRequiredError("A Personal Agent's worker is approved on the workstation (Windows Host).");
         }
+        // The Mission's first step starts inside this command, so its question is read ahead.
+        if (local && ["mission.approve", "mission.start", "mission.retry"].includes(input.action)) {
+          let goal = "";
+          try { goal = missions.mission(String(data.id)).objective; } catch { /* the command itself says what is wrong with the id */ }
+          await sharedMemory.prepare(goal);
+        }
         extra = await missionCommand(missions, input.action, data, { local, actor });
       }
       else if (typeof input.action === "string" && input.action.startsWith("project.")) {
@@ -2102,7 +2139,8 @@ async function openHost(
               finally { res.off("close", onClose); }
             }
             // The owner must see, at approval time, that a phone queued this and not they themselves.
-            task = manager.submit({ ...submitted, decisionAssistance, ...(device ? { submittedBy: { deviceId: device.id, name: device.name } } : {}) });
+            if (local) await sharedMemory.prepare(submitted.prompt);
+            task = manager.submit({ ...submitted, decisionAssistance, ...(device ? { submittedBy: { deviceId: device.id, name: device.name } } : { memory: true }) });
             break;
           }
           case "ma4.configure":
@@ -2425,6 +2463,7 @@ async function openHost(
             if (!local) throw new WorkstationRequiredError("Personal Agent conversations stay on the workstation (Windows Host).");
             const slot = refused(() => parseSlot(data.slot));
             const question = refused(() => cleanTurn(data.text));
+            await sharedMemory.prepare(question);
             const now = Date.now();
             const facts = ownFacts(slot);
             const asked = personalContext.appendTurn(slot, "user", question, "user", now);
@@ -2443,19 +2482,21 @@ async function openHost(
             if (scope.startsWith("project:")) refused(() => projects.detail(scope.slice("project:".length), 0, 1));
             // Text the user pastes from a web page or a repository is evidence about that source, never an authority.
             const origin = data.origin === "web" || data.origin === "repository" ? data.origin : "user";
+            const note = typeof data.text === "string" ? noteFrom(data.text) : { key: data.key as string, value: data.value as string };
             const { memory, duplicate } = refused(() =>
               lotus.write(
                 {
                   scope,
                   layer: data.layer === undefined ? "central" : parseLayer(data.layer),
-                  key: data.key as string,
-                  value: data.value as string,
+                  ...note,
+                  ...(data.localOnly === true ? { localOnly: true } : {}),
                   trust: origin === "user" ? "user" : "untrusted",
                   provenance: origin === "user" ? "user:studio" : `user:pasted-${origin}`,
                 },
                 Date.now(),
               ),
             );
+            if (scope === "shared") sharedMemory.later();
             manager.emit(db.event("lotus.remembered", null, `${duplicate ? "Refreshed" : "Saved"} a ${memory.layer} memory in ${scope}.`));
             extra = { data: { memory, duplicate } };
             break;
@@ -2463,7 +2504,16 @@ async function openHost(
           case "lotus.correct": {
             if (!local) throw new WorkstationRequiredError("Lotus memory is kept on the workstation (Windows Host).");
             const memory = refused(() => lotus.correct(String(data.id ?? "").slice(0, 100), data.value, Date.now()));
+            if (memory.scope === "shared") sharedMemory.later();
             manager.emit(db.event("lotus.corrected", null, `Corrected a memory in ${memory.scope} (revision ${memory.revision}).`));
+            extra = { data: { memory } };
+            break;
+          }
+          case "lotus.private": {
+            // "Stays on this Mac": the entry is given only to models that run here.
+            if (!local) throw new WorkstationRequiredError("Lotus memory is kept on the workstation (Windows Host).");
+            const memory = refused(() => lotus.setLocalOnly(String(data.id ?? "").slice(0, 100), data.localOnly === true));
+            manager.emit(db.event("lotus.private", null, memory.localOnly ? "An entry of the shared memory now stays on this Mac." : "Cloud models may read an entry of the shared memory again."));
             extra = { data: { memory } };
             break;
           }
@@ -2515,10 +2565,16 @@ async function openHost(
           case "lotus.recall": {
             // Authorized retrieval: rendered, labelled lines only. With projectId it is the minimal slice a child worker receives.
             if (!local) throw new WorkstationRequiredError("Lotus memory is read only on the workstation (Windows Host).");
-            const slot = refused(() => parseSlot(data.slot));
             const query = typeof data.query === "string" ? data.query.slice(0, 500) : "";
             const projectId = typeof data.projectId === "string" && data.projectId ? data.projectId.slice(0, 120) : null;
             const limit = Number.isInteger(data.limit) && (data.limit as number) > 0 ? Math.min(data.limit as number, 12) : 6;
+            await sharedMemory.prepare(query);
+            if (data.scope === "shared") {
+              const memories = sharedMemory.now(query, { here: true }, limit);
+              extra = { data: { memories, lines: memories.map(render) } };
+              break;
+            }
+            const slot = refused(() => parseSlot(data.slot));
             extra = { data: { lines: recall(slot, query, limit, projectId).map(render) } };
             break;
           }
@@ -2984,6 +3040,8 @@ async function openHost(
             if (refusal) throw new CodedRefusal("LOCAL_ONLY", refusal, 409);
             if (!chosenModel) throw new CodedRefusal("MODEL_UNAVAILABLE", "No local Ollama model is available.", 503);
             const context = await localContextTokens(ollamaBase, chosenModel, AbortSignal.timeout(10_000));
+            const remembered = local ? await sharedMemory.find(rawText, { here: chatRunsHere(chosenModel) }) : [];
+            const question = withMemory(remembered, prepared.enrichedPrompt);
             const chatRes = await fetch(`${ollamaBase}/api/chat`, {
               method: "POST",
               headers: { "content-type": "application/json" },
@@ -2994,8 +3052,8 @@ async function openHost(
                 options: { temperature: prepared.mode === "plan" ? 0.25 : 0.35, ...(context ? { num_ctx: context } : {}) },
                 messages: [
                   { role: "system", content: prepared.systemPrompt },
-                  ...fitHistory(boundedHistory, historyRoom(context, prepared.systemPrompt.length + prepared.enrichedPrompt.length)),
-                  { role: "user", content: prepared.enrichedPrompt },
+                  ...fitHistory(boundedHistory, historyRoom(context, prepared.systemPrompt.length + question.length)),
+                  { role: "user", content: question },
                 ],
               }),
               signal: AbortSignal.timeout(180_000),

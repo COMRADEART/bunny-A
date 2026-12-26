@@ -93,12 +93,14 @@ export type HostSnapshot = {
   /** Security rounds on the owner's own projects. Workstation only. */
   security?: ReturnType<import("./security-round.server.ts").SecurityRoundEngine["snapshot"]>;
   tokenUse?: import("./token-use.server.ts").TokenUseSnapshot;
+  /** What every agent knows: the newest entries. Workstation only. */
+  sharedMemory?: { total: number; byMeaning: boolean; entries: import("./lotus.ts").LotusMemory[] };
   modelLab?: ReturnType<import("./model-lab.server.ts").ModelLab["snapshot"]>;
   /** NVIDIA-Labs NOCA (Open Computer Agent) — Observation-bound, exact-approval, evidence-gated runs. */
   noca?: import("./noca/types.ts").NocaSnapshot;
 };
 /** `routingPrompt` and `modelOverride` are set in-process by the caller that knows the selection context; HTTP validates both. */
-export type SubmitTask = { prompt: string; routingPrompt?: string; mode: Mode; projectId?: string | null; override?: ProviderId | "auto"; /** M-A-3 T3 §27: MANUAL exact-model selection; only honored where a real model surface exists. */ modelOverride?: string | null; constraints?: TaskConstraints; verify?: VerifySpec | null; executionScope?: ProviderExecutionScope; /** M-A-3 T13.1: Host-owned decision assistance (advisory only); never accepted from HTTP bodies. */ decisionAssistance?: import("./intelligence.ts").DecisionAdvice | null; /** The paired device that queued this task, set by the Host from the authenticated request; never accepted from HTTP bodies. */ submittedBy?: { deviceId: string; name: string } };
+export type SubmitTask = { prompt: string; routingPrompt?: string; mode: Mode; projectId?: string | null; override?: ProviderId | "auto"; /** M-A-3 T3 §27: MANUAL exact-model selection; only honored where a real model surface exists. */ modelOverride?: string | null; constraints?: TaskConstraints; verify?: VerifySpec | null; executionScope?: ProviderExecutionScope; /** Reads the shared memory; set by the Host for the owner's own requests, never accepted from HTTP bodies. */ memory?: true; /** M-A-3 T13.1: Host-owned decision assistance (advisory only); never accepted from HTTP bodies. */ decisionAssistance?: import("./intelligence.ts").DecisionAdvice | null; /** The paired device that queued this task, set by the Host from the authenticated request; never accepted from HTTP bodies. */ submittedBy?: { deviceId: string; name: string } };
 /**
  * `dispatched: false` is the adapter's certificate that no provider process or request was started for this attempt (a
  * proven pre-dispatch failure). Anything else, including absence, means the attempt may have started (M-A-3 T13.3 N-C).

@@ -8,7 +8,7 @@ export function ollamaBaseUrl(raw: string | undefined = process.env.OLLAMA_HOST)
   const url = (/^https?:\/\//i.test(value) ? value : `http://${value}`).replace(/\/+$/, "");
   return url.replace(/^(https?:\/\/)(?:0\.0\.0\.0|\[::\])(?=[:/]|$)/i, "$1127.0.0.1");
 }
-const onThisMachine = (base: string) => {
+export const onThisMachine = (base: string) => {
   try { return ["127.0.0.1", "localhost", "[::1]"].includes(new URL(base).hostname); } catch { return false; }
 };
 

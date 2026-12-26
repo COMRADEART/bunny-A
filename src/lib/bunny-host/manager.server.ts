@@ -118,6 +118,21 @@ export class TaskManager {
   localScores: () => readonly LocalScore[] = () => [];
   /** Told what each finished attempt used, when its provider reported it. */
   onTokens: (usage: TokenUsage) => void = () => undefined;
+  /** What the shared memory adds to one run; `here` says its model runs on this computer. The Host connects it. */
+  taskMemory: (task: OrchTask, here: boolean) => string = () => "";
+  /**
+   * What an adapter gets: a detached, immutable authority snapshot, never the persisted task object. The memory is added
+   * here, for the model this very run starts with, so a task that moves to a cloud model leaves private entries behind.
+   */
+  private forAdapter(task: OrchTask): OrchTask {
+    const run = structuredClone(task);
+    const memory = this.taskMemory(run, runsLocally(this.live().find((provider) => provider.id === run.provider), run.model));
+    if (memory) run.prompt = `${memory}\n\n${run.prompt}`;
+    delete run.connectionRoute; delete run.proposedRoute;
+    if (run.executionScope) Object.freeze(run.executionScope);
+    if (run.mission) Object.freeze(run.mission);
+    return Object.freeze(run);
+  }
   setRoutingPriority(priority: RoutingPriority) {
     this.db.db.prepare("INSERT INTO settings(key,value) VALUES('routing_priority',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(priority);
     this.routingPriority = priority;
@@ -1500,6 +1515,7 @@ export class TaskManager {
     };
     if (executionScope) task.executionScope = executionScope;
     if (input.routingPrompt !== undefined) task.routingPrompt = input.routingPrompt;
+    if (input.memory) task.memory = true;
     if (task.executionPlan && (task.executionPlan.complexity === "C2" || task.executionPlan.complexity === "C3")) {
       const proposal = this.buildDraftProposal(task, routingText);
       task.proposal = proposal;
@@ -1756,7 +1772,7 @@ export class TaskManager {
       ? this.routingStore.decision(task.routingDecisionId)?.candidates_considered.find((row) => row.provider_id === task.provider && row.model_id === task.model)
       : undefined;
     const retry = resolution === "retry"
-      ? this.submit({ prompt: task.prompt, mode: task.mode, projectId: task.projectId ?? null, override: task.provider, modelOverride: considered && considered.candidate_kind !== "PROVIDER_DEFAULT" ? task.model : null, constraints: task.constraints, verify: task.verify ?? null, ...(task.executionScope ? { executionScope: task.executionScope } : {}) })
+      ? this.submit({ prompt: task.prompt, mode: task.mode, projectId: task.projectId ?? null, override: task.provider, modelOverride: considered && considered.candidate_kind !== "PROVIDER_DEFAULT" ? task.model : null, constraints: task.constraints, verify: task.verify ?? null, ...(task.executionScope ? { executionScope: task.executionScope } : {}), ...(task.memory ? { memory: true } : {}) })
       : null;
     const reconciled = this.update(
       task,
@@ -2269,12 +2285,7 @@ export class TaskManager {
           id,
           Math.min(retried.maxRuntimeMs ?? 120000, this.missionAttemptRuntimeLimit?.(retried) ?? Infinity),
         );
-        // Adapters receive a detached, immutable authority snapshot, never the persisted task object.
-        const adapterTask = structuredClone(retried);
-        delete adapterTask.connectionRoute; delete adapterTask.proposedRoute;
-        if (adapterTask.executionScope) Object.freeze(adapterTask.executionScope);
-        if (adapterTask.mission) Object.freeze(adapterTask.mission);
-        Object.freeze(adapterTask);
+        const adapterTask = this.forAdapter(retried);
         connectionReservation=null;
         const nextSession = targetAdapter.launch(adapterTask, adapterHooks);
         this.sessions.set(id, nextSession);
@@ -2293,13 +2304,7 @@ export class TaskManager {
     };
     let session: RunningSession;
     try {
-      // Adapters receive a detached, immutable authority snapshot, never the persisted task object.
-      const adapterTask = structuredClone(launching);
-      delete adapterTask.connectionRoute; delete adapterTask.proposedRoute;
-      if (adapterTask.executionScope) Object.freeze(adapterTask.executionScope);
-      if (adapterTask.mission) Object.freeze(adapterTask.mission);
-      Object.freeze(adapterTask);
-      session = adapter.launch(adapterTask, adapterHooks);
+      session = adapter.launch(this.forAdapter(launching), adapterHooks);
     } catch (error) {
       this.missionAttemptSettled?.(this.db.get(id), false);
       this.flushers.delete(id);

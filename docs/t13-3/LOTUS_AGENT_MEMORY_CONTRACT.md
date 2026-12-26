@@ -9,6 +9,7 @@ read or raise it, and what is refused. It describes the code as committed in Gat
 | Pure rules (browser-safe) | `src/lib/bunny-host/lotus.ts` |
 | Store (`LotusStore`, `node:sqlite`) | `src/lib/bunny-host/lotus.server.ts` |
 | Host wiring (scopes, commands, recall, compaction) | `src/lib/bunny-host/http.server.ts` |
+| Shared memory: search by meaning, what a model is given | `src/lib/bunny-host/shared-memory.server.ts` |
 | Studio memory panel | `src/components/island/memory.tsx` |
 | Tests | `lotus.test.ts` (7 unit), `lotus-host.test.ts` (3 real-Host HTTP) |
 
@@ -99,6 +100,7 @@ dropped by `prune`, which runs at every Host start.
 | `lotus.remember` | `scope, key, value, layer? (central), origin? web or repository` | Admit and write; pasted origins become `untrusted` with provenance `user:pasted-<origin>` | `lotus.remembered` |
 | `lotus.correct` | `id, value` | User correction with a new revision | `lotus.corrected` |
 | `lotus.promote` | `id, layer` | User promotion | `lotus.promoted` |
+| `lotus.private` | `id, localOnly` | Marks a shared entry "stays on this Mac", or takes the mark away | `lotus.private` |
 | `lotus.forget` | `id` | Delete the memory and all its revisions | `lotus.forgotten` |
 | `lotus.export` | `scope` | `{schema: "bunny-a.lotus.v1", scope, exportedAt, memories}` with no internal hash | — |
 | `lotus.share` | `slot, projectId, ids[≤20]` | Scoped handoff copies into the Project | `lotus.shared` |
@@ -111,14 +113,20 @@ notes are shown but edited only through the Host commands.
 ## 7. Where memory is used today
 
 `personal_agent.converse` recalls up to 3 memories for the question and appends them to the Host-composed reply
-under "From memory:". Replies are Host facts, not model output. **No model prompt reads Lotus yet**: `render` is
-the contract a later gate must use when a model receives memory, and it must go through `recall` scopes.
+under "From memory:". Replies are Host facts, not model output.
+
+Model prompts read one scope only: `shared` (since 2026-12-25, see
+`docs/superpowers/specs/2026-12-25-shared-memory-design.md`). `SharedMemory` picks at most six entries (for a Mission the eight closest), `render`
+words them, and they stand in front of the request: in the workstation chat, in the owner's own tasks and in the
+steps of their Missions. `TaskManager.forAdapter` decides this for every start, so an entry marked `local_only`
+never reaches a model that runs elsewhere, also after a reroute. An Agent's own scope still reaches no model prompt.
 
 ## 8. Storage
 
-Two additive tables are created by `LotusStore` and recorded under a migrations key:
+Three additive tables are created by `LotusStore` and recorded under a migrations key:
 
-- `lotus_memories(id, scope, layer, key, value, trust, provenance, sources, hash, revision, created_at, updated_at)`
+- `lotus_memories(id, scope, layer, key, value, trust, provenance, sources, hash, revision, created_at, updated_at, local_only)`
+- `lotus_vectors(memory_id, hash, vector)`: what an entry means, as numbers; deleted with the entry
 - `lotus_revisions(memory_id, revision, layer, value, trust, provenance, at)`
 
 They live in the Host database next to the Gate B tables. The installed production Host validates its schema

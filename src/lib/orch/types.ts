@@ -224,6 +224,8 @@ export type OrchTask = {
   prompt: string;
   /** Mission children only: the step objective that routing analyses, instead of Bunny's full agent prompt. */
   routingPrompt?: string;
+  /** The owner's own request on the workstation: it reads the shared memory when it starts. */
+  memory?: true;
   projectId: string | null;
   mode: Mode;
   state: TaskState;
