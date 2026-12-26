@@ -134,7 +134,7 @@ test("Clean-Environment Installation: Verify WPF, Host, Node, Voice Worker, and 
         // Poll /health using native http.get to avoid browser origin headers
         const http = await import("node:http");
         let healthy = false;
-        const deadline = Date.now() + 10000;
+        const deadline = Date.now() + 30000; // usually 2 to 6 s on GitHub; one slow machine needed 11
         while (Date.now() < deadline) {
           try {
             const res = await new Promise((resolve, reject) => {

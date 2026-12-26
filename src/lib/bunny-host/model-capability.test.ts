@@ -192,7 +192,7 @@ test("interval gating: identical facts within the interval produce no re-probe a
     fixture.shows["qwen3:8b"] = { capabilities: ["completion", "tools"], context_length: 65536 };
     const changed = await registry.refresh({ force: true });
     assert.ok(changed.some((change) => /1 model no longer listed: qwen3:8b:cloud/.test(change)), changed.join(" | "));
-    assert.ok(changed.some((change) => /qwen3:8b \(context window 32768→65536/.test(change)), changed.join(" | "));
+    assert.deepEqual(changed, ["Ollama: 1 model no longer listed: qwen3:8b:cloud; capability facts changed: qwen3:8b (context window 32768→65536; vision true→false)"], "exactly what changed, nothing else");
   } finally { db.close(); }
 });
 

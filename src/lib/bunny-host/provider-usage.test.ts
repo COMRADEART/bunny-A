@@ -323,7 +323,7 @@ test("value-only changes emit usage_changed; timestamp-only refreshes emit nothi
   // A window nobody has used starts with the next use, so its reset moves along with the clock: 48 lines in four hours.
   assert.deepEqual(usageEventDiff("codex", near(0, NOW + 4.9 * HOUR), near(0.2, NOW + 5 * HOUR), NOW), [], "an unused window that moves along is no news");
   assert.match(usageEventDiff("codex", near(0, NOW + 4.9 * HOUR), near(3, NOW + 5 * HOUR), NOW)[0]!.detail, /0% → 3% used/);
-  assert.match(usageEventDiff("codex", near(64, NOW + HOUR), near(0, NOW + 5 * HOUR), NOW)[0]!.detail, /64% → 0% used/, "a window that is free again is news");
+  assert.match(usageEventDiff("codex", near(64, NOW + HOUR), near(0, NOW + 5 * HOUR), NOW)[0]!.detail, /64% → 0% used, reset 1h.* → 5h/, "a window that is free again is news");
   const none = derive(live({ id: "ollama", availability: "ready", authenticated: true, authenticatedState: "not_required", local_or_cloud: "local", models: ["llama3.2:3b"] }));
   assert.equal(none.status, "current");
   assert.deepEqual(usageEventDiff("ollama", null, none, NOW), [], "a provider without a limit has no usage to tell after every start");

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { CodexAdapter, ClaudeAdapter, DetectOnlyAdapter, OllamaAdapter, providerBase } from "./adapters.server.ts";
 import { locate, parseNpmShim, newestVersionFolder, systemContext, type DiscoveryContext } from "./discovery.server.ts";
 import { ClaudeNormalizer, CodexNormalizer, classifyCommand, displayCommand } from "./events.ts";
-import { bunnyRoute, eligibility, localModel, structuredDecision } from "./router.ts";
+import { bunnyRoute, eligibility, isEmbeddingModel, localModel, preferenceUnavailable, structuredDecision } from "./router.ts";
 import { HostDatabase } from "./persistence.server.ts";
 import { ModelCapabilityRegistry } from "./model-capability.server.ts";
 import { TaskManager } from "./manager.server.ts";
@@ -126,12 +126,18 @@ test("MA1: local-only routing never inherits an Ollama cloud-hosted default; oth
   assert.match(eligibility(onlyCloud, { localOnly: true })!, /cloud-hosted/);
   assert.throws(() => bunnyRoute({ prompt: "Summarize hello", mode: "fast", providers: [onlyCloud], constraints: { localOnly: true } }), /hard constraints/);
   // A model that only compares texts cannot answer, so it is no way out either.
-  for (const only of ["nomic-embed-text:latest", "bge-m3:latest", "all-minilm:l6-v2"]) {
+  for (const only of ["nomic-embed-text:latest", "bge-m3:latest", "all-minilm:l6-v2", "multilingual-e5-large:latest", "gte-large:latest", "hf.co/someone/bge-m3-GGUF:Q8_0", "paraphrase-multilingual:latest"]) {
     const comparing = ready("ollama", { current_model: "deepseek-v4.1-flash:cloud", models: ["deepseek-v4.1-flash:cloud", only], remoteModels: ["deepseek-v4.1-flash:cloud"] });
     assert.equal(localModel(comparing), null, only);
     assert.equal(localModel(comparing, only), null, only);
-    assert.match(eligibility(comparing, { localOnly: true })!, /Requires local execution/);
+    const why = eligibility(comparing, { localOnly: true })!;
+    assert.match(why, /only compare texts/, only);
+    assert.doesNotMatch(why, /cloud-hosted/, "the model on this computer is not in the cloud");
   }
+  for (const chat of ["gemma3n:e4b", "nemotron-3.5-bolt:e4b", "qwen3.5:9b", "phi4-mini:latest", "hf.co/someone/Muse-30B-GGUF:Q4_K_M", "granite4:tiny-h"]) assert.equal(isEmbeddingModel(chat), false, chat);
+  // It is not offered as the way out of an unavailable preference either, also when it is the preference itself.
+  const both = ready("ollama", { current_model: "qwen3:8b", models: ["bge-m3:latest", "qwen3:8b"] });
+  for (const wanted of ["bge-m3:latest", "gone:1b"]) assert.match(preferenceUnavailable(wanted, [both]), /Choose another authorized local model: qwen3:8b\. /);
   // Name-only cloud tags (older Ollama without remote_host) are still never local.
   assert.match(eligibility(ready("ollama", { current_model: "x:cloud", models: ["x:cloud"] }), { localOnly: true })!, /cloud-hosted/);
 });

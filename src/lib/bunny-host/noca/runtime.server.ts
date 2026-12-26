@@ -123,7 +123,7 @@ export function preferredNocaModel(names: readonly string[]): string | null {
 }
 
 async function pickOllamaChatModel(ollamaBase: string, requested: string | null, signal: AbortSignal): Promise<string | null> {
-  if (requested && requested !== "auto" && !/embed/i.test(requested)) return requested;
+  if (requested && requested !== "auto" && !isEmbeddingModel(requested)) return requested;
   return (await selectOllamaModel({ base: ollamaBase, requested: null, localOnly: false, signal, prefer: preferredNocaModel })).model;
 }
 

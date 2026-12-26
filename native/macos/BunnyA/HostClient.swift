@@ -891,8 +891,7 @@ final class AppStore: ObservableObject {
             let isLocalProv = (pid == "ollama" || jsonStr(p, "local_or_cloud") == "local")
             let models = (p["models"] as? [String]) ?? []
             for m in models {
-                let lowerM = m.lowercased()
-                if lowerM.contains("embed") || lowerM.hasPrefix("bge-") || lowerM.hasPrefix("all-minilm") { continue }
+                if ModelOption.comparesOnly(m) { continue }
                 let cloudTagged = m.contains(":cloud") || m.contains("-cloud")
                 let local = isLocalProv && !cloudTagged
                 if localOnly && !local { continue }
