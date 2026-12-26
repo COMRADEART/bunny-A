@@ -8,7 +8,6 @@ import { dirname, join, resolve } from "node:path";
 import { HostDatabase } from "./persistence.server.ts";
 import { TaskManager, type ManagerOptions } from "./manager.server.ts";
 import { API_KEY_SHAPE } from "./jev-secrets.server.ts";
-import { runsLocally } from "./router.ts";
 import { sampleHost } from "../orch/telemetry.server.ts";
 import { localInference } from "../orch/local-inference.ts";
 import { validateVerifySpec, verifyTask } from "./verification.server.ts";
@@ -73,7 +72,7 @@ import { LotusStore } from "./lotus.server.ts";
 import { noteFrom, parseLayer, parseScope, rank, render, withoutOverruled, type LotusMemory, type LotusScope } from "./lotus.ts";
 import { localEmbed, memoryBlock, SharedMemory, withMemory } from "./shared-memory.server.ts";
 import { SkyDriveError, SKYDRIVE_MAX_FILE_BYTES, SkyDriveVault, skyDriveRootFor } from "./skydrive.server.ts";
-import { ollamaBaseUrl, onThisMachine, CHAT_IDLE_MS, idleAbort, selectOllamaModel, usableLocalModels, leastThinking } from "./ollama-local.server.ts";
+import { ollamaBaseUrl, onThisMachine, CHAT_IDLE_MS, idleAbort, selectOllamaModel, usableLocalModels, leastThinking, runsOnThisMachine } from "./ollama-local.server.ts";
 import { remoteReadiness } from "./remote-readiness.server.ts";
 import { parseSectionTags, stateDelta, STATE_SECTIONS_HEADER } from "./state-delta.ts";
 import { MAX_RUNNING_DIVES, SkyDiveEngine } from "./skydive.server.ts";
@@ -1067,9 +1066,7 @@ async function openHost(
       : { text: mission.objective, allHere: envelope.providers.localOnly };
   };
   /** An answer written with an entry that stays on this computer is not sent on to a hosted model with the rest of the chat. */
-  const historyFor = (model: string, history: readonly { role: string; content: string; private: boolean }[]) => history.filter((row) => !row.private || chatRunsHere(model)).map(({ role, content }) => ({ role, content }));
-  /** Whether a chat model runs on this computer. Unknown counts as elsewhere. */
-  const chatRunsHere = (model: string) => onThisMachine(ollamaBaseUrl()) && runsLocally(manager.live().find((provider) => provider.id === "ollama"), model);
+  const historyFor = (here: boolean, history: readonly { role: string; content: string; private: boolean }[]) => history.filter((row) => !row.private || here).map(({ role, content }) => ({ role, content }));
   /**
    * Looks for something worth remembering after the answer or the work is there. One at a time, behind every question that
    * waits for the local model; what cannot be looked at soon is left out.
@@ -1886,7 +1883,8 @@ async function openHost(
           const finalSystemPrompt = speakerPersona
             ? `${prepared.systemPrompt}\n\n${speakerPersona}`
             : prepared.systemPrompt;
-          const remembered = await sharedMemory.find(rawText, { here: chatRunsHere(chosenModel) });
+          const here = await runsOnThisMachine(ollamaBase, chosenModel, controller.signal);
+          const remembered = await sharedMemory.find(rawText, { here });
           const question = withMemory(remembered, prepared.enrichedPrompt);
           emitLine({
             type: "meta",
@@ -1919,7 +1917,7 @@ async function openHost(
               options: { temperature: prepared.mode === "plan" ? 0.25 : 0.35, ...(context ? { num_ctx: context } : {}) },
               messages: [
                 { role: "system", content: finalSystemPrompt },
-                ...fitHistory(historyFor(chosenModel, boundedHistory), historyRoom(context, finalSystemPrompt.length + question.length)),
+                ...fitHistory(historyFor(here, boundedHistory), historyRoom(context, finalSystemPrompt.length + question.length)),
                 { role: "user", content: question },
               ],
             }),
@@ -3112,9 +3110,9 @@ async function openHost(
             if (!input) throw new CodedRefusal("INVALID_INPUT", "Message cannot be empty.", 400);
             // The model that would answer decides, when it runs here: it is loaded anyway. Otherwise the usual local one. Never a cloud model.
             const wanted = typeof data.model === "string" ? data.model.trim() : "";
-            const chosen = manager.live().find((row) => row.id === "ollama")?.models?.includes(wanted) && chatRunsHere(wanted) ? wanted : null;
             const stopped = new AbortController();
             res.once("close", () => stopped.abort());
+            const chosen = wanted && (await runsOnThisMachine(ollamaBaseUrl(), wanted, stopped.signal)) ? wanted : null;
             extra = { data: await decideNeed({ text: input, before: readExchange(data.before, true), ...(await sorter(chosen, stopped.signal)) }) };
             break;
           }
@@ -3180,7 +3178,8 @@ async function openHost(
             if (refusal) throw new CodedRefusal("LOCAL_ONLY", refusal, 409);
             if (!chosenModel) throw new CodedRefusal("MODEL_UNAVAILABLE", "No local Ollama model is available.", 503);
             const context = await localContextTokens(ollamaBase, chosenModel, AbortSignal.timeout(10_000));
-            const remembered = local ? await sharedMemory.find(rawText, { here: chatRunsHere(chosenModel) }) : [];
+            const here = await runsOnThisMachine(ollamaBase, chosenModel, AbortSignal.timeout(10_000));
+            const remembered = local ? await sharedMemory.find(rawText, { here }) : [];
             const question = withMemory(remembered, prepared.enrichedPrompt);
             const chatRes = await fetch(`${ollamaBase}/api/chat`, {
               method: "POST",
@@ -3192,7 +3191,7 @@ async function openHost(
                 options: { temperature: prepared.mode === "plan" ? 0.25 : 0.35, ...(context ? { num_ctx: context } : {}) },
                 messages: [
                   { role: "system", content: prepared.systemPrompt },
-                  ...fitHistory(historyFor(chosenModel, boundedHistory), historyRoom(context, prepared.systemPrompt.length + question.length)),
+                  ...fitHistory(historyFor(here, boundedHistory), historyRoom(context, prepared.systemPrompt.length + question.length)),
                   { role: "user", content: question },
                 ],
               }),
