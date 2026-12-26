@@ -36,6 +36,8 @@ Bunny's code:
 
 - **Only Bunny's own code in Bunny's pages.** Every web page loaded a script from the platform the project was first made on. It is gone, and the browser
   now refuses code from other sites. An installed phone page is called Bunny-A and has Bunny's icon.
+- **Approving a Codex request works on a Mac.** A check meant for Missions also stopped normal requests, and no Codex on a Mac passes it. Missions are as
+  strict as before. An approval that does not go through now says why, on the request itself.
 - **Tokens used** are shown for today, for each goal and for each security round.
 - **Goals** open the pages they write, use them, and repair what is wrong. They survive a restart and wait out trouble with Ollama.
 - **Security rounds** in the Mac app, the browser and the Windows app: look, apply, undo.

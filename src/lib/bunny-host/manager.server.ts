@@ -1125,7 +1125,7 @@ export class TaskManager {
     if (task.constraints?.preferredLocalModel && !pin && task.model !== task.constraints.preferredLocalModel) {
       return { ok: false, reason: "Preferred local model was replaced. No authorized alternate was selected." };
     }
-    const fresh = codexCompatibilityFresh(provider, Date.now());
+    const fresh = codexCompatibilityFresh(provider, Date.now(), task);
     return fresh.ok
       ? { ok: true }
       : {
@@ -1191,7 +1191,7 @@ export class TaskManager {
       );
       if (check.ok) {
         const provider = live.find((entry) => entry.id === next.provider_id)!;
-        const fresh = codexCompatibilityFresh(provider, Date.now());
+        const fresh = codexCompatibilityFresh(provider, Date.now(), task);
         if (fresh.ok)
           return {
             provider: next.provider_id,

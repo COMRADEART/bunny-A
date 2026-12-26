@@ -54,6 +54,8 @@ final class AppStore: ObservableObject {
 
     // Approval center state
     @Published var approvalReceipts: [String] = []
+    /// The last answer that did not go through, shown on its own request until the next try.
+    @Published var approvalProblem: (key: String, text: String)?
     @Published var inspectedAction: [String: Any]? = nil
     @Published var inspectedActionKey: String? = nil
 
@@ -1780,6 +1782,7 @@ final class AppStore: ObservableObject {
             return
         }
 
+        approvalProblem = res.ok ? nil : (item.key, "\(approve ? "Not started" : "Not denied"): \(res.error ?? "Bunny did not say why.")")
         let verb = approve ? "APPROVED" : "DENIED"
         let receipt = "[\(timeString())] \(verb) \(item.title) · op \(res.operationId.prefix(8)) · \(res.ok ? "ok" : (res.error ?? "failed"))"
         approvalReceipts.insert(receipt, at: 0)

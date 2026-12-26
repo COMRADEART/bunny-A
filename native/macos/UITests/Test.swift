@@ -78,6 +78,9 @@ import SwiftUI
     capture(w.contentView!, "orbit-agents")
     s.selectedTab = .approvals
     capture(w.contentView!, "orbit-approvals")
+    s.approvalProblem = (s.pendingApprovals[0].key, "Not started: The selected codex model is unavailable. Route again.")
+    capture(w.contentView!, "approval-problem")
+    s.approvalProblem = nil
     // Connections hub, folder tasks and phone guide with sample Host facts.
     func app(_ id: String, _ name: String, _ found: Bool, _ execution: String, _ auth: String) -> [String: Any] {
       ["id": id, "name": name, "found": found, "execution": execution, "authentication": auth, "version": found ? "1.0" : NSNull(),
