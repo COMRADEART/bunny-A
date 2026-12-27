@@ -100,7 +100,8 @@ export class CodexCompatibilityGate {
       const version = await this.probe(target, ["--version"], 5000);
       if (version.timedOut || version.code !== 0) return reject(`Codex version probe ${version.timedOut ? "timed out" : "failed"}; Mission execution is refused.`);
       profile.versionRaw = version.stdout.trim();
-      const parsed = /^codex-cli (\d+\.\d+\.\d+)$/.exec(profile.versionRaw);
+      // ChatGPT brings preview versions along (0.180.0-alpha.5.1). They are read too, so that the controls below are checked; only an exact entry validates one.
+      const parsed = /^codex-cli (\d+\.\d+\.\d+(?:[-+][0-9A-Za-z][0-9A-Za-z.+-]*)?)$/.exec(profile.versionRaw);
       if (!parsed) return reject("Codex version output is empty or unrecognized.");
       profile.versionParsed = parsed[1];
       const [help, valid, invalid] = await Promise.all([
@@ -125,10 +126,10 @@ export class CodexCompatibilityGate {
       if (missing.length) return reject(`Required ${missing.join(", ")} support unavailable.`, "UNSUPPORTED");
       if (ctx.platform !== "win32") return reject("This platform has no validated Codex Mission security profile.");
       if (valid.code !== 0 || valid.timedOut) return reject('Codex parser did not accept windows.sandbox="elevated" with Bunny isolation controls.', valid.timedOut || valid.code === null ? "UNVALIDATED" : "INCOMPATIBLE");
-      profile.supportsWindowsSandboxElevated = !invalid.timedOut && invalid.code !== null && invalid.code !== 0 && /windows\.sandbox/.test(invalid.stderr) && /unknown variant `bunny_t2_invalid`/.test(invalid.stderr) && /expected `elevated` or `unelevated`/.test(invalid.stderr);
-      if (!profile.supportsWindowsSandboxElevated) return reject("Codex Windows sandbox setting parser could not be verified.", "INCOMPATIBLE");
-      profile.disabledFeaturesVerified = CODEX_READ_DISABLED_FEATURES.every((feature) => new RegExp(`^${feature}\\s+\\S+\\s+false\\s*$`, "m").test(valid.stdout));
-      if (!profile.disabledFeaturesVerified) return reject("Codex did not report all Bunny tool and extension features disabled.", "INCOMPATIBLE");
+      profile.supportsWindowsSandboxElevated = !invalid.timedOut && invalid.code !== null && invalid.code !== 0 && /windows\.sandbox/.test(invalid.stderr) && /unknown variant `bunny_t2_invalid`/.test(invalid.stderr) && /expected [^\n]*`elevated`/.test(invalid.stderr); // newer ones list a third value
+      if (!profile.supportsWindowsSandboxElevated) return reject("Codex Windows sandbox setting parser could not be verified.", invalid.code === 0 && !invalid.timedOut ? "INCOMPATIBLE" : "UNVALIDATED"); // an unclear answer is no proof against it
+      profile.disabledFeaturesVerified = CODEX_READ_DISABLED_FEATURES.every((feature) => new RegExp(`^${feature}[ \\t]+\\S.*[ \\t]false[ \\t\\r]*$`, "m").test(valid.stdout));
+      if (!profile.disabledFeaturesVerified) return reject("Codex did not report all Bunny tool and extension features disabled.", CODEX_READ_DISABLED_FEATURES.some((feature) => new RegExp(`^[^\\w\\n]*${feature}\\b.*\\b(?:true|enabled|on)\\b`, "im").test(valid.stdout)) ? "INCOMPATIBLE" : "UNVALIDATED");
       const entry = (this.registry ?? validatedCodexRuntimes(ctx)).find((item) => item.platform === ctx.platform && item.policyVersion === CODEX_SECURITY_POLICY_VERSION && item.version === profile.versionParsed && item.kind === launch.kind && JSON.stringify(item.prefixArgs) === JSON.stringify(launch.args) && samePath(item.executablePath, profile.executable!.executablePath, ctx.platform) && item.size === profile.executable!.size && item.sha256 === profile.executable!.sha256);
       if (!entry) return reject(`Unvalidated security compatibility for codex-cli ${profile.versionParsed}; exact path and binary fingerprint require approval in the validated-profile registry.`);
       if (executableStamp(launch).stamp !== profile.executable.stamp) return reject("Codex executable changed during metadata probes.");

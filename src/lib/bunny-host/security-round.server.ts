@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
-import { CHANGES_SCHEMA, checkFile, defined, fromChanges, mergeOutput, type GoalChat, type GoalDeps, type GoalMessage } from "./goal-run.server.ts";
+import { CHANGES_SCHEMA, checkFile, defined, fromChanges, mergeOutput, readJson, type GoalChat, type GoalDeps, type GoalMessage } from "./goal-run.server.ts";
 import { SECURITY_TEAM, type WeaponId } from "./personal-agents.ts";
 import { applyFixes, copyProject, diffLines, readCopy, undoFixes, writeCopy, type DiffLine, type Refused } from "./security-copy.server.ts";
 import type { attackPages, PageAttack, proveAttack } from "./security-probe.server.ts";
@@ -470,7 +470,7 @@ Fix this one weakness with the smallest change that keeps everything working. "f
         continue;
       }
       try {
-        const value = JSON.parse(text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, "")) as T;
+        const value = readJson<T>(text);
         if (value && typeof value === "object" && usable(value)) return value;
       } catch { /* asked again below */ }
       if (++odd >= 3) throw new Unreadable("The model gave no readable answer after 3 tries. Continue to try again.");

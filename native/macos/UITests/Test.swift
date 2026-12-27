@@ -110,6 +110,48 @@ import SwiftUI
     s.selectedTab = .tasks
     s.tasksSubTab = .agents
     capture(w.contentView!, "orbit-agents")
+    // A mission that needs the owner says why, and can be tried again or stopped.
+    do {
+      let kept = s.snapshot
+      func mission(_ state: String, _ step: [String: Any] = [:], _ more: [String: Any] = [:]) -> [String: Any] {
+        let failed: [String: Any] = ["role": "Research", "state": "failed", "failure": ["category": "provider_unavailable", "detail": "Step failed."]]
+        return ["id": "test-wait", "title": "Tidy the notes", "state": state, "requests": [], "steps": [failed.merging(step) { $1 }]].merging(more) { $1 }
+      }
+      let waiting = mission("waiting_for_user")
+      precondition(MissionWords.state(waiting) == "Needs you" && MissionWords.state(["state": "something_new"]) == "Something new")
+      precondition(MissionWords.why(waiting) == "Research could not finish: no agent or model that may do this was available.")
+      precondition(MissionWords.why(mission("failed", ["failure": ["category": "unheard_of"]])) == "Research could not finish.")
+      precondition(MissionWords.why(mission("running")).isEmpty && MissionWords.why(mission("completed")).isEmpty)
+      precondition(MissionWords.canStop(waiting) && MissionWords.canStop(mission("verifying")) && MissionWords.canStop(mission("ready")))
+      precondition(!MissionWords.canStop(mission("completed")) && !MissionWords.canStop(mission("failed")) && !MissionWords.canStop(mission("stopped")))
+      precondition(MissionWords.canTryAgain(waiting) && MissionWords.canTryAgain(mission("failed")) && MissionWords.canTryAgain(mission("waiting_for_user", ["state": "blocked"])))
+      precondition(!MissionWords.canTryAgain(mission("running")) && !MissionWords.canTryAgain(mission("waiting_for_user", ["state": "completed"])))
+      // Something that may already have happened, an open question and a team are not simply run again.
+      let unsure = mission("waiting_for_user", ["reconciliation": ["required": true]])
+      precondition(!MissionWords.canTryAgain(unsure) && MissionWords.why(unsure) == "Research may already have done something, so Bunny does not repeat it. Look at the result; for what is missing, start a new mission.")
+      // Planning itself failed: no step says why, the mission does.
+      precondition(MissionWords.why(["state": "failed", "steps": [], "failure": ["category": "invalid_plan"]]) == "It could not finish: the plan cannot be carried out.")
+      precondition(MissionWords.why(["state": "waiting_for_user", "steps": []]).isEmpty)
+      let asks = mission("waiting_for_user", [:], ["requests": [["id": "r1", "resolvedAt": NSNull()]]])
+      precondition(!MissionWords.canTryAgain(asks) && MissionWords.why(asks) == "Bunny needs your permission. You find the question under Approvals.")
+      precondition(MissionWords.canTryAgain(mission("waiting_for_user", [:], ["requests": [["id": "r1", "resolvedAt": 5]]])))
+      precondition(!MissionWords.canTryAgain(mission("waiting_for_user", [:], ["team": ["coordinatorId": "a"]])))
+      // Those that wait for the owner stand first, however many came after them; the order stays otherwise.
+      let many = (0..<20).map { ["id": "m\($0)", "state": "completed"] as [String: Any] } + [waiting]
+      precondition(MissionWords.ordered(many).prefix(3).map { jsonStr($0, "id") } == ["test-wait", "m0", "m1"])
+      s.snapshot = ["missions": ["missions": many]]
+      precondition(MissionWords.current(s.missions).map { jsonStr($0, "id") } == "test-wait")
+      precondition(MissionWords.current(s.missions + [["id": "now", "state": "running"]]).map { jsonStr($0, "id") } == "now")
+      s.missionProblem = (waiting, "Not started: This mission already got as many new plans as allowed (2). Start it anew as a new mission.")
+      // What went wrong with a press is over as soon as the mission goes on.
+      precondition(s.missionProblem(of: waiting) != nil && s.missionProblem(of: mission("running")) == nil && s.missionProblem(of: many[0]) == nil)
+      capture(w.contentView!, "mission-needs-you")
+      s.selectedTab = .chat
+      s.chatMessages = [ChatMessage(speaker: "Agent Coordinator", isUser: false, text: "I prepared this as work: **Tidy the notes**.", linkedMissionId: "test-wait")]
+      capture(w.contentView!, "mission-needs-you-chat")
+      w.setContentSize(NSSize(width: 820, height: 560)); capture(w.contentView!, "mission-needs-you-narrow"); w.setContentSize(NSSize(width: 1200, height: 750))
+      s.missionProblem = nil; s.chatMessages = []; s.snapshot = kept; s.selectedTab = .tasks
+    }
     s.selectedTab = .approvals
     capture(w.contentView!, "orbit-approvals")
     s.approvalProblem = (s.pendingApprovals[0].key, "Not started: The selected codex model is unavailable. Route again.")

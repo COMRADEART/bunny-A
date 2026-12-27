@@ -280,6 +280,58 @@ enum TokenWords {
     }
 }
 
+/// A mission in plain words; the states are named as in `mission-model.ts` on the Host's pages.
+enum MissionWords {
+    private static let states = ["waiting_for_approval": "Needs approval", "waiting_for_user": "Needs you", "ready": "Approved"]
+    private static let reasons = [
+        "provider_unavailable": "no agent or model that may do this was available", "provider_rate_limited": "the agent's usage limit was reached",
+        "provider_write_paused": "Bunny could not safely hand the work to another agent", "provider_failed": "the agent ended with an error",
+        "capability_unavailable": "something it needs is not set up on this computer", "capability_failed": "one of its actions failed",
+        "permission_required": "it needs your permission", "permission_denied": "it was not allowed to do something it needs",
+        "dependency_failed": "an earlier step failed", "verification_failed": "the result did not pass Bunny's check", "timeout": "it took too long",
+        "workspace_conflict": "other work was using the same folder", "host_restart": "Bunny was restarted in the middle of it",
+        "host_failure": "Bunny was interrupted in the middle of it", "user_stopped": "it was stopped", "budget_exceeded": "the mission's limit was used up",
+        "invalid_plan": "the plan cannot be carried out",
+    ]
+    static func state(_ mission: [String: Any]) -> String {
+        let state = jsonStr(mission, "state")
+        return states[state] ?? (state.prefix(1).uppercased() + state.dropFirst()).replacingOccurrences(of: "_", with: " ")
+    }
+    static func canStop(_ mission: [String: Any]) -> Bool {
+        ["draft", "planning", "waiting_for_approval", "ready", "running", "waiting_for_user", "verifying"].contains(jsonStr(mission, "state"))
+    }
+    private static func halted(_ mission: [String: Any]) -> Bool { ["waiting_for_user", "failed"].contains(jsonStr(mission, "state")) }
+    private static func asks(_ mission: [String: Any]) -> Bool { jsonArray(mission, "requests").contains { jsonDouble($0, "resolvedAt") == 0 } }
+    /// The step may already have taken effect, so it is not run again.
+    private static func unsure(_ step: [String: Any]) -> Bool { jsonBool(jsonDict(step, "reconciliation") ?? [:], "required") }
+    /// Why a mission waits or failed; empty for every other one.
+    static func why(_ mission: [String: Any]) -> String {
+        guard halted(mission) else { return "" }
+        if asks(mission) { return "Bunny needs your permission. You find the question under Approvals." }
+        let failed = jsonArray(mission, "steps").filter { jsonStr($0, "state") == "failed" }
+        // Planning itself can fail; then the mission says why, not a step.
+        guard let step = failed.first(where: unsure) ?? failed.first ?? (jsonDict(mission, "failure") == nil ? nil : mission) else { return "" }
+        let role = jsonStr(step, "role", default: "It")
+        if unsure(step) { return "\(role) may already have done something, so Bunny does not repeat it. Look at the result; for what is missing, start a new mission." }
+        return "\(role) could not finish" + (reasons[jsonStr(jsonDict(step, "failure") ?? [:], "category")].map { ": " + $0 } ?? "") + "."
+    }
+    /// A team is planned again through its coordinator, not here.
+    static func canTryAgain(_ mission: [String: Any]) -> Bool {
+        let steps = jsonArray(mission, "steps")
+        return halted(mission) && !asks(mission) && jsonDict(mission, "team") == nil && !steps.contains(where: unsure)
+            && steps.contains { ["failed", "blocked"].contains(jsonStr($0, "state")) }
+    }
+    /// Those that wait for the owner first; the order stays otherwise.
+    static func ordered(_ missions: [[String: Any]]) -> [[String: Any]] {
+        let waits = { (mission: [String: Any]) in ["waiting_for_user", "waiting_for_approval"].contains(jsonStr(mission, "state")) }
+        return missions.filter(waits) + missions.filter { !waits($0) }
+    }
+    /// The one to show beside the chat: what runs or waits for approval, otherwise one that needs the owner.
+    static func current(_ missions: [[String: Any]]) -> [String: Any]? {
+        missions.first { canStop($0) && !["draft", "waiting_for_user"].contains(jsonStr($0, "state")) } ?? missions.first { jsonStr($0, "state") == "waiting_for_user" }
+    }
+}
+
 enum WorkstationTab: String, CaseIterable, Identifiable {
     case chat = "Chat"
     case tasks = "Tasks"

@@ -143,8 +143,8 @@ export function stitch(before: string, after: string): string {
 /** Adds what came after a cut-off reply. Small models often start over instead of continuing; then the unfinished part goes. */
 export function joinReply(before: string, after: string): string {
   if (!/^\s*(?:```[\w-]*\n)?=== (?:FILE|EDIT): /.test(after)) return stitch(before, after);
-  const again = new Set([...after.matchAll(/^=== (?:FILE|EDIT): *(.+?) *===/gm)].map((match) => match[1]!));
-  const kept = [...separate(before).matchAll(BLOCK)].filter((match) => match[2] && !again.has(match[2])).map((match) => match[0]);
+  const again = new Set([...after.matchAll(/^=== (?:FILE|EDIT): *(?! )(.+?(?<! )|(?<= )) *===/gm)].map((match) => match[1]!));
+  const kept = [...separate(before).matchAll(BLOCK)].filter((match) => match[2] !== undefined && !again.has(match[2])).map((match) => match[0]);
   return [...kept, after].join("\n");
 }
 
@@ -184,30 +184,50 @@ const unfence = (text: string) => {
 };
 /** A closing mark begun and left, before the right one: a line of dashes that broke good code. In a text it may be meant. */
 const LOOSE_MARK = /(?:^|\n)[-=]{3,}[ \t]*$/;
-const BLOCK = /^=== (FILE|EDIT|NOTES)(?:: *(.+?))? *===[ \t]*\n([\s\S]*?)^=== END(?: \1)? *===[ \t]*$/gm;
+/** The name may be missing, but not start or end with a space: otherwise each space of a long line is tried as its end. */
+const BLOCK = /^=== (FILE|EDIT|NOTES)(?:: *(?! )(.+?(?<! )|(?<= )))? *===[ \t]*\n([\s\S]*?)^=== END(?: \1)? *===[ \t]*$/gm;
 /** A line break forgotten after one block would hide the next, and with it a whole good reply. So would an end drawn out to a long line. */
 const separate = (text: string) => text.replace(/^[-=]{3,} END (FILE|EDIT|NOTES) (?:[-=]{3,}(?=[ \t]*$)|[-=]{3})/gm, "=== END $1 ===").replace(/^(>>>>>>> REPLACE)[ \t]*(?==== END)/gm, "$1\n").replace(/^(=== END(?: (?:FILE|EDIT|NOTES))? ===)[ \t]*(?==== (?:FILE|EDIT|NOTES)\b)/gm, "$1\n")
   // Where the next block begins, a change is over, also when its end was forgotten. A file may only have been cut off.
   .replace(/^(=== EDIT: .*===[ \t]*\n(?:(?!=== (?:FILE|EDIT|NOTES|END)\b).*\n)*)(?==== (?:FILE|EDIT|NOTES)\b)/gm, "$1=== END EDIT ===\n");
+/** How a change begins, where its middle is, and how it ends. */
+const STYLES = [
+  [/^--- FIND ---[ \t]*\n/gm, /\n--- REPLACE ---[ \t]*\n/g, /\n?(?=^--- (?:FIND|REPLACE|END\b.*) ---|(?![\s\S]))/gm],
+  [/^<<<<<<< FIND[ \t]*\n/gm, /\n=======[ \t]*\n/g, /\n?>>>>>>> REPLACE[ \t]*$/gm],
+] as const;
+/** The changes written in one style. Each mark is looked for from the one before it, and when one is missing no later change can be whole either. */
+function changesIn(text: string, [from, middle, end]: (typeof STYLES)[number]): [find: string, replace: string][] {
+  const found: [string, string][] = [], next = (mark: RegExp, at: number) => { mark.lastIndex = at; const hit = mark.exec(text); return hit && { start: hit.index, end: mark.lastIndex }; };
+  for (let a = next(from, 0); a; ) {
+    const b = next(middle, a.end), c = b && next(end, b.end);
+    if (!b || !c) break;
+    found.push([text.slice(a.end, b.start), text.slice(b.end, c.start)]);
+    a = next(from, c.end);
+  }
+  return found;
+}
 export function parseOutput(reply: string): GoalOutput {
   const text = separate(reply);
   const out: GoalOutput = { files: [], edits: [], notes: "", open: false };
   for (const match of text.matchAll(BLOCK)) {
     const [, kind, path, body] = match;
     if (kind === "NOTES") out.notes = body!.trim();
-    else if (path && kind === "FILE") out.files.push({ path: path.trim(), content: unfence(body!) });
+    else if (path !== undefined && kind === "FILE") out.files.push({ path: path.trim(), content: unfence(body!) });
     // The second style, as git writes conflicts, is no longer asked for: small models confuse its divider with the end of
     // the block and then repeat it for ever. Some still answer that way.
-    else if (path) {
+    else if (path !== undefined) {
       const before = out.edits.length, marked = body!.replace(/^[-=]{3,} (FIND|REPLACE) [-=]{3,}[ \t]*$/gm, "--- $1 ---"); // the marks of blocks and of their parts are easily mixed up
-      for (const style of [/^--- FIND ---[ \t]*\n([\s\S]*?)\n--- REPLACE ---[ \t]*\n([\s\S]*?)\n?(?=^--- (?:FIND|REPLACE|END\b.*) ---|(?![\s\S]))/gm, /^<<<<<<< FIND[ \t]*\n([\s\S]*?)\n=======[ \t]*\n([\s\S]*?)\n?>>>>>>> REPLACE[ \t]*$/gm])
-        for (const edit of marked.matchAll(style)) out.edits.push({ path: path.trim(), find: edit[1]!, replace: LOOSE_MARK.test(edit[1]!) || /\.(?:md|markdown|txt|rst|ya?ml)$/i.test(path.trim()) ? edit[2]! : edit[2]!.replace(LOOSE_MARK, "") });
-      if (out.edits.length === before && /^\W*(?:FIND|REPLACE)\b/m.test(body!)) (out.unread ??= []).push(path.trim());
+      for (const style of STYLES)
+        for (const [find, replace] of changesIn(marked, style)) out.edits.push({ path: path.trim(), find, replace: LOOSE_MARK.test(find) || /\.(?:md|markdown|txt|rst|ya?ml)$/i.test(path.trim()) ? replace : replace.replace(LOOSE_MARK, "") });
+      if (out.edits.length === before && /^[^\w\r\n\u2028\u2029]*(?:FIND|REPLACE)\b/m.test(body!)) (out.unread ??= []).push(path.trim());
     }
   }
   out.open = /^=== (?:FILE|EDIT)/m.test(text.replace(BLOCK, ""));
   return out;
 }
+
+/** An answer in JSON, also when the model put it in a code block. */
+export const readJson = <T>(text: string) => JSON.parse(text.trim().replace(/^```(?:json)?|```$/g, "").trim()) as T;
 
 const problemLine = (error: unknown) => clip((error instanceof Error ? error.message : String(error)).split("\n")[0]!, 200);
 /** `node --check` parses a module and never runs it. */
@@ -224,7 +244,7 @@ function moduleProblem(code: string): Promise<string | null> {
   });
 }
 async function scriptProblem(code: string, module: boolean): Promise<string | null> {
-  if (module || /^\s*(?:import\s*[\w{*"']|export\s)/m.test(code)) return moduleProblem(code);
+  if (module || /^[^\S\r\n\u2028\u2029]*(?:import\s*[\w{*"']|export\s)/m.test(code)) return moduleProblem(code);
   try { new Script(code, { filename: "check.js" }); return null; } // compiled only, never run
   catch (error) { return `${problemLine(error)}${/check\.js:(\d+)/.exec((error as Error).stack ?? "") ? ` (line ${/check\.js:(\d+)/.exec((error as Error).stack!)![1]})` : ""}`; }
 }
@@ -240,7 +260,8 @@ export async function checkFile(path: string, content: string): Promise<string[]
   const problems: string[] = [];
   const ext = posix.extname(path).toLowerCase();
   if (!content.trim()) return [`${path} is empty.`];
-  if (/^\s*(?:\/\/|#|\/\*|<!--)?\s*(?:\.\.\.|…)\s*\(?(?:the )?(?:rest|remaining|existing|previous|other|same)\b/im.test(content)) problems.push(`${path} has a placeholder where the full content belongs.`);
+  // Patterns here stay on one line: "\s*" at the start of each line runs through all blank lines below it, again and again.
+  if (/^[^\S\r\n\u2028\u2029]*(?:(?:\/\/|#|\/\*|<!--)[^\S\r\n\u2028\u2029]*)?(?:\.\.\.|…)\s*\(?(?:the )?(?:rest|remaining|existing|previous|other|same)\b/im.test(content)) problems.push(`${path} has a placeholder where the full content belongs.`);
   if (ext === ".json") { try { JSON.parse(content); } catch (error) { problems.push(`${path}: ${problemLine(error)}`); } }
   if ([".js", ".mjs"].includes(ext)) { const bad = await scriptProblem(content, ext === ".mjs"); if (bad) problems.push(`${path}: ${bad}`); }
   if ([".html", ".htm"].includes(ext)) {
@@ -261,7 +282,7 @@ export function missingReferences(files: ReadonlyMap<string, string>): string[] 
   for (const [path, content] of files) {
     const refs: string[] = [];
     if (/\.html?$/i.test(path)) for (const match of content.matchAll(/<(?:script|link|img|audio|source)\b[^>]*?\b(?:src|href)\s*=\s*["']([^"'#?]+)/gi)) refs.push(match[1]!);
-    if (/\.m?js$/i.test(path)) for (const match of content.matchAll(/^\s*(?:import|export)\b[^"'\n]*["'](\.{1,2}\/[^"']+)["']/gm)) refs.push(match[1]!);
+    if (/\.m?js$/i.test(path)) for (const match of content.matchAll(/^[^\S\r\n\u2028\u2029]*(?:import|export)\b[^"'\n]*["'](\.{1,2}\/[^"']+)["']/gm)) refs.push(match[1]!);
     for (const ref of refs) {
       if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(ref)) continue;
       const target = posix.normalize(posix.join(posix.dirname(path), ref.replace(/^\//, "")));
@@ -287,27 +308,30 @@ export function codeClues(files: ReadonlyMap<string, string>): string[] {
   if (!code.trim()) return [];
   const clues: string[] = [];
   const lines = code.split("\n").map((line) => line.trim());
-  const where = (pattern: RegExp) => lines.filter((line) => pattern.test(line)).slice(0, 6).map((line) => `\n    ${clip(line, 160)}`).join("");
-  const word = (name: string) => `(?<![\\w$])${name.replace(/\$/g, "\\$&")}(?![\\w$])`;
+  const where = (part: RegExp, names: ReadonlySet<string>) => lines.filter((line) => [...line.matchAll(part)].some((match) => names.has(match[1]!))).slice(0, 6).map((line) => `\n    ${clip(line, 160)}`).join("");
   if (pages) {
     const ids = new Set([...code.matchAll(/getElementById\(\s*["']([^"']+)["']/g)].map((match) => match[1]!));
     const absent = [...ids].filter((id) => !new RegExp(`\\bid\\s*=\\s*["'\\\\]*${id.replace(/[^\w-]/g, "\\$&")}\\b`).test(pages + code));
     if (absent.length) clues.push(`The code looks up page elements that do not exist: ${listed(absent)}.`);
   }
-  const plain = code.replace(/\.{3}/g, " ").replace(/\/\*[\s\S]*?\*\/|(?<![:"'\\])\/\/[^\n]*/g, " ").replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, (text) => (/^["'][\w$]+["']$/.test(text) ? ` ${text.slice(1, -1)} ` : '""'));
+  // Behind the last end of a comment none begins. Its signs are taken apart there, so that nothing looks for an end that is not there.
+  const whole = code.replace(/\.{3}/g, " "), last = whole.lastIndexOf("*/") + 2;
+  const plain = (whole.slice(0, last) + whole.slice(last).replaceAll("/*", "/ *")).replace(/\/\*[\s\S]*?\*\/|(?<![:"'\\])\/\/[^\n]*/g, " ").replace(/(?<!\\)(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')/g, (text) => (/^["'][\w$]+["']$/.test(text) ? ` ${text.slice(1, -1)} ` : '""')).replace(/\s+/g, " ");
   const reads = new Map<string, string>(), writes = new Set<string>(), bare = new Set<string>(), keys = new Set<string>();
-  for (const match of plain.matchAll(/([\w$\])]+)?\s*(\.\s*)?\b([A-Za-z_$][\w$]*)\b(\s*(?:=(?![=>])|\+\+|--|[-+*/%]=|\(|:))?/g)) {
+  for (const match of plain.matchAll(/([\w$\])]{1,200})?\s*(\.\s*)?\b([A-Za-z_$][\w$]*)\b(\s*(?:=(?![=>])|\+\+|--|[-+*/%]=|\(|:))?/g)) {
     const [, owner, dot, name, after = ""] = match, next = after.trim();
     if (!dot) { bare.add(name!); if (next === ":") keys.add(name!); }
     else if (next === "=") writes.add(name!);
     else if (next !== "(" && !/^[A-Z]/.test(name!)) reads.set(name!, `${owner ?? ""}.${name}`);
   }
-  const unset = [...reads].filter(([name]) => !writes.has(name) && !bare.has(name) && !BUILT_IN.has(name)).map(([, use]) => use);
-  if (unset.length) clues.push(`These properties are read but never set anywhere, so they may be undefined (or belong to the browser or a library): ${listed(unset)}. Is the right name different, such as width instead of w? Lines:${where(new RegExp(unset.map((use) => `\\.${word(use.split(".").pop()!)}`).join("|")))}`);
+  const times = new Map<string, number>(); // how often each word is there
+  for (const [name] of plain.matchAll(/[\w$]+/g)) times.set(name, (times.get(name) ?? 0) + 1);
+  const unset = [...reads].filter(([name]) => !writes.has(name) && !bare.has(name) && !BUILT_IN.has(name))
+  if (unset.length) clues.push(`These properties are read but never set anywhere, so they may be undefined (or belong to the browser or a library): ${listed(unset.map(([, use]) => use))}. Is the right name different, such as width instead of w? Lines:${where(/\.([\w$]+)/g, new Set(unset.map(([name]) => name)))}`);
   const templates = [...plain.matchAll(/`[^`]*`/g)].join(" ");
-  const unread = [...keys].filter((name) => !reads.has(name) && !BUILT_IN.has(name) && !/^[A-Z]/.test(name) && !templates.includes(name) && (plain.match(new RegExp(word(name), "g")) ?? []).length === 1);
-  if (unread.length) clues.push(`These values are stored but never used, so something that should happen may be missing (for example, moving, fading or removing the thing that has it): ${listed(unread)}. Lines:${where(new RegExp(unread.map(word).join("|")))}`);
-  const idle = [...plain.matchAll(/\bfunction\s+([\w$]+)/g)].map((match) => match[1]!).filter((name) => plain.split(new RegExp(word(name))).length === 2);
+  const unread = [...keys].filter((name) => times.get(name) === 1 && !reads.has(name) && !BUILT_IN.has(name) && !/^[A-Z]/.test(name) && !templates.includes(name));
+  if (unread.length) clues.push(`These values are stored but never used, so something that should happen may be missing (for example, moving, fading or removing the thing that has it): ${listed(unread)}. Lines:${where(/([\w$]+)/g, new Set(unread))}`);
+  const idle = [...plain.matchAll(/\bfunction\s+([\w$]+)/g)].map((match) => match[1]!).filter((name) => times.get(name) === 1);
   if (idle.length) clues.push(`These functions are never called: ${listed(idle)}.`);
   return clues;
 }
@@ -363,6 +387,11 @@ Always end with what later steps must know (names, functions, decisions), in at 
 const NAMES_SCHEMA = { type: "object", properties: { names: { type: "array", items: { type: "string" }, maxItems: 30 } }, required: ["names"] };
 /** The same as `GOAL_FORMAT` for an answer in JSON, which leaves a model no room to think in circles first. */
 const CHANGES_FORMAT = `Reply as JSON. "changes": each one replaces text in a file. "find" is one to three whole lines copied exactly from the file, that occur in it only once; "replace" is what stands there afterwards, so repeat the found lines when you only add something. Never add an entry, a function or a line that the file already has. For a new file leave "find" empty and put the complete file in "replace". "notes": what later steps must know (names, functions, decisions), in at most 8 short lines.`;
+/** Tells where a comment ends. Without an end it is none. The last answer is kept: in a broken file everything asks for the same one. */
+const commentEnds = (text: string) => {
+  let from = 0, end = -1;
+  return (at: number) => { if (at < from || at > end) { from = at; end = text.indexOf("*/", at); if (end < 0) end = Infinity; } return end < Infinity ? end + 2 : at; };
+};
 /** Entries of a list and names in a table that a change added although they were there: a small model likes to write the whole list once more. */
 export function addedTwice(before: string, after: string): string[] {
   const belongs = inCatalogue(before);
@@ -371,10 +400,13 @@ export function addedTwice(before: string, after: string): string[] {
     const see = (seen: Set<string>, name: string) => { if (seen.has(name)) twice.add(name); seen.add(name); };
     for (const entry of listEntries(text)) if (belongs(entry)) see(entries, entry.name);
     // Names count within one pair of braces: every entry of a list has a "name" of its own.
-    for (const [token, , name, colon] of text.matchAll(/\/\/.*|\/\*[\s\S]*?\*\/|(["'])((?:\\.|(?!\1)[^\\\n])*)\1(\s*:)?|[{}]/g)) {
-      if (token === "{") open.push(new Set());
+    const tokens = /(?<!\\)(?:\/\/.*|\/\*)|(?<!\\)(["'])((?:\\.|(?!\1)[^\\\n])*)\1(\s*:)?|[{}]/g, commentEnd = commentEnds(text);
+    for (let hit; (hit = tokens.exec(text)); ) {
+      const [token, , name, colon] = hit;
+      if (token === "/*") tokens.lastIndex = commentEnd(tokens.lastIndex);
+      else if (token === "{") open.push(new Set());
       else if (token === "}") open.pop();
-      else if (colon && open.length) see(open.at(-1)!, name!);
+      else if (colon && open.length && !/\?\s*$/.test(text.slice(Math.max(0, hit.index - 40), hit.index))) see(open.at(-1)!, name!); // `a ? "x" : "y"` names nothing
     }
     return twice;
   };
@@ -383,16 +415,35 @@ export function addedTwice(before: string, after: string): string[] {
 }
 /** Names of a list's entries, also behind an id or another short field. Lists inside the entries stand further in and are not counted. */
 const entryNames = (text: string) => listEntries(text).map((entry) => entry.name);
+/** Comments, texts (with the colon behind a quoted name) and brackets. Behind a backslash, as in the pattern /:\/\//, nothing of it begins. */
+const PARTS = /(?<!\\)(?:\/\/[^\n]*|\/\*|(["'`])(?:\\.|(?!\1)[^\\\n])*\1(?:\s*:)?)|[{}[\]]/g;
+/** What stands in an entry itself, from behind its first bracket to its end, without the lists and objects inside it. */
+function itsOwn(text: string, from: number, limit: number, commentEnd: (at: number) => number): { own: string; end: number } {
+  let own = "", depth = 0, at = from;
+  PARTS.lastIndex = from;
+  for (let hit; (hit = PARTS.exec(text)) && hit.index < limit; at = PARTS.lastIndex) {
+    const part = hit[0], closes = part === "}" || part === "]";
+    if (!depth) own += text.slice(at, hit.index);
+    if (closes && !depth) return { own, end: hit.index };
+    if (part === "/*") PARTS.lastIndex = commentEnd(PARTS.lastIndex);
+    if (closes) depth--;
+    else if (part === "{" || part === "[") { if (!depth++) own += "-"; }
+    else if (!depth) own += part[0] === "/" ? " " : /^["'`]\w+["'`]\s*:$/.test(part) ? part : "-";
+  }
+  return { own: depth ? own : own + text.slice(at, limit), end: limit };
+}
 /** The entries themselves, with their fields. Those with a place or a moment, such as the enemies of a level, repeat names on purpose and are left out. */
 const listEntries = (text: string): { name: string; fields: string[] }[] => {
   const found = [...text.matchAll(/^([ \t]*)\{\s*(?:["']?\w+["']?\s*:\s*(?:-?[\d.]+|(["'`])[^"'`\n]{0,40}\2)\s*,\s*){0,3}["']?(?:name|title)["']?\s*:\s*(["'`])(.+?)\3/gm)];
   const outer = Math.min(...found.map((match) => match[1]!.length));
-  return found.filter((match) => match[1]!.length === outer).flatMap((match) => {
-    const from = match.index + match[1]!.length;
-    let depth = 0, end = from;
-    for (; end < text.length; end++) { if (text[end] === "{" || text[end] === "[") depth++; else if (text[end] === "}" || text[end] === "]") { depth--; if (!depth) break; } }
-    const outside = text.slice(from + 1, end).replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1(?!\s*:)/g, "0").replace(/\[[^\]]*\]|\{[^}]*\}/g, "0");
-    const fields = [...outside.matchAll(/(?:^|,)\s*["']?(\w+)["']?\s*:/g)].map((field) => field[1]!);
+  const entries = found.filter((match) => match[1]!.length === outer);
+  // Entries that never end, or stand inside each other, would each be read to the end of the file. After a million signs only the beginning counts.
+  let left = 1_000_000;
+  const commentEnd = commentEnds(text);
+  return entries.flatMap((match) => {
+    const from = match.index + match[1]!.length + 1, { own, end } = itsOwn(text, from, Math.min(text.length, from + Math.max(500, left)), commentEnd);
+    left -= end - from;
+    const fields = [...own.matchAll(/(?:^|,)\s*["']?(\w+)["']?\s*:/g)].map((field) => field[1]!);
     return fields.some((field) => /^(?:x|y|z|row|col|column|lane|pos|position|time|at|start|delay|wave|spawn\w*|tile\w*|frame|beat|note)$/i.test(field)) ? [] : [{ name: match[4]!, fields }];
   });
 };
@@ -418,7 +469,7 @@ export function lostEntries(before: string, after: string, step: string): string
 }
 /** Takes out entries, one to a line, that a change added although they were there. An answer with some new ones among them is still worth having. */
 export function withoutRepeats(before: string, after: string): string {
-  const belongs = inCatalogue(before), nameOf = (line: string) => { const entry = /\}\s*,?\s*$/.test(line) ? listEntries(line)[0] : undefined; return entry && belongs(entry) ? entry.name : undefined; }, count = (lines: string[]) => { const seen = new Map<string, number>(); for (const line of lines) { const name = nameOf(line); if (name) seen.set(name, (seen.get(name) ?? 0) + 1); } return seen; };
+  const belongs = inCatalogue(before), nameOf = (line: string) => { const entry = /\}\s*,?$/.test(line.trimEnd()) ? listEntries(line)[0] : undefined; return entry && belongs(entry) ? entry.name : undefined; }, count = (lines: string[]) => { const seen = new Map<string, number>(); for (const line of lines) { const name = nameOf(line); if (name) seen.set(name, (seen.get(name) ?? 0) + 1); } return seen; };
   const lines = after.split("\n"), old = before.split("\n"), had = count(old), has = count(lines), there = new Set(old), drop = new Set<number>();
   // First those written anew, then exact copies, from the end: the entry that was there stays.
   for (const copies of [false, true]) for (let i = lines.length - 1; i >= 0; i--) {
@@ -430,7 +481,7 @@ export function withoutRepeats(before: string, after: string): string {
 }
 /** An entry of a list that a change added once more, word for word. */
 export function copiedEntry(before: string, after: string): string | null {
-  const count = (text: string) => { const seen = new Map<string, number>(); for (const [line] of text.matchAll(/^\s*\{.{50,}\}\s*,?\s*$/gm)) { const entry = line.trim(); if (listEntries(entry).length) seen.set(entry, (seen.get(entry) ?? 0) + 1); } return seen; };
+  const count = (text: string) => { const seen = new Map<string, number>(); for (const [line] of text.matchAll(/^[^\S\r\n\u2028\u2029]*\{.{50,}\}[^\S\r\n\u2028\u2029]*(?:,[^\S\r\n\u2028\u2029]*)?$/gm)) { const entry = line.trim(); if (listEntries(entry).length) seen.set(entry, (seen.get(entry) ?? 0) + 1); } return seen; };
   const old = count(before);
   return [...count(after)].find(([entry, times]) => times > Math.max(1, old.get(entry) ?? 0))?.[0] ?? null;
 }
@@ -723,7 +774,7 @@ export class GoalEngine {
     for (let attempt = 0; attempt < tries; attempt++) {
       const text = await this.ask(run, model, prompt, signal, maxTokens, schema, temperature);
       try {
-        const value = JSON.parse(text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, "")) as T;
+        const value = readJson<T>(text);
         if (value && typeof value === "object" && usable(value)) return value;
       } catch { /* try again */ }
     }
