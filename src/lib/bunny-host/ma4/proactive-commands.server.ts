@@ -13,13 +13,14 @@ export const PROACTIVE_ACTIONS = new Set([
   "goal.create", "goal.approve", "goal.pause", "goal.resume", "goal.cancel", "goal.link",
   "schedule.create", "schedule.approve", "schedule.update", "schedule.pause", "schedule.resume", "schedule.cancel",
   "monitor.create", "monitor.approve", "monitor.pause", "monitor.resume", "monitor.disable",
-  "goal.preview", "schedule.preview", "monitor.preview",
+  "goal.preview", "schedule.preview", "monitor.preview", "schedule.draft",
 ]);
-const WORKSTATION_ONLY = new Set(["goal.preview", "schedule.preview", "monitor.preview", "goal.create", "goal.approve", "goal.link", "schedule.create", "schedule.approve", "schedule.update", "monitor.create", "monitor.approve", "proactive.prefs", "proactive.policy"]);
+const WORKSTATION_ONLY = new Set(["goal.preview", "schedule.preview", "monitor.preview", "schedule.draft", "goal.create", "goal.approve", "goal.link", "schedule.create", "schedule.approve", "schedule.update", "monitor.create", "monitor.approve", "proactive.prefs", "proactive.policy"]);
 /** Reading and stopping never wait on a healthy Host. */
 export const PROACTIVE_SAFE_ACTIONS = ["proactive.list", "proactive.notification.dismiss", "proactive.notification.snooze", "proactive.away.ack", "goal.pause", "goal.cancel", "schedule.pause", "schedule.cancel", "monitor.pause", "monitor.disable"];
 
 const id = (value: unknown) => { if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/.test(value)) throw new CommandRefusedError("Invalid id."); return value; };
+const text = (value: unknown) => typeof value === "string" ? value : "";
 const version = (value: unknown) => typeof value === "number" ? value : undefined;
 
 export async function proactiveCommand(engine: ProactiveEngine, action: string, data: Record<string, unknown>, actor: string): Promise<unknown> {
@@ -40,12 +41,13 @@ export async function proactiveCommand(engine: ProactiveEngine, action: string, 
       case "proactive.away.ack": return engine.awayAck();
       case "goal.preview": return engine.previewGoal(data.spec, actor);
       case "schedule.preview": return engine.previewSchedule(data.spec, actor);
+      case "schedule.draft": return engine.draftSchedule({ text: text(data.text), timeZone: text(data.timeZone), projectId: data.projectId === undefined || data.projectId === null || data.projectId === "" ? undefined : id(data.projectId), model: text(data.model) || undefined }, actor);
       case "monitor.preview": return engine.previewMonitor(data.spec, actor);
       case "goal.create": return engine.goalCreate({ spec: data.spec, suggested: data.suggested === true }, actor);
       case "goal.approve": return engine.goalApprove(id(data.id), actor, { expectVersion: version(data.version) });
       case "goal.pause": case "goal.resume": case "goal.cancel": return engine.goalControl(id(data.id), action.slice(5) as "pause" | "resume" | "cancel", actor);
       case "goal.link": return engine.goalLink(id(data.id), id(data.criterionId), id(data.taskId), actor);
-      case "schedule.create": return engine.scheduleCreate({ spec: data.spec }, actor);
+      case "schedule.create": return engine.scheduleCreate({ spec: data.spec, approve: data.approve === true }, actor);
       case "schedule.approve": return engine.scheduleApprove(id(data.id), actor, { expectVersion: version(data.version), ttlMs: typeof data.ttlMs === "number" ? data.ttlMs : undefined });
       case "schedule.update": return engine.scheduleUpdate(id(data.id), data.spec, actor, { expectVersion: version(data.version) });
       case "schedule.pause": case "schedule.resume": case "schedule.cancel": return engine.scheduleControl(id(data.id), action.slice(9) as "pause" | "resume" | "cancel", actor);

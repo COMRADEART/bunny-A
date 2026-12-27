@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildGoal, buildMonitor, buildSchedule, endOfDay, folderId, templateSteps, type GoalDraft, type MonitorDraft, type ScheduleDraft } from "./proactive-forms.ts";
-import { GoalSpecSchema, MonitorSpecSchema, ScheduleSpecSchema } from "../../lib/bunny-host/ma4/proactive.ts";
+import { buildGoal, buildMonitor, buildSchedule, endOfDay, folderId, intervalRunCount, templateSteps, type GoalDraft, type MonitorDraft, type ScheduleDraft } from "./proactive-forms.ts";
+import { GoalSpecSchema, MonitorSpecSchema, ScheduleSpecSchema, slotsPerDay } from "../../lib/bunny-host/ma4/proactive.ts";
 
 const NOW = new Date(2026, 9, 24, 12, 0).getTime();
 const goal: GoalDraft = { title: "Prepare Bunny A for beta", description: "Release readiness", projectId: "p1", criteria: "Regression suite green\n\nRelease notes drafted\n", deadline: "2026-11-15", expires: "2026-12-31", maxTasks: 20, permitted: ["file.read"], milestones: true, priority: "normal" };
@@ -65,4 +65,58 @@ test("T3R1-U1 a folder name becomes a Host-valid, unique folder id", () => {
   }
   assert.equal(folderId("Atlas", ["atlas", "atlas-2"]), "atlas-3");
   assert.match(folderId("x".repeat(80), []), valid);
+});
+
+test("QW-A forms: interval and monthly triggers build Host-valid specs with fitting maxRunsPerDay", () => {
+  assert.equal(intervalRunCount({ everyMinutes: 60, start: "09:00", end: "17:00" }), 9);
+  assert.equal(intervalRunCount({ everyMinutes: 30, start: "00:00", end: "23:59" }), 48);
+  assert.equal(intervalRunCount({ everyMinutes: 15, start: "09:00", end: "17:00" }), 0);
+  assert.equal(intervalRunCount({ everyMinutes: 60, start: "18:00", end: "09:00" }), 0);
+
+  const hourly = buildSchedule({ ...sched, when: "interval", everyMinutes: 60, start: "09:00", end: "17:00", days: [5, 1, 3], maxRunsPerDay: 9 }, NOW);
+  assert.ok(hourly.ok, JSON.stringify(!hourly.ok && hourly.errors));
+  if (hourly.ok) {
+    const parsed = ScheduleSpecSchema.safeParse(hourly.spec);
+    assert.ok(parsed.success, JSON.stringify(!parsed.success && parsed.error.issues));
+    if (parsed.success) {
+      assert.deepEqual(parsed.data.trigger, { type: "interval", everyMinutes: 60, start: "09:00", end: "17:00", timeZone: "Asia/Kolkata", days: [1, 3, 5] });
+      assert.ok(slotsPerDay(parsed.data.trigger) <= parsed.data.maxRunsPerDay);
+    }
+  }
+
+  // All-day interval omits `days` when empty or all 7 days; reminder auto-fits maxRunsPerDay to cover all slots.
+  const halfHourlyRemind = buildSchedule({ ...sched, task: "remind", text: "Stretch", when: "interval", everyMinutes: 30, start: "00:00", end: "23:59", days: [], maxRunsPerDay: 2 }, NOW);
+  assert.ok(halfHourlyRemind.ok, JSON.stringify(!halfHourlyRemind.ok && halfHourlyRemind.errors));
+  if (halfHourlyRemind.ok) {
+    const parsed = ScheduleSpecSchema.safeParse(halfHourlyRemind.spec);
+    assert.ok(parsed.success);
+    if (parsed.success) {
+      assert.deepEqual(parsed.data.trigger, { type: "interval", everyMinutes: 30, start: "00:00", end: "23:59", timeZone: "Asia/Kolkata" });
+      assert.equal(parsed.data.maxRunsPerDay, 48);
+    }
+  }
+
+  // Monthly trigger with day 1 and day 31.
+  for (const day of [1, 15, 31]) {
+    const m = buildSchedule({ ...sched, when: "monthly", day, time: "09:00" }, NOW);
+    assert.ok(m.ok, JSON.stringify(!m.ok && m.errors));
+    if (m.ok) {
+      const parsed = ScheduleSpecSchema.safeParse(m.spec);
+      assert.ok(parsed.success);
+      if (parsed.success) assert.deepEqual(parsed.data.trigger, { type: "monthly", day, time: "09:00", timeZone: "Asia/Kolkata" });
+    }
+  }
+
+  // Invalid interval and monthly fields produce clear field errors.
+  const tooSmallMax = buildSchedule({ ...sched, when: "interval", everyMinutes: 60, start: "09:00", end: "17:00", maxRunsPerDay: 2 }, NOW);
+  assert.equal(tooSmallMax.ok, false);
+  if (!tooSmallMax.ok) assert.match(tooSmallMax.errors.maxRunsPerDay, /At least 9/);
+
+  const badInterval = buildSchedule({ ...sched, when: "interval", everyMinutes: 15, start: "18:00", end: "09:00" }, NOW);
+  assert.equal(badInterval.ok, false);
+  if (!badInterval.ok) assert.deepEqual(Object.keys(badInterval.errors).sort(), ["end", "everyMinutes"]);
+
+  const badMonth = buildSchedule({ ...sched, when: "monthly", day: 32 }, NOW);
+  assert.equal(badMonth.ok, false);
+  if (!badMonth.ok) assert.deepEqual(Object.keys(badMonth.errors), ["day"]);
 });

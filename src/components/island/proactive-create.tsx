@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useIsland } from "@/store/use-island";
-import { buildGoal, buildMonitor, buildSchedule, folderId, type FieldErrors, type GoalDraft, type MonitorDraft, type ScheduleDraft } from "./proactive-forms";
+import { buildGoal, buildMonitor, buildSchedule, folderId, intervalRunCount, type FieldErrors, type GoalDraft, type MonitorDraft, type ScheduleDraft } from "./proactive-forms";
 
 /**
  * MA4-S2-T3R creation on the workstation: a goal, a schedule or a monitor is filled in, previewed by the Host (the same
@@ -109,8 +109,8 @@ function Flow({ kind, title, build, children, onDone }: { kind: Kind; title: str
   const create = async (approve: boolean) => {
     if (!preview) return;
     setBusy(true);
-    const created = await run(`${kind}.create`, { spec: preview.spec });
-    if (created && approve) await run(`${kind}.approve`, { id: created.id, version: created.version });
+    const created = await run(`${kind}.create`, kind === "schedule" && approve ? { spec: preview.spec, approve: true } : { spec: preview.spec });
+    if (created && approve && kind !== "schedule") await run(`${kind}.approve`, { id: created.id, version: created.version });
     setBusy(false);
     if (created) onDone();
   };
@@ -237,10 +237,17 @@ function ScheduleForm({ projects, models, roots, onDone }: { projects: { id: str
   const store = useIsland();
   const monitors = (store.proactive?.monitors ?? []).filter(m => m.state === "ACTIVE" || m.state === "AWAITING_APPROVAL");
   const goals = (store.proactive?.goals ?? []).filter(g => ["ACTIVE", "AWAITING_APPROVAL", "PROPOSED", "NEEDS_ATTENTION"].includes(g.state));
-  const [d, setD] = useState<ScheduleDraft>({ title: "", projectId: projects[0]?.id ?? "", when: "daily", date: today(1), time: "18:00", timeZone: ZONES[0], days: [1, 2, 3, 4, 5], monitorId: "", starts: "", expires: today(30),
+  const [d, setD] = useState<ScheduleDraft>({ title: "", projectId: projects[0]?.id ?? "", when: "daily", date: today(1), time: "18:00", timeZone: ZONES[0], days: [1, 2, 3, 4, 5], everyMinutes: 60, start: "09:00", end: "17:00", day: 1, monitorId: "", starts: "", expires: today(30),
     task: "summarize", text: "", root: roots[0]?.id ?? "", paths: "", model: models[0] ?? "", review: true, missedPolicy: "skip", background: false, maxModelCalls: 4, maxMinutes: 30, maxRunsPerDay: 2, notifyCompleted: true, notifyFailed: true, goalId: "", criterionId: "" });
   useEffect(() => { if (!d.root && roots[0]) setD(x => ({ ...x, root: roots[0].id })); }, [roots]); // eslint-disable-line react-hooks/exhaustive-deps
-  const set = (patch: Partial<ScheduleDraft>) => setD({ ...d, ...patch });
+  const set = (patch: Partial<ScheduleDraft>) => {
+    const next = { ...d, ...patch };
+    if (next.when === "interval" && ("when" in patch || "everyMinutes" in patch || "start" in patch || "end" in patch)) {
+      const runs = intervalRunCount(next);
+      if (runs > 0) next.maxRunsPerDay = Math.min(48, Math.max(1, runs));
+    }
+    setD(next);
+  };
   const selectedGoal = goals.find(g => g.id === d.goalId);
   return (
     <Flow kind="schedule" title="New schedule" onDone={onDone} build={() => buildSchedule(d, Date.now())}>{errors => (
@@ -284,18 +291,26 @@ function ScheduleForm({ projects, models, roots, onDone }: { projects: { id: str
             ) : null}
           </>
         )}
-        <Choice label="When" value={d.when} options={[["once", "Once"], ["daily", "Every day"], ["weekly", "Some days"], ["condition", "When a monitor sees a change"]]} onChange={when => set({ when })} />
+        <Choice label="When" value={d.when} options={[["once", "Once"], ["daily", "Every day"], ["weekly", "Some days"], ["interval", "Every few hours or minutes"], ["monthly", "Every month"], ["condition", "When a monitor sees a change"]]} onChange={when => set({ when })} />
         {d.when === "condition" ? (
           <Field label="Monitor" name="monitorId" errors={errors} hint={monitors.length ? undefined : "Create and approve a monitor first."}>{a => <select {...a} value={d.monitorId} onChange={e => set({ monitorId: e.target.value })}><option value="">Choose…</option>{monitors.map(m => <option key={m.id} value={m.id}>{m.title}</option>)}</select>}</Field>
+        ) : d.when === "interval" ? (
+          <div className="proactive-row">
+            <Field label="Every (minutes)" name="everyMinutes" errors={errors} hint="30 minutes to 12 hours (720 minutes).">{a => <input {...a} type="number" min={30} max={720} value={d.everyMinutes ?? 60} onChange={e => set({ everyMinutes: Number(e.target.value) })} />}</Field>
+            <Field label="From" name="start" errors={errors}>{a => <input {...a} type="time" value={d.start ?? "09:00"} onChange={e => set({ start: e.target.value })} />}</Field>
+            <Field label="To" name="end" errors={errors}>{a => <input {...a} type="time" value={d.end ?? "17:00"} onChange={e => set({ end: e.target.value })} />}</Field>
+            <Field label="Time zone" name="timeZone" errors={errors}>{a => <select {...a} value={d.timeZone} onChange={e => set({ timeZone: e.target.value })}>{ZONES.map(z => <option key={z} value={z}>{z}</option>)}</select>}</Field>
+          </div>
         ) : (
           <div className="proactive-row">
             {d.when === "once" ? <Field label="Date" name="date" errors={errors}>{a => <input {...a} type="date" value={d.date} onChange={e => set({ date: e.target.value })} />}</Field> : null}
+            {d.when === "monthly" ? <Field label="Day of month" name="day" errors={errors} hint="Shorter months run on their last day.">{a => <input {...a} type="number" min={1} max={31} value={d.day ?? 1} onChange={e => set({ day: Number(e.target.value) })} />}</Field> : null}
             <Field label="Time" name="time" errors={errors}>{a => <input {...a} type="time" value={d.time} onChange={e => set({ time: e.target.value })} />}</Field>
             <Field label="Time zone" name="timeZone" errors={errors}>{a => <select {...a} value={d.timeZone} onChange={e => set({ timeZone: e.target.value })}>{ZONES.map(z => <option key={z} value={z}>{z}</option>)}</select>}</Field>
           </div>
         )}
-        {d.when === "weekly" ? (
-          <fieldset className="field"><legend>Days</legend>
+        {d.when === "weekly" || d.when === "interval" ? (
+          <fieldset className="field"><legend>{d.when === "interval" ? "Days (optional, leave empty for every day)" : "Days"}</legend>
             <div className="task-filters">{DAYS.map((name, i) => <button key={name} type="button" aria-pressed={d.days.includes(i)} onClick={() => set({ days: d.days.includes(i) ? d.days.filter(x => x !== i) : [...d.days, i] })}>{name}</button>)}</div>
             {errors.days ? <small className="caption field-error" role="alert">{errors.days}</small> : null}
           </fieldset>

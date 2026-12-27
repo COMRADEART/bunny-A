@@ -3,10 +3,11 @@ import { isTrustedLocalActor } from "../../bunny-missions/authorization.server.t
 import { CHECKPOINT_SECRET_PATTERNS } from "../agent-checkpoint.server.ts";
 import { FileScopeError, readText, relativeSegments, walk, type FileRootRegistry } from "./connectors/files.server.ts";
 import {
-  classify, decide, GoalSpecSchema, MAX_APPROVAL_MS, MonitorSpecSchema, nextSlot, observation, sanitize, ScheduleSpecSchema, slotNote, slotsBetween, specHash,
+  classify, decide, GoalSpecSchema, MAX_APPROVAL_MS, MonitorSpecSchema, nextSlot, observation, sanitize, ScheduleSpecSchema, slotNote, slotsBetween, slotsPerDay, specHash, wallOf,
   type Approval, type ChangeClass, type DecisionFacts, type MonitorSpec, type NotificationCategory, type Observation, type Outcome, type ScheduleSpec, type Trigger,
 } from "./proactive.ts";
 import { ProactiveConflictError, type GoalRecord, type Kind, type MonitorRecord, type NewNotification, type Occurrence, type ProactiveStore, type ScheduleRecord } from "./proactive-store.server.ts";
+import { EXAMPLE, everyText, parseSchedule } from "./schedule-text.ts";
 import { TERMINAL_TASK_STATES, validateTask, type TaskView } from "./task-runtime.ts";
 import { TaskConflictError } from "./task-store.server.ts";
 import { PRUNE_EVERY_MS, type PersistentTaskRuntime } from "./task-runtime.server.ts";
@@ -37,6 +38,8 @@ export type ProactiveDeps = {
 };
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
 const WORKSTATION = "workstation";
+/** An approval ends after 30 days, so no pause leaves more slots behind than this (48 a day is the limit). */
+const MAX_BACKLOG = (MAX_APPROVAL_MS / DAY + 2) * 48;
 const short = (e: unknown) => sanitize(e instanceof Error ? e.message : String(e), 200);
 const containsSecret = (value: unknown) => typeof value === "string" && CHECKPOINT_SECRET_PATTERNS.some(r => r.pattern.test(value));
 const owner = (actor: unknown, what: string) => { if (!isTrustedLocalActor(actor)) throw new Error(`${what} happens on the Windows workstation.`); };
@@ -121,6 +124,8 @@ export class ProactiveEngine {
     if (spec.expiresAt <= now) problems.push("The schedule's end date is already past.");
     if (spec.expiresAt > now + 365 * DAY) problems.push("A schedule lasts at most a year.");
     if (spec.trigger.type === "once" && nextSlot(spec.trigger, now) === null) problems.push("That time has already passed.");
+    const runs = slotsPerDay(spec.trigger);
+    if (runs > spec.maxRunsPerDay) problems.push(`This schedule runs ${runs} times a day, but it allows only ${spec.maxRunsPerDay} run${spec.maxRunsPerDay === 1 ? "" : "s"} a day.`);
     if (spec.trigger.type === "condition") {
       try { if (this.store.get("monitor", spec.trigger.monitorId).record.projectId !== spec.projectId) problems.push("The monitor belongs to another project."); }
       catch { problems.push("That monitor does not exist."); }
@@ -143,14 +148,16 @@ export class ProactiveEngine {
     }
     return problems;
   }
-  scheduleCreate(raw: { spec: unknown; id?: string }, actor: unknown) {
+  /** `approve`: the owner has just reviewed exactly this schedule and starts it, so nothing asks for the approval again. */
+  scheduleCreate(raw: { spec: unknown; id?: string; approve?: boolean }, actor: unknown) {
     owner(actor, "Creating a schedule");
     const spec = ScheduleSpecSchema.parse(raw.spec), now = this.now(), problems = this.validateSchedule(spec, now);
     if (problems.length) throw new Error(`Schedule refused: ${problems.join(" ")}`);
     const id = raw.id ?? `sch-${randomUUID()}`;
     const record: ScheduleRecord = { schema: "ma4.schedule.v1", id, projectId: spec.projectId, spec, specSha256: specHash(spec), state: "AWAITING_APPROVAL", approval: null,
       cursor: Math.max(now, spec.startsAt ?? 0), nextAt: nextSlot(spec.trigger, Math.max(now, spec.startsAt ?? 0)), retryAt: null, lastAttempt: null, lastFiredAt: null, createdAt: now, updatedAt: now };
-    const r = this.store.insert("schedule", record, WORKSTATION, now, [this.note("approval_required", "schedule", id, spec.title, "Approve this schedule before it can run.", "AWAITING_APPROVAL", "approve", `${id}:approval:${record.specSha256.slice(0, 12)}`)]);
+    const r = this.store.insert("schedule", record, WORKSTATION, now, raw.approve ? [] : [this.note("approval_required", "schedule", id, spec.title, "Approve this schedule before it can run.", "AWAITING_APPROVAL", "approve", `${id}:approval:${record.specSha256.slice(0, 12)}`)]);
+    if (raw.approve) return this.scheduleApprove(id, actor, { expectVersion: r.version });
     this.changed(`Schedule proposed: ${spec.title}`);
     return this.scheduleView(r.record, r.version);
   }
@@ -295,6 +302,33 @@ export class ProactiveEngine {
       budget: task ? task.envelope.budgets : null, expiresAt: spec.expiresAt, approvalUntil: Math.min(now + MAX_APPROVAL_MS, spec.expiresAt),
     };
   }
+  /**
+   * One typed sentence → a schedule specification with its preview, or what is unclear with an example that works.
+   * Workstation-only, changes nothing: the owner starts it with schedule.create.
+   */
+  draftSchedule(raw: { text: string; timeZone: string; projectId?: string; model?: string }, actor: unknown) {
+    owner(actor, "Writing an automation");
+    const roots = this.deps.roots?.list() ?? [];
+    const draft = parseSchedule(raw.text, { now: this.now(), timeZone: raw.timeZone, projectId: raw.projectId, model: raw.model, folders: roots.map(r => ({ id: r.id, label: r.label })) });
+    if (!draft.ok) return draft;
+    const refuse = (problem: string, example = EXAMPLE) => ({ ok: false as const, problem, example });
+    const preview = this.previewSchedule(draft.spec, actor);
+    if (!preview.ok || !("model" in preview)) return refuse(preview.problems.join(" "));
+    let say = draft.say;
+    if (draft.file) {
+      const { root, path } = draft.file, folder = roots.find(r => r.id === root)!, example = `every day at 18:00 check ${path} in ${folder.label}`;
+      const calls = preview.model.calls * slotsPerDay(draft.spec.trigger), most = this.store.policy().maxModelCallsPerDay;
+      if (calls > most) return refuse(`This would ask the local model ${calls} times a day; your limit for automations is ${most}. Ask for it less often.`, example);
+      try {
+        // A file that Bunny never reads would fail on every run; one that is only missing may still come.
+        if (!walk(folder, path).stat.isFile() && preview.model.runs) return refuse(`${path} is a folder. Name one file in it.`);
+      } catch (e) {
+        if (!/ was not found in /.test(short(e))) return refuse(`${short(e)} Check the name, also its capital letters.`);
+        say += ` There is no ${path} in that folder yet.`;
+      }
+    }
+    return { ok: true as const, spec: draft.spec, say, preview };
+  }
   previewMonitor(raw: unknown, actor: unknown) {
     owner(actor, "Previewing a monitor");
     const parsed = MonitorSpecSchema.safeParse(raw), now = this.now();
@@ -422,7 +456,7 @@ export class ProactiveEngine {
       return void this.store.update("schedule", s.id, { actor: "proactive", reason: "approval lapsed", now, expectVersion: version, to: "AWAITING_APPROVAL",
         notify: [this.note("permission_expired", "schedule", s.id, s.spec.title, "Its approval ended. Approve it again to keep it running.", "AWAITING_APPROVAL", "approve", `${s.id}:approval-ended:${s.approval?.at ?? 0}`)] });
     if (s.spec.trigger.type === "condition") return;
-    const pending = slotsBetween(s.spec.trigger, s.cursor, now);
+    const pending = slotsBetween(s.spec.trigger, s.cursor, now, MAX_BACKLOG);
     if (!pending.length) {
       const next = nextSlot(s.spec.trigger, s.cursor);
       if (next === null) return this.endSchedule(s, version, now, "COMPLETED", "Its one-time run is done.");
@@ -432,8 +466,12 @@ export class ProactiveEngine {
     if (s.retryAt !== null && s.retryAt > now) return;
     const latest = pending[pending.length - 1], earlier = pending.slice(0, -1);
     let v = version;
+    const off = "while Bunny-A was not running or the PC was asleep";
+    // Every pause of an hourly schedule leaves several slots behind: they are one notice, the latest one included.
+    if (s.spec.trigger.type === "interval" && earlier.length && s.spec.missedPolicy === "skip" && now - latest > s.spec.graceMs && s.lastAttempt?.slot !== latest)
+      return void this.missed(s, v, now, latest, pending.length, off);
     // Never all of them: earlier slots are recorded as missed with one notification, and only the latest is considered.
-    if (earlier.length) v = this.missed(s, v, now, earlier[earlier.length - 1], earlier.length, "while Bunny-A was not running or the PC was asleep");
+    if (earlier.length) v = this.missed(s, v, now, earlier[earlier.length - 1], earlier.length, off);
     const late = now - latest;
     // A slot that waited on a transient reason (model, window, previous run) and outlived its grace keeps that reason.
     const waited = s.lastAttempt?.slot === latest && s.lastAttempt.outcome === "defer" ? s.lastAttempt.reason : null;
@@ -464,8 +502,18 @@ export class ProactiveEngine {
       return v.corrupt || !TERMINAL_TASK_STATES.includes(v.state) ? [o.taskId!] : [];
     });
   }
+  /**
+   * Runs that count against the day's limit. Time triggers count the slots of the same calendar day: a rolling 24 hours
+   * would count yesterday's first run again when it began a few seconds late, and so refuse a run every day.
+   */
+  private runsOfDay(s: ScheduleRecord, slot: number, now: number): number {
+    const t = s.spec.trigger;
+    if (t.type === "condition") return this.store.runsSince(s.id, now - DAY);
+    const day = (at: number) => { const w = wallOf(t.timeZone, at); return `${w.y}-${w.m}-${w.d}`; }, today = day(slot);
+    return this.store.occurrences(s.id, 100).filter(o => ["execute", "queue", "notify"].includes(o.outcome) && day(o.slot) === today).length;
+  }
   /** Trusted facts for decide(), all read from the Host's own records at this instant. */
-  async facts(s: ScheduleRecord, now: number, change: ChangeClass): Promise<DecisionFacts> {
+  async facts(s: ScheduleRecord, now: number, change: ChangeClass, slot = now): Promise<DecisionFacts> {
     const goalRow = s.spec.goal ? (() => { try { return this.store.get("goal", s.spec.goal!.id).record; } catch { return null; } })() : null;
     const { steps, models } = this.modelSteps(s), policy = this.store.policy();
     const envelope = s.spec.action.type === "task" ? s.spec.action.envelope : null;
@@ -475,7 +523,7 @@ export class ProactiveEngine {
       now, intact: true, state: s.state, specSha256: s.specSha256, approval: s.approval, expiresAt: s.spec.expiresAt, envelopeExpiresAt: envelope?.expiresAt ?? null,
       goal: s.spec.goal ? (goalRow ? { state: goalRow.state, tasksUsed: goalRow.links.length, maxTasks: goalRow.spec.budget.maxTasks } : { state: "CANCELLED", tasksUsed: 0, maxTasks: 0 }) : null,
       change, action: s.spec.action.type, overlapping: this.activeTaskIds(s.id).length > 0,
-      runsToday: this.store.runsSince(s.id, now - DAY), maxRunsPerDay: s.spec.maxRunsPerDay,
+      runsToday: this.runsOfDay(s, slot, now), maxRunsPerDay: s.spec.maxRunsPerDay,
       proactiveEnabled: policy.enabled, activeTasks: this.activeTaskIds().length, maxConcurrentTasks: policy.maxConcurrentTasks,
       modelCallsToday: this.store.modelStepsSince(now - DAY), maxModelCallsPerDay: policy.maxModelCallsPerDay, modelSteps: steps, modelsAvailable,
       mayRunUnattended: this.deps.uiAttached() || (this.deps.runtime.store.policy().background && !!envelope?.background),
@@ -485,7 +533,7 @@ export class ProactiveEngine {
   /** Decides one trigger and records the decision and its occurrence atomically; then (only then) creates the task. */
   private async fire(s: ScheduleRecord, version: number, slot: number, key: string, change: ChangeClass, now: number) {
     if (this.store.occurrence(key)) return; // already decided, by this Host or another
-    const facts = await this.facts(s, now, change), d = decide(facts), time = s.spec.trigger.type !== "condition";
+    const facts = await this.facts(s, now, change, slot), d = decide(facts), time = s.spec.trigger.type !== "condition";
     const taskId = s.spec.action.type === "task" ? `ptask-${s.id.slice(0, 44)}-${key.slice(s.id.length + 1)}`.slice(0, 80) : null;
     // One transaction: the schedule's cursor, the occurrence (the duplicate guard) and its notification.
     const record = (outcome: Outcome, o: { to?: string; fired?: boolean } = {}, notify: NewNotification[] = []) => {
@@ -722,7 +770,12 @@ export class ProactiveEngine {
   }
   private triggerText(t: Trigger): string {
     if (t.type === "once") return `Once at ${t.at.replace("T", " ")} (${t.timeZone})`;
-    if (t.type === "daily") return `${t.days && t.days.length < 7 ? t.days.map(d => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d]).join(", ") : "Daily"} ${t.time} (${t.timeZone})`;
+    if (t.type === "monthly") return `Monthly on day ${t.day} at ${t.time} (${t.timeZone})`;
+    if (t.type !== "condition") {
+      const days = t.days && t.days.length < 7 ? t.days.map(d => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d]).join(", ") : null;
+      if (t.type === "daily") return `${days ?? "Daily"} ${t.time} (${t.timeZone})`;
+      return `Every ${everyText(t.everyMinutes)} from ${t.start} to ${t.end}${days ? `, ${days}` : ""} (${t.timeZone})`;
+    }
     try { return `When "${sanitize(this.store.get("monitor", t.monitorId).record.spec.label, 60)}" changes`; } catch { return "When a monitor reports a change"; }
   }
   /** A compact, durable "while you were away" summary; only what the Host recorded, nothing for time it was off. */
