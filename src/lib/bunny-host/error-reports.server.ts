@@ -285,7 +285,7 @@ function reason(raw: string, hide: readonly string[] = [], answer = ""): string 
   text = text.split(CAUSE).map((message) => {
     const lines = message.split(/[\r\n]+/).map((line) => line.trim()).filter(Boolean);
     let first = lines.shift() ?? "";
-    while (first.length < 40 && lines.length) first += ` ${lines.shift()}`;
+    while (first.length < 40 && lines.length && !/[.!?]$/.test(first)) first += ` ${lines.shift()}`;
     return first;
   }).filter(Boolean).join(": ");
   return redactDiagnosticString(hidePlaces(text)).replace(/\s+/g, " ").trim() || "No reason was given.";
@@ -655,7 +655,12 @@ export class ErrorReports {
       if (run && !known) work(RESEARCH, "research", why, /^(?:It took longer than|Runtime limit)/.test(why), [run.question, ...run.parts.map((part) => part.question)]);
     } else {
       const run = sources.goal();
-      if (run) work(GOAL, "goals", run.reason ?? "", /^The time limit/.test(run.reason ?? ""), [run.goal, ...(run.guidance ?? [])]);
+      if (run) {
+        const raw = run.reason ?? "";
+        // After the fixed opening sentence of a goal pause, the rest is a model summary or a file check.
+        const why = /^(Paused after \d+ rounds of improvement\.)/.exec(raw)?.[1] ?? raw;
+        work(GOAL, "goals", why, /^The time limit/.test(raw), [run.goal, ...(run.guidance ?? [])]);
+      }
     }
   }
 

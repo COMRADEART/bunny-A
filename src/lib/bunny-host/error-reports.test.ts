@@ -491,8 +491,18 @@ test("one happening is one report: the events of tasks, missions, research and g
     assert.deepEqual(await see(event("goal.needs_owner", { detail: "Goal paused: Build a page for my cat Mimi: No local" })), [["work_failed", "A goal", "goals", "No local Ollama model is available."]]);
     goal = { goal: "Build a page for my cat Mimi", reason: "The time limit of 6 hours was reached. Continue to give it more." };
     assert.deepEqual((await see(event("goal.needs_owner"))).map((one) => one[0]), ["work_cut_off"]);
+    goal = { goal: "Make a farewell page", reason: "Paused after 12 rounds of improvement. Grandma Rosalind's cancer treatment at Mercy Hospital is missing." };
+    assert.deepEqual(await see(event("goal.needs_owner")), [["work_failed", "A goal", "goals", "Paused after 12 rounds of improvement."]]);
+    const beforeSecondPause = reports.list().reports.length;
+    goal = { goal: "Make a farewell page", reason: "Paused after 12 rounds of improvement. Rosalind-cancer-diagnosis.json: The text is not valid JSON" };
+    assert.deepEqual(await see(event("goal.needs_owner")), [["work_failed", "A goal", "goals", "Paused after 12 rounds of improvement."]]);
+    assert.equal(reports.list().reports.length, beforeSecondPause, "same paused-goal report");
 
-    assert.doesNotMatch(readFileSync(r.file, "utf8"), /diary|letters|Alex|Mimi/i);
+    reports.failure(incident({ message: "node secret.js exited with 1.\nDear Rosalind, the doctors at Mercy Hospital say the cancer is back." }, { subsystem: "tasks" }), () => ["secret.js"]);
+    const cmdReport = reports.list().reports.find((one) => one.why.includes("exited with 1."));
+    assert.equal(cmdReport?.why, "node [your text] exited with 1.");
+
+    assert.doesNotMatch(readFileSync(r.file, "utf8"), /diary|letters|Alex|Mimi|Rosalind|Mercy/i);
     assert.deepEqual(await see(event("error.reported", { detail: "A task" }), event("host.fatal")), [], "a report is no reason for a report");
     const deleted = tasks.get("t1"); tasks.delete("t1"); assert.deepEqual(await see(event("task.failed", { taskId: "t1" }), event("mission.failed", { missionId: "nobody" }), event("mission.step.failed", { missionId: "nobody", detail: "?" })), []);
     // While the Host stops, what it stops falls over. That was asked for.
