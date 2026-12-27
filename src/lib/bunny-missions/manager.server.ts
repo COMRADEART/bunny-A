@@ -943,7 +943,11 @@ export class MissionManager {
     const full = this.placesFull(own);
     if (full) throw new CommandRefusedError(`${full}. ${this.cached.limits.maxActiveMissions === 1 ? "Wait until it is finished, or stop it." : "Wait until one is finished, or stop one."}`);
   }
-  approve(id: string, by: string, start = true, agenticRevision?: number, planReference?: string, coordinatorId?: string): MissionView {
+  /**
+   * Every reason to refuse an approval, asked before anything changes: {@link approve} begins with it, and a caller that
+   * has to write something of its own first (an Agent opens its run) asks before it does.
+   */
+  checkApproval(id: string, by: string, agenticRevision?: number, planReference?: string, coordinatorId?: string) {
     this.requireEnabled();
     const mission = this.store.mission(id);
     if (mission.state !== "waiting_for_approval" || !mission.requestedScope)
@@ -976,9 +980,9 @@ export class MissionManager {
     if (agentic) {
       this.agentic.assertRevision(agentic.id, agenticRevision ?? -1);
       if (agentic.plan_reference !== this.agenticPlanReference(id))
-        throw new Error("The offered plan changed; fresh exact scope review required.");
+        throw new CommandRefusedError("The offered plan changed; fresh exact scope review required.");
       if (agentic.current_state !== "WAITING_FOR_USER")
-        throw new Error("Agentic user consent is not pending.");
+        throw new CommandRefusedError("Agentic user consent is not pending.");
     }
     this.needPlace();
     const steps = this.store.steps(id);
@@ -995,6 +999,10 @@ export class MissionManager {
       throw new CommandRefusedError(
         "Provider execution scope changed or is missing; replan and review the new scope before approval.",
       );
+    return { mission, requestedScope, steps, agentic };
+  }
+  approve(id: string, by: string, start = true, agenticRevision?: number, planReference?: string, coordinatorId?: string): MissionView {
+    const { mission, requestedScope, steps, agentic } = this.checkApproval(id, by, agenticRevision, planReference, coordinatorId);
     const extra = steps.some((step) => step.scope.isolation === "worktree")
       ? [join(this.dataDirectory, "worktrees", id.slice(0, 8))]
       : [];
