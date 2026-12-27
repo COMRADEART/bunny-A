@@ -429,6 +429,7 @@ import SwiftUI
     checkNotices(s, wait: wait, capture: { capture(w.contentView!, $0) })
     checkAutomations(s, wait: wait, resize: { w.setContentSize($0) }, capture: { capture(w.contentView!, $0) })
     checkSidebarAndStudio(s, wait: wait, resize: { w.setContentSize($0) }, capture: { capture(w.contentView!, $0) })
+    checkLongAnswers(s, wait: wait, capture: { capture(w.contentView!, $0) })
     // The measured models: one chosen, one that failed.
     s.snapshot = ["modelLab": ["running": false, "best": ["code": "a:9b", "plan": "a:9b", "review": "a:9b"], "scores": [
       ["model": "a:9b", "code": 85, "plan": 90, "review": 100, "tokensPerSecond": 51.2, "detail": ["x"]], ["model": "b:30b", "error": "does not load"]]]]
@@ -1046,5 +1047,115 @@ extension Test {
     s.standIn = nil; s.snapshot = keptSnapshot; s.savedChats = keptChats; s.chatMessages = keptMessages
     s.config = keptConfig; s.config.save(); s.selectedTab = .chat
     resize(NSSize(width: 1200, height: 750))
+  }
+
+  /// A task's answer is followed until the task has ended, however long it takes.
+  @MainActor static func checkLongAnswers(_ s: AppStore, wait: @escaping Waiting, capture: (String) -> Void) {
+    let host = FakeHost(), chat = s.chatMessages, kept = s.snapshot, mode = s.composerMode
+    var now = Date(), looks = 0
+    /// How the task stands at each look; the last one stays. Nil: the Host cannot be reached. A minute passes with every look.
+    var looksLike: [[String: Any]?] = []
+    var atLook: (Int) -> Void = { _ in }
+    func task(_ state: String, _ output: String = "", _ more: [String: Any] = [:]) -> [String: Any] {
+      ["id": "t1", "state": state, "provider": "ollama", "model": "a:9b", "output": output].merging(more) { $1 }
+    }
+    s.standIn = HostStandIn(command: { action, data, order in
+      host.sent.append((action, data, order)); return host.answer(action, data)
+    }, state: {
+      let at = looks; looks += 1; now += 60; atLook(at)
+      guard let live = looksLike[min(at, looksLike.count - 1)] else { return nil }
+      return ["tasks": jsonStr(live, "id") == "t1" ? [live] : []]
+    })
+    s.clock = { now }; s.chatPause = 1_000_000; s.connected = true; s.selectedTab = .chat; s.composerMode = .ask
+    func ask(_ first: [String: Any], _ then: [[String: Any]?], look: @escaping (Int) -> Void = { _ in }, approves: Bool = true) -> ChatMessage {
+      s.chatMessages = []; host.sent = []; looks = 0; looksLike = then; atLook = look
+      host.answer = { action, _ in
+        action == "submit" ? FakeHost.ok(["task": first]) : action == "approve" && !approves ? FakeHost.no("The model is not installed.") : FakeHost.ok([:])
+      }
+      wait { await s.sendChat(prompt: "Write a long story", as: .ask) }
+      precondition(!s.chatSending && s.activeChatTaskId == nil && !s.chatMessages.contains { $0.isStreaming }, "the chat is still waiting")
+      return s.chatMessages.last!
+    }
+    let limit = "Runtime limit reached. No new text for 2 minutes."
+
+    // Fourteen minutes: the answer still arrives, whole.
+    var answer = ask(task("running"), Array(repeating: task("running", "Once upon"), count: 14) + [task("completed", "Once upon a time.")])
+    precondition(answer.text == "Once upon a time." && answer.note == nil, "gave up on a long answer: \(answer.text)")
+    precondition(answer.meta.contains("a:9b"))
+
+    // The time limit: the text stays, and one line says why it ends there. Without any text the reason takes its place.
+    answer = ask(task("running"), [task("running", "Once upon"), task("stopped", "Once upon a", ["stopReason": limit])])
+    precondition(answer.text == "Once upon a" && answer.note == "This answer ends here because the time limit was reached. No new text for 2 minutes.", answer.note ?? "no reason")
+    capture("answer-time-limit")
+    answer = ask(task("running"), [task("stopped", "", ["stopReason": "Runtime limit reached. One answer may take 15 minutes."])])
+    precondition(answer.text == "No answer arrived because the time limit was reached. One answer may take 15 minutes." && answer.note == nil, answer.text)
+    answer = ask(task("running"), [task("stopped", "Half", ["stopReason": "Runtime limit reached."])])
+    precondition(answer.note == "This answer ends here because the time limit was reached.", "an older Host gives no more than that")
+    // Stopped somewhere else, and an error in the middle of an answer.
+    answer = ask(task("running"), [task("stopped", "", ["stopReason": "User stopped the selected task."])])
+    precondition(answer.text == "Stopped." && answer.note == nil, answer.text)
+    answer = ask(task("running"), [task("failed", "", ["error": "The model does not load."])])
+    precondition(answer.text == "Error: The model does not load.")
+    answer = ask(task("running"), [task("failed", "Half", ["error": "The model does not load."])])
+    precondition(answer.text == "Half" && answer.note == "This answer was cut off: The model does not load.", answer.note ?? "no reason")
+
+    // An approval may take hours. Afterwards the words say that Bunny is at work.
+    var words: [String] = []
+    let cloud = ["provider": "claude", "model": "opus"]
+    answer = ask(task("waiting_for_approval", "", cloud), Array(repeating: task("waiting_for_approval", "", cloud), count: 300) + [task("running", "", cloud), task("running", "", cloud), task("completed", "Done.", cloud)],
+                 look: { _ in words.append(s.chatMessages.last!.text) })
+    precondition(answer.text == "Done." && words[1] == "Waiting in Approval Center…" && words.last == "Thinking…", "\(words.suffix(3))")
+    precondition(!host.sent.contains { $0.action == "approve" })
+    // A model on this Mac starts by itself; when that is refused, the chat says that it waits.
+    answer = ask(task("waiting_for_approval"), [task("running"), task("completed", "Here.")])
+    precondition(answer.text == "Here." && host.sent.map(\.action) == ["submit", "approve"])
+    words = []
+    answer = ask(task("waiting_for_approval"), [task("waiting_for_approval"), task("waiting_for_approval"), task("stopped")], look: { _ in words.append(s.chatMessages.last!.text) }, approves: false)
+    precondition(words.last == "Waiting in Approval Center…" && answer.text == "Stopped.", "\(words)")
+
+    // The Host is away for a moment, then for good; and it no longer knows the request.
+    answer = ask(task("running"), [task("running", "Once"), nil, task("running", "Once upon"), nil, task("completed", "Once upon a time.")])
+    precondition(answer.text == "Once upon a time." && answer.note == nil)
+    answer = ask(task("running"), [nil])
+    precondition(answer.text == "Bunny's service does not answer. When it is back, you find this request under Tasks." && looks < 10, answer.text)
+    answer = ask(task("running"), [task("running", "Once upon"), nil])
+    precondition(answer.text == "Once upon" && answer.note == "Bunny's service does not answer. When it is back, you find this request under Tasks.")
+    answer = ask(task("running"), [["id": "another"]])
+    precondition(answer.text == "Bunny's service no longer lists this request." && looks < 10, answer.text)
+
+    // Stop: what is there stays, and it is not called an answer that is still to come.
+    let stopAt = { (n: Int) in { (look: Int) in if look == n { Task { @MainActor in await s.stopActive() } } } }
+    answer = ask(task("running"), [task("running", "Once upon")], look: stopAt(6))
+    precondition(answer.text == "Once upon" && answer.meta.hasSuffix("stopped") && host.sent.last?.action == "stop" && host.sent.last?.data["id"] as? String == "t1", answer.meta)
+    answer = ask(task("running"), [task("running")], look: stopAt(2))
+    precondition(answer.text == "Stopped.", answer.text)
+    // Stop did not reach the Host: the owner is told.
+    s.toastMessage = nil
+    s.chatMessages = []; looks = 0; looksLike = [task("running")]; atLook = stopAt(2)
+    host.answer = { action, _ in action == "submit" ? FakeHost.ok(["task": task("running")]) : FakeHost.no("The request timed out.", uncertain: true) }
+    wait { await s.sendChat(prompt: "Write a long story", as: .ask) }
+    wait { try? await Task.sleep(nanoseconds: 50_000_000) }
+    precondition(s.toastMessage == "It could not be stopped: The request timed out.", s.toastMessage ?? "nothing")
+    s.toastMessage = nil
+
+    // New chat and another chat: the answer never lands there, and the old chat says where to look.
+    for other in [false, true] {
+      let past = SavedChat(id: UUID(), messages: (0..<4).map { ChatMessage(speaker: "Bunny", isUser: $0 % 2 == 0, text: "Old \($0)") })
+      let left = s.currentChatId
+      s.chatMessages = []; looks = 0; looksLike = [task("running")]; host.sent = []
+      host.answer = { action, _ in action == "submit" ? FakeHost.ok(["task": task("running")]) : FakeHost.ok([:]) }
+      var gone = false
+      atLook = { look in if look == 5 { Task { @MainActor in if other { await s.openChat(past) } else { await s.startNewChat() }; gone = true } } }
+      wait { await s.sendChat(prompt: "Write a long story", as: .ask) }
+      wait { while !gone { try? await Task.sleep(nanoseconds: 5_000_000) } }
+      looksLike = [task("completed", "Too late")]
+      wait { await s.refreshState(); try? await Task.sleep(nanoseconds: 50_000_000) }
+      precondition(s.currentChatId != left && s.chatMessages.map(\.text) == (other ? past.messages.map(\.text) : []), "the answer landed in another chat")
+      precondition(ChatArchive.list().first { $0.id == left }!.messages.last!.text == "No answer arrived here yet. See **Tasks** for this request.")
+      precondition(!host.sent.contains { $0.action == "stop" }, "leaving a chat does not stop the work")
+      try? ChatArchive.delete(left)
+    }
+
+    s.standIn = nil; s.clock = { Date() }; s.chatPause = 500_000_000; s.snapshot = kept; s.chatMessages = chat; s.composerMode = mode; s.connected = true
   }
 }
