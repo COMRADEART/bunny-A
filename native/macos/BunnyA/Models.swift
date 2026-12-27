@@ -29,6 +29,8 @@ struct AppConfiguration: Codable {
     var notchTheme: String = "Orbit" // Orbit | System | Light | Dark | HighContrast
     var pinnedModel: String = "auto"
     var macNotices: Bool = false
+    var sidebarCollapsed: Bool = false
+    var inspectorOpen: Bool = false
 
     var edge: NotchEdge {
         get { NotchEdge(rawValue: notchEdge) ?? .top }
@@ -69,7 +71,9 @@ extension AppConfiguration {
         self.init(notchEdge: read(.notchEdge, standard.notchEdge), notchOffsetRatio: read(.notchOffsetRatio, standard.notchOffsetRatio),
                   notchCollapsed: read(.notchCollapsed, standard.notchCollapsed), reducedMotion: read(.reducedMotion, standard.reducedMotion),
                   notchTheme: read(.notchTheme, standard.notchTheme), pinnedModel: read(.pinnedModel, standard.pinnedModel),
-                  macNotices: read(.macNotices, standard.macNotices))
+                  macNotices: read(.macNotices, standard.macNotices),
+                  sidebarCollapsed: read(.sidebarCollapsed, standard.sidebarCollapsed),
+                  inspectorOpen: read(.inspectorOpen, standard.inspectorOpen))
     }
 }
 
@@ -348,6 +352,7 @@ enum MissionWords {
 
 enum WorkstationTab: String, CaseIterable, Identifiable {
     case chat = "Chat"
+    case automations = "Automations"
     case tasks = "Tasks"
     case skydrive = "SkyDrive"
     case approvals = "Approvals"
@@ -359,6 +364,7 @@ enum WorkstationTab: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .chat: return "Chat"
+        case .automations: return "Automations"
         case .tasks: return "Tasks"
         case .skydrive: return "SkyDrive"
         case .approvals: return "Approvals"
@@ -370,6 +376,7 @@ enum WorkstationTab: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .chat: return "bubble.left.and.bubble.right.fill"
+        case .automations: return "clock.arrow.circlepath"
         case .tasks: return "square.stack.3d.up.fill"
         case .skydrive: return "externaldrive.fill.badge.icloud"
         case .approvals: return "checkmark.seal.fill"
@@ -381,11 +388,12 @@ enum WorkstationTab: String, CaseIterable, Identifiable {
     var shortcutDigit: String? {
         switch self {
         case .chat: return "1"
-        case .tasks: return "2"
-        case .skydrive: return "3"
-        case .approvals: return "4"
-        case .memory: return "5"
-        case .settings: return "6"
+        case .automations: return "2"
+        case .tasks: return "3"
+        case .skydrive: return "4"
+        case .approvals: return "5"
+        case .memory: return "6"
+        case .settings: return "7"
         }
     }
 }

@@ -42,7 +42,8 @@ final class AppStore: ObservableObject {
 
     // Chat state
     @Published var chatMessages: [ChatMessage] = [] { didSet { scheduleChatSave() } }
-    @Published var savedChats: [SavedChat] = []
+    @Published var savedChats: [SavedChat] = ChatArchive.list()
+    @Published var chatSearchQuery: String = ""
     @Published var chatHistoryOpen: Bool = false
     @Published var chatDeleteCandidate: UUID? = nil
     private(set) var currentChatId = UUID()
@@ -90,11 +91,20 @@ final class AppStore: ObservableObject {
     var toldReminders: Set<String> = []
     var waitingReminders: [String] = []
 
-    // Automations (Automations.swift): what is being changed, by automation or by message
+    // Automations (Automations.swift & AutomationsStudio.swift)
     @Published var automationsBusy: Set<String> = []
+    @Published var automationRunBusy: Set<String> = []
     @Published var automationToStop: String? = nil
     @Published var automationProblem: (id: String, version: Int, text: String)? = nil
     @Published var finishedAutomationsOpen = false
+    @Published var automationStudioOpen = false
+    @Published var automationEditingId: String? = nil
+    @Published var automationEditingVersion: Int? = nil
+    @Published var automationHistoryOpen: Set<String> = []
+    @Published var automationStudioForm = AutomationStudioForm()
+    @Published var automationStudioPreview: [String: Any]? = nil
+    @Published var automationStudioPreviewBusy = false
+    @Published var automationStudioError: String? = nil
 
     var standIn: HostStandIn? = nil
     private var startedProgram: ProgramStamp? = nil

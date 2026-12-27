@@ -131,6 +131,7 @@ struct WorkstationRootView: View {
     private var contentView: some View {
         switch store.selectedTab {
         case .chat: ChatScreen(store: store)
+        case .automations: AutomationsScreen(store: store)
         case .tasks: TasksHubScreen(store: store, onToggleLiveSkydive: onToggleLiveSkydive)
         case .skydrive: SkyDriveScreen(store: store)
         case .approvals:
