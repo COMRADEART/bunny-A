@@ -1,5 +1,5 @@
 import type { Mode, ProviderId } from "../orch/types.ts";
-import type { MissionManager } from "./manager.server.ts";
+import { NewPlanNeeded, type MissionManager } from "./manager.server.ts";
 import type { GrantPolicy, SkillStep, SkillValidation } from "./types.ts";
 import { isAbsolute } from "node:path";
 import { statSync } from "node:fs";
@@ -71,7 +71,14 @@ export async function missionCommand(missions: MissionManager, action: string, d
       return { mission: missions.view(missions.start(missions.mission(mission.id))) };
     }
     case "mission.stop": return { mission: await missions.stop(id(data.id), access.actor) };
-    case "mission.retry": return { mission: missions.retry(id(data.id), access.actor) };
+    case "mission.retry":
+      try { return { mission: missions.retry(id(data.id), access.actor) }; }
+      catch (error) {
+        // "Try again" in the app: an approval runs out after a while. Then a new plan is made, which runs nothing before it is approved.
+        if (data.orPlan !== true || !(error instanceof NewPlanNeeded)) throw error;
+        teamRoute(missions, data.id);
+        return { mission: await missions.replan(id(data.id), access.actor) };
+      }
     // M-A-3 T13.3 N-C: never in REMOTE; only the workstation reconciles an uncertain outcome.
     case "mission.reconcile": return { mission: await missions.reconcile(id(data.id), id(data.stepId), data.resolution, access.actor) };
     case "mission.respond": {

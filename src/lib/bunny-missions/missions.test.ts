@@ -556,6 +556,64 @@ test("dependency failure blocks dependents and fails the mission after bounded r
     assert.ok(env.missions.inbox.recent().some((e) => e.kind === "failure" && e.missionId === view.id));
   } finally { await env.cleanup(); }
 });
+/** A mission of one step that failed; `approval` "over" is one whose approval ran out meanwhile. */
+async function failedMission(env: Awaited<ReturnType<typeof setup>>, approval: "valid" | "over") {
+  env.missions.configure({ limits: { maxRetriesPerStep: 0 } }, "test");
+  const view = env.missions.create({ objective: "Tidy the notes", mode: "balanced", origin: "workstation", steps: [model("A", "a")] });
+  env.missions.approve(view.id, "workstation");
+  await until(() => env.launched.length === 1, "launch");
+  env.launched[0].finish({ ok: false, output: "", error: "provider crashed" });
+  await until(() => env.missions.mission(view.id).state === "failed", "failure");
+  if (approval === "over") {
+    const store = env.missions.store;
+    store.saveAuthorization({ ...store.authorization(env.missions.mission(view.id).authorizationId!)!, expiresAt: Date.now() - 1 });
+  }
+  return view.id;
+}
+const tryAgain = (env: Awaited<ReturnType<typeof setup>>, id: string, orPlan = true, local = true) => missionCommand(env.missions, "mission.retry", { id, ...(orPlan ? { orPlan } : {}) }, { local, actor: "workstation" });
+test("try again: while the approval is valid the failed step runs once more, without a new plan", async () => {
+  const env = await setup();
+  try {
+    const id = await failedMission(env, "valid");
+    await tryAgain(env, id);
+    await until(() => env.launched.length === 2, "the step again");
+    assert.equal(env.missions.mission(id).planning.replans, 0);
+  } finally { await env.cleanup(); }
+});
+test("try again: when the approval has run out a new plan waits for approval, and nothing runs before it", async () => {
+  const env = await setup();
+  try {
+    const id = await failedMission(env, "over");
+    const { mission } = await tryAgain(env, id) as { mission: { state: string } };
+    assert.equal(mission.state, "waiting_for_approval");
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(env.launched.length, 1, "nothing was launched");
+    assert.equal(env.missions.mission(id).authorizationId, null);
+    assert.equal(env.missions.mission(id).planning.replans, 1);
+  } finally { await env.cleanup(); }
+});
+test("try again: a step that used up its attempts gets a new plan too", async () => {
+  const env = await setup();
+  try {
+    const id = await failedMission(env, "valid"), step = env.missions.store.steps(id)[0];
+    env.missions.store.saveStep({ ...step, attempts: [step.attempts[0], step.attempts[0]] });
+    await assert.rejects(tryAgain(env, id, false), { name: "CommandRefusedError", message: /attempt ceiling/ });
+    assert.equal((await tryAgain(env, id) as { mission: { state: string } }).mission.state, "waiting_for_approval");
+  } finally { await env.cleanup(); }
+});
+test("try again: a refusal says why instead of 'Host command failed', and a phone cannot ask for it", async () => {
+  const env = await setup();
+  try {
+    const id = await failedMission(env, "over");
+    await assert.rejects(tryAgain(env, id, false), { name: "CommandRefusedError", message: /expired or was revoked/ });
+    assert.equal(env.missions.mission(id).state, "failed", "a refused retry changes nothing");
+    await assert.rejects(tryAgain(env, id, true, false), /workstation access/);
+    env.missions.configure({ limits: { maxReplans: 0 } }, "test");
+    await assert.rejects(tryAgain(env, id), { name: "CommandRefusedError", message: /as many new plans as allowed \(0\)/ });
+    await env.missions.stop(id, "workstation");
+    await assert.rejects(tryAgain(env, id), { name: "CommandRefusedError", message: /Only failed or waiting/ });
+  } finally { await env.cleanup(); }
+});
 test("mission stop cancels only its own children and never auto-retries", async () => {
   const env = await setup();
   try {

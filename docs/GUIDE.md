@@ -141,7 +141,7 @@ A SkyDive reads no sources: the model writes from memory, and the briefing says 
 
 Open **Tasks (`⌘2`)** to supervise autonomous work:
 
-- **Agents Sub-Tab:** View all 4 Personal Agents (**Gada**, **Spear**, **Vishnu Chakra**, **Sword**), inspect active Missions/steps, pause/resume/stop tasks, or jump to plan review.
+- **Agents Sub-Tab:** View all 4 Personal Agents (**Gada**, **Spear**, **Vishnu Chakra**, **Sword**), inspect active Missions/steps, pause/resume/stop tasks, or jump to plan review. A Mission that needs you stands first and says why it stopped. **Try again** runs the failed step once more; when your approval has run out (it holds for half an hour up to two hours) Bunny makes a new plan instead, which waits for your approval.
 - **Projects Sub-Tab:**
   - **Register Workspace Folder:** Add any local repository/folder so Bunny-A can inspect it and attach `@project:` / `@file:` context safely.
   - **Submit Multi-Agent Mission:** Draft a Planner → Worker → Tester execution plan for a project.

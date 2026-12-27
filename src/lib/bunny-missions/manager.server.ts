@@ -118,6 +118,8 @@ const REVIEW_BYTES = 8192;
 export const DEVICE_ANSWER_TTL_MS = DESKTOP_GRANT_TTL_MS;
 /** M-A-3 T9R-F01: the project changed between a desktop-required ask and the workstation's answer. */
 class DesktopRequestStale extends CommandRefusedError {}
+/** The failed step cannot run again under this approval; a new plan can. Thrown before anything changes. */
+export class NewPlanNeeded extends CommandRefusedError {}
 
 /** M-A-3 T11: how long team model work waits for the local provider to become ready before failing normally. */
 const TEAM_PROVIDER_WAIT_MS = 120_000;
@@ -4886,12 +4888,12 @@ export class MissionManager {
     this.requireEnabled();
     let mission = this.store.mission(id);
     if (!["failed", "waiting_for_user"].includes(mission.state))
-      throw new Error("Only failed or waiting missions can be retried.");
+      throw new CommandRefusedError("Only failed or waiting missions can be retried.");
     const envelope = mission.authorizationId
       ? this.store.authorization(mission.authorizationId)
       : null;
     if (!envelope || envelope.revokedAt || envelope.expiresAt <= Date.now())
-      throw new Error(
+      throw new NewPlanNeeded(
         "The mission authorization expired or was revoked; replan to approve it again.",
       );
     // M-A-3 T9R-F02: a step waiting for promotion is retried by staging its change again for a fresh review. Every
@@ -4901,7 +4903,7 @@ export class MissionManager {
     // M-A-3 T11: a superseded original keeps its failure as history; only live steps are retried.
     const retryable = [...before.filter((step) => step.state === "failed" && !step.team?.supersededBy), ...waitingPromotion];
     if (!retryable.length && !before.some((step) => step.state === "blocked"))
-      throw new Error("No failed step to retry.");
+      throw new CommandRefusedError("No failed step to retry.");
     // T13.3 N-C: a step whose last attempt may already have taken effect is never replayed before the owner reconciles it.
     const unreconciled = retryable.filter((step) => step.reconciliation?.required);
     if (unreconciled.length)
@@ -4909,7 +4911,7 @@ export class MissionManager {
     for (const step of retryable)
       // Explicit retries are still bounded: at most twice the automatic per-step limit plus one.
       if (step.attempts.length > step.maxRetries * 2 + 1)
-        throw new Error(
+        throw new NewPlanNeeded(
           `${step.role} reached its attempt ceiling (${step.attempts.length}); replan instead.`,
         );
     // M-A-3 T9R-F01: a trusted-desktop grant covers one attempt; Retry always asks again (after every refusal check).
@@ -4968,17 +4970,17 @@ export class MissionManager {
     this.requireEnabled();
     const mission = this.store.mission(id);
     if (!["waiting_for_approval", "waiting_for_user", "failed"].includes(mission.state))
-      throw new Error(
+      throw new CommandRefusedError(
         "Replanning is possible while waiting for approval, waiting for you, or after a failure.",
       );
     if (this.store.steps(id).some((step) => STEP_LIVE.includes(step.state)))
-      throw new Error("Steps are still running; stop them first.");
+      throw new CommandRefusedError("Steps are still running; stop them first.");
     // T13.3 N-C: a new plan would re-do work that may already have taken effect; the owner reconciles it first.
     const uncertain = this.store.steps(id).filter((step) => step.reconciliation?.required);
     if (uncertain.length)
       throw new CommandRefusedError(`OUTCOME_UNCERTAIN: ${uncertain.map((step) => step.role).join(", ")} may already have taken effect. Reconcile it (mission.reconcile) before replanning.`);
     if (mission.planning.replans >= this.cached.limits.maxReplans)
-      throw new Error(`Replan limit (${this.cached.limits.maxReplans}) reached.`);
+      throw new CommandRefusedError(`This mission already got as many new plans as allowed (${this.cached.limits.maxReplans}). Stop it and start it anew.`);
     // M-A-3 T11: a team Mission is replanned only by its Planner Agent, and only before any execution step completed.
     if (mission.team) {
       if (explicit !== undefined) throw new CommandRefusedError("A team Mission is planned by its Planner Agent; explicit steps are refused.");

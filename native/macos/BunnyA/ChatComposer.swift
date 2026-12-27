@@ -319,6 +319,42 @@ struct CodeBlockCard: View {
 
 // MARK: - Inline Live Task Cards (Mission + SkyDive inside Chat)
 
+/// Try again and Stop, wherever a mission is shown.
+struct MissionButtons: View {
+    let mission: [String: Any]
+    @ObservedObject var store: AppStore
+
+    var body: some View {
+        let id = jsonStr(mission, "id")
+        HStack(spacing: 8) {
+            if MissionWords.canTryAgain(mission) {
+                Button("Try again") { Task { await store.tryAgain(mission: id) } }.buttonStyle(GlassPrimaryButtonStyle())
+            }
+            if MissionWords.canStop(mission) {
+                Button("Stop") { Task { await store.stopMission(id) } }.tint(BunnyPalette.negative)
+            }
+        }.disabled(store.missionBusy != nil)
+    }
+}
+
+/// Why a mission waits or failed, and what went wrong with the last press.
+struct MissionWhy: View {
+    let mission: [String: Any]
+    @ObservedObject var store: AppStore
+
+    var body: some View {
+        let why = MissionWords.why(mission)
+        if !why.isEmpty {
+            Text(why).font(.system(size: 12)).foregroundColor(BunnyPalette.text).fixedSize(horizontal: false, vertical: true)
+        }
+        if let problem = store.missionProblem, problem.id == jsonStr(mission, "id") {
+            Label(problem.text, systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 12, weight: .semibold)).foregroundColor(BunnyPalette.warning)
+                .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        }
+    }
+}
+
 struct InlineMissionCard: View {
     let missionId: String
     @ObservedObject var store: AppStore
@@ -333,15 +369,16 @@ struct InlineMissionCard: View {
         HStack(spacing: 10) {
             Image(systemName: "hammer.circle.fill")
                 .font(.system(size: 18))
-                .foregroundColor(state == "completed" ? BunnyPalette.positive : (state == "waiting_for_approval" ? BunnyPalette.warning : BunnyPalette.glow))
+                .foregroundColor(state == "completed" ? BunnyPalette.positive : (["waiting_for_approval", "waiting_for_user"].contains(state) ? BunnyPalette.warning : BunnyPalette.glow))
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundColor(BunnyPalette.text)
                     .lineLimit(1)
-                Text("STATE: \(state.uppercased())\(steps.isEmpty ? "" : " · \(doneCount)/\(steps.count) steps")")
+                Text("STATE: \(MissionWords.state(["state": state]).uppercased())\(steps.isEmpty ? "" : " · \(doneCount)/\(steps.count) steps")")
                     .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                     .foregroundColor(BunnyPalette.muted)
+                if let live { MissionWhy(mission: live, store: store) }
             }
             if let category = store.categoryLabel(mission: missionId) {
                 Text(category).font(.system(size: 11, weight: .semibold)).foregroundColor(BunnyPalette.text).lineLimit(1)
@@ -362,16 +399,7 @@ struct InlineMissionCard: View {
             }
             .buttonStyle(GlassSecondaryButtonStyle())
             .controlSize(.small)
-            if ["running", "planning", "waiting_for_approval"].contains(state.lowercased()) {
-                Button("Stop") {
-                    Task {
-                        _ = await store.sendCommand("mission.stop", data: ["id": missionId])
-                        await store.refreshState()
-                    }
-                }
-                .tint(BunnyPalette.negative)
-                .controlSize(.small)
-            }
+            if let live { MissionButtons(mission: live, store: store).controlSize(.small) }
         }
         .padding(10)
         .background(BunnyPalette.field.opacity(0.9))
@@ -1659,7 +1687,7 @@ private struct OrbitActivity: View {
     }
 
     private var mission: some View {
-        let current = store.missions.first { ["running", "planning", "waiting_for_approval"].contains(jsonStr($0, "state")) }
+        let current = MissionWords.current(store.missions)
         return GlassCard(padding: 18) {
             VStack(alignment: .leading, spacing: 14) {
                 Text("CURRENT MISSION").font(.system(size: 11, weight: .semibold, design: .monospaced))
@@ -1668,7 +1696,7 @@ private struct OrbitActivity: View {
                     let steps = jsonArray(m, "steps")
                     let done = steps.filter { jsonStr($0, "state") == "completed" }.count
                     Text(jsonStr(m, "title", default: jsonStr(m, "objective"))).font(.title3.bold()).lineLimit(2)
-                    Text(jsonStr(m, "state").replacingOccurrences(of: "_", with: " ").capitalized)
+                    Text(MissionWords.state(m))
                         .foregroundColor(BunnyPalette.muted)
                     if !steps.isEmpty {
                         ProgressView(value: Double(done), total: Double(steps.count)).tint(BunnyPalette.glow)
