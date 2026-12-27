@@ -203,12 +203,20 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "Bunny A")
         appMenu.addItem(withTitle: "Show Workstation", action: #selector(menuShowMain), keyEquivalent: "")
+        appMenu.addItem(withTitle: "Settings", action: #selector(menuOpenSettings), keyEquivalent: ",")
+        appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(withTitle: "Toggle Live Skydive HUD (⌃Space)", action: #selector(menuToggleLiveSkydive), keyEquivalent: "")
         appMenu.addItem(withTitle: "Toggle Glass Notch", action: #selector(menuToggleNotch), keyEquivalent: "g")
         appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(withTitle: "Quit Bunny A", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         mainMenu.addItem(appItem)
+
+        let fileItem = NSMenuItem()
+        let fileMenu = NSMenu(title: "File")
+        fileMenu.addItem(withTitle: "New chat", action: #selector(menuNewChat), keyEquivalent: "n")
+        fileItem.submenu = fileMenu
+        mainMenu.addItem(fileItem)
 
         let editItem = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
@@ -221,6 +229,15 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = editMenu
         mainMenu.addItem(editItem)
+
+        let viewItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "View")
+        viewMenu.addItem(withTitle: "Toggle Sidebar", action: #selector(menuToggleSidebar), keyEquivalent: "\\")
+        let inspectorItem = NSMenuItem(title: "Toggle Activity", action: #selector(menuToggleInspector), keyEquivalent: "i")
+        inspectorItem.keyEquivalentModifierMask = [.command, .option]
+        viewMenu.addItem(inspectorItem)
+        viewItem.submenu = viewMenu
+        mainMenu.addItem(viewItem)
 
         let windowItem = NSMenuItem()
         let windowMenu = NSMenu(title: "Window")
@@ -235,7 +252,7 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         navMenu.addItem(NSMenuItem.separator())
 
         let mapped: [(WorkstationTab, String)] = [
-            (.chat, "1"), (.tasks, "2"), (.skydrive, "3"), (.approvals, "4"), (.memory, "5"), (.settings, "6")
+            (.chat, "1"), (.automations, "2"), (.tasks, "3"), (.skydrive, "4"), (.approvals, "5"), (.memory, "6"), (.settings, "7")
         ]
         for (idx, pair) in mapped.enumerated() {
             let item = NSMenuItem(title: pair.0.label, action: #selector(menuSelectTab(_:)), keyEquivalent: pair.1)
@@ -249,13 +266,33 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     }
 
     @objc private func menuShowMain() { showMainWindow() }
+    @objc private func menuNewChat() {
+        Task {
+            await store.startNewChat()
+            store.savedChats = ChatArchive.list()
+            store.selectedTab = .chat
+        }
+        showMainWindow()
+    }
+    @objc private func menuToggleSidebar() {
+        store.toggleSidebar()
+        showMainWindow()
+    }
+    @objc private func menuToggleInspector() {
+        store.toggleInspector()
+        showMainWindow()
+    }
+    @objc private func menuOpenSettings() {
+        store.selectedTab = .settings
+        showMainWindow()
+    }
     @objc private func menuToggleLiveSkydive() { liveSkydive.toggleHud() }
     @objc private func menuOpenApprovals() { store.selectedTab = .approvals; showMainWindow() }
     @objc private func menuToggleNotch() { toggleNotch() }
     @objc private func menuRefresh() { Task { await store.refreshState() } }
 
     @objc private func menuSelectTab(_ sender: NSMenuItem) {
-        let mapped: [WorkstationTab] = [.chat, .tasks, .skydrive, .approvals, .memory, .settings]
+        let mapped: [WorkstationTab] = [.chat, .automations, .tasks, .skydrive, .approvals, .memory, .settings]
         if sender.tag >= 0 && sender.tag < mapped.count {
             store.selectedTab = mapped[sender.tag]
             showMainWindow()

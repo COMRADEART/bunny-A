@@ -793,34 +793,71 @@ private let SLASH_PALETTE: [SlashCommandItem] = [
 struct ChatScreen: View {
     @ObservedObject var store: AppStore
 
+    private var activityNeedsAttention: Bool {
+        !store.pendingApprovals.isEmpty || MissionWords.current(store.missions) != nil
+    }
+
     var body: some View {
         GeometryReader { area in
-            HStack(alignment: .top, spacing: 8) {
+            HStack(alignment: .top, spacing: 0) {
                 conversation(compact: area.size.height < 590 || store.composerMode == .build && area.size.height < 670)
-                    .frame(maxWidth: .infinity)
-                if area.size.width >= 960 {
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if store.config.inspectorOpen && area.size.width >= 860 {
+                    Rectangle()
+                        .fill(BunnyPalette.border)
+                        .frame(width: 1)
                     OrbitActivity(store: store)
-                        .frame(width: min(310, area.size.width * 0.26))
-                        .padding(.vertical, 18)
-                        .padding(.trailing, 24)
+                        .frame(width: min(310, max(256, area.size.width * 0.27)))
+                        .padding(.vertical, 16)
+                        .padding(.horizontal, 16)
                 }
             }
-            .padding(.leading, 8)
         }
     }
 
     private func conversation(compact: Bool) -> some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 0) {
             AdaptiveToolbar(spacing: 8) {
-                HStack(spacing: 7) {
-                    Circle().fill(store.connected ? BunnyPalette.positive : BunnyPalette.negative)
-                        .frame(width: 7, height: 7)
-                    Text(store.connected ? "Host connected" : "Host offline")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(BunnyPalette.muted)
-                }.help(store.statusText)
-            } trailing: {
                 HStack(spacing: 8) {
+                    if store.config.sidebarCollapsed {
+                        Button {
+                            store.toggleSidebar()
+                        } label: {
+                            Image(systemName: "sidebar.leading")
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundColor(BunnyPalette.text)
+                                .frame(width: 28, height: 28)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(Color.white.opacity(0.06))
+                                )
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Show sidebar ⌘\\")
+                        .accessibilityLabel("Show sidebar")
+
+                        Button {
+                            Task {
+                                await store.startNewChat()
+                                store.savedChats = ChatArchive.list()
+                            }
+                        } label: {
+                            Image(systemName: "plus.message")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(BunnyPalette.text)
+                                .frame(width: 28, height: 28)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(Color.white.opacity(0.06))
+                                )
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("New chat ⌘N")
+                        .accessibilityLabel("New chat")
+                    }
+
                     Picker("Speaker", selection: $store.selectedSpeakerSlot) {
                         Text("Bunny (Main)").tag(0)
                         Text("Gada (Slot 1)").tag(1)
@@ -829,7 +866,7 @@ struct ChatScreen: View {
                         Text("Sword (Slot 4)").tag(4)
                     }
                     .labelsHidden()
-                    .frame(width: 138)
+                    .frame(width: 132)
 
                     Picker("Model", selection: $store.selectedModelId) {
                         ForEach(store.modelOptions) { opt in
@@ -837,28 +874,68 @@ struct ChatScreen: View {
                         }
                     }
                     .labelsHidden()
-                    .frame(width: 205)
+                    .frame(width: 195)
+                }
+            } trailing: {
+                HStack(spacing: 8) {
+                    if store.config.sidebarCollapsed && !store.connected {
+                        HStack(spacing: 5) {
+                            Circle().fill(BunnyPalette.negative).frame(width: 6.5, height: 6.5)
+                            Text("Offline")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundColor(BunnyPalette.muted)
+                        }
+                        .help(store.statusText)
+                    }
 
                     GlassCapabilityToggle(label: "Local only", isOn: $store.localOnly)
 
-                    Button { store.showChatHistory() } label: {
-                        Label("Chats", systemImage: "clock.arrow.circlepath")
+                    Button {
+                        store.toggleInspector()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "sidebar.trailing")
+                                .font(.system(size: 12, weight: .medium))
+                            Text("Activity")
+                                .font(.system(size: 12, weight: store.config.inspectorOpen ? .semibold : .medium))
+                            if activityNeedsAttention {
+                                Circle()
+                                    .fill(BunnyPalette.warning)
+                                    .frame(width: 6, height: 6)
+                            }
+                        }
+                        .foregroundColor(store.config.inspectorOpen ? BunnyPalette.glow : BunnyPalette.text)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(store.config.inspectorOpen ? BunnyPalette.action.opacity(0.18) : BunnyPalette.elevated.opacity(0.68))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(
+                                    store.config.inspectorOpen ? BunnyPalette.glow.opacity(0.42) : Color.white.opacity(0.14),
+                                    lineWidth: 1
+                                )
+                        )
                     }
-                    .buttonStyle(GlassSecondaryButtonStyle())
-                    .help("See and reopen past chats")
-                    .popover(isPresented: $store.chatHistoryOpen, arrowEdge: .bottom) { ChatHistoryList(store: store) }
-
-                    Button { Task { await store.startNewChat() } } label: {
-                        Label("New", systemImage: "plus")
-                    }
-                    .buttonStyle(GlassSecondaryButtonStyle())
+                    .buttonStyle(.plain)
+                    .help(store.config.inspectorOpen ? "Hide activity ⌥⌘I" : "Show activity ⌥⌘I")
+                    .accessibilityLabel(store.config.inspectorOpen ? "Hide activity inspector" : "Show activity inspector")
+                    .accessibilityAddTraits(store.config.inspectorOpen ? .isSelected : [])
                 }
             }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 10)
 
-            // Messages Stream
+            Rectangle()
+                .fill(BunnyPalette.border.opacity(0.65))
+                .frame(height: 1)
+
+            // Messages Stream (centered reading column, full-width scroll track)
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
+                    LazyVStack(alignment: .leading, spacing: 14) {
                         if store.chatMessages.isEmpty {
                             OrbitWelcome(compact: compact)
                                 .containerRelativeFrame(.vertical, alignment: .center)
@@ -868,7 +945,10 @@ struct ChatScreen: View {
                                 .id(msg.id)
                         }
                     }
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 14)
+                    .frame(maxWidth: 820, alignment: .leading)
+                    .frame(maxWidth: .infinity)
                 }
                 .onChange(of: store.chatMessages.count) {
                     if let last = store.chatMessages.last {
@@ -882,28 +962,35 @@ struct ChatScreen: View {
                 }
             }
 
-            // Inline Voice Quick Bar
-            if jsonBool(store.voiceState, "open") || !store.chatMessages.isEmpty { voiceQuickBar }
+            // Centered composer and contextual bars
+            VStack(spacing: 8) {
+                // Inline Voice Quick Bar
+                if jsonBool(store.voiceState, "open") || !store.chatMessages.isEmpty { voiceQuickBar }
 
-            // Contextual Popups (/ Slash Commands or @ Mention Suggestions)
-            if let slashMatches = matchingSlashCommands(), !slashMatches.isEmpty {
-                slashPaletteView(slashMatches)
-            } else if let mentionMatches = matchingMentionSuggestions(), !mentionMatches.isEmpty {
-                mentionPaletteView(mentionMatches)
-            }
-
-            // Claude Code / Codex Multi-Line Composer
-            composerPanel
-            if store.chatMessages.isEmpty && !compact && store.chatDraft.isEmpty {
-                HStack(spacing: 22) {
-                    suggestion("Plan a release", "list.bullet.clipboard", .plan, "/plan Plan the next release")
-                    suggestion("Review code", "chevron.left.forwardslash.chevron.right", .ask, "/review ")
-                    suggestion("Research sync", "telescope", .skydive, "/skydive Compare offline sync strategies")
+                // Contextual Popups (/ Slash Commands or @ Mention Suggestions)
+                if let slashMatches = matchingSlashCommands(), !slashMatches.isEmpty {
+                    slashPaletteView(slashMatches)
+                } else if let mentionMatches = matchingMentionSuggestions(), !mentionMatches.isEmpty {
+                    mentionPaletteView(mentionMatches)
                 }
-                .padding(.vertical, 6)
+
+                // Claude Code / Codex Multi-Line Composer
+                composerPanel
+                if store.chatMessages.isEmpty && !compact && store.chatDraft.isEmpty {
+                    HStack(spacing: 22) {
+                        suggestion("Plan a release", "list.bullet.clipboard", .plan, "/plan Plan the next release")
+                        suggestion("Review code", "chevron.left.forwardslash.chevron.right", .ask, "/review ")
+                        suggestion("Research sync", "telescope", .skydive, "/skydive Compare offline sync strategies")
+                    }
+                    .padding(.vertical, 4)
+                }
             }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 16)
+            .padding(.top, 6)
+            .frame(maxWidth: 820)
+            .frame(maxWidth: .infinity)
         }
-        .padding(16)
         .onAppear {
             if store.composerCatalogSkyDriveFiles.isEmpty && store.connected {
                 Task { await store.loadComposerCatalog() }
