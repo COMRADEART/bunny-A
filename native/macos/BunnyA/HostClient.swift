@@ -93,6 +93,21 @@ final class AppStore: ObservableObject {
     var toldReminders: Set<String> = []
     var waitingReminders: [String] = []
 
+    // Errors (ErrorReports.swift)
+    /// Nil until the Host has sent the list once.
+    @Published var errorReports: [[String: Any]]? = nil
+    @Published var errorsAway: ErrorsAway? = nil
+    @Published var errorsBusy: Set<String> = []
+    @Published var errorDetailsOpen: Set<String> = []
+    /// Why the last press did not work, shown at its report.
+    @Published var errorProblem: (report: [String: Any], text: String)? = nil
+    var errorsAsked = 0
+    var errorsReload: Task<Void, Never>? = nil
+    var errorSaidAt = Date.distantPast
+    /// Where macOS writes down crashes; empty when there is nothing (more) to look for.
+    var crashFolders: [URL] = []
+    var pasteboard = NSPasteboard.general
+
     // Automations (Automations.swift & AutomationsStudio.swift)
     @Published var automationsBusy: Set<String> = []
     @Published var automationRunBusy: Set<String> = []
@@ -274,6 +289,7 @@ final class AppStore: ObservableObject {
     func start() {
         chatDraft = UnsentText.take()
         lookForNewVersion()
+        watchCrashes(in: CrashFiles.folders)
         Task { await refreshState() }
         schedulePolling()
         voiceTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -334,9 +350,10 @@ final class AppStore: ObservableObject {
     @discardableResult
     func refreshState() async -> Bool {
         if let standIn {
-            let state = standIn.state()
+            let state = standIn.state(), back = !connected
             connected = state != nil
             if let state { snapshot = state }
+            if back && connected { Task { await tellCrashes() } }
             return connected
         }
         refreshSeq += 1
@@ -425,6 +442,8 @@ final class AppStore: ObservableObject {
                 statusText = "Connected"
                 schedulePolling()
             }
+            // A quick restart of the Host is not seen as a lost connection.
+            if hostChanged || reconnected { Task { await tellCrashes() } }
 
             if hostChanged {
                 inspectedAction = nil
@@ -504,7 +523,10 @@ final class AppStore: ObservableObject {
                                 self.heardUpTo = n
                             }
                         } else if line.hasPrefix("data:") {
-                            if let event = (try? JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8))) as? [String: Any] { Task { await self.notice(event) } }
+                            if let event = (try? JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8))) as? [String: Any] {
+                                self.errorReported(event)
+                                Task { await self.notice(event) }
+                            }
                             await MainActor.run { self.scheduleDebouncedRefresh() }
                         }
                     }

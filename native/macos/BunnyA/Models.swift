@@ -31,6 +31,8 @@ struct AppConfiguration: Codable {
     var macNotices: Bool = false
     var sidebarCollapsed: Bool = false
     var inspectorOpen: Bool = false
+    /// The time of the newest crash of this app that the Host knows of, in milliseconds; nil before the first start.
+    var crashesToldAt: Double? = nil
 
     var edge: NotchEdge {
         get { NotchEdge(rawValue: notchEdge) ?? .top }
@@ -73,7 +75,8 @@ extension AppConfiguration {
                   notchTheme: read(.notchTheme, standard.notchTheme), pinnedModel: read(.pinnedModel, standard.pinnedModel),
                   macNotices: read(.macNotices, standard.macNotices),
                   sidebarCollapsed: read(.sidebarCollapsed, standard.sidebarCollapsed),
-                  inspectorOpen: read(.inspectorOpen, standard.inspectorOpen))
+                  inspectorOpen: read(.inspectorOpen, standard.inspectorOpen),
+                  crashesToldAt: read(.crashesToldAt, standard.crashesToldAt))
     }
 }
 
@@ -416,6 +419,7 @@ enum SettingsSubTab: String, CaseIterable, Identifiable {
     case models = "Models"
     case voice = "Voice"
     case pairing = "Pairing"
+    case errors = "Errors"
 
     var id: String { rawValue }
 }

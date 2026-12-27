@@ -430,6 +430,8 @@ import SwiftUI
     checkAutomations(s, wait: wait, resize: { w.setContentSize($0) }, capture: { capture(w.contentView!, $0) })
     checkSidebarAndStudio(s, wait: wait, resize: { w.setContentSize($0) }, capture: { capture(w.contentView!, $0) })
     checkLongAnswers(s, wait: wait, capture: { capture(w.contentView!, $0) })
+    checkErrors(s, wait: wait, resize: { w.setContentSize($0) }, capture: { capture(w.contentView!, $0) })
+    checkCrashes(s, wait: wait)
     // The measured models: one chosen, one that failed.
     s.snapshot = ["modelLab": ["running": false, "best": ["code": "a:9b", "plan": "a:9b", "review": "a:9b"], "scores": [
       ["model": "a:9b", "code": 85, "plan": 90, "review": 100, "tokensPerSecond": 51.2, "detail": ["x"]], ["model": "b:30b", "error": "does not load"]]]]
@@ -1157,5 +1159,293 @@ extension Test {
     }
 
     s.standIn = nil; s.clock = { Date() }; s.chatPause = 500_000_000; s.snapshot = kept; s.chatMessages = chat; s.composerMode = mode; s.connected = true
+  }
+
+  /// Settings > Errors: the list the Host keeps, what can be done with a report, and the message about a new one.
+  @MainActor static func checkErrors(_ s: AppStore, wait: @escaping Waiting, resize: (NSSize) -> Void, capture: (String) -> Void) {
+    let host = FakeHost(), kept = s.snapshot, board = NSPasteboard.withUniqueName()
+    var now = Date()
+    let ms = (now.timeIntervalSince1970 * 1000).rounded(), day = 86_400_000.0
+    s.standIn = host.standIn; s.clock = { now }; s.connected = true; s.pasteboard = board
+    s.selectedTab = .settings; s.settingsSubTab = .general
+    func report(_ id: String, _ status: String, _ what: String, _ why: String, _ more: [String: Any] = [:]) -> [String: Any] {
+      ["id": id, "kind": "command_failed", "status": status, "what": what, "why": why, "where": "mission.approve", "stack": NSNull(), "count": 1, "firstAt": ms - day, "lastAt": ms - day,
+       "version": "2.4.1", "lastVersion": "2.4.1", "fixedAt": status == "fixed" ? ms - 1_000 : NSNull(), "reopened": 0].merging(more) { $1 }
+    }
+    let stack = (0..<12).map { "BunnyA AppStore.followAnswer(of:in:waitsForOwner:) step \($0)" }.joined(separator: "\n")
+    let longWhy = String(repeating: "The model could not be loaded because another program holds its file. ", count: 5).prefix(300)
+    let longStack = String(String(repeating: "BunnyA closure #1 in AppStore.startEventsStream()<Swift.Dictionary<Swift.String,Any>,SwiftUI.ModifiedContent>\n", count: 20).prefix(2_000))
+    var rows = [
+      report("er-1", "open", "Approving a mission", "4 missions are already running, which is the limit. Wait until one is finished, or stop one.", ["count": 4, "stack": stack, "lastAt": ms - 60_000]),
+      report("er-2", "open", "The Bunny app", "EXC_BREAKPOINT (SIGTRAP)", ["kind": "app_crash", "where": "app", "reopened": 2, "count": 3, "firstAt": ms - 40 * day, "version": "2.4.0", "lastVersion": "2.4.1", "stack": stack]),
+      report("er-3", "open", "A task", String(longWhy), ["where": "tasks", "stack": longStack, "count": 1_204]),
+      report("er-4", "fixed", "Bunny's service", "It ended without a goodbye.", ["where": "host", "reopened": 1, "version": "a51be75", "lastVersion": "a51be75"]),
+    ]
+    let list = { FakeHost.ok(["open": rows.filter { jsonStr($0, "status") == "open" }.count, "reports": rows]) }
+    host.answer = { action, _ in action == "errors.list" ? list() : FakeHost.ok([:]) }
+
+    // Without a Host the page has already said that it does not answer (the first pictures).
+    precondition(s.errorsAway == .noAnswer("Host credentials missing.") && s.errorReports == nil)
+    s.errorsAway = nil
+    // Nothing is claimed before the Host has answered. An empty list says so, and only then.
+    precondition(s.errorReports == nil && s.errorsHint?.text == "Reading the list…")
+    host.answer = { _, _ in FakeHost.no("The request timed out.", uncertain: true) }
+    wait { await s.loadErrors() }
+    precondition(s.errorReports == nil && s.errorsHint!.warns && s.errorsHint!.text == "Bunny's service does not answer, so the errors cannot be shown. The request timed out.", s.errorsHint!.text)
+    host.answer = { _, _ in CommandResult(ok: false, data: ["code": "FAILED"], error: "Host command failed. Inspect operation state before retrying.", uncertain: false, operationId: "") }
+    wait { await s.loadErrors() }
+    precondition(s.errorReports == nil && s.errorsHint!.warns && s.errorsHint!.text == "Bunny's service is older than this app and does not note errors yet. It needs the update.", s.errorsHint!.text)
+    host.answer = { _, _ in FakeHost.ok(["something": "else"]) }
+    wait { await s.loadErrors() }
+    precondition(s.errorReports == nil && s.errorsHint!.warns, "an answer without a list is no empty list")
+    host.answer = { _, _ in FakeHost.ok(["open": 0, "reports": [[String: Any]]()]) }
+    wait { await s.loadErrors() }
+    precondition(s.errorReports?.isEmpty == true && s.errorsHint?.text == "No errors. Bunny notes them here by itself." && !s.errorsHint!.warns)
+    host.answer = { action, _ in action == "errors.list" ? list() : FakeHost.ok([:]) }
+    host.sent = []
+    wait { await s.loadErrors() }
+    precondition(host.sent.map(\.action) == ["errors.list"] && host.sent[0].data.isEmpty)
+    precondition(s.errorReports!.map { jsonStr($0, "id") } == ["er-1", "er-2", "er-3", "er-4"] && s.errorsHint == nil, "the order is the Host's")
+    // The Host goes away later: the list stays, and it is said that it is not fresh.
+    host.answer = { _, _ in FakeHost.no("Host is not connected.") }
+    wait { await s.loadErrors() }
+    precondition(s.errorReports!.count == 4 && s.errorsHint!.warns && s.errorsHint!.text == "Bunny's service does not answer. This is how the list was the last time. Host is not connected.", s.errorsHint!.text)
+
+    // Words.
+    precondition(rows.map { ErrorWords.badge($0).word } == ["Open", "Came back", "Open", "Fixed"])
+    let clock = OwnerTime(locale: Locale(identifier: "en_GB"), zone: TimeZone(identifier: "Europe/Berlin")!, now: Date(timeIntervalSince1970: 1_798_300_800)) // Sat 26 Dec 2026, 17:00 in Berlin
+    let friday = 1_798_182_000_000.0, june = 1_781_521_200_000.0 // Fri 25 Dec 2026, 08:00 and Mon 15 Jun 2026, 13:00
+    func times(_ more: [String: Any]) -> String { ErrorWords.times(report("x", "open", "x", "x", more), clock).replacingOccurrences(of: ",", with: "") }
+    precondition(times(["firstAt": friday, "lastAt": friday]) == "Once Fri 08:00 · Version 2.4.1", times(["firstAt": friday, "lastAt": friday]))
+    let often = times(["count": 14, "firstAt": june, "lastAt": friday, "lastVersion": "2.5.0"])
+    precondition(often.hasPrefix("14 times first 15 Jun") && often.contains("13:00") && often.hasSuffix("last Fri 08:00 · Version 2.4.1 last in 2.5.0"), often)
+    precondition(times(["firstAt": friday, "lastAt": friday, "version": "", "lastVersion": ""]) == "Once Fri 08:00")
+
+    // Copy: everything somebody needs to repair it, with exact times.
+    let whole = report("er-9", "open", "Approving a mission", "No place is free.", ["count": 4, "reopened": 1, "firstAt": june, "lastAt": friday, "lastVersion": "2.5.0", "stack": "BunnyA one\nBunnyA two"])
+    let text = ErrorWords.copied(whole, zone: clock.zone)
+    precondition(text == """
+      Approving a mission did not work.
+      Why: No place is free.
+      Where: mission.approve (command_failed)
+      When: 4 times, first 2026-06-15 13:00, last 2026-12-25 08:00 (Europe/Berlin)
+      Version: 2.4.1, last in 2.5.0
+      Status: open, came back 1 time
+      Report: er-9
+      Stack:
+      BunnyA one
+      BunnyA two
+      """, text)
+    let short = ErrorWords.copied(report("er-8", "fixed", "A task", "x", ["firstAt": friday, "lastAt": friday]), zone: clock.zone)
+    precondition(short.contains("When: once, 2026-12-25 08:00 (Europe/Berlin)\n") && short.contains("Status: fixed\n") && !short.contains("Stack"), short)
+    s.copyError(whole)
+    precondition(board.string(forType: .string) == ErrorWords.copied(whole) && s.toastMessage == "Copied to clipboard")
+    s.toastMessage = nil
+
+    // Mark as fixed and Open again, each pressed twice at once; then the list is read again.
+    host.answer = { action, data in
+      let at = rows.firstIndex { jsonStr($0, "id") == data["id"] as? String }
+      if action == "errors.fixed" { rows[at!]["status"] = "fixed" }
+      if action == "errors.reopen" { rows[at!]["status"] = "open" }
+      if action == "errors.clear_fixed" { rows.removeAll { jsonStr($0, "status") == "fixed" } }
+      return action == "errors.list" ? list() : FakeHost.ok(["report": at.map { rows[$0] } ?? [:]])
+    }
+    wait { await s.loadErrors() }
+    host.sent = []
+    let first = rows[0], fourth = rows[3], quick = host.standIn
+    s.standIn = HostStandIn(command: { try? await Task.sleep(nanoseconds: 5_000_000); return await quick.command($0, $1, $2) }, state: quick.state)
+    wait { async let one: Void = s.setError(first, fixed: true); async let two: Void = s.setError(first, fixed: true); _ = await (one, two) }
+    s.standIn = quick
+    precondition(host.sent.map(\.action) == ["errors.fixed", "errors.list"] && host.sent[0].data["id"] as? String == "er-1" && host.sent[0].data.count == 1)
+    precondition(jsonStr(s.errorReports![0], "status") == "fixed" && s.errorsBusy.isEmpty)
+    host.sent = []
+    wait { await s.setError(fourth, fixed: false) }
+    precondition(host.sent.map(\.action) == ["errors.reopen", "errors.list"] && host.sent[0].data["id"] as? String == "er-4" && ErrorWords.badge(s.errorReports![3]).word == "Came back")
+    // Clear fixed.
+    host.sent = []
+    wait { await s.clearFixedErrors() }
+    precondition(host.sent.map(\.action) == ["errors.clear_fixed", "errors.list"] && host.sent[0].data.isEmpty && s.errorReports!.map { jsonStr($0, "id") } == ["er-2", "er-3", "er-4"])
+    // What does not work says why at its report, until the report changes or the next press.
+    rows[2]["status"] = "fixed"
+    host.answer = { action, _ in action == "errors.list" ? list() : FakeHost.no("This report no longer exists.") }
+    wait { await s.setError(rows[0], fixed: true) }
+    precondition(s.errorProblem(of: rows[0]) == "Not marked as fixed: This report no longer exists." && s.errorProblem(of: rows[1]) == nil)
+    precondition(s.errorProblem(of: rows[0].merging(["status": "fixed"]) { $1 }) == nil)
+    wait { await s.setError(rows[2], fixed: false) }
+    precondition(s.errorProblem(of: rows[2]) == "Not opened again: This report no longer exists." && s.errorProblem(of: rows[0]) == nil)
+    wait { await s.clearFixedErrors() }
+    precondition(s.errorProblem(of: [:]) == "Not cleared: This report no longer exists." && s.errorReports!.count == 3)
+
+    // The message: fresh news only, at most one a minute, and the list is read again, once for many events.
+    let event = { (what: String, minutes: Double) -> [String: Any] in ["sequence": 7, "at": Int((now.timeIntervalSince1970 - minutes * 60) * 1000), "type": "error.reported", "detail": what] }
+    func settle() { wait { try? await Task.sleep(nanoseconds: 500_000_000) } }
+    settle(); host.sent = []; s.toastMessage = nil
+    s.errorReported(["sequence": 1, "at": Int(ms), "type": "task.failed", "detail": "x"]); settle()
+    precondition(s.toastMessage == nil && host.sent.isEmpty, "another event")
+    s.errorReported(event("A task", 60)); settle()
+    precondition(s.toastMessage == nil && host.sent.map(\.action) == ["errors.list"], "old news is no message, but the list is read")
+    host.sent = []
+    s.errorReported(event("Approving a mission", 0))
+    precondition(s.toastMessage == "Approving a mission did not work. See Settings > Errors.")
+    s.toastMessage = nil
+    for _ in 0..<5 { s.errorReported(event("A task", 0)) }
+    precondition(s.toastMessage == nil, "more than one a minute")
+    settle()
+    precondition(host.sent.map(\.action) == ["errors.list"])
+    now += 59; s.errorReported(event("A task", 0)); precondition(s.toastMessage == nil)
+    now += 1; s.errorReported(event("A task", 0)); precondition(s.toastMessage == "A task did not work. See Settings > Errors.")
+    // A reminder is said only once, so it is not replaced; the next error still gets its message.
+    now += 61; s.toastMessage = "Reminder: Take the tea out"; s.errorReported(event("A task", 0))
+    precondition(s.toastMessage == "Reminder: Take the tea out")
+    s.toastMessage = nil; s.errorReported(event("", 0))
+    precondition(s.toastMessage == "Something did not work. See Settings > Errors.", s.toastMessage ?? "nothing")
+    precondition(MacNotices.category(of: "error.reported") == nil, "no notification of macOS")
+
+    // How it looks: the whole list with a refusal and open details, empty, away with and without a list, an old Host, one report.
+    rows = [report("er-1", "open", "Approving a mission", "4 missions are already running, which is the limit. Wait until one is finished, or stop one.", ["count": 4, "stack": stack, "lastAt": ms - 60_000]), rows[0], rows[1],
+      report("er-4", "fixed", "Bunny's service", "It ended without a goodbye.", ["where": "host", "version": "a51be75", "lastVersion": "a51be75"])]
+    host.answer = { action, _ in action == "errors.list" ? list() : FakeHost.no("This report no longer exists.") }
+    s.toastMessage = nil; s.settingsSubTab = .errors
+    wait { await s.setError(rows[1], fixed: true) }
+    for (width, height) in [(820, 560), (1040, 700), (1440, 900)] {
+      s.errorDetailsOpen = []
+      resize(NSSize(width: width, height: height)); capture("errors-\(width)")
+      s.errorDetailsOpen = ["er-1", "er-3"]
+      resize(NSSize(width: width, height: 1700)); capture("errors-details-\(width)")
+      s.errorDetailsOpen = []
+      now += 61; s.errorReported(event("Approving a mission", 0))
+      resize(NSSize(width: width, height: height)); capture("errors-message-\(width)"); s.toastMessage = nil
+      settle()
+      let answers: [(String, CommandResult)] = [("empty", FakeHost.ok(["open": 0, "reports": [[String: Any]]()])), ("away", FakeHost.no("The request timed out.", uncertain: true)),
+        ("old-host", CommandResult(ok: false, data: ["code": "FAILED"], error: "x", uncertain: false, operationId: ""))]
+      for (name, answer) in answers {
+        host.answer = { _, _ in answer }
+        s.errorReports = nil
+        wait { await s.loadErrors() }
+        capture("errors-\(name)-\(width)")
+      }
+      host.answer = { action, _ in action == "errors.list" ? list() : FakeHost.no("This report no longer exists.") }
+      wait { await s.loadErrors() }
+      host.answer = { _, _ in FakeHost.no("The request timed out.", uncertain: true) }
+      wait { await s.clearFixedErrors() }
+      capture("errors-stale-\(width)")
+      host.answer = { action, _ in action == "errors.list" ? list() : FakeHost.no("This report no longer exists.") }
+      wait { await s.setError(rows[1], fixed: true) }
+    }
+    // The longest list the Host keeps is there without a noticeable wait.
+    let few = rows
+    rows = (0..<200).map { rows[$0 % 4].merging(["id": "er-\($0)"]) { $1 } }
+    let began = Date()
+    wait { await s.loadErrors() }
+    capture("errors-200")
+    print("200 reports after", Date().timeIntervalSince(began))
+    precondition(Date().timeIntervalSince(began) < 3)
+    rows = few; wait { await s.loadErrors() }
+    board.releaseGlobally()
+    resize(NSSize(width: 1200, height: 750))
+    s.errorReports = nil; s.errorsAway = nil; s.pasteboard = .general; s.standIn = nil; s.clock = { Date() }; s.snapshot = kept; s.toastMessage = nil
+    s.settingsSubTab = .general; s.selectedTab = .chat
+  }
+
+  /// Crashes of the app itself, from the files macOS writes about them.
+  @MainActor static func checkCrashes(_ s: AppStore, wait: @escaping Waiting) {
+    let host = FakeHost(), kept = s.config, files = FileManager.default
+    let folder = files.temporaryDirectory.appendingPathComponent("bunny-crashes-\(UUID().uuidString)", isDirectory: true)
+    try! files.createDirectory(at: folder, withIntermediateDirectories: true)
+    var now = Date(timeIntervalSince1970: 1_798_300_800)
+    func stamp(_ date: Date, _ format: String) -> String { let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = format; return f.string(from: date) }
+    func name(_ date: Date) -> String { "BunnyA-\(stamp(date, "yyyy-MM-dd-HHmmss")).ips" }
+    func ips(_ date: Date, _ change: (inout [String: Any]) -> Void = { _ in }, version: String = "2.4.1") -> String {
+      let frames: [[String: Any]] = [["symbol": "_assertionFailure(_:_:file:line:flags:)", "imageIndex": 1, "imageOffset": 9]] + (0..<14).map { ["symbol": "AppStore.step\($0)()", "imageIndex": 0, "imageOffset": $0] }
+      var body: [String: Any] = ["captureTime": stamp(date, "yyyy-MM-dd HH:mm:ss.SSS") + "4 " + stamp(date, "Z"), "faultingThread": 1, "userID": 501, "exception": ["type": "EXC_BREAKPOINT", "signal": "SIGTRAP", "codes": "0x1"],
+        "termination": ["indicator": "Trace/BPT trap: 5"], "threads": [["frames": []], ["triggered": true, "frames": frames]],
+        "usedImages": [["name": "BunnyA", "path": "/Users/me/private/BunnyA"], ["name": "libswiftCore.dylib"]]]
+      change(&body)
+      let head = #"{"app_name":"BunnyA","timestamp":"\#(stamp(date, "yyyy-MM-dd HH:mm:ss.00 Z"))","app_version":"\#(version)","bug_type":"309","name":"BunnyA"}"#
+      return head + "\n" + String(decoding: try! JSONSerialization.data(withJSONObject: body, options: .prettyPrinted), as: UTF8.self)
+    }
+    func put(_ name: String, _ text: String) { try! Data(text.utf8).write(to: folder.appendingPathComponent(name)) }
+    func at(_ date: Date) -> Int { Int((date.timeIntervalSince1970 * 1000).rounded(.down)) }
+    func tell(_ store: AppStore) { host.sent = []; wait { await store.tellCrashes() } }
+    /// The app is started again: only what config.json holds is known.
+    func again() -> AppStore { let store = AppStore(); store.standIn = host.standIn; store.connected = true; store.clock = { now }; store.watchCrashes(in: [folder]); return store }
+
+    // The very first start remembers now; what lies there from before is not news.
+    s.config.crashesToldAt = nil; s.config.save()
+    put(name(now - 3_600), ips(now - 3_600))
+    let first = again()
+    precondition(first.config.crashesToldAt == now.timeIntervalSince1970 * 1000 && AppConfiguration.load().crashesToldAt == first.config.crashesToldAt)
+    tell(first)
+    precondition(host.sent.isEmpty, "an old crash was told")
+
+    // A crash after that is told once, with its kind and the first twelve functions, and nothing else from the file.
+    let crash = now + 600.25; now += 700
+    put(name(crash), ips(crash))
+    host.answer = { _, _ in FakeHost.no("Bunny is starting.") }
+    let refused = again(); tell(refused)
+    precondition(host.count("errors.report") == 1 && refused.config.crashesToldAt == first.config.crashesToldAt, "a refused crash counts as told")
+    host.answer = { _, _ in FakeHost.ok(["report": [:]]) }
+    let second = again(); tell(second)
+    precondition(host.sent.map(\.action) == ["errors.report"])
+    let sent = host.sent[0].data, lines = jsonStr(sent, "stack").split(separator: "\n")
+    precondition(Set(sent.keys) == ["kind", "why", "stack", "at", "version"] && jsonStr(sent, "kind") == "app_crash" && jsonStr(sent, "why") == "EXC_BREAKPOINT (SIGTRAP)" && jsonStr(sent, "version") == "2.4.1" && sent["at"] as? Int == at(crash), "\(sent)")
+    precondition(lines.count == 12 && lines[0] == "libswiftCore.dylib _assertionFailure(_:_:file:line:flags:)" && lines[1] == "BunnyA AppStore.step0()" && !"\(sent)".contains("private"), "\(lines)")
+    precondition(Int(second.config.crashesToldAt!) == at(crash))
+    tell(second); precondition(host.sent.isEmpty, "told twice")
+    tell(again()); precondition(host.sent.isEmpty, "told again after a restart")
+
+    // Two at once: the older first. When the Host stops taking them, the rest waits for the next time.
+    let early = now + 10, late = now + 20; now += 60
+    put(name(late), ips(late)); put(name(early).replacingOccurrences(of: ".ips", with: ".000.ips"), ips(early, version: ""))
+    var taken = 0
+    host.answer = { _, _ in taken += 1; return taken == 1 ? FakeHost.ok([:]) : FakeHost.no("The request timed out.", uncertain: true) }
+    let third = again(); tell(third)
+    precondition(host.sent.map { $0.data["at"] as? Int } == [at(early), at(late)] && Int(third.config.crashesToldAt!) == at(early))
+    precondition(!jsonStr(host.sent[0].data, "version").isEmpty, "the Host refuses an empty version")
+    // The same start tries again when the Host comes back, and not any more once all are told.
+    host.answer = { _, _ in FakeHost.ok([:]) }; host.sent = []
+    let reconnect = { wait { host.state = nil; await third.refreshState(); host.state = [:]; await third.refreshState(); try? await Task.sleep(nanoseconds: 300_000_000) } }
+    reconnect()
+    precondition(host.sent.map(\.action) == ["errors.report"] && host.sent[0].data["at"] as? Int == at(late), "\(host.sent)")
+    host.sent = []; reconnect()
+    precondition(host.sent.isEmpty)
+
+    // Files of others, damaged ones and too large ones are passed over; the good one behind them is still told.
+    let good = now + 30; now += 60
+    for foreign in ["test-2026-12-27-084140.ips", "BunnyAHelper-2026-12-27-084140.ips", "BunnyA-notes.ips", "BunnyA-2026-12-27-084140.diag", "Another BunnyA-2026-12-27-084140.ips"] { put(foreign, ips(good)) }
+    put("BunnyA-2026-12-27-000001.ips", "not json"); put("BunnyA-2026-12-27-000002.ips", ""); put("BunnyA-2026-12-27-000003.ips", String(ips(good).prefix(400)))
+    put("BunnyA-2026-12-27-000004.ips", ips(good) { $0["exception"] = nil; $0["termination"] = nil })
+    put("BunnyA-2026-12-27-000005.ips", ips(good) { $0["captureTime"] = "yesterday" }.replacingOccurrences(of: "\"timestamp\"", with: "\"other\""))
+    put("BunnyA-2026-12-27-000006.ips", ips(good) + String(repeating: " ", count: 5_000_000))
+    try! files.createDirectory(at: folder.appendingPathComponent("BunnyA-2026-12-27-000007.ips"), withIntermediateDirectories: true)
+    let elsewhere = folder.appendingPathComponent("private.txt"); try! Data(ips(good).utf8).write(to: elsewhere)
+    try! files.createSymbolicLink(at: folder.appendingPathComponent("BunnyA-2026-12-27-000008.ips"), withDestinationURL: elsewhere)
+    put(name(good), ips(good))
+    let fourth = again(); tell(fourth)
+    precondition(host.sent.count == 1 && host.sent[0].data["at"] as? Int == at(good), "\(host.sent.map(\.data))")
+
+    // Odd but readable: no kind of exception, a thread that is not there, functions without a name, a very long name.
+    func read(_ change: (inout [String: Any]) -> Void) -> AppCrash? { CrashFiles.read(Data(ips(good, change).utf8)) }
+    precondition(read { $0["exception"] = nil }!.why == "Trace/BPT trap: 5" && read { $0["exception"] = ["type": "EXC_CRASH"] }!.why == "EXC_CRASH")
+    precondition(read { $0["faultingThread"] = 7 }!.stack == "No functions were recorded." && read { $0["faultingThread"] = -1 }!.stack == "No functions were recorded.")
+    precondition(read { $0["threads"] = [["frames": []], ["frames": [["imageIndex": 0], ["imageIndex": 44, "symbol": "main"]]]] }!.stack == "BunnyA ?\n? main")
+    let long = read { $0["threads"] = [[:], ["frames": Array(repeating: ["imageIndex": 0, "symbol": String(repeating: "x", count: 900)], count: 12)]] }!
+    precondition(long.stack.count <= 2_000 && long.stack.split(separator: "\n").count == 12)
+    // A folder that is not there, and a store that watches none.
+    let nowhere = again(); nowhere.watchCrashes(in: [folder.appendingPathComponent("gone")]); tell(nowhere)
+    let unwatched = AppStore(); unwatched.standIn = host.standIn; unwatched.connected = true; wait { await unwatched.tellCrashes() }
+    precondition(host.sent.isEmpty)
+
+    // config.json without the new key, with an odd value, and with a page of Settings that this version does not know.
+    func load(_ json: String) -> AppConfiguration { try! Data(json.utf8).write(to: AppConfiguration.configURL); return AppConfiguration.load() }
+    let without = load(#"{"notchEdge":"Left","macNotices":true}"#)
+    precondition(without.crashesToldAt == nil && without.edge == .left && without.macNotices)
+    without.save()
+    precondition(!String(decoding: try! Data(contentsOf: AppConfiguration.configURL), as: UTF8.self).contains("crashesToldAt"))
+    precondition(load(#"{"notchEdge":"Left","crashesToldAt":"soon","settingsSubTab":"Errors","settingsPage":"Later"}"#).crashesToldAt == nil && AppConfiguration.load().edge == .left)
+    precondition(load(#"{"notchEdge":"Left","crashesToldAt":1798300800123}"#).crashesToldAt == 1_798_300_800_123)
+
+    try? files.removeItem(at: folder)
+    s.config = kept; kept.save()
   }
 }

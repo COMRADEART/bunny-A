@@ -907,7 +907,7 @@ struct SettingsHubScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
+            AdaptiveToolbar(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text("06")
@@ -923,7 +923,7 @@ struct SettingsHubScreen: View {
                         .tracking(-0.3)
                         .foregroundColor(BunnyPalette.text)
                 }
-                Spacer()
+            } trailing: {
                 SegmentedFieldDock(
                     options: SettingsSubTab.allCases,
                     selection: $store.settingsSubTab,
@@ -941,6 +941,7 @@ struct SettingsHubScreen: View {
             case .models: ModelsScreen(store: store)
             case .voice: VoiceScreen(store: store)
             case .pairing: DevicesScreen(store: store)
+            case .errors: ErrorsScreen(store: store)
             }
         }
     }
