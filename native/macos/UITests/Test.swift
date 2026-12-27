@@ -1015,11 +1015,16 @@ extension Test {
     wait { await s.runAutomationNow(researchRow) }
     precondition(host.sent.last?.action == "schedule.run_now" && host.sent.last?.data["id"] as? String == "sch-res")
 
-    // When schedule.run_now returns defer/fail_safe, show inline problem instead of green "Ran" toast.
+    // When schedule.run_now returns defer/fail_safe (and bumps schedule.version), show inline problem on the refreshed row.
     s.toastMessage = nil; s.automationProblem = nil
-    host.answer = { _, _ in FakeHost.ok(["outcome": "defer", "reason": "The schedule reached its runs for today.", "runId": NSNull()]) }
+    var bumpedResearch = researchRow; bumpedResearch["version"] = 3
+    host.state = [
+      "projects": [["id": "proj-alpha", "name": "Bunny Core"], ["id": "proj-web", "name": "Marketing Site"]],
+      "proactive": ["at": now.timeIntervalSince1970 * 1000, "schedules": [bumpedResearch, goalRow, taskRow], "notifications": [], "monitors": []],
+    ]
+    host.answer = { _, _ in FakeHost.ok(["outcome": "defer", "reason": "The schedule reached its runs for today.", "runId": NSNull(), "schedule": ["id": "sch-res", "version": 3]]) }
     wait { await s.runAutomationNow(researchRow) }
-    precondition(s.toastMessage == nil && s.automationProblem?.text == "The schedule reached its runs for today.", "defer must surface inline problem, not green toast")
+    precondition(s.toastMessage == nil && s.automationProblem(of: bumpedResearch) == "The schedule reached its runs for today.", "defer must surface inline problem on bumped version, not green toast")
     s.automationProblem = nil
 
     // 5. Visual snapshots across 820, 1040, 1440 for Sidebar+Chat, Collapsed+Inspector, and Automations Studio with History open

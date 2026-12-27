@@ -420,7 +420,12 @@ extension AppStore {
             let reason = jsonStr(payload, "reason")
             await refreshState()
             if outcome == "fail_safe" || outcome == "defer" {
-                automationProblem = (id, version, reason.isEmpty ? "Could not run now." : reason)
+                let latestVersion = jsonInt(
+                    jsonDict(payload, "schedule") ?? [:],
+                    "version",
+                    default: automations.first { jsonStr($0, "id") == id }.map { jsonInt($0, "version") } ?? version
+                )
+                automationProblem = (id, latestVersion, reason.isEmpty ? "Could not run now." : reason)
             } else {
                 automationProblem = nil
                 showToast("Ran \(title.isEmpty ? "automation" : title)")
