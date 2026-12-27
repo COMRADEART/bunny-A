@@ -151,7 +151,7 @@ extension AppStore {
         let res = await sendCommand("notification.decide", data: ["sequence": jsonInt(event, "sequence")])
         let said = jsonDict(res.data, "data") ?? [:], decision = jsonDict(said, "decision") ?? [:]
         let offAtHost = jsonStr(decision, "suppressedReason") == "disabled_globally"
-        if offAtHost { noticeProblem = .offAtHost } else if res.ok && noticeProblem != nil { noticeProblem = nil }
+        if offAtHost { noticeProblem = .offAtHost } else if res.ok && !decision.isEmpty && noticeProblem != nil { noticeProblem = nil }
         if res.ok, jsonBool(decision, "deliver") {
             await center.show(id: jsonStr(decision, "dedupKey"), title: jsonStr(decision, "bannerTitle"), body: jsonStr(decision, "bannerBody"),
                               category: jsonStr(said, "category", default: category))

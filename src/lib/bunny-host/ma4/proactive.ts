@@ -6,6 +6,7 @@
  */
 import { z } from "zod";
 import { CHECKPOINT_SECRET_PATTERNS } from "../agent-checkpoint.server.ts";
+import { redactPaths } from "./native-notifications.ts";
 import { clock, intervalTimes, minutesOf } from "./schedule-template.ts";
 import { canonical, EnvelopeSchema, sha256, TaskSpecSchema } from "./task-runtime.ts";
 
@@ -296,7 +297,9 @@ export function deliverAt(prefs: NotificationPrefs, now: number): number {
 }
 /** Notifications may reach a phone: no paths, tokens, stack traces or long content. */
 export function sanitize(value: string, max = 200): string {
-  let out = value.replace(/\r?\n(?<!\n\s*?\n)\s+at [^\n]+/g, "").replace(/[A-Za-z]:\\[^\s"'<>|]+/g, "[path]").replace(/(^|[\s("'])\/(?:[^\s/"']+\/)+[^\s"']*/g, "$1[path]");
+  // Space-aware path redaction runs first so Mac/Windows paths with spaces and ~/ paths are not half-stripped before notice evaluation.
+  let out = redactPaths(value.replace(/\r?\n(?<!\n\s*?\n)\s+at [^\n]+/g, ""), "[path]")
+    .replace(/(^|[\s("'])\/(?:[^\s/"']+\/)+[^\s"']*/g, "$1[path]");
   for (const rule of CHECKPOINT_SECRET_PATTERNS) out = out.replace(new RegExp(rule.pattern.source, rule.pattern.flags.includes("g") ? rule.pattern.flags : rule.pattern.flags + "g"), "[redacted]");
   return out.replace(/\s+/g, " ").trim().slice(0, max);
 }

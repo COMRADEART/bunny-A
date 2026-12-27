@@ -185,11 +185,19 @@ export const DEFAULT_NATIVE_NOTIFICATION_PREFS: NativeNotificationPrefs = {
  * or the ending of a file comes behind them. Without that the name of the owner could stay in view.
  */
 const PATH_REST = String.raw`(?:[^\s\\/"]{1,255}(?: [^\s\\/"]{1,60}){0,4}[\\/])*(?:[^\s"\\/]{0,255}(?: [^\s"\\/.]{1,60}){0,4}?(?:\.[A-Za-z0-9]{1,10}){1,3}\b|[^\s"']*)`;
-const SENSITIVE_PATTERNS: readonly RegExp[] = [
+const PATH_PATTERNS: readonly RegExp[] = [
   new RegExp(String.raw`[A-Za-z]:\\${PATH_REST}`, "g"),
   new RegExp(String.raw`(?:\/(?:home|Users|Volumes|private|var|etc|tmp|opt|mnt|media|root)|(?<![\w~])~(?:[A-Za-z_][\w.-]{0,60})?)\/${PATH_REST}`, "g"),
-  /\b(?:sk-[A-Za-z0-9]{16,}|Bearer\s+[A-Za-z0-9._-]+|eyJ[A-Za-z0-9_-]{10,})\b/g,
 ];
+const TOKEN_PATTERN = /\b(?:sk-[A-Za-z0-9]{16,}|Bearer\s+[A-Za-z0-9._-]+|eyJ[A-Za-z0-9_-]{10,})\b/g;
+
+/** Hides Windows, Mac, Unix and home-relative file paths, including directory and file names with spaces. */
+export function redactPaths(text: string, mark = "[redacted]"): string {
+  let out = text;
+  for (const pat of PATH_PATTERNS) out = out.replace(pat, mark);
+  return out;
+}
+
 /** Hides e-mail addresses. Each run of letters is looked at once, however long it is. */
 export const hideAddresses = (text: string, mark: string) => text.replace(/[A-Za-z0-9._%+-]+(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})?/g, (run: string, host?: string) => (host ? mark : run));
 
@@ -197,10 +205,7 @@ export const hideAddresses = (text: string, mark: string) => text.replace(/[A-Za
  * Redacts file paths, tokens, and email addresses from lock-screen / native notification banners.
  */
 export function sanitizeNotificationText(raw: string, maxLength = 140): string {
-  let cleaned = raw.replace(/\s+/g, " ");
-  for (const pat of SENSITIVE_PATTERNS) {
-    cleaned = cleaned.replace(pat, "[redacted]");
-  }
+  let cleaned = redactPaths(raw.replace(/\s+/g, " "), "[redacted]").replace(TOKEN_PATTERN, "[redacted]");
   cleaned = hideAddresses(cleaned, "[redacted]").replace(/\s+/g, " ").trim();
   return cleaned.length > maxLength ? `${cleaned.slice(0, maxLength - 1)}…` : cleaned;
 }

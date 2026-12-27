@@ -3,7 +3,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { assertDeviceAction, deviceRight, WorkstationRequiredError } from "./device-authority.server.ts";
-import { localToUtc, nextSlot, ScheduleSpecSchema, slotNote, slotsBetween, slotsPerDay, wallOf, type Trigger } from "./ma4/proactive.ts";
+import { DEFAULT_NATIVE_NOTIFICATION_PREFS, evaluateNativeNotification, hostNotificationEvent } from "./ma4/native-notifications.ts";
+import { localToUtc, nextSlot, sanitize, ScheduleSpecSchema, slotNote, slotsBetween, slotsPerDay, wallOf, type Trigger } from "./ma4/proactive.ts";
 import { PROACTIVE_ACTIONS, proactiveCommand } from "./ma4/proactive-commands.server.ts";
 import { DAY, HOUR, MODEL, PHONE, prig, schedule, T0, WS } from "./ma4-s2t3-fixtures.ts";
 
@@ -288,5 +289,43 @@ test("QW-A-T8 device authority refuses schedule.draft and schedule.create { appr
     await assert.rejects(proactiveCommand(p.engine, "schedule.draft", { text: "remind me tomorrow at 9:00 to call Sam", timeZone: "UTC" }, PHONE), WorkstationRequiredError);
     await assert.rejects(proactiveCommand(p.engine, "schedule.create", { spec: drafted.spec, approve: true }, PHONE), WorkstationRequiredError);
     assert.equal(p.engine.store.list("schedule").length, 0, "phone created nothing");
+  } finally { await p.close(); }
+});
+
+test("QW-A-T9 proactive.notification redacts Mac, Windows (with spaces), and ~/ paths before banner formatting", async () => {
+  assert.equal(sanitize("check /Users/Jane Doe/Secret Project/notes.txt now"), "check [path] now");
+  assert.equal(sanitize("check C:\\Users\\Jane Doe\\My Documents\\secret.pdf now"), "check [path] now");
+  assert.equal(sanitize("check ~/My Folder/notes.txt now"), "check [path] now");
+
+  const events: Array<{ type: string; detail: string }> = [];
+  const p = await prig();
+  const origEmit = (p.engine as unknown as { deps: { emit?: (type: string, detail: string) => void } }).deps.emit;
+  (p.engine as unknown as { deps: { emit?: (type: string, detail: string) => void } }).deps.emit = (type, detail) => {
+    events.push({ type, detail });
+    origEmit?.(type, detail);
+  };
+  try {
+    const prefs = { ...DEFAULT_NATIVE_NOTIFICATION_PREFS, enabled: true };
+    for (const [idx, sentence, leaked] of [
+      [1, "every day at 10:00 remind me to check /Users/Jane Doe/Secret Project/notes.txt", ["Jane", "Doe", "Secret", "notes.txt"]],
+      [2, "every day at 10:00 remind me to check C:\\Users\\Jane Doe\\My Documents\\secret.pdf", ["Jane", "Doe", "Documents", "secret.pdf"]],
+      [3, "every day at 10:00 remind me to check ~/My Folder/private.md", ["My Folder", "private.md"]],
+    ] as const) {
+      const drafted = await proactiveCommand(p.engine, "schedule.draft", { text: sentence, timeZone: "UTC" }, WS) as { ok: true; spec: unknown };
+      assert.equal(drafted.ok, true);
+      const before = events.length;
+      await proactiveCommand(p.engine, "schedule.create", { spec: drafted.spec }, WS);
+      await p.tick();
+      const emitted = events.slice(before).find((e) => e.type === "proactive.notification");
+      assert.ok(emitted, "expected proactive.notification event");
+      const made = hostNotificationEvent({ sequence: idx, taskId: null, type: emitted.type, detail: emitted.detail, localHour: 10 });
+      assert.ok(made.ok);
+      const decision = evaluateNativeNotification(made.event, prefs, new Set<string>());
+      assert.equal(decision.deliver, true);
+      for (const word of leaked) {
+        assert.equal(decision.bannerBody.includes(word), false, `leaked "${word}" in bannerBody: ${decision.bannerBody}`);
+      }
+      assert.ok(decision.bannerBody.includes("[path]"), `expected [path] marker in bannerBody: ${decision.bannerBody}`);
+    }
   } finally { await p.close(); }
 });

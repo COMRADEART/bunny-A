@@ -635,6 +635,10 @@ extension Test {
     host.answer = { _, _ in deliver(false, "disabled_globally") }
     hear("task.completed", 0)
     precondition(center.shown.isEmpty && s.noticeProblem == .offAtHost)
+    // A suppressed sub-task (decision: null) must not clear the Host-off notice warning.
+    host.answer = { _, _ in FakeHost.ok(["error": "told_elsewhere", "decision": NSNull(), "category": NSNull()]) }
+    hear("task.completed", 0)
+    precondition(center.shown.isEmpty && s.noticeProblem == .offAtHost)
     // macOS took the permission back: the Host is not asked, because its one notice would be lost.
     host.sent = []; center.permission = false
     hear("task.completed", 0)
