@@ -10,6 +10,7 @@ import { bunnyRoute, eligibility } from "./router.ts";
 import { describeChange, materialSignature, ProviderRegistry } from "./registry.server.ts";
 import { HostDatabase } from "./persistence.server.ts";
 import { TaskManager } from "./manager.server.ts";
+import { codexCompatibilityFresh } from "./routing.server.ts";
 import { validateConstraints } from "./http.server.ts";
 import { hostStatePaths } from "./state-paths.server.ts";
 import type { AdapterHooks } from "./contracts.ts";
@@ -18,14 +19,14 @@ import { FIXTURE_FEATURES, FIXTURE_HELP, FIXTURE_INVALID, fixtureProbe, fixtureS
 
 const hooks: AdapterHooks = { output: () => {}, event: () => {}, session: () => {} };
 const ready = () => ({ ...providerBase("codex"), installed: true, authenticated: true, availability: "ready" as const, capabilities: ["text", "filesystem", "terminal"], current_model: "fixture", models: ["fixture"], securityCompatibility: simulatedCodexProfile() });
-function standIn(script: string, options: { version?: string; help?: string; versionCode?: number; helpCode?: number; timeout?: boolean; parserRejects?: boolean; acceptsInvalid?: boolean; features?: string; marker?: string } = {}) {
+function standIn(script: string, options: { version?: string; help?: string; versionCode?: number; helpCode?: number; timeout?: boolean; parserRejects?: boolean; acceptsInvalid?: boolean; features?: string; invalid?: string; marker?: string } = {}) {
   writeFileSync(script, `import {appendFileSync} from 'node:fs';
 const args=process.argv.slice(2);
 if(args.includes('--version')) { ${options.timeout ? "setTimeout(()=>{},10000);" : `console.log(${JSON.stringify(options.version ?? "codex-cli 0.153.4")}); process.exitCode=${options.versionCode ?? 0};`} }
 else if(args.includes('--help')) { console.log(${JSON.stringify(options.help ?? FIXTURE_HELP)}); process.exitCode=${options.helpCode ?? 0}; }
 else if(args.includes('features')) {
   const invalid=args.some(arg=>arg.includes('bunny_t2_invalid'));
-  if(${!!options.parserRejects} || (invalid && !${!!options.acceptsInvalid})) { console.error(${JSON.stringify(FIXTURE_INVALID)}); process.exitCode=1; }
+  if(${!!options.parserRejects} || (invalid && !${!!options.acceptsInvalid})) { console.error(${JSON.stringify(options.invalid ?? FIXTURE_INVALID)}); process.exitCode=1; }
   else console.log(${JSON.stringify(options.features ?? FIXTURE_FEATURES)});
 } else {
   ${options.marker ? `appendFileSync(${JSON.stringify(options.marker)},'model session started\\n');` : ""}
@@ -56,7 +57,7 @@ test("T2: an exact explicitly registered stand-in validates read and write with 
   } finally { env.cleanup(); }
 });
 
-for (const version of ["codex-cli 0.999.0", "codex-cli 0.1.0", "codex-cli 0.153.5", "codex-cli 99.0.0"]) test(`T2: ${version} cannot inherit an exact-version entry`, async () => {
+for (const version of ["codex-cli 0.999.0", "codex-cli 0.1.0", "codex-cli 0.153.5", "codex-cli 99.0.0", "codex-cli 0.153.4-beta", "codex-cli 0.180.0-alpha.5.1", "codex-cli 0.180.0-alpha-5", "codex-cli 0.153.4+build.7"]) test(`T2: ${version} cannot inherit an exact-version entry`, async () => {
   const env = await fixture({ version });
   try {
     assert.equal(env.profile.compatibilityClass, "UNVALIDATED");
@@ -65,7 +66,7 @@ for (const version of ["codex-cli 0.999.0", "codex-cli 0.1.0", "codex-cli 0.153.
     assert.equal(existsSync(env.marker), false);
   } finally { env.cleanup(); }
 });
-for (const version of ["", "0.153.4", "codex-cli latest", "codex-cli 0.153.4\nother output", "codex-cli 0.153.4-beta"]) test(`T2: malformed version ${JSON.stringify(version)} fails closed`, async () => {
+for (const version of ["", "0.153.4", "codex-cli latest", "codex-cli 0.153.4\nother output", "codex-cli 0.153.4-", "codex-cli 0.153.4 beta", "codex-cli 0.153.4-a b"]) test(`T2: malformed version ${JSON.stringify(version)} fails closed`, async () => {
   const env = await fixture({ version });
   try { assert.equal(env.profile.compatibilityClass, "UNVALIDATED"); assert.match(env.profile.reason, /version output/); assert.equal(existsSync(env.marker), false); } finally { env.cleanup(); }
 });
@@ -81,11 +82,51 @@ for (const flag of ["--ignore-user-config", "--ignore-rules", "workspace-write",
   const env = await fixture({ help: FIXTURE_HELP.replace(flag, "") });
   try { assert.equal(env.profile.compatibilityClass, "UNSUPPORTED"); assert.match(env.profile.reason, /support unavailable/); assert.equal(existsSync(env.marker), false); } finally { env.cleanup(); }
 });
+test("T2: a preview version without the safety options is recognised as such, so that not even a normal request starts it", async () => {
+  const env = await fixture({ version: "codex-cli 0.180.0-alpha.5.1", help: FIXTURE_HELP.replace("read-only", "") });
+  try {
+    assert.equal(env.profile.compatibilityClass, "UNSUPPORTED"); assert.match(env.profile.reason, /--sandbox read-only support unavailable/);
+    assert.equal(codexCompatibilityFresh({ ...ready(), securityCompatibility: env.profile }, Date.now(), {}).ok, false);
+    assert.equal(existsSync(env.marker), false);
+  } finally { env.cleanup(); }
+});
+const NEWER_ANSWER = "unknown variant `bunny_t2_invalid`, expected one of `elevated`, `unelevated`, `mxc`\n in `windows.sandbox`";
+test("T2: a newer Codex that knows one more Windows sandbox, or a feature under development, passes the same checks", async () => {
+  const env = await fixture({ invalid: NEWER_ANSWER, features: FIXTURE_FEATURES.replace("apps\tstable", "apps\tunder development") });
+  try { assert.equal(env.profile.compatibilityClass, "VALIDATED", env.profile.reason); } finally { env.cleanup(); }
+});
+for (const options of [{ invalid: "something else went wrong" }, { features: FIXTURE_FEATURES.replace("apps\tstable\tfalse\n", "") }]) test(`T2: an unclear answer ${JSON.stringify(options).slice(0, 40)} proves nothing: no Mission, but a normal request may start`, async () => {
+  const env = await fixture(options);
+  try {
+    assert.equal(env.profile.compatibilityClass, "UNVALIDATED"); assert.throws(() => env.adapter.launch(env.task, hooks), /excluded/);
+    assert.equal(codexCompatibilityFresh({ ...ready(), securityCompatibility: env.profile }, Date.now(), {}).ok, true);
+    assert.equal(existsSync(env.marker), false);
+  } finally { env.cleanup(); }
+});
 for (const options of [{ parserRejects: true }, { acceptsInvalid: true }, { features: FIXTURE_FEATURES.replace("apps\tstable\tfalse", "apps\tstable\ttrue") }]) test(`T2: contradictory Windows setting or extension parser ${JSON.stringify(options)} is incompatible`, async () => {
   const env = await fixture(options);
   try { assert.equal(env.profile.compatibilityClass, "INCOMPATIBLE"); assert.equal(existsSync(env.marker), false); } finally { env.cleanup(); }
 });
 
+for (const line of ["apps\ttrue", "apps  stable  true  (required)", "  apps\tstable\ttrue", "apps\tstable\tenabled", "apps\tstable\tTRUE", "apps\tunder development\ttrue"]) test(`T2: a feature reported as on, however it is written (${JSON.stringify(line)}), is refused for everyone`, async () => {
+  const env = await fixture({ features: FIXTURE_FEATURES.replace("apps\tstable\tfalse", line) });
+  try {
+    assert.equal(env.profile.compatibilityClass, "INCOMPATIBLE"); assert.equal(existsSync(env.marker), false);
+    assert.equal(codexCompatibilityFresh({ ...ready(), securityCompatibility: env.profile }, Date.now(), {}).ok, false);
+  } finally { env.cleanup(); }
+});
+
+test("T2: thousands of blank lines around the feature list are read at once", async () => {
+  // Only the reading is measured, not the start of the stand-in.
+  let answered = 0;
+  const env = await fixture({ features: "\n".repeat(30_000) + FIXTURE_FEATURES.replace("apps\tstable\tfalse\n", "") }, async (...asked) => { const answer = await probe(...asked); answered = performance.now(); return answer; });
+  try {
+    await env.gate.inspect(env.launch, env.ctx, true);
+    const took = performance.now() - answered;
+    assert.equal(env.profile.compatibilityClass, "UNVALIDATED"); assert.match(env.profile.reason, /did not report all/);
+    assert.ok(took < 1000, `reading took ${Math.round(took)} ms`);
+  } finally { env.cleanup(); }
+});
 test("T2: same version and different binary cannot inherit the first stand-in fingerprint", async () => {
   const env = await fixture();
   try {

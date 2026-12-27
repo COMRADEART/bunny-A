@@ -808,14 +808,14 @@ public partial class NotchWindow : Window
         {
             if (light)
             {
-                Set("NotchText", C("#141826")); Set("NotchMuted", C("#4A5268")); Set("NotchChip", C(opaque ? "#FFFFFFFF" : "#CCFFFFFF")); Set("NotchChipEdge", C("#B8C0D6"));
-                Set("NotchFocus", C("#2F45D8")); Set("NotchAccent", C("#3A4FE0")); Set("NotchAttention", C("#B87800")); Set("NotchPositive", C("#14804F")); Set("NotchNegative", C("#C42B31"));
+                Set("NotchText", C("#121726")); Set("NotchMuted", C("#4B5468")); Set("NotchChip", C(opaque ? "#FFFFFFFF" : "#CCFFFFFF")); Set("NotchChipEdge", C("#B8C0D6"));
+                Set("NotchFocus", C("#2448B0")); Set("NotchAccent", C("#2A56C6")); Set("NotchAttention", C("#8A5A00")); Set("NotchPositive", C("#1A6E44")); Set("NotchNegative", C("#B42335"));
                 Set("NotchSurface", opaque ? Surface("#FFF4F6FB", "#FFE9ECF5") : Surface("#E6FBFCFF", "#D9EEF1F8"));
             }
             else
             {
-                Set("NotchText", C("#EEF1FA")); Set("NotchMuted", C("#9AA3B8")); Set("NotchChip", C(opaque ? "#FF1C2438" : "#CC1C2438")); Set("NotchChipEdge", C("#36425F"));
-                Set("NotchFocus", C("#B9C6FF")); Set("NotchAccent", C("#6B7BFF")); Set("NotchAttention", C("#E5A000")); Set("NotchPositive", C("#22A06B")); Set("NotchNegative", C("#E5484D"));
+                Set("NotchText", C("#EEF1FA")); Set("NotchMuted", C("#A6AFC3")); Set("NotchChip", C(opaque ? "#FF1C2438" : "#CC1C2438")); Set("NotchChipEdge", C("#36425F"));
+                Set("NotchFocus", C("#B8CCFF")); Set("NotchAccent", C("#9AB6FF")); Set("NotchAttention", C("#F0CF8F")); Set("NotchPositive", C("#8FD7B0")); Set("NotchNegative", C("#FFB4B0"));
                 Set("NotchSurface", opaque ? Surface("#FF1C2236", "#FF121726") : Surface("#E61C2236", "#D9121726"));
             }
             // Returning to the local look puts back everything a themed set had replaced.

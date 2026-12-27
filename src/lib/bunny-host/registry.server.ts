@@ -16,10 +16,12 @@ export const DEFAULT_TIMING: RegistryTiming = { fullMs: 10 * 60_000, detectOnlyF
 const ORDER: ProviderId[] = ["ollama", "codex", "claude", "opencode", "cline", "cursor", "openrouter"];
 export const SESSION_USAGE = "Reported by the provider during a Bunny-A session";
 
+/** A hosted provider's current model is its default. A local service names the model that is in memory just now, which changes with every use. */
+const standing = (provider: ProviderLive) => provider.local_or_cloud === "local" ? null : provider.current_model;
 /** Fields whose change is a real status change. Usage percentages and probe timestamps are not. */
 export function materialSignature(provider: ProviderLive): string {
   const security = provider.securityCompatibility;
-  return JSON.stringify([provider.availability, provider.installed, provider.authenticatedState ?? null, provider.version ?? null, provider.executable ?? null, provider.current_model, [...(provider.models ?? [])].sort(), [...(provider.capabilities ?? [])].sort(), security ? [security.policyVersion, security.compatibilityClass, security.reason, security.executable?.executablePath, security.executable?.sha256, security.readIsolationValidated, security.writeIsolationValidated] : null]);
+  return JSON.stringify([provider.availability, provider.installed, provider.authenticatedState ?? null, provider.version ?? null, provider.executable ?? null, standing(provider), [...(provider.models ?? [])].sort(), [...(provider.capabilities ?? [])].sort(), security ? [security.policyVersion, security.compatibilityClass, security.reason, security.executable?.executablePath, security.executable?.sha256, security.readIsolationValidated, security.writeIsolationValidated] : null]);
 }
 export function describeChange(before: ProviderLive | undefined, after: ProviderLive): string {
   if (!before) return `${after.name}: ${after.availability.replaceAll("_", " ")}${after.version ? ` (${after.version})` : ""}`;
@@ -30,7 +32,7 @@ export function describeChange(before: ProviderLive | undefined, after: Provider
   if ((before.executable ?? null) !== (after.executable ?? null)) parts.push(`executable ${after.executable ?? "removed"}`);
   const oldSecurity = before.securityCompatibility; const security = after.securityCompatibility;
   if (JSON.stringify([oldSecurity?.policyVersion, oldSecurity?.compatibilityClass, oldSecurity?.reason, oldSecurity?.executable?.sha256]) !== JSON.stringify([security?.policyVersion, security?.compatibilityClass, security?.reason, security?.executable?.sha256])) parts.push(`Mission compatibility ${security?.compatibilityClass ?? "check required"}${security ? `: ${security.reason}` : ""}`);
-  if (before.current_model !== after.current_model) parts.push(`model ${before.current_model ?? "none"} → ${after.current_model ?? "none"}`);
+  if (standing(before) !== standing(after)) parts.push(`model ${before.current_model ?? "none"} → ${after.current_model ?? "none"}`);
   if (!parts.length) parts.push("models or capabilities changed");
   return `${after.name}: ${parts.join(", ")}`;
 }

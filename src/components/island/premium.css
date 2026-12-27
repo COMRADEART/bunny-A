@@ -257,6 +257,44 @@
 .t8-app .page-heading h1 {
   overflow-wrap: anywhere;
 }
+/* The parts of a page keep one distance from each other, whatever they are. */
+.t8-app .workspace-content > * + :is(section, article, .empty, .t8-surface, .us-layout, .wd-root, .control-caption) {
+  margin-top: var(--s5);
+}
+.t8-app .workspace-content > .page-heading + * {
+  margin-top: 0;
+}
+/* Checkboxes are read from the left, one under the other. */
+.t8-app .check-list {
+  display: grid;
+  justify-items: start;
+  gap: var(--s2);
+  margin-top: var(--s3);
+}
+.t8-app .check-list .policy-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+/* An empty state is a card. Inside a card it is only the text. */
+.t8-app .workspace-content .empty {
+  background: var(--panel);
+  border: var(--bw, 1px) solid var(--border);
+  border-radius: var(--r-lg);
+}
+.t8-app .workspace-content :is(.t8-surface, .glass, .wd-card) .empty {
+  background: none;
+  border: 0;
+}
+.t8-app .workspace-content .page-heading .btn {
+  flex: none;
+  white-space: nowrap;
+}
+@media (max-width: 767px) {
+  .bunny-app.t8-app[data-ui-theme] .app-topbar .quiet-button > kbd {
+    display: none;
+  }
+}
 .t8-app .section-heading {
   margin-bottom: var(--s4);
 }
@@ -1750,6 +1788,11 @@
 .t8-app .box-line { display: block; }
 .t8-app .box-line-add { background: color-mix(in srgb, #2da44e 18%, transparent); }
 .t8-app .box-line-del { background: color-mix(in srgb, #cf222e 18%, transparent); }
+.t8-app .sec-team { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+.t8-app .sec-team li { padding: 8px 12px; }
+.t8-app .sec-team li[data-working="true"] { outline: 2px solid currentColor; }
+.t8-app .sec-findings { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 10px; }
+.t8-app .sec-findings li { display: grid; gap: 2px; overflow-wrap: anywhere; }
 .t8-app .box-tone { font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; }
 .t8-app .box-tone-ok { color: #2da44e; }
 .t8-app .box-tone-busy { color: #bf8700; }

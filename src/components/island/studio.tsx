@@ -18,7 +18,7 @@ import { appearanceFor } from "./character-style-model";
 import { CharacterAppearancePanel } from "./character-appearance";
 import { agentControls, type AgentView } from "./workspace-model";
 import { displayState, hostLive } from "./character-model";
-import { Empty } from "./ui";
+import { Empty, PageHeading } from "./ui";
 import { AgentConversation } from "./conversation";
 import {
   authorityFacts,
@@ -144,7 +144,7 @@ export function Studio() {
   if (!snapshot) {
     return (
       <>
-        <PageHeading />
+        <StudioHeading />
         <Empty title="Personal Agents are not available yet." detail="This Host has not sent its Personal Agent slots. Nothing is changed." />
       </>
     );
@@ -152,7 +152,7 @@ export function Studio() {
 
   return (
     <>
-      <PageHeading />
+      <StudioHeading />
       <p className="caption" role="note">
         {mode.caption}
       </p>
@@ -439,15 +439,9 @@ export function Studio() {
   );
 }
 
-function PageHeading() {
+function StudioHeading() {
   return (
-    <div className="page-heading">
-      <div>
-        <p className="eyebrow">Agents</p>
-        <h1>Personal Agent Studio</h1>
-        <p>Name your four Agents and choose the characters that stand for them.</p>
-      </div>
-    </div>
+    <PageHeading title="Studio" detail="Name your four Agents and choose the characters that stand for them." />
   );
 }
 

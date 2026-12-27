@@ -21,9 +21,20 @@ swiftc -O \
   -framework Combine \
   -framework AVFoundation \
   -framework Speech \
+  -framework QuartzCore \
+  -framework CoreImage \
   "$SRC_DIR/Models.swift" \
+  "$SRC_DIR/DesignSystem.swift" \
   "$SRC_DIR/HostClient.swift" \
+  "$SRC_DIR/PairingHub.swift" \
+  "$SRC_DIR/ConnectionsHub.swift" \
   "$SRC_DIR/NotchPanel.swift" \
+  "$SRC_DIR/LiveSkydive.swift" \
+  "$SRC_DIR/NocaScreen.swift" \
+  "$SRC_DIR/ChatComposer.swift" \
+  "$SRC_DIR/SecurityRound.swift" \
+  "$SRC_DIR/Research.swift" \
+  "$SRC_DIR/AppUpdate.swift" \
   "$SRC_DIR/Screens.swift" \
   "$SRC_DIR/BunnyAApp.swift" \
   -o "$APP_BUNDLE/Contents/MacOS/BunnyA"
@@ -63,9 +74,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.4.0</string>
+    <string>2.4.1</string>
     <key>CFBundleVersion</key>
-    <string>6</string>
+    <string>7</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

@@ -59,6 +59,8 @@ test("T5-A2: evaluateLocalModelReadiness distinguishes offline Ollama, empty mod
   });
   assert.equal(ready.ready, true);
   assert.deepEqual(ready.runnableLocalModels, ["qwen2.5-coder:7b", "deepseek-r1:7b"]);
+  const comparing = evaluateLocalModelReadiness({ ollamaAvailable: true, models: ["nomic-embed-text:latest", "bge-m3:latest"] });
+  assert.deepEqual([comparing.ready, comparing.runnableLocalModels], [false, []], "a model that only compares texts cannot be chosen for answers");
 });
 
 test("T5-B & T5-C: native notifications enforce opt-in, deduplication, quiet hours, redaction, and device revocation", () => {

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { PageHeading } from "./ui";
 import { useIsland } from "@/store/use-island";
 import { previewDoc } from "@/lib/bunny-host/ui-studio-preview";
 import type { UiVersion } from "@/lib/bunny-host/ui-studio";
@@ -88,13 +89,7 @@ export function UiStudio() {
   const ready = version?.state === "ready" && !!full?.html;
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <p className="eyebrow">Generate</p>
-          <h1>UI Studio</h1>
-          <p>Describe a screen. Bunny writes one self-contained HTML page and previews it in a sandbox with no network access.</p>
-        </div>
-      </div>
+      <PageHeading title="UI Studio" detail="Describe a screen. Bunny writes one self-contained HTML page and previews it in a sandbox with no network access." />
       {message ? <p className="caption" role="status">{message}</p> : null}
       <div className="us-layout">
         <aside className="t8-surface us-list" aria-label="Designs">

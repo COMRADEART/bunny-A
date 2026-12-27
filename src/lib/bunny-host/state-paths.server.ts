@@ -12,16 +12,17 @@ export function developmentStateDirectory(env: NodeJS.ProcessEnv = process.env) 
 
 const MACOS_SYSTEM_ROOT_LINKS = new Set(["/var", "/tmp", "/etc"]);
 
+/** macOS itself links /var, /tmp and /etc into /private; that spelling is not a caller-made alias. */
+export function systemPath(path: string) {
+  const full = resolve(path);
+  if (process.platform === "darwin")
+    for (const prefix of MACOS_SYSTEM_ROOT_LINKS)
+      if (full === prefix || full.startsWith(`${prefix}/`)) return `/private${full}`;
+  return full;
+}
+
 export function assertApplicationDirectory(path: string) {
-  let full = resolve(path);
-  if (process.platform === "darwin") {
-    for (const prefix of MACOS_SYSTEM_ROOT_LINKS) {
-      if (full === prefix || full.startsWith(`${prefix}/`)) {
-        full = `/private${full}`;
-        break;
-      }
-    }
-  }
+  const full = systemPath(path);
   for (let folder = full; ; folder = dirname(folder)) {
     if (existsSync(join(folder, ".git"))) throw new Error(`Installed Bunny state must be outside Git: ${folder}`);
     if (existsSync(folder) && lstatSync(folder).isSymbolicLink()) throw new Error(`Installed Bunny state cannot use a directory link: ${folder}`);

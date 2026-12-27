@@ -126,7 +126,7 @@ test("A01: create persists a profile with a stable id; bad input never persists"
     const second = env.agents.create({ objective: "write a ledger module and run its tests" }, "test");
     assert.notEqual(second.agents.find((a) => !before.has(a.id))!.id, row.id, "a same-name create is never an alias");
     assert.throws(() => env.agents.create({ objective: "  " }, "test"), /objective/);
-    assert.throws(() => env.agents.create({ objective: "x".repeat(4001) }, "test"), /objective/);
+    assert.throws(() => env.agents.create({ objective: "x".repeat(8001) }, "test"), /objective/);
     const rows = env.agents.snapshot().agents.map((a) => a.id);
     assert.equal(new Set(rows).size, rows.length, "A01: ids are stable and unique");
     assert.equal(rows.length, 2, "only the two successful creates persisted; refused creates never write rows");

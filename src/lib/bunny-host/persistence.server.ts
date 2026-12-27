@@ -75,6 +75,9 @@ export class HostDatabase {
   }
   events(after = 0): HostEvent[] { return (this.db.prepare("SELECT sequence,at,type,task_id AS taskId,detail,mission_id AS missionId FROM events WHERE sequence>? ORDER BY sequence LIMIT 500").all(after) as HostEvent[]); }
   taskEvents(taskId: string, after = 0): HostEvent[] { return (this.db.prepare("SELECT sequence,at,type,task_id AS taskId,detail,mission_id AS missionId FROM events WHERE task_id=? AND sequence>? ORDER BY sequence LIMIT 500").all(taskId, after) as HostEvent[]); }
+  /** One run of a research on the web. A paired phone sees nothing of it. */
+  ofResearch(taskId: string): boolean { return !!this.db.prepare("SELECT 1 FROM tasks WHERE id=? AND json_extract(record,'$.tools') IS NOT NULL").get(taskId); }
+  deviceEvents(taskId: string | null, after = 0): HostEvent[] { return (this.db.prepare("SELECT sequence,at,type,task_id AS taskId,detail,mission_id AS missionId FROM events WHERE sequence>?1 AND (?2 IS NULL OR task_id=?2) AND NOT EXISTS (SELECT 1 FROM tasks WHERE id=events.task_id AND json_extract(record,'$.tools') IS NOT NULL) ORDER BY sequence LIMIT 500").all(after, taskId) as HostEvent[]); }
   recentEvents(): HostEvent[] { return (this.db.prepare("SELECT sequence,at,type,task_id AS taskId,detail,mission_id AS missionId FROM events ORDER BY sequence DESC LIMIT 80").all() as HostEvent[]).reverse(); }
   /** A mission's own events plus those of its child tasks, in journal order. */
   missionEvents(missionId: string, taskIds: string[], after = 0, limit = 500): HostEvent[] {

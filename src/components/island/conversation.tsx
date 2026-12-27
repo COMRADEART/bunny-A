@@ -23,7 +23,7 @@ export function AgentConversation() {
     return (
       <section className="t8-section" aria-labelledby="talk-title">
         <h2 id="talk-title">Talk to your Agents</h2>
-        <p className="caption">Conversations with your Personal Agents stay on your Windows PC.</p>
+        <p className="caption">Conversations with your Personal Agents stay on your own computer.</p>
       </section>
     );
   }
@@ -74,6 +74,7 @@ export function AgentConversation() {
           })}
         </div>
         {!own && <p className="caption">Bunny is answering. Choose a Personal Agent to ask it about its own Missions.</p>}
+        {!own && store.sharedMemory && <AgentMemory scope="shared" name="Bunny" memories={store.sharedMemory.entries} total={store.sharedMemory.total} />}
         {own && (
           <>
             <p className="caption">
@@ -102,7 +103,8 @@ export function AgentConversation() {
                 {sending ? "Sending…" : "Send"}
               </button>
             </form>
-            <AgentMemory slot={own.slot} name={nameOf(own.slot)} memories={own.memories ?? []} />
+            <p className="caption">{nameOf(own.slot)} also reads the shared memory: choose Bunny above to see it.</p>
+            <AgentMemory scope={`agent:${own.slot}`} name={nameOf(own.slot)} memories={own.memories ?? []} />
             <AgentWorkers
               slot={own.slot}
               name={nameOf(own.slot)}

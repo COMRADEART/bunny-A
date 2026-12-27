@@ -651,7 +651,7 @@ test("F02-ST5: classifyDeviceWrite matrix: documents and data are phone-safe; co
       ["x.md:stream", "x", "UNKNOWN"],
       ["x.md.", "x", "UNKNOWN"],
       ["../x.md", "x", "UNKNOWN"],
-      ["C:/elsewhere/x.md", "x", "UNKNOWN"],
+      [process.platform === "win32" ? "C:/elsewhere/x.md" : "/elsewhere/x.md", "x", "UNKNOWN"],
       ["\\\\server\\share\\x.md", "x", "UNKNOWN"],
       ["jlink/x.md", "x", "UNKNOWN"],
       ["hard.md", "x", "UNKNOWN"],

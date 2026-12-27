@@ -35,9 +35,10 @@ To eliminate model substitution attacks and drift, Bunny A strictly checks model
 ### System Memory Safeguard (`memoryFloor`)
 Local LLM inference requires significant host RAM/VRAM. Bunny A enforces a memory floor:
 - **Floor Requirement:** 4,096 MiB (4.0 GiB) of free physical system memory.
-- **Enforcement:** `memoryFloor()` probes `os.freemem()` before scheduling GPU/model tasks.
+- **Enforcement:** `memoryFloor(model)` reads the available memory before a model step starts. A model that Ollama already holds in memory may always run: it needs no more.
 - **Degradation / Pause:** If free memory falls below 4.0 GiB, the Host suspends model dispatch with detail:
-  `Only X.X GiB of memory is free; local models need 4 GiB. Close other apps and resume.`
+  `Only X.X GiB of memory is free; local models need 4 GiB. The task goes on by itself when there is room; closing other apps helps.`
+- **Recovery:** The Host looks again after a minute and resumes the task itself once there is room. A task the owner paused stays paused.
 
 ### VRAM Footprint & Concurrency Management
 - **Hardware Dedicated VRAM:** 6,141 MiB (NVIDIA RTX 4050 Laptop GPU).

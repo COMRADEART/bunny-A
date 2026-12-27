@@ -1,5 +1,5 @@
 import { useIsland } from "@/store/use-island";
-import { Empty } from "./ui";
+import { Empty, PageHeading } from "./ui";
 import { Telemetry } from "./telemetry";
 import { Proactive } from "./proactive";
 import { shortId } from "./remote-view-model";
@@ -43,12 +43,8 @@ export function FabricWorkspace({ now, freshness }: { now: number; freshness: st
 
   return (
     <div className="fabric">
+      <PageHeading title="Server Control" detail={`This computer's own Bunny Host, not a separate server. Everything below is the Host's own snapshot (${freshness}).`} />
       <div className="t8-surface fabric-head">
-        <h2>Server Control</h2>
-        <p>
-          Management view over this workstation's Bunny-A Host — not a separate deployed server. Everything below
-          comes from the Host's own snapshot ({freshness}).
-        </p>
         <dl className="fabric-facts">
           <div>
             <dt>Host</dt>

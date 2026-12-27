@@ -6,6 +6,7 @@ import type { TaskManager } from "../bunny-host/manager.server.ts";
 import type { HostEvent } from "../bunny-host/contracts.ts";
 import type { Mode, OrchTask, ProviderId, TaskConstraints, VerifySpec } from "../orch/types.ts";
 import { codexMissionExclusion } from "../orch/compatibility.ts";
+import { workTitle } from "../orch/work-title.ts";
 import { ArtifactStore } from "./artifacts.server.ts";
 import { agenticFingerprint, agenticOperationDigest, agenticScopeViolation, capabilityOperation, DESKTOP_GRANT_MAX_USES, DESKTOP_GRANT_TTL_MS, DESKTOP_REQUIRED, desktopGrantViolation, envelopeFrom, derivedEnvelope, derivedScopeViolations, isRemoteEnvelope, isTrustedLocalActor, matches, MODE_BUDGET, classifyDeviceWrite, PHONE_SAFE_CLASSES, providerScopeViolation, providerSessionAuthority, REMOTE_SESSION_CEILING, remoteExecutionRefusal, redactReviewListing, DEVICE_REVIEW_REASON, remoteSessionViolation, runsCode, scopeFor, scopeViolation, sessionOperation, taskViolation, type DesktopGrantContext,
 } from "./authorization.server.ts";
@@ -37,7 +38,7 @@ import { scopedPath } from "./paths.server.ts";
 import { operationContract, crossAppFailure } from "./cross-app.ts";
 import { sha256 } from "./artifacts.server.ts";
 import { calculatorOperation } from "./batches.server.ts";
-import { runsLocally } from "../bunny-host/router.ts";
+import { eligibility, runsLocally } from "../bunny-host/router.ts";
 import { ADAPTER_TOOL_CONTRACTS } from "../bunny-host/routing.server.ts";
 /** Child task states in which its provider session may be alive (T13.3 N-C). */
 const CHILD_LAUNCHED: string[] = ["launching", "running", "verifying", "waiting_for_input", "waiting_for_agent_approval", "paused"];
@@ -117,6 +118,8 @@ const REVIEW_BYTES = 8192;
 export const DEVICE_ANSWER_TTL_MS = DESKTOP_GRANT_TTL_MS;
 /** M-A-3 T9R-F01: the project changed between a desktop-required ask and the workstation's answer. */
 class DesktopRequestStale extends CommandRefusedError {}
+/** The failed step cannot run again under this approval; a new plan can. Thrown before anything changes. */
+export class NewPlanNeeded extends CommandRefusedError {}
 
 /** M-A-3 T11: how long team model work waits for the local provider to become ready before failing normally. */
 const TEAM_PROVIDER_WAIT_MS = 120_000;
@@ -712,7 +715,7 @@ export class MissionManager {
       ...((input.modelSelection ?? ownerDirective(objective)) ? { modelSelection: SelectionSchema.parse(input.modelSelection ?? ownerDirective(objective)) } : {}),
       ...(team ? { team } : {}),
       id: crypto.randomUUID(),
-      title: (input.title?.trim() || objective.split("\n")[0]).slice(0, 80),
+      title: (input.title?.trim() || workTitle(objective)).slice(0, 80),
       objective,
       request: input.objective,
       projectId: project?.id ?? null,
@@ -743,6 +746,8 @@ export class MissionManager {
       recovery: null,
       accounting: { ...EMPTY_ACCOUNTING },
     };
+    const impossible = team ? null : this.localOnlyRefusal(mission, input.steps);
+    if (impossible) throw new CommandRefusedError(impossible);
     this.store.saveMission(mission);
     this.emit(
       "mission.created",
@@ -750,6 +755,26 @@ export class MissionManager {
       mission.id,
     );
     return this.view(this.plan(mission, input.steps, team ? this.teamPlanningPlan(mission) : undefined));
+  }
+  /** Local-only file work with no local agent that can open files could only ever fail; say so before anything is saved. */
+  localOnlyRefusal(mission: Mission, explicit?: unknown): string | null {
+    const providers = this.tasks.providers;
+    if (!mission.providerConstraints.localOnly || !providers.length) return null;
+    if (providers.some((provider) => provider.local_or_cloud === "local" && provider.capabilities?.includes("filesystem"))) return null;
+    let access: "read" | "write" | null = null;
+    try {
+      const plan = planMission({ objective: mission.objective, mode: mission.mode, root: mission.root, localOnly: true, limits: this.cached.limits, explicit,
+        available: (action) => ["available", "degraded"].includes(this.bus.availability(action)) });
+      for (const step of plan.steps) {
+        if (step.executor.kind !== "model") continue;
+        if (step.access === "write") access = "write";
+        else if (step.requiredCapabilities.some((capability) => capability.startsWith("filesystem."))) access ??= "read";
+      }
+    } catch { return null; } // plan() reports an invalid plan itself.
+    if (!access) return null;
+    const able = providers.filter((provider) => provider.local_or_cloud !== "local" && eligibility(provider, { missionAccess: access!, requiresFilesystem: true }) === null).map((provider) => provider.name);
+    return "Local only is on, and this work has to open or change files. The local models here can only write text, so no mission was created. "
+      + (able.length ? `To run it with ${able.join(" or ")}, turn off Local only and send it again; your request and the files it reads then go to that cloud service.` : "No cloud agent that can do it is ready either; sign in to Claude Code first.");
   }
   /** M-A-3 T11: the planning phase of a team Mission is one Planner Agent step (a real tool-free model call). */
   teamPlanningPlan(mission: Mission): Plan {
@@ -4222,7 +4247,7 @@ export class MissionManager {
           current,
           { state: "waiting_for_user" },
           "mission.waiting_for_user",
-          `Mission ${mission.id}: ${failed.role} needs you — ${verdict.reason}`,
+          `Mission ${mission.id}: ${failed.role} needs you — ${detail.slice(0, 500)} ${verdict.reason}`,
         );
       return;
     }
@@ -4863,12 +4888,12 @@ export class MissionManager {
     this.requireEnabled();
     let mission = this.store.mission(id);
     if (!["failed", "waiting_for_user"].includes(mission.state))
-      throw new Error("Only failed or waiting missions can be retried.");
+      throw new CommandRefusedError("Only failed or waiting missions can be retried.");
     const envelope = mission.authorizationId
       ? this.store.authorization(mission.authorizationId)
       : null;
     if (!envelope || envelope.revokedAt || envelope.expiresAt <= Date.now())
-      throw new Error(
+      throw new NewPlanNeeded(
         "The mission authorization expired or was revoked; replan to approve it again.",
       );
     // M-A-3 T9R-F02: a step waiting for promotion is retried by staging its change again for a fresh review. Every
@@ -4878,7 +4903,7 @@ export class MissionManager {
     // M-A-3 T11: a superseded original keeps its failure as history; only live steps are retried.
     const retryable = [...before.filter((step) => step.state === "failed" && !step.team?.supersededBy), ...waitingPromotion];
     if (!retryable.length && !before.some((step) => step.state === "blocked"))
-      throw new Error("No failed step to retry.");
+      throw new CommandRefusedError("No failed step to retry.");
     // T13.3 N-C: a step whose last attempt may already have taken effect is never replayed before the owner reconciles it.
     const unreconciled = retryable.filter((step) => step.reconciliation?.required);
     if (unreconciled.length)
@@ -4886,7 +4911,7 @@ export class MissionManager {
     for (const step of retryable)
       // Explicit retries are still bounded: at most twice the automatic per-step limit plus one.
       if (step.attempts.length > step.maxRetries * 2 + 1)
-        throw new Error(
+        throw new NewPlanNeeded(
           `${step.role} reached its attempt ceiling (${step.attempts.length}); replan instead.`,
         );
     // M-A-3 T9R-F01: a trusted-desktop grant covers one attempt; Retry always asks again (after every refusal check).
@@ -4945,17 +4970,17 @@ export class MissionManager {
     this.requireEnabled();
     const mission = this.store.mission(id);
     if (!["waiting_for_approval", "waiting_for_user", "failed"].includes(mission.state))
-      throw new Error(
+      throw new CommandRefusedError(
         "Replanning is possible while waiting for approval, waiting for you, or after a failure.",
       );
     if (this.store.steps(id).some((step) => STEP_LIVE.includes(step.state)))
-      throw new Error("Steps are still running; stop them first.");
+      throw new CommandRefusedError("Steps are still running; stop them first.");
     // T13.3 N-C: a new plan would re-do work that may already have taken effect; the owner reconciles it first.
     const uncertain = this.store.steps(id).filter((step) => step.reconciliation?.required);
     if (uncertain.length)
       throw new CommandRefusedError(`OUTCOME_UNCERTAIN: ${uncertain.map((step) => step.role).join(", ")} may already have taken effect. Reconcile it (mission.reconcile) before replanning.`);
     if (mission.planning.replans >= this.cached.limits.maxReplans)
-      throw new Error(`Replan limit (${this.cached.limits.maxReplans}) reached.`);
+      throw new CommandRefusedError(`This mission already got as many new plans as allowed (${this.cached.limits.maxReplans}). Start it anew as a new mission.`);
     // M-A-3 T11: a team Mission is replanned only by its Planner Agent, and only before any execution step completed.
     if (mission.team) {
       if (explicit !== undefined) throw new CommandRefusedError("A team Mission is planned by its Planner Agent; explicit steps are refused.");
@@ -5452,12 +5477,18 @@ export class MissionManager {
       });
       return;
     }
-    // A trigger can only draft: the mission stops at waiting_for_approval for a person to approve.
+    // A trigger can only draft: the mission stops at waiting_for_approval for a person to approve. While its last draft
+    // still waits, another would ask the same thing again, dozens of times in a night.
+    const origin = `trigger:${trigger.id}`;
+    if (this.store.missionsIn(["draft", "planning", "waiting_for_approval"]).some((mission) => mission.origin === origin)) {
+      this.emit("trigger.suppressed", `${trigger.name}: its last draft still waits for your answer.`, null);
+      return;
+    }
     this.create({
       objective: trigger.action.objective,
       mode: trigger.action.mode,
       projectId: trigger.action.projectId,
-      origin: `trigger:${trigger.id}`,
+      origin,
     });
   }
 

@@ -120,6 +120,23 @@ export const DEVICE_RIGHTS: Readonly<Record<string, DeviceRight>> = {
   "skydrive.restoreVersion": "chat",
   "skydrive.share.create": "chat",
   "skydrive.share.revoke": "chat",
+  // Bunny SkyDive: paired devices can start local-only deep dives, watch altitude progress, cancel, and read briefings.
+  "skydive.list": "read",
+  "skydive.get": "read",
+  "skydive.start": "chat",
+  "skydive.cancel": "supervise",
+  "skydive.export": "chat",
+  // Live Skydive: screen vision stays strictly workstation-only; paired devices may only read status or emergency-stop.
+  "live_skydive.status": "read",
+  "live_skydive.stop": "supervise",
+  // NOCA (Open Computer Agent): observing, planning, approving, and executing stay strictly workstation-only; paired devices may inspect and stop.
+  "noca.list": "read",
+  "noca.get": "read",
+  "noca.stop": "supervise",
+  // Claude-Code / Codex-style structured composer & fast local chat
+  "composer.catalog": "read",
+  "composer.prepare": "read",
+  "chat.respond": "chat",
 };
 export function deviceRight(action: string): DeviceRight | null {
   return Object.hasOwn(DEVICE_RIGHTS, action) ? DEVICE_RIGHTS[action] : null;
@@ -410,8 +427,12 @@ const TERMINAL_TASK = new Set(["completed", "failed", "stopped"]);
  * row, bounded task history, and no local process, folder or executable facts.
  */
 export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipal, presence: DevicePresence): HostSnapshot {
-  const active = snapshot.tasks.filter((task) => !TERMINAL_TASK.has(task.state));
-  const recent = snapshot.tasks
+  // The runs of a research say what the owner looks up; that stays on the workstation, like the research itself.
+  const tasks = snapshot.tasks.filter((task) => !task.tools);
+  const hidden = new Set(snapshot.tasks.filter((task) => task.tools).map((task) => task.id));
+  const shown = (row: { taskId?: string | null }) => !row.taskId || !hidden.has(row.taskId);
+  const active = tasks.filter((task) => !TERMINAL_TASK.has(task.state));
+  const recent = tasks
     .filter((task) => TERMINAL_TASK.has(task.state))
     .sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))
     .slice(0, DEVICE_TASK_HISTORY);
@@ -427,10 +448,20 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
       : undefined,
     // Agent boxes run code on the workstation; devices neither see nor drive them.
     boxes: undefined,
+    // Goals belong to the workstation: devices neither see nor steer them.
+    goals: undefined,
+    modelLab: undefined,
+    // Nor are they told where the owner's projects are weak.
+    security: undefined,
+    tokenUse: undefined,
+    sharedMemory: undefined,
+    // What the owner looks up stays on the workstation.
+    research: undefined,
+    events: snapshot.events.filter(shown),
     devices: (snapshot.devices ?? [])
       .filter((device) => device.id === principal.id)
       .map((device) => ({ ...device, expiresAt: principal.expiresAt, lastSeenAt: presence.lastSeen(principal.id) })),
-    tasks: snapshot.tasks
+    tasks: tasks
       .filter((task) => kept.has(task.id))
       .map((task) => deviceTask(task)),
     providers: snapshot.providers.map((provider) => ({
@@ -438,16 +469,16 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
       executable: null,
       evidence: [],
       ...(provider.activeSessions
-        ? { activeSessions: provider.activeSessions.map((session) => ({ ...session, providerSessionId: null, pid: null })) }
+        ? { activeSessions: provider.activeSessions.filter(shown).map((session) => ({ ...session, providerSessionId: null, pid: null })) }
         : {}),
     })),
     presentation: snapshot.presentation
-      ? { ...snapshot.presentation, tasks: snapshot.presentation.tasks?.filter((task) => kept.has(task.id)) }
+      ? { ...snapshot.presentation, tasks: snapshot.presentation.tasks?.filter((task) => kept.has(task.id)), activities: snapshot.presentation.activities?.filter(shown) }
       : snapshot.presentation,
     // M-A-3 T11: a paired device sees team structure and Host verdicts; Reviewer model text, planner-echoed rejection
     // text, the user's revision note, fixture origins, folder paths and file locations stay on the workstation.
     missions: snapshot.missions
-      ? { ...snapshot.missions, missions: snapshot.missions.missions.map((mission) => mission.team || mission.teamView ? deviceTeamMission(mission) : mission) }
+      ? { ...snapshot.missions, inbox: snapshot.missions.inbox?.filter(shown), missions: snapshot.missions.missions.map((mission) => mission.team || mission.teamView ? deviceTeamMission(mission) : mission) }
       : snapshot.missions,
     agents: snapshot.agents
       ? {

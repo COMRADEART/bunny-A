@@ -228,6 +228,9 @@ export const READ_ACTIONS = new Set([
   "proactive.list",
   // MA4-S2-T3R: previews validate and describe; they change nothing.
   "goal.preview",
+  // A security round's project list and report change nothing.
+  "securityround.projects",
+  "securityround.report",
   "schedule.preview",
   "monitor.preview",
   "feedback.status",

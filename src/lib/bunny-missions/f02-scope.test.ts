@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { realpathSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HostDatabase } from "../bunny-host/persistence.server.ts";
@@ -59,7 +59,7 @@ async function openStack(dir: string, root: string, providers: ProviderId[], lau
 }
 
 async function setup(options: { providers?: ProviderId[] } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "f02-scope-"));
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "f02-scope-"));
   const root = join(dir, "project"); mkdirSync(root, { recursive: true });
   writeFileSync(join(root, "seed.txt"), "seed");
   const launched: Launched[] = [];

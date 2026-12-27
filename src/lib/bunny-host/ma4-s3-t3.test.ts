@@ -176,6 +176,8 @@ test("C1 Grounding: Request to read file when folder is unregistered refuses hon
     const manager = new TaskManager(r.db, r.dir, [mockOllama], {
       workspaceRoot: r.dir,
       dataDirectory: r.data,
+      // Model facts are fixtures: this PC's own Ollama is never read.
+      modelProbes: { ollamaProbe: async () => ({ up: false, models: [] }) },
       connections: { evaluate: () => ({ ok: true, code: "OK", reason: "OK" }), bind: () => ({ vendor: "test", connectionId: "c1", mode: "direct", billing: "free", accountFingerprint: "fp" }) } as any,
     });
     await manager.discover();

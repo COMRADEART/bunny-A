@@ -29,6 +29,7 @@ import {
   Shield,
   ShieldCheck,
   Smartphone,
+  Swords,
   Sparkles,
   Sun,
   Users,
@@ -47,6 +48,7 @@ import {
   ProviderFacts,
   ProviderMark,
   ProviderStatus,
+  PageHeading,
 } from "./ui";
 import { Approval, TaskDetail } from "./task";
 import { TaskRow, Notifications } from "./desktop";
@@ -77,6 +79,11 @@ import { escapeClosesDrawer, useWorkspaceLayout } from "./workspace-layout";
 import { drawerEdgeFor } from "@/lib/bunny-host/widgets";
 import { DesignPreview } from "./design-preview";
 import { ThemePreviewBar } from "./theme-gallery";
+import { devicePresenceStatus, inferDevicePlatform } from "./pairing-invite";
+import { usePointerFlashlight } from "./flashlight";
+import { useGlassButtonPress } from "./glass-press";
+import { AtmosphericBackdrop } from "./atmospheric-backdrop";
+import { ProgressiveBlur } from "./progressive-blur";
 import { useReconcileItems } from "./reconciliation";
 import { BunnyCompanion, usePrefersReducedMotion, useHappyWindow } from "./characters";
 import { hostLive } from "./character-model";
@@ -87,6 +94,7 @@ import { CommandPalette } from "./palette";
 import { WidgetSurface, type WidgetOpeners } from "./widgets";
 import { UiStudio } from "./ui-studio";
 import { AgentBoxes } from "./boxes";
+import { SecurityRounds } from "./security";
 import {
   AgentsHome,
   CharactersHome,
@@ -133,6 +141,7 @@ const NAV_ICONS: Record<NavView, LucideIcon> = {
   studio: PenLine,
   "ui-studio": LayoutTemplate,
   boxes: Box,
+  security: Swords,
   widgets: LayoutGrid,
   characters: Sparkles,
   projects: Folder,
@@ -180,10 +189,14 @@ export function Island() {
   // F01: the workspace row allocates from the measured remaining inline size (workspace-layout.ts); demoted columns
   // open as fixed drawers on the edge away from the Notch — the widget drawer's contract, shell-wide.
   const splitRef = useRef<HTMLDivElement>(null);
+  const shellRef = useRef<HTMLDivElement>(null);
   const widgetEdge = drawerEdgeFor(widgetsPref.notchEdge);
   // The demoted widget drawer starts closed on every demotion: on narrow windows the context drawer is already open
   // on the shared edge, so "one drawer on the edge, one above it" is a deliberate ask, never a surprise.
   const [widgetsDrawerOpen, setWidgetsDrawerOpen] = useState(false);
+  // Set after mount: the server does not know which keyboard the reader has.
+  const [searchKey, setSearchKey] = useState("Ctrl K");
+  useEffect(() => { if (/Mac/.test(navigator.platform)) setSearchKey("⌘ K"); }, []);
   const widgetToggleRef = useRef<HTMLButtonElement>(null);
   const widgetsDrawerRef = useRef<HTMLDivElement>(null);
   const widgetSidebar = widgetLayout === "sidebar";
@@ -201,6 +214,10 @@ export function Island() {
   }, [widgetsDrawerOpen]);
   const scope = useThemeScope();
   const ambient = useAmbient();
+  const glassCraftActive =
+    !companion && scope["data-ui-theme"] === "glass" && scope["data-material"] === "glass" && scope["data-hc"] !== "true";
+  usePointerFlashlight(shellRef, glassCraftActive);
+  useGlassButtonPress(shellRef, glassCraftActive);
   useDocumentTheme();
   useHostStream();
   useEffect(() => {
@@ -292,7 +309,8 @@ export function Island() {
     );
   }
   return (
-    <div className="bunny-app t8-app" {...scope} data-ambient={ambient} data-menu={menu} data-focus={focus ? "true" : "false"}>
+    <div ref={shellRef} className="bunny-app t8-app" {...scope} data-ambient={ambient} data-menu={menu} data-focus={focus ? "true" : "false"}>
+      <AtmosphericBackdrop active={glassCraftActive && ambient === "on"} dark={scope["data-theme"] === "dark"} />
       <a href="#bunny-content" className="skip-link">
         Skip to content
       </a>
@@ -387,8 +405,8 @@ export function Island() {
                 ? `${CONNECTION_LABEL[connection]} · ${freshness}`
                 : CONNECTION_LABEL[connection]}
             </span>
-            <button type="button" className="quiet-button" aria-keyshortcuts="Control+K" onClick={() => setPaletteOpen(true)}>
-              Search <kbd>Ctrl K</kbd>
+            <button type="button" className="quiet-button" aria-keyshortcuts="Control+K Meta+K" onClick={() => setPaletteOpen(true)}>
+              Search <kbd>{searchKey}</kbd>
             </button>
             <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
             <button type="button" className="quiet-button" aria-pressed={focus} onClick={() => setFocus(!focus)}>
@@ -403,6 +421,7 @@ export function Island() {
             </button>
           </div>
         </header>
+        <ProgressiveBlur placement="top" />
         <HostHealthWarning />
         <ThemePreviewBar />
         <ConnectionBanner freshness={freshness} />
@@ -428,6 +447,8 @@ export function Island() {
               <UiStudio />
             ) : page === "boxes" ? (
               <AgentBoxes />
+            ) : page === "security" ? (
+              <SecurityRounds />
             ) : page === "characters" ? (
               <CharactersHome now={now} />
             ) : page === "widgets" ? (
@@ -445,11 +466,11 @@ export function Island() {
             ) : page === "routing" ? (
               // E5B F06: Settings-embedded capabilities become real destinations — the same Settings
               // surface, anchored to the group that holds the routing controls.
-              <Settings key={page} initialGroup="AI & Models" heading={{ eyebrow: "Routing", title: "How Bunny picks a model for each Task." }} />
+              <Settings key={page} initialGroup="AI & Models" heading={{ title: "Routing", detail: "How Bunny picks a model for each Task." }} />
             ) : page === "providers" ? (
-              <Settings key={page} initialGroup="Providers" heading={{ eyebrow: "Providers", title: "The model services this Host can use." }} />
+              <Settings key={page} initialGroup="Providers" heading={{ title: "Providers", detail: "The model services this Host can use." }} />
             ) : page === "safety" ? (
-              <Settings key={page} initialGroup="Privacy and permissions" heading={{ eyebrow: "Safety", title: "What Bunny may do, and what always waits for you." }} />
+              <Settings key={page} initialGroup="Privacy and permissions" heading={{ title: "Safety", detail: "What Bunny may do, and what always waits for you." }} />
             ) : page === "accounts" ? (
               <ConnectedAccountsWorkspace />
             ) : page === "automations" ? (
@@ -477,7 +498,8 @@ export function Island() {
             ) : (
               <ChatHome now={now} setup={<Onboarding onOpenDevices={() => store.setSheet("devices")} />} />
             )}
-            {widgetLayout === "board" && page !== "widgets" && <WidgetSurface mode="board" page={page} openers={widgetOpeners} />}
+            {/* The board belongs to Home. Under every page it only repeated what the Context panel shows. */}
+            {widgetLayout === "board" && active === "chat" && <WidgetSurface mode="board" page={page} openers={widgetOpeners} />}
           </main>
           {widgetSidebar && placements.widgets === "inline" && <WidgetSurface mode="sidebar" page={page} openers={widgetOpeners} />}
           {widgetSidebar && placements.widgets === "drawer" && page !== "design-preview" && (
@@ -597,13 +619,7 @@ function ConnectionBanner({ freshness }: { freshness: string }) {
 function AutomationsWorkspace() {
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <p className="eyebrow">Automation / Proactive</p>
-          <h1>Automations</h1>
-          <p>Goals, schedules and monitors the Host runs; anything consequential still waits for your approval.</p>
-        </div>
-      </div>
+      <PageHeading title="Automations" detail="Goals, schedules and monitors the Host runs; anything consequential still waits for your approval." />
       <Proactive />
     </>
   );
@@ -616,13 +632,7 @@ function AutomationsWorkspace() {
 function ConnectedAccountsWorkspace() {
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <p className="eyebrow">Accounts</p>
-          <h1>Connected accounts</h1>
-          <p>Model provider sign-in, plan and permission controls on this Host. There are no email, calendar or document connections to manage.</p>
-        </div>
-      </div>
+      <PageHeading title="Connected accounts" detail="Model provider sign-in, plan and permission controls on this Host. There are no email, calendar or document connections to manage." />
       <ConnectedAccounts />
     </>
   );
@@ -635,12 +645,7 @@ function ModelsWorkspace() {
     value == null ? "UNKNOWN" : value ? "Supported" : "Not supported";
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <p className="eyebrow">Discovery & usage truth</p>
-          <h1>Models</h1>
-          <p>Capabilities from discovery. Usage from supported observations.</p>
-        </div>
+      <PageHeading title="Models" detail="Capabilities from discovery. Usage from supported observations.">
         <button
           className="btn secondary"
           disabled={busy || store.host !== "online"}
@@ -658,7 +663,7 @@ function ModelsWorkspace() {
           <RefreshCw size={16} />
           {busy ? "Refreshing…" : isDevice(store.viewer) ? "Refresh" : "Refresh discovery"}
         </button>
-      </div>
+      </PageHeading>
       <div className="models-list">
         {providers.map((provider) => {
           const catalogue = store.modelCapabilities?.providers.find(
@@ -791,13 +796,7 @@ function ActivityWorkspace({ now }: { now: number }) {
   );
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <p className="eyebrow">Canonical execution history</p>
-          <h1>Activity</h1>
-          <p>Actual operations, permission boundaries and verification outcomes.</p>
-        </div>
-      </div>
+      <PageHeading title="Activity" detail="Actual operations, permission boundaries and verification outcomes." />
       <div className="activity-filters">
         {choice("project", "Project", store.projects)}
         {choice("agent", "Agent", store.agents?.agents ?? [])}
@@ -897,13 +896,7 @@ function DevicesWorkspace() {
   const ownEnding = viewer?.kind === "device" ? pairingEnding({ createdAt: viewer.pairedAt, expiresAt: viewer.expiresAt }, now) : null;
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <p className="eyebrow">Trusted connections</p>
-          <h1>Devices</h1>
-          <p>Which devices can reach {viewer?.kind === "device" ? "your PC" : "this PC"}, and what each one may do.</p>
-        </div>
-      </div>
+      <PageHeading title="Devices" detail={<>Which devices can reach {viewer?.kind === "device" ? "your PC" : "this PC"}, and what each one may do.</>} />
       <section className="t8-surface current-device">
         <Smartphone size={22} />
         <div>
@@ -976,6 +969,9 @@ function DevicesWorkspace() {
               {store.devices.map((device) => {
                 const diag = projectDeviceDiagnostics({ ...device, revoked: device.revoked === true }, now);
                 const status = deviceStatusPresentation(diag);
+                const presence = devicePresenceStatus(diag.lastSeenAt, device.revoked === true, now);
+                const platform = inferDevicePlatform(diag.name);
+                const platformLabel = platform === "ios" ? "iOS" : platform === "android" ? "Android" : "Web";
                 const ending = status.authority === "active" ? pairingEnding({ createdAt: diag.pairedAt, expiresAt: diag.expiresAt }, now) : null;
                 const guidance = status.label === "Revoked"
                   ? "It can no longer reach this PC. Pairing it again needs a new code."
@@ -990,8 +986,15 @@ function DevicesWorkspace() {
                 <div className="paired-device-row" key={device.id}>
                   <Smartphone size={16} />
                   <span>
-                    <strong className="wrap-anywhere">{diag.name}</strong>
-                    <small title={`Last seen ${when(diag.lastSeenAt)} · paired ${when(diag.pairedAt)} · pairing ends ${when(diag.expiresAt)}`}>
+                    <strong className="wrap-anywhere">
+                      {diag.name}
+                      <span className="device-platform-tag">{platformLabel}</span>
+                      <span className="device-presence-pill" data-presence={presence.kind}>
+                        <span className="device-presence-dot" aria-hidden="true" />
+                        {presence.label}
+                      </span>
+                    </strong>
+                    <small className="tnum" title={`Last seen ${when(diag.lastSeenAt)} · paired ${when(diag.pairedAt)} · pairing ends ${when(diag.expiresAt)}`}>
                       {status.label} · last seen {agoText(diag.lastSeenAt, now)} · paired {agoText(diag.pairedAt, now)}
                     </small>
                     <small>{guidance}</small>

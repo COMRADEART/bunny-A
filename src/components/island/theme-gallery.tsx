@@ -215,7 +215,7 @@ export function ThemeGallery() {
             <strong>Appearance</strong>
             <p>
               {UI_THEMES[shown.theme].variants.length > 1
-                ? "System follows Windows' light or dark choice."
+                ? "System follows this computer's light or dark choice."
                 : `${UI_THEMES[shown.theme].name} has one appearance.`}
             </p>
           </div>
@@ -353,7 +353,7 @@ export function ThemeGallery() {
         <div className="setting-row">
           <div>
             <strong>Animation</strong>
-            <p>Windows' reduce-motion setting always wins.</p>
+            <p>The system's reduce-motion setting always wins.</p>
           </div>
           <select aria-label="Animation" value={store.appearance.motion} onChange={(event) => local("motion", event.target.value as Appearance["motion"])}>
             <option value="full">Full</option>

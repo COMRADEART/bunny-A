@@ -29,6 +29,7 @@ type Row = {
   revision: number;
   created_at: number;
   updated_at: number;
+  local_only?: number;
 };
 
 const toMemory = (row: Row): LotusMemory => ({
@@ -47,6 +48,7 @@ const toMemory = (row: Row): LotusMemory => ({
       return [];
     }
   })(),
+  ...(row.local_only ? { localOnly: true as const } : {}),
   revision: row.revision,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
@@ -68,7 +70,10 @@ export class LotusStore {
       CREATE TABLE IF NOT EXISTS lotus_revisions(memory_id TEXT NOT NULL, revision INTEGER NOT NULL, layer TEXT NOT NULL, value TEXT NOT NULL, trust TEXT NOT NULL, provenance TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(memory_id, revision));
       CREATE INDEX IF NOT EXISTS lotus_scope_layer ON lotus_memories(scope, layer, updated_at);
       CREATE INDEX IF NOT EXISTS lotus_hash ON lotus_memories(scope, layer, hash);
+      CREATE TABLE IF NOT EXISTS lotus_vectors(memory_id TEXT PRIMARY KEY, hash TEXT NOT NULL, vector BLOB NOT NULL);
       INSERT OR IGNORE INTO migrations(key) VALUES('${LOTUS_SCHEMA}');`);
+    if (!(host.db.prepare("PRAGMA table_info(lotus_memories)").all() as { name: string }[]).some((column) => column.name === "local_only"))
+      host.db.exec("ALTER TABLE lotus_memories ADD COLUMN local_only INTEGER NOT NULL DEFAULT 0");
   }
   get db() { return this.host.db; }
 
@@ -83,9 +88,11 @@ export class LotusStore {
     const hash = memoryHash(input.key, input.value);
     const existing = this.db.prepare("SELECT * FROM lotus_memories WHERE scope=? AND layer=? AND hash=?").get(input.scope, input.layer, hash) as Row | undefined;
     if (existing) {
-      this.db.prepare("UPDATE lotus_memories SET updated_at=? WHERE id=?").run(now, existing.id);
-      return { memory: { ...toMemory(existing), updatedAt: now }, duplicate: true };
+      // Saying it again can add the mark, never take it away.
+      this.db.prepare("UPDATE lotus_memories SET updated_at=?, local_only=max(local_only,?) WHERE id=?").run(now, input.localOnly ? 1 : 0, existing.id);
+      return { memory: this.require(existing.id), duplicate: true };
     }
+    if (input.scope === "shared" && this.count("shared") >= LOTUS_LIMITS.shared) throw new Error("The shared memory is full. Forget something first.");
     const memory: LotusMemory = { id: crypto.randomUUID(), ...input, sources: input.sources ?? [], revision: 1, createdAt: now, updatedAt: now };
     this.insert(memory, hash);
     this.trim(memory.scope, memory.layer);
@@ -122,7 +129,50 @@ export class LotusStore {
     return this.revise(current, { layer: to }, now);
   }
 
+  setLocalOnly(id: string, localOnly: boolean): LotusMemory {
+    if (this.require(id).scope !== "shared") throw new Error("Only an entry in the shared memory can be marked to stay on this Mac.");
+    this.db.prepare("UPDATE lotus_memories SET local_only=? WHERE id=?").run(localOnly ? 1 : 0, id);
+    return this.require(id);
+  }
+
+  /** Once: what the owner wrote for one Agent becomes shared. An Agent's own guesses and its conversation summary stay with it. */
+  shareOwnerNotes(): number {
+    const key = "bunny-a.lotus.shared-notes.v1";
+    if (this.db.prepare("SELECT 1 FROM migrations WHERE key=?").get(key)) return 0;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const rows = this.db.prepare("SELECT id, hash FROM lotus_memories WHERE scope LIKE 'agent:%' AND trust='user' AND layer='central' AND provenance<>? ORDER BY updated_at DESC, id").all(SUMMARY) as { id: string; hash: string }[];
+      const seen = new Set<string>();
+      for (const row of rows) {
+        if (seen.has(row.hash)) this.forget(row.id);
+        else this.db.prepare("UPDATE lotus_memories SET scope='shared' WHERE id=?").run(row.id);
+        seen.add(row.hash);
+      }
+      this.db.prepare("INSERT INTO migrations(key) VALUES(?)").run(key);
+      this.db.exec("COMMIT");
+      return seen.size;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  /** The stored vectors of these entries, by id, only where the entry still says what the vector was made from. */
+  vectors(scope: LotusScope): Map<string, Float32Array> {
+    const rows = this.db.prepare("SELECT v.memory_id id, v.vector FROM lotus_vectors v JOIN lotus_memories m ON m.id=v.memory_id AND m.hash=v.hash WHERE m.scope=?").all(scope) as { id: string; vector: Uint8Array }[];
+    return new Map(rows.map((row) => [row.id, new Float32Array(row.vector.slice().buffer)]));
+  }
+  saveVector(memory: LotusMemory, vector: Float32Array) {
+    // The entry may have been corrected or forgotten while its vector was made.
+    const hash = memoryHash(memory.key, memory.value);
+    this.db.prepare("INSERT OR REPLACE INTO lotus_vectors(memory_id,hash,vector) SELECT id,hash,? FROM lotus_memories WHERE id=? AND hash=?").run(new Uint8Array(vector.buffer, vector.byteOffset, vector.byteLength), memory.id, hash);
+  }
+  count(scope: LotusScope): number {
+    return (this.db.prepare("SELECT count(*) n FROM lotus_memories WHERE scope=?").get(scope) as { n: number }).n;
+  }
+
   forget(id: string): boolean {
+    this.db.prepare("DELETE FROM lotus_vectors WHERE memory_id=?").run(id);
     this.db.prepare("DELETE FROM lotus_revisions WHERE memory_id=?").run(id);
     return Number(this.db.prepare("DELETE FROM lotus_memories WHERE id=?").run(id).changes) > 0;
   }
@@ -170,7 +220,7 @@ export class LotusStore {
     const old = Number(
       this.db.prepare("DELETE FROM lotus_memories WHERE layer='outer' AND provenance<>? AND updated_at<?").run(SUMMARY, now - LOTUS_LIMITS.outerTtlMs).changes,
     );
-    this.db.exec("DELETE FROM lotus_revisions WHERE memory_id NOT IN (SELECT id FROM lotus_memories)");
+    this.db.exec("DELETE FROM lotus_revisions WHERE memory_id NOT IN (SELECT id FROM lotus_memories); DELETE FROM lotus_vectors WHERE memory_id NOT IN (SELECT id FROM lotus_memories)");
     let trimmed = 0;
     const pairs = this.db.prepare("SELECT DISTINCT scope, layer FROM lotus_memories").all() as { scope: string; layer: string }[];
     for (const pair of pairs) trimmed += this.trim(pair.scope as LotusScope, pair.layer as LotusLayer);
@@ -185,8 +235,8 @@ export class LotusStore {
 
   private insert(memory: LotusMemory, hash: string) {
     this.db
-      .prepare("INSERT INTO lotus_memories(id,scope,layer,key,value,trust,provenance,sources,hash,revision,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
-      .run(memory.id, memory.scope, memory.layer, memory.key, memory.value, memory.trust, memory.provenance, JSON.stringify(memory.sources), hash, memory.revision, memory.createdAt, memory.updatedAt);
+      .prepare("INSERT INTO lotus_memories(id,scope,layer,key,value,trust,provenance,sources,hash,revision,created_at,updated_at,local_only) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run(memory.id, memory.scope, memory.layer, memory.key, memory.value, memory.trust, memory.provenance, JSON.stringify(memory.sources), hash, memory.revision, memory.createdAt, memory.updatedAt, memory.localOnly ? 1 : 0);
     this.db
       .prepare("INSERT INTO lotus_revisions(memory_id,revision,layer,value,trust,provenance,at) VALUES(?,?,?,?,?,?,?)")
       .run(memory.id, memory.revision, memory.layer, memory.value, memory.trust, memory.provenance, memory.updatedAt);
@@ -205,6 +255,7 @@ export class LotusStore {
   }
 
   private trim(scope: LotusScope, layer: LotusLayer): number {
+    if (scope === "shared") return 0;
     const removed = this.db
       .prepare("SELECT id FROM lotus_memories WHERE scope=? AND layer=? ORDER BY updated_at DESC, id LIMIT -1 OFFSET ?")
       .all(scope, layer, LOTUS_LIMITS.perLayer[layer]) as { id: string }[];

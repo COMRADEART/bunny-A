@@ -24,7 +24,7 @@ import { BUILTIN_SKILLS } from "./skills.server.ts";
 import type { CapabilityAdapter } from "./capabilities/bus.server.ts";
 import { FilesystemCapability, NotificationsCapability, TerminalCapability } from "./capabilities/local.server.ts";
 import { communicationConnectors } from "./capabilities/connectors.server.ts";
-import type { ActionManifest, MissionStep } from "./types.ts";
+import type { ActionManifest, Mission, MissionStep, PermissionRequest } from "./types.ts";
 import { simulatedCodexProfile } from "../bunny-host/testing/codex.test.ts";
 import { emptyCodexCompatibility } from "../bunny-host/codex-compatibility.server.ts";
 
@@ -556,6 +556,93 @@ test("dependency failure blocks dependents and fails the mission after bounded r
     assert.ok(env.missions.inbox.recent().some((e) => e.kind === "failure" && e.missionId === view.id));
   } finally { await env.cleanup(); }
 });
+/** A mission of one step that failed; `approval` "over" is one whose approval ran out meanwhile. */
+async function failedMission(env: Awaited<ReturnType<typeof setup>>, approval: "valid" | "over") {
+  env.missions.configure({ limits: { maxRetriesPerStep: 0 } }, "test");
+  const view = env.missions.create({ objective: "Tidy the notes", mode: "balanced", origin: "workstation", steps: [model("A", "a")] });
+  env.missions.approve(view.id, "workstation");
+  await until(() => env.launched.length === 1, "launch");
+  env.launched[0].finish({ ok: false, output: "", error: "provider crashed" });
+  await until(() => env.missions.mission(view.id).state === "failed", "failure");
+  if (approval === "over") {
+    const store = env.missions.store;
+    store.saveAuthorization({ ...store.authorization(env.missions.mission(view.id).authorizationId!)!, expiresAt: Date.now() - 1 });
+  }
+  return view.id;
+}
+const openQuestion = (missionId: string, stepId: string): PermissionRequest => ({ id: crypto.randomUUID(), missionId, stepId, action: "filesystem.delete", risk: "DESTRUCTIVE", reason: "Delete old notes", createdAt: Date.now(), resolvedAt: null, resolution: null, resolvedBy: null, batchOffer: null });
+const tryAgain = (env: Awaited<ReturnType<typeof setup>>, id: string, orPlan = true, local = true) => missionCommand(env.missions, "mission.retry", { id, ...(orPlan ? { orPlan } : {}) }, { local, actor: "workstation" });
+test("try again: while the approval is valid the failed step runs once more, without a new plan", async () => {
+  const env = await setup();
+  try {
+    const id = await failedMission(env, "valid");
+    await tryAgain(env, id);
+    await until(() => env.launched.length === 2, "the step again");
+    assert.equal(env.missions.mission(id).planning.replans, 0);
+  } finally { await env.cleanup(); }
+});
+test("try again: when the approval has run out a new plan waits for approval, and nothing runs before it", async () => {
+  const env = await setup();
+  try {
+    const id = await failedMission(env, "over");
+    const { mission } = await tryAgain(env, id) as { mission: { state: string } };
+    assert.equal(mission.state, "waiting_for_approval");
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(env.launched.length, 1, "nothing was launched");
+    assert.equal(env.missions.mission(id).authorizationId, null);
+    assert.equal(env.missions.mission(id).planning.replans, 1);
+  } finally { await env.cleanup(); }
+});
+test("try again: a step that used up its attempts gets a new plan too", async () => {
+  const env = await setup();
+  try {
+    const id = await failedMission(env, "valid"), step = env.missions.store.steps(id)[0];
+    env.missions.store.saveStep({ ...step, attempts: [step.attempts[0], step.attempts[0]] });
+    await assert.rejects(tryAgain(env, id, false), { name: "CommandRefusedError", message: /attempt ceiling/ });
+    assert.equal((await tryAgain(env, id) as { mission: { state: string } }).mission.state, "waiting_for_approval");
+  } finally { await env.cleanup(); }
+});
+for (const [who, claim, message] of [
+  ["a Personal Agent's worker", (env, mission) => env.missions.store.saveMission({ ...mission, origin: "personal-agent:1:worker" }), /belongs to an agent/],
+  ["an agent with consent of its own", (env, mission) => env.db.db.prepare("INSERT INTO agentic_authorizations VALUES('a1',?,'agent',1,'{}')").run(mission.id), /belongs to an agent/],
+  ["a team", (env, mission) => env.missions.store.saveMission({ ...mission, team: { coordinatorAgentId: "a" } as never }), /Coordinator/],
+  ["an open question", (env, mission) => env.missions.store.saveRequest(openQuestion(mission.id, env.missions.store.steps(mission.id)[0].id)), /under Approvals/],
+] as [string, (env: Awaited<ReturnType<typeof setup>>, mission: Mission) => unknown, RegExp][]) test(`try again: work of ${who} never gets a new plan this way, and nothing about it changes`, async () => {
+  const env = await setup();
+  try {
+    const id = await failedMission(env, "over");
+    claim(env, env.missions.mission(id));
+    const before = JSON.stringify([env.missions.mission(id), env.missions.store.steps(id), env.missions.store.requests(id)]);
+    await assert.rejects(tryAgain(env, id), { name: "CommandRefusedError", message });
+    assert.equal(JSON.stringify([env.missions.mission(id), env.missions.store.steps(id), env.missions.store.requests(id)]), before);
+  } finally { await env.cleanup(); }
+});
+test("try again: with nothing failed, or a step still at work, the refusal says so", async () => {
+  const env = await setup();
+  try {
+    const id = await failedMission(env, "valid"), step = env.missions.store.steps(id)[0];
+    env.missions.store.saveStep({ ...step, state: "completed" });
+    await assert.rejects(tryAgain(env, id), { name: "CommandRefusedError", message: /No failed step/ });
+    env.missions.store.saveStep({ ...step, state: "running" });
+    await assert.rejects(missionCommand(env.missions, "mission.replan", { id }, { local: true, actor: "workstation" }), { name: "CommandRefusedError", message: /still running/ });
+    env.missions.store.saveStep(step);
+    env.missions.store.saveMission({ ...env.missions.mission(id), state: "stopped" });
+    await assert.rejects(missionCommand(env.missions, "mission.replan", { id }, { local: true, actor: "workstation" }), { name: "CommandRefusedError", message: /Replanning is possible/ });
+  } finally { await env.cleanup(); }
+});
+test("try again: a refusal says why instead of 'Host command failed', and a phone cannot ask for it", async () => {
+  const env = await setup();
+  try {
+    const id = await failedMission(env, "over");
+    await assert.rejects(tryAgain(env, id, false), { name: "CommandRefusedError", message: /expired or was revoked/ });
+    assert.equal(env.missions.mission(id).state, "failed", "a refused retry changes nothing");
+    await assert.rejects(tryAgain(env, id, true, false), /workstation access/);
+    env.missions.configure({ limits: { maxReplans: 0 } }, "test");
+    await assert.rejects(tryAgain(env, id), { name: "CommandRefusedError", message: /as many new plans as allowed \(0\)\. Start it anew/ });
+    await env.missions.stop(id, "workstation");
+    await assert.rejects(tryAgain(env, id), { name: "CommandRefusedError", message: /Only failed or waiting/ });
+  } finally { await env.cleanup(); }
+});
 test("mission stop cancels only its own children and never auto-retries", async () => {
   const env = await setup();
   try {
@@ -788,6 +875,8 @@ test("MA1: mission children are routed on the step objective, not on Bunny's age
     assert.equal(env.launched[1].task.constraints?.requiresFilesystem, false);
     const reader = env.missions.store.steps(local.id).find((s) => s.role === "Reader")!;
     assert.equal(reader.failure?.category, "provider_unavailable", "file work stays impossible without a local filesystem-capable agent (fails closed)");
+    const asks = env.db.missionEvents(local.id, []).filter((event) => event.type === "mission.waiting_for_user").at(-1)?.detail ?? "";
+    assert.match(asks, /No ready executor can satisfy/, "the person asked for help is told what is missing");
     env.launched[1].finish({ ok: true, output: "two sentences" });
     const direct = env.tasks.submit({ prompt: "Write two sentences about unit tests", mode: "fast" });
     assert.equal(direct.routingPrompt, undefined, "direct tasks are unchanged");
@@ -932,5 +1021,17 @@ test("MA1: a direct task's approval item leaves the inbox once the task is appro
     await env.tasks.stop(stopped.id);
     assert.equal(open(stopped.id).length, 0, "a task that ended no longer needs approval");
     env.launched.forEach((run) => run.finish({ ok: true, output: "done" }));
+  } finally { await env.cleanup(); }
+});
+
+test("local-only work that must open files is refused before a mission is saved, naming an agent that can do it", async () => {
+  const env = await setup({ providers: ["ollama", "claude"] });
+  try {
+    const build = { objective: "Execute this approved plan:\n\nBuild a small game in index.html", mode: "fast" as const, origin: "workstation" };
+    assert.throws(() => env.missions.create({ ...build, localOnly: true }), (error: Error) => error.name === "CommandRefusedError" && /Local only is on/.test(error.message) && /Claude/.test(error.message));
+    assert.equal(env.missions.store.missions().length, 0, "nothing was saved");
+    assert.equal(env.launched.length, 0, "nothing was sent anywhere");
+    assert.equal(env.missions.create({ ...build, localOnly: false }).state, "waiting_for_approval");
+    assert.equal(env.missions.create({ objective: "Summarize", mode: "fast", origin: "workstation", localOnly: true, steps: [model("Writer", "Summarize hello")] }).state, "waiting_for_approval", "text-only local work is still fine");
   } finally { await env.cleanup(); }
 });

@@ -10,6 +10,8 @@ import { modelActivity, personalAgentRows, reviewsLabel, telemetryView } from ".
 import { WEAPON_LABEL } from "@/lib/bunny-host/personal-agents";
 import { drawerEdgeFor } from "@/lib/bunny-host/widgets";
 import { escapeClosesDrawer } from "./workspace-layout";
+import { ThinkingOrb } from "./thinking-orb";
+import { todayTokens } from "@/lib/bunny-host/token-words";
 
 /**
  * The right context panel: Personal Agents, reviews, Host state, what models are running, real Host telemetry and quick
@@ -53,7 +55,8 @@ export function ContextPanel({
     const onKey = (event: KeyboardEvent) => {
       if (!escapeClosesDrawer(event, panelRef.current?.contains(document.activeElement) ?? false)) return;
       event.preventDefault();
-      toggle();
+      focusToggle.current = true;
+      onToggle();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -74,8 +77,9 @@ export function ContextPanel({
     // The owner's collapsed rail: it never demotes (it is already the collapsed form) and keeps its re-open control.
     return (
       <aside className="cx-panel" id="bunny-context-panel" data-collapsed="true" aria-label="Context panel">
-        <button ref={toggleRef} className="icon-button" type="button" onClick={toggle} aria-label="Context panel" aria-expanded={false} aria-controls="bunny-context-panel">
+        <button ref={toggleRef} className="icon-button cx-open" type="button" onClick={toggle} aria-label="Context panel" aria-expanded={false} aria-controls="bunny-context-panel">
           <PanelRightOpen size={18} />
+          <span>Context</span>
         </button>
       </aside>
     );
@@ -92,6 +96,7 @@ export function ContextPanel({
       data-collapsed="false"
       data-open={placement === "drawer" ? "true" : undefined}
       data-edge={placement === "drawer" ? edge : undefined}
+      data-fl-card=""
       ref={panelRef}
       aria-label="Context panel"
     >
@@ -158,7 +163,8 @@ export function ContextPanel({
         <h3 id="cx-models">Model activity</h3>
         {running.length === 0 && <p className="cx-muted">{live ? "Nothing is running on your Host." : "Host not live. Running work is not shown."}</p>}
         {running.map((row) => (
-          <div className="cx-row" key={row.taskId} style={{ gridTemplateColumns: "minmax(0,1fr)" }}>
+          <div className="cx-row" key={row.taskId} style={{ gridTemplateColumns: live ? "20px minmax(0,1fr)" : "minmax(0,1fr)" }}>
+            {live ? <ThinkingOrb state="working" size={20} theme="auto" aria-hidden="true" /> : null}
             <span className="cx-copy">
               <strong>{row.title}</strong>
               <small>
@@ -181,6 +187,7 @@ export function ContextPanel({
         ) : (
           <p className="cx-muted">{telemetry.label}</p>
         )}
+        {store.tokenUse ? <p className="cx-muted" style={{ margin: "4px 0 0" }}>Tokens today: {todayTokens(store.tokenUse)}</p> : null}
       </section>
 
       <section className="cx-section" aria-labelledby="cx-actions">

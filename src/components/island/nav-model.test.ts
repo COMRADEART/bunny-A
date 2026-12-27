@@ -30,6 +30,7 @@ test("T13 nav: advanced destinations keep every previous capability off the ever
     "Studio",
     "UI Studio",
     "Agent boxes",
+    "Security round",
     "Widgets",
     "Characters",
     "Files",
@@ -66,7 +67,7 @@ test("E5B F06 nav: every entry maps to an existing surface, and no two entries h
 });
 
 test("T13 nav: every canonical view resolves to a surface, and the design preview is never a main destination", () => {
-  assert.equal(NAV_VIEWS.length, 26, "F06 added the Settings-embedded capabilities, Notifications and Connected accounts as deep-linkable views; UI Studio and Agent boxes add one each");
+  assert.equal(NAV_VIEWS.length, 27, "F06 added the Settings-embedded capabilities, Notifications and Connected accounts as deep-linkable views; UI Studio, Agent boxes and Security round add one each");
   for (const view of NAV_VIEWS) assert.ok(sheetForView(view), `${view} resolves`);
   assert.equal(sheetForView("server"), "fabric", "Server Control resolves to the fabric surface");
   assert.equal(isMainNavSheet("design-preview"), false, "the design preview is deep-link only");
@@ -89,7 +90,7 @@ test("T13 nav: every legacy ?view value keeps working", () => {
   assert.equal(sheetForView("compose"), "compose");
   assert.equal(sheetForView("constellation"), "constellation");
   assert.equal(sheetForView("server"), "fabric", "Server Control (E4) keeps its ?view= link");
-  assert.equal(Object.keys(VIEW_ALIASES).length, 34, "Agent boxes adds one alias");
+  assert.equal(Object.keys(VIEW_ALIASES).length, 35, "Security round adds one alias");
 });
 
 test("T13 nav: unknown or missing views resolve to nothing so the caller keeps its surface", () => {
@@ -139,6 +140,8 @@ test("T13 nav: the active item follows the surface, including drill-down surface
   assert.equal(sheetForView("ui-studio"), "ui-studio");
   assert.equal(activeNavView("boxes"), "boxes");
   assert.equal(sheetForView("boxes"), "boxes");
+  assert.equal(activeNavView("security"), "security");
+  assert.equal(sheetForView("security"), "security");
   assert.equal(activeNavView("teams"), "teams");
   assert.equal(activeNavView("system"), "telemetry");
   assert.equal(activeNavView("provider"), "models");

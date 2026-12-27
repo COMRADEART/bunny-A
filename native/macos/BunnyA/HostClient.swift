@@ -34,7 +34,12 @@ final class AppStore: ObservableObject {
     @Published var snapshot: [String: Any] = [:]
 
     // Chat state
-    @Published var chatMessages: [ChatMessage] = []
+    @Published var chatMessages: [ChatMessage] = [] { didSet { scheduleChatSave() } }
+    @Published var savedChats: [SavedChat] = []
+    @Published var chatHistoryOpen: Bool = false
+    @Published var chatDeleteCandidate: UUID? = nil
+    private(set) var currentChatId = UUID()
+    private var chatSaveTask: Task<Void, Never>? = nil
     @Published var chatSending: Bool = false
     @Published var activeChatTaskId: String? = nil
     @Published var selectedSpeakerSlot: Int = 0 // 0 = Bunny, 1..4 = Personal Agents
@@ -49,6 +54,11 @@ final class AppStore: ObservableObject {
 
     // Approval center state
     @Published var approvalReceipts: [String] = []
+    /// The last answer that did not go through, shown on its own request until the next try.
+    @Published var approvalProblem: (key: String, text: String)?
+    /// Why the last Stop or Try again of a mission did not work.
+    @Published var missionProblem: (mission: [String: Any], text: String)?
+    @Published var missionBusy: String?
     @Published var inspectedAction: [String: Any]? = nil
     @Published var inspectedActionKey: String? = nil
 
@@ -58,7 +68,14 @@ final class AppStore: ObservableObject {
 
     // Pairing & notices
     @Published var lastPairCode: String? = nil
+    @Published var lastPairExpiresAt: Date? = nil
+    @Published var pairQrMode: String = "https" // https | ios
+    @Published var remoteGatewayDraft: String = ""
     @Published var toastMessage: String? = nil
+    /// The app on disk was replaced after this one was started.
+    @Published var newVersionWaiting = false
+    private var startedProgram: ProgramStamp? = nil
+    private var seenProgram: ProgramStamp? = nil
 
     // Screen form states (survive tab switches & avoid SwiftUIMacros dependency on CLT-only Macs)
     @Published var chatDraft: String = ""
@@ -71,15 +88,28 @@ final class AppStore: ObservableObject {
     @Published var teamOutputDir: String = ""
     @Published var connGoal: String = ""
     @Published var connSelectedModel: String = ""
-    @Published var connReviewed: Bool = false
     @Published var connGenerating: Bool = false
+    @Published var connRootId: String = ""
+    @Published var connFiles: [String] = []
+    @Published var connProblem: String? = nil
+    @Published var connPlanFolder: String = ""
+    @Published var connResults: [String: String] = [:]
+    @Published var connBusy: Set<String> = []
+    @Published var remoteReadiness: [String: Any] = [:]
+    var connPlanEnvelope: [String: Any] = [:]
+    /// Read by a timeline, not published: an unchanged refresh should not redraw the app.
+    private(set) var lastSyncAt: Date? = nil
+    private var sectionTags: [String: String] = [:]
     @Published var selectedApprovalKey: String? = nil
     @Published var voiceTextTurn: String = ""
     @Published var historyDetailText: String = "Select a finished task or mission to inspect its canonical Host record."
     @Published var selectedUncertainPtaskId: String? = nil
-    @Published var lotusLayer: String = "agent:1"
+    @Published var lotusLayer: String = "shared" {
+        didSet { if oldValue != lotusLayer { lotusRecallResult = "" } }
+    }
     @Published var lotusKey: String = ""
     @Published var lotusValue: String = ""
+    @Published var lotusLocalOnly = false
     @Published var lotusQuery: String = ""
     @Published var lotusRecallResult: String = ""
     @Published var selectedMissionId: String? = nil
@@ -103,6 +133,40 @@ final class AppStore: ObservableObject {
     @Published var skyDriveFileVersions: [[String: Any]] = []
     @Published var skyDriveShares: [[String: Any]] = []
     @Published var skyDriveNewName: String = ""
+
+    // Bunny SkyDive (Multi-Altitude Deep-Dive Swarm) state
+    @Published var skyDiveTopic: String = ""
+    @Published var skyDivePreset: String = "research"
+    @Published var skyDiveCustomTracks: String = ""
+    @Published var selectedSkyDiveId: String = ""
+    @Published var selectedSkyDiveDetail: [String: Any] = [:]
+
+    // NVIDIA-Labs NOCA (Open Computer Agent) state
+    @Published var nocaGoal: String = ""
+    @Published var nocaRequirementsText: String = ""
+    @Published var nocaProjectId: String = ""
+    @Published var nocaUseComputer: Bool = true
+    @Published var nocaUseBrowser: Bool = true
+    @Published var nocaUseTerminal: Bool = true
+    @Published var selectedNocaRunId: String = ""
+    @Published var selectedNocaRunDetail: [String: Any] = [:]
+    @Published var nocaBusy: Bool = false
+
+    // Claude-Code / Codex Composer state
+    @Published var composerMode: ComposerMode = .auto
+    @Published var composerProjectId: String = ""
+    @Published var composerAttachments: [String] = []
+    @Published var composerThink: Bool = false
+    @Published var composerAcceptanceCriteria: String = ""
+    @Published var composerVerifyCommand: String = ""
+    @Published var composerShowTaskSpec: Bool = false
+    @Published var composerCatalogSkyDriveFiles: [String] = []
+    @Published var composerHistory: [String] = []
+    @Published var composerHistoryIndex: Int = -1
+    private var draftBeforeHistory = ""
+    @Published var expandedThinkingIds: Set<UUID> = []
+    @Published var chatStreamTick: Int = 0
+    private var chatStreamTask: Task<Void, Never>? = nil
 
     private var refreshTimer: Timer? = nil
     private var voiceTimer: Timer? = nil
@@ -167,6 +231,8 @@ final class AppStore: ObservableObject {
     // MARK: - Lifecycle
 
     func start() {
+        chatDraft = UnsentText.take()
+        lookForNewVersion()
         Task { await refreshState() }
         schedulePolling()
         voiceTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -180,17 +246,38 @@ final class AppStore: ObservableObject {
         refreshTimer?.invalidate()
         voiceTimer?.invalidate()
         sseTask?.cancel()
+        sseTask = nil
+        eventsConnected = false
         debounceTask?.cancel()
     }
 
     private func schedulePolling() {
         refreshTimer?.invalidate()
-        let interval: TimeInterval = eventsConnected ? 15.0 : 3.0
+        let interval: TimeInterval = !connected ? 1.0 : eventsConnected ? 15.0 : 3.0
         refreshTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in
+                self?.lookForNewVersion()
                 await self?.refreshState()
             }
         }
+    }
+
+    /// The owner asked: drop the event stream and what is held, and start over.
+    func reconnectNow() {
+        sseTask?.cancel()
+        sseTask = nil
+        eventsConnected = false
+        sectionTags = [:]
+        Task { await refreshState() }
+    }
+
+    /// Says so only when the new file looked the same twice: a file that still changes is being copied.
+    func lookForNewVersion(at path: String? = Bundle.main.executablePath) {
+        guard let path, let now = ProgramStamp(path: path) else { return }
+        guard let started = startedProgram else { startedProgram = now; return }
+        let waiting = now != started && now == seenProgram
+        seenProgram = now
+        if waiting != newVersionWaiting { newVersionWaiting = waiting }
     }
 
     func showToast(_ msg: String) {
@@ -213,6 +300,7 @@ final class AppStore: ObservableObject {
                 connected = false
                 eventsConnected = false
                 statusText = "Host credentials not found — start Bunny Host"
+                schedulePolling()
             }
             return false
         }
@@ -220,6 +308,7 @@ final class AppStore: ObservableObject {
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.setValue("Bearer \(creds.token)", forHTTPHeaderField: "Authorization")
+        req.setValue(StateSync.tagHeader(sectionTags), forHTTPHeaderField: StateSync.header)
 
         do {
             let (data, response) = try await session.data(for: req)
@@ -229,34 +318,65 @@ final class AppStore: ObservableObject {
                     appliedSeq = seq
                     connected = false
                     statusText = "Host rejected credentials (401)"
+                    schedulePolling()
                 }
                 return false
             }
             guard (200..<300).contains(http.statusCode),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let identity = obj["hostIdentity"] as? [String: Any],
+                  let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let identity = (jsonBool(reply, "delta") ? jsonDict(reply, "changed") ?? [:] : reply)["hostIdentity"] as? [String: Any],
                   let newHostId = identity["hostId"] as? String, !newHostId.isEmpty,
                   let newEpoch = identity["epoch"] as? String, !newEpoch.isEmpty else {
                 if seq >= appliedSeq {
                     appliedSeq = seq
                     connected = false
                     statusText = "Host returned unreadable /state"
+                    schedulePolling()
                 }
                 return false
             }
 
             if seq < appliedSeq { return true }
+            var obj = reply, visible = true
+            if jsonBool(reply, "delta") {
+                guard let merged = StateSync.merge(snapshot: snapshot, tags: sectionTags, reply: reply) else {
+                    // Overlapping answers left a gap: ask once more for everything. With no tags the merge always fits.
+                    guard !sectionTags.isEmpty else { return false }
+                    sectionTags = [:]
+                    return await refreshState()
+                }
+                obj = merged.snapshot
+                sectionTags = merged.tags
+                visible = merged.visible
+            }
             appliedSeq = seq
+            lastSyncAt = Date()
+            let reconnected = !connected
 
             let hostChanged = (!hostId.isEmpty && (hostId != newHostId || hostEpoch != newEpoch))
-            hostId = newHostId
-            hostEpoch = newEpoch
-            if let c = obj["cursor"] as? Int64 { cursor = max(cursor, c) }
-            else if let c = obj["cursor"] as? Int { cursor = max(cursor, Int64(c)) }
-            revision = jsonInt(obj, "revision")
-            snapshot = obj
-            connected = true
-            statusText = "Connected"
+            if hostId != newHostId { hostId = newHostId }
+            if hostEpoch != newEpoch { hostEpoch = newEpoch }
+            if hostChanged || reconnected {
+                if hostChanged { cursor = 0 }
+                sseTask?.cancel()
+                sseTask = nil
+                eventsConnected = false
+            }
+            if let c = (obj["cursor"] as? Int64) ?? (obj["cursor"] as? Int).map(Int64.init), c > cursor { cursor = c }
+            if revision != jsonInt(obj, "revision") { revision = jsonInt(obj, "revision") }
+            if lastPairCode != nil {
+                let known = Set(devices.map { jsonStr($0, "id") })
+                if hostChanged || jsonArray(obj, "devices").contains(where: { !known.contains(jsonStr($0, "id")) }) {
+                    lastPairCode = nil
+                    lastPairExpiresAt = nil
+                }
+            }
+            if visible || snapshot.isEmpty { snapshot = obj }
+            if reconnected {
+                connected = true
+                statusText = "Connected"
+                schedulePolling()
+            }
 
             if hostChanged {
                 inspectedAction = nil
@@ -289,7 +409,7 @@ final class AppStore: ObservableObject {
                 appliedSeq = seq
                 connected = false
                 eventsConnected = false
-                statusText = "Host unreachable on 127.0.0.1:\(creds.port)"
+                statusText = "Bunny Host isn't answering. Trying again every second."
                 schedulePolling()
             }
             return false
@@ -301,7 +421,7 @@ final class AppStore: ObservableObject {
     private func startEventsStream() {
         sseTask?.cancel()
         sseTask = Task { [weak self] in
-            var backoffSec: UInt64 = 2
+            var backoffMs: UInt64 = 500
             while !Task.isCancelled {
                 guard let self = self, let creds = self.readCredentials() else {
                     try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -312,6 +432,7 @@ final class AppStore: ObservableObject {
                 var req = URLRequest(url: url)
                 req.setValue("Bearer \(creds.token)", forHTTPHeaderField: "Authorization")
                 req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                req.cachePolicy = .reloadIgnoringLocalCacheData
                 req.timeoutInterval = 45
 
                 do {
@@ -319,7 +440,8 @@ final class AppStore: ObservableObject {
                     guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                         throw URLError(.badServerResponse)
                     }
-                    backoffSec = 2
+                    backoffMs = 500
+                    guard !Task.isCancelled else { return }
                     await MainActor.run {
                         self.eventsConnected = true
                         self.schedulePolling()
@@ -336,13 +458,13 @@ final class AppStore: ObservableObject {
                         }
                     }
                 } catch {
-                    await MainActor.run {
-                        self.eventsConnected = false
-                        self.schedulePolling()
-                    }
+                    // A closed stream and a transport error both need the polling fallback.
                 }
-                try? await Task.sleep(nanoseconds: backoffSec * 1_000_000_000)
-                backoffSec = min(30, backoffSec * 2)
+                guard !Task.isCancelled else { return }
+                self.eventsConnected = false
+                self.schedulePolling()
+                try? await Task.sleep(nanoseconds: backoffMs * 1_000_000)
+                backoffMs = min(10_000, backoffMs * 2)
             }
         }
     }
@@ -355,13 +477,22 @@ final class AppStore: ObservableObject {
         }
     }
 
+    static func voiceResponse(_ body: [String: Any]) -> [String: Any] {
+        let data = jsonDict(body, "data") ?? body
+        return jsonDict(data, "voice") ?? data
+    }
+
+    var inputTurn: String {
+        jsonStr(voiceState, "inputTurnId", default: jsonStr(voiceState, "turnId"))
+    }
+
     private func pollVoiceLevelIfCapturing() async {
         guard connected,
               let v = jsonDict(snapshot, "voice"),
               jsonBool(v, "capturing") else { return }
         let res = await sendCommand("voice.state", data: [:])
-        if res.ok, let vObj = jsonDict(res.data, "voice") ?? jsonDict(jsonDict(res.data, "data") ?? [:], "voice"),
-           let lv = jsonDict(vObj, "level") {
+        let response = Self.voiceResponse(res.data)
+        if res.ok, let lv = jsonDict(response, "level") {
             voiceRms = jsonDouble(lv, "rms")
         }
     }
@@ -404,6 +535,16 @@ final class AppStore: ObservableObject {
             }
             let obj = (try? JSONSerialization.jsonObject(with: respData) as? [String: Any]) ?? [:]
             if (200..<300).contains(http.statusCode) {
+                if action.hasPrefix("voice.") {
+                    let v = Self.voiceResponse(obj)
+                    if let error = jsonDict(v, "error"),
+                       (action == "voice.session.open" && !jsonBool(v, "open")) ||
+                       (action == "voice.listen.start" && !jsonBool(v, "capturing") && jsonStr(v, "state") != "ARMING") {
+                        let reason = jsonStr(error, "message", default: "Voice unavailable")
+                        showToast("Voice error: " + reason)
+                        return CommandResult(ok: false, data: obj, error: reason, uncertain: false, operationId: opId)
+                    }
+                }
                 let opState = jsonStr(jsonDict(obj, "operation") ?? [:], "state")
                 if opState == "failed" {
                     return CommandResult(ok: false, data: obj, error: jsonStr(obj, "error", default: "Operation failed."), uncertain: false, operationId: opId)
@@ -434,8 +575,258 @@ final class AppStore: ObservableObject {
     var personalAgentSlots: [[String: Any]] { jsonArray(jsonDict(snapshot, "personalAgents") ?? [:], "slots") }
     var agents: [[String: Any]] { jsonArray(jsonDict(snapshot, "agents") ?? [:], "agents") }
     var projects: [[String: Any]] { jsonArray(snapshot, "projects") }
-    var lotusMemories: [[String: Any]] { jsonArray(jsonDict(snapshot, "lotus") ?? [:], "memories") }
+    var lotusSlot: Int { Int(lotusLayer.split(separator: ":").last ?? "") ?? 1 }
+
+    var sharedMemory: [String: Any] { jsonDict(snapshot, "sharedMemory") ?? [:] }
+    var lotusMemories: [[String: Any]] {
+        if lotusLayer == "shared" { return jsonArray(sharedMemory, "entries") }
+        let slots = jsonArray(jsonDict(snapshot, "personalAgentContext") ?? [:], "slots")
+        if let slot = slots.first(where: { jsonInt($0, "slot") == lotusSlot }) {
+            return jsonArray(slot, "memories")
+        }
+        return jsonArray(jsonDict(snapshot, "lotus") ?? [:], "memories").filter {
+            jsonStr($0, "scope") == lotusLayer
+        }
+    }
+
+    var categories: [[String: Any]] { jsonArray(sharedMemory, "categories") }
+    /// Sentences worth remembering, the newest first. Nothing reads them before Keep.
+    var suggestions: [[String: Any]] { jsonArray(sharedMemory, "suggestions") }
+    /// Those that came up since the owner's last message here: at most two, the rest waits on the Memory page.
+    var chatSuggestions: [[String: Any]] {
+        guard let mine = chatMessages.last(where: { $0.isUser }) else { return [] }
+        return Array(suggestions.filter { jsonDouble($0, "createdAt") >= mine.timestamp.timeIntervalSince1970 * 1000 }.prefix(2))
+    }
+    func answerSuggestion(_ id: String, keep: Bool) async {
+        let res = await sendCommand(keep ? "suggestion.keep" : "suggestion.drop", data: ["id": id])
+        showToast(res.ok ? (keep ? "Remembered" : "Dropped") : "Error: \(res.error ?? "failed")")
+        await refreshState()
+    }
+    /// The name an agent answers to: the owner's own, or its weapon's.
+    func agentName(_ slot: Int) -> String {
+        guard (1...4).contains(slot) else { return "" }
+        let own = personalAgentSlots.first(where: { jsonInt($0, "slot") == slot }).map { jsonStr($0, "displayName") } ?? ""
+        return own.isEmpty ? ["Gada", "Spear", "Chakra", "Sword"][slot - 1] : own
+    }
+    /// "3D · Gada", or "3D" when no agent has it.
+    func categoryLabel(_ category: [String: Any]) -> String {
+        let agent = agentName(jsonInt(category, "slot"))
+        return jsonStr(category, "name") + (agent.isEmpty ? "" : " · " + agent)
+    }
+    func categoryLabel(mission id: String) -> String? {
+        let category = jsonStr(jsonDict(sharedMemory, "work") ?? [:], id)
+        return categories.first(where: { !category.isEmpty && jsonStr($0, "id") == category }).map { categoryLabel($0) }
+    }
+
+    /// What `/category` answers: the list, or what became of the category that was typed.
+    private func categoryReply(_ typed: String) async -> String {
+        let example = "/category 3D for Gada: models and scenes in Blender"
+        if typed.isEmpty {
+            if categories.isEmpty { return "You have no categories yet. Make one like this:\n\n`\(example)`" }
+            return categories.map { "- **\(categoryLabel($0))**" + (jsonStr($0, "about").isEmpty ? "" : ": \(jsonStr($0, "about"))") }.joined(separator: "\n") + "\n\nRemove one with `/category forget <name>`."
+        }
+        let gone = typed.lowercased().hasPrefix("forget ")
+        let res = await sendCommand(gone ? "category.forget" : "category.save", data: gone ? ["name": String(typed.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)] : ["text": typed])
+        guard res.ok, let saved = jsonDict(jsonDict(res.data, "data") ?? [:], "category") else { return "Not changed: \(res.error ?? "the Host did not answer")" }
+        if gone { return "Removed the category **\(jsonStr(saved, "name"))**. Its notes are still in the memory." }
+        let agent = agentName(jsonInt(saved, "slot"))
+        return "Category **\(categoryLabel(saved))** is ready. Work that belongs to it is " + (agent.isEmpty ? "prepared with its notes. To give it an agent, type for example `/category \(jsonStr(saved, "name")) for Gada`." : "prepared for \(agent), with its notes. Nothing runs before you approve it.")
+    }
+
+    func recallMemory() async {
+        let layer = lotusLayer, query = lotusQuery
+        let res = await sendCommand("lotus.recall", data: layer == "shared" ? ["scope": layer, "query": query] : ["slot": lotusSlot, "query": query])
+        guard layer == lotusLayer, query == lotusQuery else { return }
+        let lines = jsonDict(res.data, "data")?["lines"] as? [String] ?? []
+        lotusRecallResult = res.ok ? (lines.isEmpty ? "No matching memories" : lines.joined(separator: "\n")) : (res.error ?? "Recall failed")
+    }
     var skyDriveSummary: [String: Any] { jsonDict(snapshot, "skydrive") ?? [:] }
+    var skyDiveDives: [[String: Any]] { jsonArray(jsonDict(snapshot, "skydive") ?? [:], "dives") }
+    /// A category being typed on the Memory page.
+    @Published var categoryText = ""
+    /// Unsent notes, by goal.
+    @Published var goalNotes: [String: String] = [:]
+    @Published var securityProjects: [[String: Any]] = []
+    /// What each finished round would change, once the owner asked to see it.
+    /// Whole researches by their id, and the parts the owner left out before the start.
+    @Published var researchRuns: [String: [String: Any]] = [:]
+    @Published var researchLeftOut: [String: Set<Int>] = [:]
+    @Published var securityChanges: [String: [[String: Any]]] = [:]
+    @Published var securityConflicts: [String: [[String: Any]]] = [:]
+    var modelLab: [String: Any] { jsonDict(snapshot, "modelLab") ?? [:] }
+    /// Tokens used today and over seven days; nil with a Host that does not count them yet.
+    var tokenUse: [String: Any]? { jsonDict(snapshot, "tokenUse") }
+    var researchList: [[String: Any]] { jsonArray(snapshot, "research") }
+    var goalRuns: [[String: Any]] { jsonArray(jsonDict(snapshot, "goals") ?? [:], "runs") }
+    var nocaRuns: [[String: Any]] { jsonArray(jsonDict(snapshot, "noca") ?? [:], "runs") }
+
+    func loadNocaRun(_ id: String) async {
+        guard !id.isEmpty else { return }
+        selectedNocaRunId = id
+        let res = await sendCommand("noca.get", data: ["id": id])
+        if res.ok {
+            let d = jsonDict(res.data, "data") ?? res.data
+            selectedNocaRunDetail = jsonDict(d, "run") ?? [:]
+        }
+    }
+
+    /// The id of the run this call planned; nil when none was planned (an earlier run may still be selected).
+    @discardableResult
+    func planNocaRun(goalOverride: String? = nil) async -> String? {
+        let goal = (goalOverride ?? nocaGoal).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !goal.isEmpty, !nocaBusy else { return nil }
+        nocaBusy = true
+        defer { nocaBusy = false }
+
+        var profiles: [String] = []
+        if nocaUseTerminal { profiles.append("terminal_use") }
+        if nocaUseComputer { profiles.append("computer_use") }
+        if nocaUseBrowser { profiles.append("browser_use") }
+        if profiles.isEmpty { profiles = ["terminal_use"] }
+
+        let reqs = nocaRequirementsText
+            .split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        var payload: [String: Any] = [
+            "goal": goal,
+            "profiles": profiles,
+            "requirements": reqs,
+        ]
+        if !nocaProjectId.isEmpty { payload["projectId"] = nocaProjectId }
+
+        let res = await sendCommand("noca.plan", data: payload, longTimeout: true)
+        if res.ok {
+            if goalOverride == nil {
+                nocaGoal = ""
+                nocaRequirementsText = ""
+            }
+            let d = jsonDict(res.data, "data") ?? res.data
+            let run = jsonDict(d, "run") ?? [:]
+            let rid = jsonStr(run, "id")
+            selectedNocaRunId = rid
+            selectedNocaRunDetail = run
+            showToast("NOCA run planned (\(jsonArray(run, "steps").count) steps)")
+            await refreshState()
+            return rid.isEmpty ? nil : rid
+        }
+        showToast("NOCA plan failed: \(res.error ?? "error")")
+        return nil
+    }
+
+    func stepNocaRun() async {
+        let rid = selectedNocaRunId
+        guard !rid.isEmpty, !nocaBusy else { return }
+        nocaBusy = true
+        defer { nocaBusy = false }
+        let res = await sendCommand("noca.step", data: ["id": rid], longTimeout: true)
+        if res.ok {
+            let d = jsonDict(res.data, "data") ?? res.data
+            selectedNocaRunDetail = jsonDict(d, "run") ?? [:]
+            let st = jsonStr(selectedNocaRunDetail, "status")
+            showToast(st == "awaiting_approval" ? "Approval required for exact call" : "NOCA step: \(st)")
+            await refreshState()
+        } else {
+            showToast("NOCA step failed: \(res.error ?? "error")")
+            await loadNocaRun(rid)
+        }
+    }
+
+    func approveNocaPendingCall() async {
+        let rid = selectedNocaRunId
+        guard !rid.isEmpty, let pending = jsonDict(selectedNocaRunDetail, "pendingCall"), !nocaBusy else { return }
+        let cid = jsonStr(pending, "callId")
+        let digest = jsonStr(pending, "callDigest")
+        guard !cid.isEmpty, !digest.isEmpty else { return }
+        nocaBusy = true
+        defer { nocaBusy = false }
+        let res = await sendCommand("noca.approve", data: ["id": rid, "callId": cid, "callDigest": digest], longTimeout: true)
+        if res.ok {
+            let d = jsonDict(res.data, "data") ?? res.data
+            selectedNocaRunDetail = jsonDict(d, "run") ?? [:]
+            showToast("Approved exact call executed")
+            await refreshState()
+        } else {
+            showToast("Approval refused: \(res.error ?? "error")")
+            await loadNocaRun(rid)
+        }
+    }
+
+    func denyNocaPendingCall() async {
+        let rid = selectedNocaRunId
+        guard !rid.isEmpty, let pending = jsonDict(selectedNocaRunDetail, "pendingCall"), !nocaBusy else { return }
+        let cid = jsonStr(pending, "callId")
+        guard !cid.isEmpty else { return }
+        nocaBusy = true
+        defer { nocaBusy = false }
+        let res = await sendCommand("noca.deny", data: ["id": rid, "callId": cid, "reason": "Denied in macOS NOCA screen"])
+        if res.ok {
+            let d = jsonDict(res.data, "data") ?? res.data
+            selectedNocaRunDetail = jsonDict(d, "run") ?? [:]
+            showToast("Pending call denied")
+            await refreshState()
+        } else {
+            showToast("Deny failed: \(res.error ?? "error")")
+        }
+    }
+
+    func reconcileNocaRun() async {
+        let rid = selectedNocaRunId
+        guard !rid.isEmpty, !nocaBusy else { return }
+        nocaBusy = true
+        defer { nocaBusy = false }
+        let res = await sendCommand("noca.reconcile", data: ["id": rid])
+        if res.ok {
+            let d = jsonDict(res.data, "data") ?? res.data
+            selectedNocaRunDetail = jsonDict(d, "run") ?? [:]
+            showToast("Target state reconciled with fresh state_id")
+            await refreshState()
+        } else {
+            showToast("Reconcile failed: \(res.error ?? "error")")
+        }
+    }
+
+    func assessNocaRun() async {
+        let rid = selectedNocaRunId
+        guard !rid.isEmpty, !nocaBusy else { return }
+        nocaBusy = true
+        defer { nocaBusy = false }
+        let res = await sendCommand("noca.assess", data: ["id": rid])
+        if res.ok {
+            let d = jsonDict(res.data, "data") ?? res.data
+            selectedNocaRunDetail = jsonDict(d, "run") ?? [:]
+            let verdict = jsonStr(jsonDict(selectedNocaRunDetail, "assessment") ?? [:], "verdict", default: "assessed")
+            showToast("Evidence verdict: \(verdict.uppercased())")
+            await refreshState()
+        } else {
+            showToast("Assess failed: \(res.error ?? "error")")
+        }
+    }
+
+    func stopNocaRun() async {
+        let rid = selectedNocaRunId
+        guard !rid.isEmpty else { return }
+        let res = await sendCommand("noca.stop", data: ["id": rid, "reason": "Stopped by operator"])
+        if res.ok {
+            let d = jsonDict(res.data, "data") ?? res.data
+            selectedNocaRunDetail = jsonDict(d, "run") ?? [:]
+            showToast("NOCA run stopped")
+            await refreshState()
+        } else {
+            showToast("Stop failed: \(res.error ?? "error")")
+        }
+    }
+
+    func loadSkyDiveDetail(_ id: String) async {
+        guard !id.isEmpty else { return }
+        selectedSkyDiveId = id
+        let res = await sendCommand("skydive.get", data: ["id": id])
+        if res.ok {
+            let d = jsonDict(res.data, "data") ?? res.data
+            selectedSkyDiveDetail = jsonDict(d, "dive") ?? [:]
+        }
+    }
 
     func loadSkyDrive(path: String? = nil) async {
         let target = path ?? skyDrivePath
@@ -478,8 +869,27 @@ final class AppStore: ObservableObject {
         }
     }
     var devices: [[String: Any]] { jsonArray(snapshot, "devices") }
+    var activeDeviceCount: Int { devices.filter { !jsonBool($0, "revoked") }.count }
+    var remoteConfigured: Bool { jsonBool(snapshot, "remoteConfigured") }
+    var remoteUrl: String { jsonStr(snapshot, "remoteUrl") }
     var voiceState: [String: Any] { jsonDict(snapshot, "voice") ?? [:] }
     var thermalState: [String: Any] { jsonDict(snapshot, "thermal") ?? [:] }
+
+    func configureRemoteGateway(url: String, enabled: Bool) async {
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        var payload: [String: Any] = ["enabled": enabled]
+        if enabled {
+            payload["url"] = trimmed
+        }
+        let res = await sendCommand("remote.configure", data: payload)
+        if res.ok {
+            showToast(enabled ? "HTTPS gateway saved" : "Remote gateway disabled")
+            if enabled { remoteGatewayDraft = "" }
+            await refreshState()
+        } else {
+            showToast("Gateway error: \(res.error ?? "failed")")
+        }
+    }
 
     var modelOptions: [ModelOption] {
         var opts: [ModelOption] = [ModelOption(id: "auto", label: "Auto (Host Router)", provider: "auto", model: nil, isLocal: true)]
@@ -488,6 +898,7 @@ final class AppStore: ObservableObject {
             let isLocalProv = (pid == "ollama" || jsonStr(p, "local_or_cloud") == "local")
             let models = (p["models"] as? [String]) ?? []
             for m in models {
+                if ModelOption.comparesOnly(m) { continue }
                 let cloudTagged = m.contains(":cloud") || m.contains("-cloud")
                 let local = isLocalProv && !cloudTagged
                 if localOnly && !local { continue }
@@ -534,7 +945,7 @@ final class AppStore: ObservableObject {
                 ))
             }
             // 4. Consequential mission permission requests
-            for r in jsonArray(m, "requests") where jsonStr(r, "status") == "pending" || r["decision"] == nil {
+            for r in jsonArray(m, "requests") where jsonDouble(r, "resolvedAt") == 0 {
                 let rid = jsonStr(r, "id")
                 let reason = jsonStr(r, "reason", default: jsonStr(r, "action", default: "Permission required"))
                 let digest = jsonDict(r, "promotion").flatMap { $0["contentHash"] as? String }
@@ -643,33 +1054,824 @@ final class AppStore: ObservableObject {
         return nil
     }
 
-    // MARK: - High-Level Actions
+    // MARK: - High-Level Actions (Claude Code / Codex Composer & Streaming Chat)
 
-    func sendChat(prompt: String) async {
+    func loadComposerCatalog() async {
+        let res = await sendCommand("composer.catalog", data: [:])
+        if res.ok {
+            let payload = jsonDict(res.data, "data") ?? res.data
+            if let files = payload["skyDriveFiles"] as? [String] {
+                composerCatalogSkyDriveFiles = files
+            }
+        }
+    }
+
+    func addComposerAttachment(_ ref: String) {
+        let clean = ref.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, !composerAttachments.contains(clean), composerAttachments.count < 4 else { return }
+        composerAttachments.append(clean)
+    }
+
+    func removeComposerAttachment(_ ref: String) {
+        composerAttachments.removeAll { $0 == ref }
+    }
+
+    func recallComposerHistory(older: Bool) {
+        guard !composerHistory.isEmpty else { return }
+        if older {
+            if composerHistoryIndex < 0 {
+                draftBeforeHistory = chatDraft
+                composerHistoryIndex = composerHistory.count - 1
+            } else if composerHistoryIndex > 0 {
+                composerHistoryIndex -= 1
+            }
+            chatDraft = composerHistory[composerHistoryIndex]
+        } else {
+            if composerHistoryIndex < 0 { return }
+            if composerHistoryIndex < composerHistory.count - 1 {
+                composerHistoryIndex += 1
+                chatDraft = composerHistory[composerHistoryIndex]
+            } else {
+                composerHistoryIndex = -1
+                chatDraft = draftBeforeHistory
+                draftBeforeHistory = ""
+            }
+        }
+    }
+
+    func saveCodeBlockToSkyDrive(code: String, language: String) async {
+        let ext: String = {
+            switch language.lowercased() {
+            case "swift": return "swift"
+            case "ts", "typescript": return "ts"
+            case "js", "javascript": return "js"
+            case "py", "python": return "py"
+            case "sh", "bash", "zsh": return "sh"
+            case "json": return "json"
+            case "md", "markdown": return "md"
+            case "cs", "csharp": return "cs"
+            case "diff", "patch": return "diff"
+            default: return "txt"
+            }
+        }()
+        let stamp = Int(Date().timeIntervalSince1970)
+        let path = "Snippets/snippet-\(stamp).\(ext)"
+        let res = await sendCommand("skydrive.write", data: [
+            "path": path,
+            "content": code,
+            "encoding": "utf8",
+        ])
+        if res.ok {
+            showToast("Saved to SkyDrive: /\(path)")
+            await loadComposerCatalog()
+        } else {
+            showToast("Save failed: \(res.error ?? "error")")
+        }
+    }
+
+    func promotePlanToMission(planText: String) async {
+        let trimmed = planText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var payload: [String: Any] = [
+            "objective": "Execute this approved plan:\n\n\(trimmed)",
+            "mode": "fast",
+            "localOnly": localOnly,
+        ]
+        if !composerProjectId.isEmpty { payload["projectId"] = composerProjectId }
+        let chat = currentChatId
+        let res = await sendCommand("mission.create", data: payload)
+        if res.ok {
+            let mObj = jsonDict(res.data, "mission") ?? jsonDict(jsonDict(res.data, "data") ?? [:], "mission") ?? [:]
+            let mid = jsonStr(mObj, "id")
+            let mTitle = jsonStr(mObj, "title", default: "Planned Mission")
+            // Another chat may have been opened meanwhile; the mission itself is in Tasks either way.
+            if chat == currentChatId { chatMessages.append(ChatMessage(
+                speaker: "Agent Coordinator",
+                isUser: false,
+                text: "Mission **\(mTitle)** drafted from your plan. Review and approve it below or in the Approval Center.",
+                meta: "Mission · \(jsonStr(mObj, "state", default: "waiting_for_approval"))",
+                mode: .build,
+                linkedMissionId: mid.isEmpty ? nil : mid
+            )) }
+            showToast("Mission drafted from plan")
+            await refreshState()
+        } else {
+            // The reason needs reading and acting on; a toast is gone in seconds.
+            let reason = "Mission not created: \(res.error ?? "Unknown error")"
+            if chat == currentChatId { chatMessages.append(ChatMessage(speaker: "Agent Coordinator", isUser: false, text: reason, mode: .build)) }
+            else { showToast(reason) }
+        }
+    }
+
+    // MARK: Past chats
+
+    private func scheduleChatSave() {
+        chatSaveTask?.cancel()
+        chatSaveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            if !Task.isCancelled { self?.saveCurrentChat() }
+        }
+    }
+
+    /// False when the chat could not be written; callers then keep it on screen.
+    @discardableResult
+    func saveCurrentChat() -> Bool {
+        chatSaveTask?.cancel()
+        guard !chatMessages.isEmpty else { return true }
+        do {
+            try ChatArchive.save(SavedChat(id: currentChatId, messages: chatMessages))
+            return true
+        } catch {
+            showToast("This chat could not be saved: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// Ends any answer still being written, so its text cannot land in another chat, then saves this one.
+    private func leaveChat() async -> Bool {
+        chatStreamTask?.cancel()
+        activeChatTaskId = nil
+        for _ in 0..<40 where chatSending { try? await Task.sleep(nanoseconds: 100_000_000) }
+        guard !chatSending else {
+            showToast("This chat is still working. Try again in a moment.")
+            return false
+        }
+        return saveCurrentChat()
+    }
+
+    func startNewChat() async {
+        guard await leaveChat() else { return }
+        currentChatId = UUID()
+        chatMessages.removeAll()
+        composerAttachments.removeAll()
+    }
+
+    func showChatHistory() {
+        saveCurrentChat()
+        savedChats = ChatArchive.list()
+        chatDeleteCandidate = nil
+        chatHistoryOpen = true
+    }
+
+    func openChat(_ chat: SavedChat) async {
+        chatHistoryOpen = false
+        guard chat.id != currentChatId, await leaveChat() else { return }
+        currentChatId = chat.id
+        chatMessages = chat.messages.map { message in
+            var restored = message
+            if restored.isStreaming { restored.isStreaming = false; restored.meta = "Interrupted" }
+            return restored
+        }
+        selectedTab = .chat
+        if let dive = chat.messages.last(where: { $0.linkedSkyDiveId != nil })?.linkedSkyDiveId { await loadSkyDiveDetail(dive) }
+    }
+
+    func deleteChat(_ id: UUID) async {
+        chatDeleteCandidate = nil
+        if id == currentChatId {
+            guard await leaveChat() else { return }
+            currentChatId = UUID()
+            chatMessages.removeAll()
+        }
+        do { try ChatArchive.delete(id) } catch { showToast("Could not delete the chat: \(error.localizedDescription)") }
+        savedChats = ChatArchive.list()
+    }
+
+    /// Starts a long-running goal. What this chat already produced goes along as material.
+    private func startGoal(_ goal: String) async {
+        guard !goal.isEmpty else {
+            chatMessages.append(ChatMessage(speaker: "Bunny Goal", isUser: false, text: "Write what you want after /goal, for example: /goal Make a complete 3D city game.", mode: .goal))
+            return
+        }
+        let earlier = chatMessages.dropLast().suffix(10)
+            .filter { !$0.text.isEmpty && $0.linkedGoalId == nil && $0.showsModels == nil && $0.showsSecurity == nil && $0.linkedMissionId == nil && $0.linkedSkyDiveId == nil }
+            .map { "\($0.isUser ? "Owner" : "Bunny"): \($0.forModel)" }.joined(separator: "\n\n")
+        var data: [String: Any] = ["goal": goal]
+        if !earlier.isEmpty { data["seed"] = String(earlier.suffix(100_000)) }
+        // Goals run on this Mac only. A cloud choice in the model menu falls back to the automatic local one.
+        let opt = modelOptions.first(where: { $0.id == selectedModelId })
+        if let opt, opt.provider == "ollama", opt.isLocal, let model = opt.model { data["model"] = model }
+        let res = await sendCommand("goalrun.start", data: data)
+        guard res.ok, let run = jsonDict(jsonDict(res.data, "data") ?? res.data, "run") else {
+            chatMessages.append(ChatMessage(speaker: "Bunny Goal", isUser: false, text: "The goal was not started: \(res.error ?? "unknown error")", mode: .goal))
+            return
+        }
+        chatMessages.append(ChatMessage(
+            speaker: "Bunny Goal",
+            isUser: false,
+            text: "Working on **\(goal)**. This runs on your Mac until it is done, for up to \(jsonInt(run, "limitMs") / 3_600_000) hours. You can keep chatting, switch chats or close this window.",
+            meta: "Goal · local",
+            mode: .goal,
+            linkedGoalId: jsonStr(run, "id")
+        ))
+        await refreshState()
+    }
+
+    /// Tests the installed local models, or stops doing so.
+    func modelLabCommand(_ action: String) async {
+        let res = await sendCommand(action, data: [:])
+        if !res.ok { showToast(res.error ?? "That did not work.") }
+        await refreshState()
+    }
+
+    func goalCommand(_ action: String, _ id: String, text: String? = nil) async -> Bool {
+        var data: [String: Any] = ["id": id]
+        if let text { data["text"] = text }
+        let res = await sendCommand(action, data: data)
+        if !res.ok { showToast(res.error ?? "That did not work.") }
+        await refreshState()
+        return res.ok
+    }
+
+    /// Opens the finished page, or the folder when there is no page yet.
+    func openGoalResult(_ folder: String, page: Bool) {
+        let root = jsonStr(skyDriveSummary, "root")
+        guard !root.isEmpty, !folder.isEmpty else { showToast("The folder is not known yet."); return }
+        let url = URL(fileURLWithPath: root, isDirectory: true).appendingPathComponent(folder, isDirectory: true)
+        let index = url.appendingPathComponent("index.html")
+        guard FileManager.default.fileExists(atPath: url.path) else { showToast("No files yet."); return }
+        NSWorkspace.shared.open(page && FileManager.default.fileExists(atPath: index.path) ? index : url)
+    }
+
+    /// The last question and its answer, for a follow-up such as "make it blue".
+    private func lastExchange() -> [String: Any]? {
+        guard let answer = chatMessages.lastIndex(where: { !$0.isUser && !$0.text.isEmpty && $0.showsModels == nil && $0.showsSecurity == nil }),
+              let question = chatMessages[..<answer].last(where: { $0.isUser }) else { return nil }
+        return ["owner": question.text, "bunny": chatMessages[answer].forModel, "private": chatMessages[answer].usedPrivateNotes == true]
+    }
+
+    /// What a request typed in Auto needs. The Host asks a model on this Mac, never a cloud model; without a decision it is a question.
+    /// Nil when the owner pressed Stop.
+    private func decideNeed(_ request: String, before: [String: Any]?) async -> (need: RequestNeed, sure: Bool)? {
+        var data: [String: Any] = ["input": request]
+        if let before { data["before"] = before }
+        if let model = modelOptions.first(where: { $0.id == selectedModelId })?.model { data["model"] = model }
+        guard let result = await waitInChat("Reading your request…", "chat.decide", data) else { return nil }
+        guard result.ok, let said = jsonDict(result.data, "data"), let need = RequestNeed(rawValue: jsonStr(said, "needs")) else { return (.answer, true) }
+        return (need, jsonStr(said, "by") != "words")
+    }
+
+    /// A command the owner waits for in the chat and can stop; nil when they did.
+    private func waitInChat(_ words: String, _ action: String, _ data: [String: Any]) async -> CommandResult? {
+        let waiting = ChatMessage(speaker: "Bunny", isUser: false, text: "", meta: words, isStreaming: true)
+        chatMessages.append(waiting)
+        chatStreamTick += 1
+        var result: CommandResult? = nil
+        let task = Task { result = await sendCommand(action, data: data, longTimeout: true) }
+        chatStreamTask = task
+        await task.value
+        chatStreamTask = nil
+        chatMessages.removeAll { $0.id == waiting.id }
+        return task.isCancelled ? nil : result
+    }
+    private func sayStopped(_ attachments: [String]) {
+        composerAttachments = attachments
+        chatMessages.append(ChatMessage(speaker: "Bunny", isUser: false, text: "Stopped.", meta: "Stopped"))
+    }
+
+    // MARK: Research on the web
+
+    private enum ResearchPlan { case offered, stopped, unavailable(String) }
+    /// Splits the question on this Mac and shows the parts. Nothing is looked up before the owner taps "Search the web".
+    private func planResearch(_ question: String, asked: String, before: [String: Any]?, localOnly: Bool) async -> ResearchPlan {
+        var data: [String: Any] = ["question": question, "localOnly": localOnly]
+        if let before { data["before"] = before }
+        guard let result = await waitInChat("Preparing the search…", "research.plan", data) else { return .stopped }
+        let said = jsonDict(result.data, "data") ?? [:]
+        guard result.ok, let row = jsonDict(said, "research") else { return .unavailable(result.ok ? jsonStr(said, "unavailable") : result.error ?? "The search could not be prepared.") }
+        researchRuns[jsonStr(row, "id")] = row
+        chatMessages.append(ChatMessage(speaker: "Bunny Research", isUser: false, text: "", meta: "Research", linkedResearchId: jsonStr(row, "id"), asked: asked))
+        await refreshState()
+        return .offered
+    }
+    func leaveOut(_ part: Int, of id: String, _ out: Bool) {
+        if out { researchLeftOut[id, default: []].insert(part) } else { researchLeftOut[id]?.remove(part) }
+    }
+    func loadResearch(_ id: String) async {
+        guard !id.isEmpty else { return }
+        let res = await sendCommand("research.get", data: ["id": id])
+        if res.ok { takeResearch(jsonDict(res.data, "data") ?? [:]) }
+    }
+    /// "Local only" may have been switched on after the parts were shown, so the start says how it stands now.
+    func researchOrder(_ id: String, leaveOut: [Int] = []) -> [String: Any] {
+        ["id": id, "localOnly": localOnly].merging(leaveOut.isEmpty ? [:] : ["leaveOut": leaveOut]) { $1 }
+    }
+    func researchCommand(_ action: String, _ id: String, leaveOut: [Int] = []) async {
+        let res = await sendCommand(action, data: researchOrder(id, leaveOut: leaveOut))
+        if res.ok { takeResearch(jsonDict(res.data, "data") ?? [:]) } else { showToast(res.error ?? "That did not work.") }
+        await refreshState()
+    }
+    /// The finished answer becomes the text of its message, so that it is kept, copied and referred to like any other.
+    func takeResearch(_ data: [String: Any]) {
+        guard let row = jsonDict(data, "research") else { return }
+        let id = jsonStr(row, "id"), text = jsonStr(data, "text")
+        researchRuns[id] = row
+        if jsonStr(row, "status") == "completed", let at = chatMessages.firstIndex(where: { $0.linkedResearchId == id }), chatMessages[at].text != text {
+            chatMessages[at].text = text
+            chatStreamTick += 1
+        }
+    }
+
+    /// Bunny only answered, but the owner wants it done: the same words become a Mission, with the answer as material.
+    func makeMission(from message: ChatMessage) async {
+        guard let asked = message.asked, !chatSending else { return }
+        composerAttachments = chatMessages.last(where: { $0.isUser })?.attachments ?? []
+        await sendChat(prompt: asked, as: .build, repeated: true)
+    }
+
+    /// Bunny took a question for work or research: stop that, and answer in the chat.
+    func justAnswer(_ message: ChatMessage) async {
+        guard let asked = message.asked, !chatSending else { return }
+        let stopped: CommandResult?
+        if let mission = message.linkedMissionId { stopped = await sendCommand("mission.stop", data: ["id": mission]) }
+        else if let dive = message.linkedSkyDiveId { stopped = await sendCommand("skydive.cancel", data: ["id": dive]) }
+        else if let research = message.linkedResearchId { stopped = await sendCommand("research.stop", data: ["id": research]) }
+        else { stopped = nil }
+        if let stopped, !stopped.ok { showToast("It could not be stopped: \(stopped.error ?? "unknown error")"); return }
+        composerAttachments = chatMessages.last(where: { $0.isUser })?.attachments ?? []
+        chatMessages.removeAll { $0.id == message.id }
+        if chatMessages.last?.isUser == true { chatMessages.removeLast() }
+        await sendChat(prompt: asked, as: .ask)
+    }
+
+    /// `forced` is a choice made with a button under an answer; `repeated` means the owner's words are already in the chat.
+    func sendChat(prompt: String, as forced: ComposerMode? = nil, repeated: Bool = false) async {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !chatSending else { return }
-        chatSending = true
-        defer { chatSending = false }
 
-        let speakerName = selectedSpeakerSlot == 0 ? "Bunny" : ["", "Gada", "Spear", "Chakra", "Sword"][selectedSpeakerSlot]
-        chatMessages.append(ChatMessage(speaker: "You", isUser: true, text: trimmed))
+        // Save to prompt history
+        if composerHistory.last != trimmed {
+            composerHistory.append(trimmed)
+            if composerHistory.count > 40 { composerHistory.removeFirst() }
+        }
+        composerHistoryIndex = -1
 
-        if selectedSpeakerSlot > 0 {
-            let res = await sendCommand("personal_agent.converse", data: ["slot": selectedSpeakerSlot, "text": trimmed])
-            if res.ok {
-                let reply = jsonDict(jsonDict(res.data, "data") ?? res.data, "reply")
-                let text = reply.map { jsonStr($0, "text") } ?? jsonStr(res.data, "text", default: "(No reply)")
-                chatMessages.append(ChatMessage(speaker: speakerName, isUser: false, text: text))
-            } else {
-                chatMessages.append(ChatMessage(speaker: speakerName, isUser: false, text: "Error: \(res.error ?? "Failed")"))
+        // Instant /clear command
+        if trimmed.lowercased() == "/clear" {
+            await startNewChat()
+            showToast("New chat started. The old one is in Chats.")
+            return
+        }
+
+        // Instant /noca <goal> command -> plans an observation-bound NOCA run & opens Tasks -> NOCA
+        if trimmed.lowercased().hasPrefix("/noca ") || trimmed.lowercased() == "/noca" {
+            let nocaGoalText = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if nocaGoalText.isEmpty {
+                tasksSubTab = .noca
+                selectedTab = .tasks
+                return
             }
+            chatSending = true
+            defer { chatSending = false }
+            chatMessages.append(ChatMessage(speaker: "You", isUser: true, text: trimmed, meta: "NOCA", mode: .build))
+            let rid = await planNocaRun(goalOverride: nocaGoalText) ?? ""
+            chatMessages.append(ChatMessage(
+                speaker: "Bunny NOCA",
+                isUser: false,
+                text: rid.isEmpty
+                    ? "Could not plan NOCA run. Open **Tasks → NOCA** to inspect."
+                    : "Planned observation-bound NOCA run **`\(rid)`** for **\(nocaGoalText)**. Open **Tasks → NOCA** to step through, review exact SHA-256 call approvals, and run evidence assessment.",
+                meta: "NOCA · observation-bound",
+                mode: .build
+            ))
+            tasksSubTab = .noca
+            selectedTab = .tasks
+            return
+        }
+
+        // /secure -> three attackers and a defender on a copy of one of the owner's projects
+        if trimmed.lowercased() == "/secure" || trimmed.lowercased().hasPrefix("/secure ") {
+            await openSecurity(String(trimmed.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines))
+            return
+        }
+
+        // /models -> what each local model is good at, measured on this Mac
+        if trimmed.lowercased() == "/models" {
+            chatMessages.append(ChatMessage(speaker: "Bunny", isUser: false, text: "These are the models on this Mac, tested on the jobs a goal is made of. A goal uses the best one for each job, unless you choose a model yourself.", meta: "Models · local", showsModels: true))
             await refreshState()
             return
         }
 
+        // /remember -> one entry in the memory every agent reads
+        if trimmed.lowercased() == "/remember" || trimmed.lowercased().hasPrefix("/remember ") {
+            let note = String(trimmed.dropFirst(9)).trimmingCharacters(in: .whitespacesAndNewlines)
+            var reply = "Type what every agent should know after /remember, for example: /remember Export: always GLB"
+            if !note.isEmpty {
+                let res = await sendCommand("lotus.remember", data: ["scope": "shared", "text": note])
+                let saved = jsonDict(jsonDict(res.data, "data") ?? [:], "memory") ?? [:]
+                reply = res.ok
+                    ? "Remembered: \(jsonStr(saved, "value")). The chat and every agent can use it, also Claude and Codex. To keep it on this Mac only, mark it in Memory."
+                    : "Not remembered: \(res.error ?? "the Host did not answer")"
+            }
+            chatMessages.append(ChatMessage(speaker: "Bunny", isUser: false, text: reply))
+            await refreshState()
+            return
+        }
+
+        if trimmed.lowercased() == "/research" {
+            chatMessages.append(ChatMessage(speaker: "Bunny", isUser: false, text: "Write your question after /research, for example: /research Which database works offline and syncs later?"))
+            return
+        }
+
+        // /category -> what belongs together, and which agent does it
+        if trimmed.lowercased() == "/category" || trimmed.lowercased().hasPrefix("/category ") {
+            chatMessages.append(ChatMessage(speaker: "Bunny", isUser: false, text: await categoryReply(String(trimmed.dropFirst(9)).trimmingCharacters(in: .whitespacesAndNewlines))))
+            await refreshState()
+            return
+        }
+
+        // Resolve effective mode from leading slash command or active pill
+        var effectiveMode = forced ?? composerMode
+        var bodyText = trimmed
+        var onTheWeb = false
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("/plan ") || lower == "/plan" {
+            effectiveMode = .plan
+            bodyText = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if lower.hasPrefix("/build ") || lower.hasPrefix("/task ") || lower.hasPrefix("/mission ") || lower.hasPrefix("/do ") {
+            effectiveMode = .build
+            if let sp = trimmed.firstIndex(of: " ") {
+                bodyText = String(trimmed[sp...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        } else if lower.hasPrefix("/skydive ") || lower.hasPrefix("/dive ") {
+            effectiveMode = .skydive
+            if let sp = trimmed.firstIndex(of: " ") {
+                bodyText = String(trimmed[sp...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        } else if lower.hasPrefix("/goal ") || lower == "/goal" {
+            effectiveMode = .goal
+            bodyText = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if lower.hasPrefix("/ask ") {
+            effectiveMode = .ask
+        } else if lower.hasPrefix("/research ") {
+            effectiveMode = .ask
+            onTheWeb = true
+            bodyText = String(trimmed.dropFirst(9)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if lower.hasPrefix("/review ") || lower.hasPrefix("/fix ") || lower.hasPrefix("/explain ") {
+            effectiveMode = .ask
+        }
+        let inAuto = effectiveMode == .auto
+
+        // The choice at the moment of sending holds for this whole message: switching the toggle while a local answer is
+        // streaming must not send the same words to a cloud provider.
+        let localOnly = self.localOnly
+        let currentAttachments = composerAttachments
+        let currentCriteria = composerAcceptanceCriteria
+            .split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let currentVerify = composerVerifyCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        chatSending = true
+        defer { chatSending = false }
+
+        // Taken before the new message joins the chat.
+        let before = lastExchange()
+        let speakerName = selectedSpeakerSlot == 0 ? "Bunny" : ["", "Gada", "Spear", "Chakra", "Sword"][selectedSpeakerSlot]
+        if !repeated { chatMessages.append(ChatMessage(
+            speaker: "You",
+            isUser: true,
+            text: trimmed,
+            meta: effectiveMode.label.uppercased(),
+            mode: effectiveMode,
+            attachments: currentAttachments
+        )) }
+        // Consume one-shot task spec inputs on send
+        composerAttachments.removeAll()
+
+        // 0. Auto -> find out what the request needs. A plain question is not worth a button for the other way.
+        var decided: RequestNeed? = nil
+        if inAuto {
+            guard let decision = await decideNeed(trimmed, before: before) else { return sayStopped(currentAttachments) }
+            effectiveMode = decision.need.mode
+            onTheWeb = decision.need == .research
+            decided = decision.sure && !onTheWeb ? decision.need : nil
+            if let mine = chatMessages.lastIndex(where: { $0.isUser }) {
+                chatMessages[mine].mode = effectiveMode
+                chatMessages[mine].meta = onTheWeb ? "RESEARCH" : effectiveMode.label.uppercased()
+            }
+        }
+        // Research -> show what would be looked up. When it cannot be, the answer comes from memory and says so.
+        var note: String? = nil
+        if onTheWeb {
+            switch await planResearch(bodyText, asked: bodyText, before: before, localOnly: localOnly) {
+            case .offered: return
+            case .stopped: return sayStopped(currentAttachments)
+            case .unavailable(let why): note = "\(why) This answer comes from the model's memory, without sources."
+            }
+        }
+
+        // 1. Personal Agent slot persona (grounded in real Host facts, then streamed through local AI)
+        var speakerPersonaPrompt = ""
+        if selectedSpeakerSlot > 0 {
+            let factRes = await sendCommand("personal_agent.converse", data: ["slot": selectedSpeakerSlot, "text": trimmed])
+            let hostFactText: String = {
+                guard factRes.ok else { return "" }
+                let reply = jsonDict(jsonDict(factRes.data, "data") ?? factRes.data, "reply")
+                return reply.map { jsonStr($0, "text") } ?? jsonStr(factRes.data, "text")
+            }()
+            speakerPersonaPrompt = "You are speaking as \(speakerName) (Personal Agent Slot \(selectedSpeakerSlot)) inside Bunny-A. Respond naturally and helpfully to the user's request. If they ask about your mission/task status, rely ONLY on this canonical Host fact: \"\(hostFactText)\" — never invent mission progress."
+        }
+
+        // 2. SkyDive Mode -> launch multi-altitude deep dive and embed live inline card
+        if effectiveMode == .skydive {
+            let topic = bodyText.isEmpty ? trimmed : bodyText
+            let res = await sendCommand("skydive.start", data: [
+                "topic": topic,
+                "preset": skyDivePreset,
+                "localOnly": localOnly,
+                "saveToSkyDrive": true,
+            ])
+            if res.ok {
+                let diveObj = jsonDict(jsonDict(res.data, "data") ?? res.data, "dive") ?? [:]
+                let did = jsonStr(diveObj, "id")
+                chatMessages.append(ChatMessage(
+                    speaker: "Bunny SkyDive",
+                    isUser: false,
+                    text: decided == nil ? "Launched 4-altitude SkyDive for **\(topic)** (`30,000 ft → 15,000 ft → 5,000 ft → 0 ft Touchdown`)." : "This needs several sources, so I started research on **\(topic)**.",
+                    meta: "SkyDive · \(skyDivePreset)",
+                    mode: .skydive,
+                    linkedSkyDiveId: did.isEmpty ? nil : did,
+                    decided: decided,
+                    asked: decided == nil ? nil : trimmed
+                ))
+                await refreshState()
+                if !did.isEmpty { await loadSkyDiveDetail(did) }
+            } else {
+                chatMessages.append(ChatMessage(speaker: "Bunny SkyDive", isUser: false, text: "Refused: \(res.error ?? "Unknown error")", mode: .skydive, decided: decided, asked: decided == nil ? nil : trimmed))
+            }
+            return
+        }
+
+        // Goal -> the Host works on it for hours; the card in this chat follows it
+        if effectiveMode == .goal {
+            await startGoal(bodyText)
+            return
+        }
+
+        // 3. Build Mode -> resolve @context + criteria via composer.prepare, then draft structured Mission
+        if effectiveMode == .build {
+            var prepData: [String: Any] = [
+                "input": trimmed,
+                "mode": "build",
+                "attachments": currentAttachments,
+                "acceptanceCriteria": currentCriteria,
+                "localOnly": localOnly,
+            ]
+            // The Host uses it only when the request leans on it, or when a button turned the answer itself into work.
+            if inAuto || repeated, let before { prepData["before"] = before; prepData["useBefore"] = repeated }
+            if !composerProjectId.isEmpty { prepData["projectId"] = composerProjectId }
+            if !currentVerify.isEmpty { prepData["verifyCommand"] = currentVerify }
+
+            let prep = await sendCommand("composer.prepare", data: prepData)
+            guard prep.ok else {
+                // Going on would create a mission without the files, criteria and check the owner asked for.
+                composerAttachments = currentAttachments
+                chatMessages.append(ChatMessage(speaker: "Agent Coordinator", isUser: false, text: "No mission was created: \(prep.error ?? "the request could not be prepared").", mode: .build, decided: decided, asked: decided == nil ? nil : trimmed))
+                return
+            }
+            let prepPayload = jsonDict(prep.data, "data") ?? prep.data
+            let enrichedObjective = jsonStr(prepPayload, "enrichedPrompt", default: bodyText.isEmpty ? trimmed : bodyText)
+            let resolvedRefs = jsonArray(prepPayload, "attachments")
+                .map { jsonBool($0, "ok") ? jsonStr($0, "ref") : "\(jsonStr($0, "ref")) (not attached)" }
+                + (jsonBool(prepPayload, "withChat") ? ["Goes along: your last question and its answer"] : [])
+
+            let category = jsonDict(prepPayload, "category") ?? [:]
+            var missionPayload: [String: Any] = [
+                "objective": enrichedObjective,
+                "mode": "fast",
+                "localOnly": localOnly,
+            ]
+            if !composerProjectId.isEmpty { missionPayload["projectId"] = composerProjectId }
+            if !category.isEmpty { missionPayload["categoryId"] = jsonStr(category, "id") }
+
+            let res = await sendCommand("mission.create", data: missionPayload)
+            if res.ok {
+                let mObj = jsonDict(res.data, "mission") ?? jsonDict(jsonDict(res.data, "data") ?? [:], "mission") ?? [:]
+                let mid = jsonStr(mObj, "id")
+                let mTitle = jsonStr(mObj, "title", default: "Mission")
+                let mState = jsonStr(mObj, "state", default: "waiting_for_approval")
+                chatMessages.append(ChatMessage(
+                    speaker: "Agent Coordinator",
+                    isUser: false,
+                    text: inAuto || repeated ? "I prepared this as work: **\(mTitle)**. Nothing runs before you approve it." : "Structured Mission **\(mTitle)** created with \(currentCriteria.count) acceptance criteria\(currentVerify.isEmpty ? "" : " and verify check `\(currentVerify)`"). Review & approve before execution.",
+                    meta: "Build · \(mState)",
+                    mode: .build,
+                    attachments: resolvedRefs,
+                    linkedMissionId: mid.isEmpty ? nil : mid,
+                    decided: decided,
+                    asked: decided == nil ? nil : trimmed
+                ))
+                composerAcceptanceCriteria = ""
+                composerVerifyCommand = ""
+                await refreshState()
+            } else {
+                chatMessages.append(ChatMessage(speaker: "Agent Coordinator", isUser: false, text: "Mission creation failed: \(res.error ?? "Unknown error")", mode: .build, decided: decided, asked: decided == nil ? nil : trimmed))
+            }
+            return
+        }
+
+        // 4. Ask / Plan / Review / Fix / Explain -> live NDJSON streaming via POST /chat/stream when local
         let opt = modelOptions.first(where: { $0.id == selectedModelId })
+        let canStreamLocal = (opt == nil || opt?.id == "auto" || (opt?.provider == "ollama" && opt?.isLocal == true))
+
+        if canStreamLocal, let creds = readCredentials(), let streamURL = URL(string: "http://127.0.0.1:\(creds.port)/chat/stream") {
+            let placeholderIdx = chatMessages.count
+            chatMessages.append(ChatMessage(
+                speaker: speakerName,
+                isUser: false,
+                text: "",
+                meta: effectiveMode == .plan ? "Planning…" : (composerThink ? "Deep thinking…" : "Streaming…"),
+                mode: effectiveMode,
+                isStreaming: true,
+                decided: decided,
+                asked: decided == nil ? nil : trimmed,
+                note: note
+            ))
+            chatStreamTick += 1
+
+            // Build bounded multi-turn conversation history (exclude current turn & placeholder)
+            let historySlice = chatMessages.dropLast(2).suffix(10).compactMap { msg -> [String: Any]? in
+                let t = msg.forModel.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !msg.text.isEmpty, !t.isEmpty, msg.linkedMissionId == nil, msg.linkedSkyDiveId == nil, msg.linkedGoalId == nil, msg.showsModels == nil, msg.showsSecurity == nil else { return nil }
+                // Sent whole: the Host fits the history to the model and keeps how each answer ended, which "continue" needs.
+                return ["role": msg.isUser ? "user" : "assistant", "content": String(t.prefix(100_000)), "private": msg.usedPrivateNotes == true]
+            }
+
+            var reqBody: [String: Any] = [
+                "input": onTheWeb ? bodyText : trimmed,
+                "mode": effectiveMode.rawValue,
+                "attachments": currentAttachments,
+                "think": composerThink,
+                "localOnly": localOnly,
+                "history": historySlice,
+            ]
+            if !speakerPersonaPrompt.isEmpty { reqBody["speakerPersona"] = speakerPersonaPrompt }
+            if !composerProjectId.isEmpty { reqBody["projectId"] = composerProjectId }
+            if let m = opt?.model { reqBody["model"] = m }
+
+            var req = URLRequest(url: streamURL)
+            req.httpMethod = "POST"
+            req.setValue("Bearer \(creds.token)", forHTTPHeaderField: "Authorization")
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: reqBody)
+
+            var needsFallback = false
+            let startedAt = Date()
+            var streamModel = opt?.model ?? "local"
+            var resolvedAttachmentLabels: [String] = []
+            var pendingText = ""
+            var pendingThinking = ""
+            var lastFlush = Date.distantPast
+
+            func flushBuffers(force: Bool = false) {
+                let now = Date()
+                if !force && now.timeIntervalSince(lastFlush) < 0.045 { return }
+                guard placeholderIdx < self.chatMessages.count else { return }
+                var changed = false
+                if !pendingThinking.isEmpty {
+                    self.chatMessages[placeholderIdx].thinking += pendingThinking
+                    pendingThinking = ""
+                    changed = true
+                }
+                if !pendingText.isEmpty {
+                    self.chatMessages[placeholderIdx].text += pendingText
+                    pendingText = ""
+                    changed = true
+                }
+                if changed || force {
+                    let secs = String(format: "%.1fs", now.timeIntervalSince(startedAt))
+                    if self.chatMessages[placeholderIdx].isStreaming {
+                        self.chatMessages[placeholderIdx].meta = "ollama · \(streamModel) · \(secs)"
+                    }
+                    self.chatStreamTick += 1
+                    lastFlush = now
+                }
+            }
+
+            let task = Task { [weak self] in
+                guard let self else { return }
+                do {
+                    let (bytes, response) = try await self.longCommandSession.bytes(for: req)
+                    guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                        if placeholderIdx < self.chatMessages.count {
+                            self.chatMessages[placeholderIdx].isStreaming = false
+                            self.chatMessages[placeholderIdx].text = "Host returned HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0). Check that Bunny Host and Ollama are running."
+                            self.chatMessages[placeholderIdx].meta = "error"
+                        }
+                        return
+                    }
+                    for try await line in bytes.lines {
+                        if Task.isCancelled { break }
+                        guard let lineData = line.data(using: .utf8),
+                              let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else { continue }
+                        let evType = jsonStr(obj, "type")
+                        switch evType {
+                        case "meta":
+                            let m = jsonStr(obj, "model")
+                            if !m.isEmpty { streamModel = m }
+                            let atts = jsonArray(obj, "attachments")
+                            resolvedAttachmentLabels = atts.map { a in
+                                let ref = jsonStr(a, "ref")
+                                let ok = jsonBool(a, "ok")
+                                let lines = jsonInt(a, "lines")
+                                return ok ? "\(ref) (\(lines)L)" : "\(ref) (!)"
+                            }
+                            let known = jsonArray(obj, "memory").map { jsonStr($0, "key") }
+                            if !known.isEmpty { resolvedAttachmentLabels.append("Memory: " + known.joined(separator: ", ")) }
+                            if placeholderIdx < self.chatMessages.count {
+                                self.chatMessages[placeholderIdx].attachments = resolvedAttachmentLabels
+                                if jsonArray(obj, "memory").contains(where: { jsonBool($0, "localOnly") }) { self.chatMessages[placeholderIdx].usedPrivateNotes = true }
+                                self.chatMessages[placeholderIdx].meta = "ollama · \(streamModel) · streaming…"
+                            }
+                        case "thinking":
+                            let delta = jsonStr(obj, "delta")
+                            if !delta.isEmpty {
+                                pendingThinking += delta
+                                flushBuffers()
+                            }
+                        case "delta":
+                            let delta = jsonStr(obj, "delta")
+                            if !delta.isEmpty {
+                                pendingText += delta
+                                flushBuffers()
+                            }
+                        case "done":
+                            flushBuffers(force: true)
+                            let m = jsonStr(obj, "model", default: streamModel)
+                            let durMs = jsonInt(obj, "durationMs", default: Int(Date().timeIntervalSince(startedAt) * 1000))
+                            let iTok = jsonInt(obj, "inputTokens")
+                            let oTok = jsonInt(obj, "outputTokens")
+                            let secs = max(0.1, Double(durMs) / 1000.0)
+                            let tps = oTok > 0 ? String(format: " · %.0f tok/s", Double(oTok) / secs) : ""
+                            let tokStr = (iTok > 0 || oTok > 0) ? " · \(iTok) in / \(oTok) out" : ""
+                            if placeholderIdx < self.chatMessages.count {
+                                self.chatMessages[placeholderIdx].isStreaming = false
+                                self.chatMessages[placeholderIdx].meta = "ollama · \(m) · \(String(format: "%.1fs", secs))\(tokStr)\(tps)"
+                                if effectiveMode == .plan && !self.chatMessages[placeholderIdx].text.isEmpty {
+                                    self.chatMessages[placeholderIdx].canPromoteToMission = true
+                                }
+                                self.chatStreamTick += 1
+                            }
+                        case "fallback":
+                            let reason = jsonStr(obj, "reason")
+                            if localOnly {
+                                if placeholderIdx < self.chatMessages.count {
+                                    self.chatMessages[placeholderIdx].isStreaming = false
+                                    self.chatMessages[placeholderIdx].text = "Local model unavailable: \(reason.isEmpty ? "Check Ollama" : reason)"
+                                    self.chatMessages[placeholderIdx].meta = "unavailable"
+                                }
+                            } else {
+                                needsFallback = true
+                            }
+                        case "error":
+                            flushBuffers(force: true)
+                            let err = jsonStr(obj, "error", default: "Stream error")
+                            if placeholderIdx < self.chatMessages.count {
+                                self.chatMessages[placeholderIdx].isStreaming = false
+                                if self.chatMessages[placeholderIdx].text.isEmpty {
+                                    self.chatMessages[placeholderIdx].text = "Error: \(err)"
+                                }
+                                self.chatMessages[placeholderIdx].meta = "ollama · \(streamModel) · error: \(err)"
+                            }
+                        default:
+                            break
+                        }
+                    }
+                    flushBuffers(force: true)
+                    if placeholderIdx < self.chatMessages.count && self.chatMessages[placeholderIdx].isStreaming {
+                        self.chatMessages[placeholderIdx].isStreaming = false
+                        if Task.isCancelled {
+                            self.chatMessages[placeholderIdx].meta = "ollama · \(streamModel) · stopped"
+                        }
+                    }
+                } catch {
+                    flushBuffers(force: true)
+                    if Task.isCancelled {
+                        if placeholderIdx < self.chatMessages.count {
+                            self.chatMessages[placeholderIdx].isStreaming = false
+                            self.chatMessages[placeholderIdx].meta = "Stopped"
+                        }
+                    } else if placeholderIdx < self.chatMessages.count {
+                        self.chatMessages[placeholderIdx].isStreaming = false
+                        self.chatMessages[placeholderIdx].text = "Stream error: \(error.localizedDescription)"
+                        self.chatMessages[placeholderIdx].meta = "error"
+                    }
+                }
+            }
+            chatStreamTask = task
+            await task.value
+            chatStreamTask = nil
+
+            if !needsFallback { return }
+            if placeholderIdx < chatMessages.count && chatMessages[placeholderIdx].text.isEmpty {
+                chatMessages.remove(at: placeholderIdx)
+            }
+        }
+
+        // 5. Canonical Host submit fallback (cloud providers or fallback when Ollama unavailable)
         var payload: [String: Any] = [
-            "prompt": trimmed,
+            "prompt": onTheWeb ? bodyText : trimmed,
             "mode": "fast",
             "override": opt?.provider ?? "auto"
         ]
@@ -678,7 +1880,7 @@ final class AppStore: ObservableObject {
 
         let sub = await sendCommand("submit", data: payload)
         guard sub.ok else {
-            chatMessages.append(ChatMessage(speaker: "Bunny", isUser: false, text: "Refused: \(sub.error ?? "Unknown error")"))
+            chatMessages.append(ChatMessage(speaker: "Bunny", isUser: false, text: "Refused: \(sub.error ?? "Unknown error")", mode: effectiveMode))
             return
         }
         let taskObj = jsonDict(sub.data, "task") ?? jsonDict(jsonDict(sub.data, "data") ?? [:], "task") ?? [:]
@@ -688,20 +1890,30 @@ final class AppStore: ObservableObject {
         let state = jsonStr(taskObj, "state")
         activeChatTaskId = taskId
 
-        // Auto-approve ONLY local non-cloud Ollama tool-free launches (Host rule)
         let isLocalLaunch = (provider == "ollama" && !model.contains(":cloud") && !model.contains("-cloud"))
         if state == "waiting_for_approval" && isLocalLaunch {
             _ = await sendCommand("approve", data: ["id": taskId])
         }
 
         let placeholderIdx = chatMessages.count
-        chatMessages.append(ChatMessage(speaker: "Bunny", isUser: false, text: state == "waiting_for_approval" && !isLocalLaunch ? "Waiting in Approval Center…" : "Thinking…", meta: "\(provider) · \(model)"))
+        chatMessages.append(ChatMessage(
+            speaker: "Bunny",
+            isUser: false,
+            text: state == "waiting_for_approval" && !isLocalLaunch ? "Waiting in Approval Center…" : "Thinking…",
+            meta: "\(provider) · \(model)",
+            mode: effectiveMode,
+            isStreaming: true,
+            decided: decided,
+            asked: decided == nil ? nil : trimmed,
+            note: note
+        ))
 
-        // Poll until complete
         let deadline = Date().addingTimeInterval(180)
         while Date() < deadline && activeChatTaskId == taskId {
             try? await Task.sleep(nanoseconds: 500_000_000)
             _ = await refreshState()
+            // "New" empties the conversation while the task goes on; there is no message left to update.
+            guard placeholderIdx < chatMessages.count else { break }
             if let live = tasks.first(where: { jsonStr($0, "id") == taskId }) {
                 let st = jsonStr(live, "state")
                 let out = jsonStr(live, "output")
@@ -709,6 +1921,7 @@ final class AppStore: ObservableObject {
                     chatMessages[placeholderIdx].text = out
                 }
                 if ["completed", "failed", "stopped"].contains(st) {
+                    chatMessages[placeholderIdx].isStreaming = false
                     let err = jsonStr(live, "error")
                     if out.isEmpty && !err.isEmpty { chatMessages[placeholderIdx].text = "Error: \(err)" }
                     var metaParts = ["\(jsonStr(live, "provider", default: provider)) · \(jsonStr(live, "model", default: model))"]
@@ -721,15 +1934,38 @@ final class AppStore: ObservableObject {
                         metaParts.append("digest \(jsonStr(sm, "digest").prefix(12))")
                     }
                     chatMessages[placeholderIdx].meta = metaParts.joined(separator: " · ")
+                    if effectiveMode == .plan && st == "completed" && !out.isEmpty {
+                        chatMessages[placeholderIdx].canPromoteToMission = true
+                    }
                     break
                 }
+            }
+        }
+        if placeholderIdx < chatMessages.count {
+            chatMessages[placeholderIdx].isStreaming = false
+            if ["Thinking…", "Waiting in Approval Center…"].contains(chatMessages[placeholderIdx].text) {
+                chatMessages[placeholderIdx].text = "No answer arrived here yet. See **Tasks** for this request."
             }
         }
         activeChatTaskId = nil
     }
 
     func stopActive() async {
-        guard let item = activeStoppableItem else { return }
+        if let st = chatStreamTask {
+            st.cancel()
+            chatStreamTask = nil
+            return // The answer being written is what Stop is for; an unrelated mission keeps running.
+        }
+        if let id = activeChatTaskId {
+            activeChatTaskId = nil
+            _ = await sendCommand("stop", data: ["id": id, "reason": "user_stop"])
+            await refreshState()
+            return
+        }
+        guard let item = activeStoppableItem else {
+            activeChatTaskId = nil
+            return
+        }
         switch item.kind {
         case "mission": _ = await sendCommand("mission.stop", data: ["id": item.id])
         case "ptask": _ = await sendCommand("ptask.cancel", data: ["id": item.id])
@@ -796,11 +2032,33 @@ final class AppStore: ObservableObject {
             return
         }
 
+        approvalProblem = res.ok ? nil : (item.key, "\(approve ? "Not started" : "Not denied"): \(res.error ?? "Bunny did not say why.")")
         let verb = approve ? "APPROVED" : "DENIED"
         let receipt = "[\(timeString())] \(verb) \(item.title) · op \(res.operationId.prefix(8)) · \(res.ok ? "ok" : (res.error ?? "failed"))"
         approvalReceipts.insert(receipt, at: 0)
         if approvalReceipts.count > 20 { approvalReceipts = Array(approvalReceipts.prefix(20)) }
         await refreshState()
+    }
+
+    /// Runs the failed step again. When the approval has run out the Host makes a new plan instead, which waits under Approvals.
+    func tryAgain(mission id: String) async {
+        if await changeMission(id, "mission.retry", ["id": id, "orPlan": true], problem: "Not started"), missions.contains(where: { jsonStr($0, "id") == id && jsonStr($0, "state") == "waiting_for_approval" }) {
+            showToast("It needs a new plan. Bunny made one for the whole mission; it runs once you approve it.")
+        }
+    }
+    func stopMission(_ id: String) async { _ = await changeMission(id, "mission.stop", ["id": id], problem: "Not stopped") }
+    /// It is over as soon as the mission is in another state than when the button was pressed.
+    func missionProblem(of mission: [String: Any]) -> String? {
+        missionProblem.flatMap { jsonStr($0.mission, "id") == jsonStr(mission, "id") && jsonStr($0.mission, "state") == jsonStr(mission, "state") ? $0.text : nil }
+    }
+    private func changeMission(_ id: String, _ action: String, _ data: [String: Any], problem: String) async -> Bool {
+        guard missionBusy == nil, let mission = missions.first(where: { jsonStr($0, "id") == id }) else { return false }
+        missionBusy = id
+        defer { missionBusy = nil }
+        let res = await sendCommand(action, data: data)
+        missionProblem = res.ok ? nil : (mission, "\(problem): \(res.error ?? "Bunny did not say why.")")
+        await refreshState()
+        return res.ok
     }
 
     func loadConnectorRoots() async {

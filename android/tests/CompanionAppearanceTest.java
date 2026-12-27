@@ -67,12 +67,12 @@ public final class CompanionAppearanceTest {
         check((CompanionAppearance.rimStroke(0, CompanionAppearance.Palette.GRAPHITE.rim) & 0xFFFFFF) == (CompanionAppearance.Palette.GRAPHITE.rim & 0xFFFFFF), "the rim color rides the stroke");
 
         // The palettes: the accepted bytes, pinned (the T13/workstation glass values).
-        check(CompanionAppearance.Palette.SILVER.page == 0xFFEEF2FB, "silver page");
+        check(CompanionAppearance.Palette.SILVER.page == 0xFFF3F5F9, "silver page");
         check(CompanionAppearance.Palette.SILVER.panel == 0xA3FFFFFF, "silver panel base alpha 0.64");
-        check(CompanionAppearance.Palette.SILVER.accent == 0xFF4A5BE0, "silver accent");
-        check(CompanionAppearance.Palette.GRAPHITE.page == 0xFF0A0D16, "graphite page");
+        check(CompanionAppearance.Palette.SILVER.accent == 0xFF2A56C6, "silver accent");
+        check(CompanionAppearance.Palette.GRAPHITE.page == 0xFF0B0D12, "graphite page");
         check(CompanionAppearance.Palette.GRAPHITE.panel == 0xA8141826, "graphite panel base alpha 0.66");
-        check(CompanionAppearance.Palette.GRAPHITE.accent == 0xFF8EA2FF, "graphite accent");
+        check(CompanionAppearance.Palette.GRAPHITE.accent == 0xFF9AB6FF, "graphite accent");
         check(CompanionAppearance.Palette.GRAPHITE.rim == 0xFFDFE6F5, "graphite rim is a cool white glint");
 
         check(CompanionAppearance.DEFAULT.glassIntensity() == 85, "factory default intensity 85");

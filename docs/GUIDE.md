@@ -1,0 +1,302 @@
+# Bunny A: the guide
+
+For version 2.4.1 on Mac and Windows. What Bunny is and how to build it is in the [README](../README.md); what is still
+open is in [BUNNY_A_TODO.md](../BUNNY_A_TODO.md).
+
+Everything runs on your computer, through the Bunny Host (`127.0.0.1:43119`) and local Ollama models. A cloud model is used only
+after you add a key for it and allow it.
+
+---
+
+## Keyboard shortcuts (Mac)
+
+| Shortcut | Action |
+| :--- | :--- |
+| **`Control + Space`** | Toggle **Live Skydive HUD** from any app |
+| **`Esc + Esc`** (within 0.9 s) | Emergency kill switch for **Live Skydive** |
+| **`Command + D`** (HUD open) | Toggle **Voice** listening inside Live Skydive |
+| **`Enter`** (in Chat) | Send message / run command |
+| **`Shift + Enter`** (in Chat) | Insert new line in composer |
+| **`↑` / `↓`** (empty composer) | Recall previous / next prompt |
+| **`⌘1` – `⌘6`** | Switch tabs: Chat (`⌘1`), Tasks (`⌘2`), SkyDrive (`⌘3`), Approvals (`⌘4`), Memory (`⌘5`), Settings (`⌘6`) |
+| **`⌘G`** | Toggle the floating **Glass Notch** |
+| **`⌘R`** | Refresh live Host state |
+
+When a newer Mac app was installed while Bunny is open, a line at the top says so. **Reopen** starts the new one; your chats and unsent text are kept.
+
+---
+
+## Chat
+
+Open **Chat (`⌘1`)** to talk with **Bunny (Main)** or any of the 4 Personal Agents (**Gada**, **Spear**, **Vishnu Chakra**, **Sword**).
+
+### Execution Modes (Pills above the input box)
+- **`Auto`** (default) — Just type. Bunny answers a question, offers to look it up on the web when it needs sources (see [Research](#research-answers-with-checked-sources)), or prepares work as a **Mission**; work never runs before you approve it. A model on this Mac decides, never a cloud model. A button under the newest message goes the other way: **Make it a Mission** or **Just answer**. A follow-up such as "make it blue" takes your last question and its answer along, and the card says so.
+- **`Ask`** — Fast multi-turn local streaming answers with rich Markdown, headings, lists, and syntax code blocks (each code block has **Copy** and **Save to SkyDrive** buttons).
+- **`Plan`** — Generates a structured architecture & step-by-step plan (`Goal`, `Architecture & Files`, `Step-by-Step Plan`, `Verification & Risks`) without touching files. When finished, click **Turn Plan into Mission** or **Save Plan to SkyDrive**.
+- **`Build`** — Drafts a structured autonomous **Mission** targeting a registered project. Expand **Task Spec** to add **Acceptance Criteria** and a **Verify Command** (e.g., `npm test`). An inline live Mission card appears directly in Chat.
+- **`SkyDive`** — Launches a 4-altitude research swarm directly from Chat and embeds a live altitude card.
+
+### Commands
+
+Type `/` in the input box to see them.
+
+| Command | What it does |
+|---|---|
+| `/ask` | Answers a question directly |
+| `/goal` | Works for hours until the result is done (see [Goals](#goals)) |
+| `/secure` | Three agents attack a copy of your project and one defends it (see [Security rounds](#security-rounds)) |
+| `/models` | Shows and tests which local model is best at what |
+| `/plan` | Writes a step-by-step plan and touches nothing |
+| `/build` | Drafts a Mission for a project; also `/task`, `/do`, `/mission` |
+| `/research <question>` | Looks a question up on the web and checks every quote (see [Research](#research-answers-with-checked-sources)) |
+| `/skydive` | Starts a research dive; also `/dive` |
+| `/noca` | Plans a computer-agent run |
+| `/review` | Looks for bugs and security problems in a file or code |
+| `/fix` | Finds the cause of an error, with a small change and a check |
+| `/explain` | Explains a file or an idea |
+| `/remember <note>` | Tells the chat and every agent something for good |
+| `/category <name> for <agent>: <what belongs to it>` | Work and notes that belong together, and the agent that does it |
+| `/clear` | Starts a new chat; the old one stays in Chats |
+
+### `@` Context Attachments (Type `@` or click **Attach**)
+- `@skydrive:<path>` — Inline a text/Markdown file from your Bunny SkyDrive vault (e.g., `@skydrive:Research/chatgpt-skydive-2026-dossier.md`).
+- `@project:<name>` — Attach a registered project's directory structure and `package.json` scripts.
+- `@file:<relpath>` — Attach a specific file inside the selected registered project (strictly confined to the project root; `..`, symlinks escaping root, binaries, and `.env`/secret files are blocked).
+
+### Model & Reasoning Controls
+- **Model Picker:** Leave on **`Auto (Host Router)`** (picks `qwen3.5:9b` automatically) or choose any installed chat model. Embedding-only models (`nomic-embed-text`) are automatically filtered out.
+- **`Deep Think` checkbox:** Unchecked = instant streaming (~0.5–3 s). Checked = enables Qwen3/3.5 hidden reasoning and renders a collapsible **Reasoning Trace** card above the final answer.
+- **`Local only` checkbox:** Keeps all requests strictly offline on your machine.
+
+### Tokens used
+The total for today is next to the **Send** button; hold the pointer over it to see what used them. Each answer, goal and security round shows its own
+count, and **Settings → Models** lists today and the last seven days. Answers you stop halfway are not included, because the model reports nothing for them.
+
+---
+
+## Goals
+
+Type `/goal` and the result you want, for example `/goal a page that plans my week`. Bunny plans the work, writes the files, opens the
+page in a locked-down browser and uses it: it fills in forms, clicks buttons and reads what the page says. What is wrong it repairs.
+
+- A goal runs for up to 8 hours and continues after a restart.
+- When Ollama is down or the memory is full, it waits and tries again by itself.
+- Pause, stop, or add a remark at any time. The finished files are in SkyDrive; **Open result** shows the page.
+- Different models do different parts: one plans, another writes and reviews. `/models` shows which ones, and why.
+
+## Security rounds
+
+Type `/secure` and pick one of your projects. Bunny works on a copy without internet. **Spear** looks for ways in, **Sword** checks who may
+do what, **Chakra** checks the parts the project is built from, and **Gada** fixes what they found.
+
+Nothing in your project changes until you have seen every change and said yes. Afterwards you can take it all back, and files you have
+edited in the meantime stay as they are. Only use it on projects that are yours.
+
+---
+
+## Live Skydive: help on your screen
+
+Press **`Control + Space`** anywhere on your Mac (or click **Live Skydive (⌃Space)** in the bottom-left sidebar, the **Tasks** header, or the 🐰 Menu Bar). On Windows, open **Tasks → 🪂 SkyDive** and use the **👁️ Live Skydive** bar.
+
+### First-Time macOS Permissions
+- **Screen Recording** (required for Guide & Act): macOS prompts once on first Step; enable Bunny A in **System Settings → Privacy & Security → Screen & System Audio Recording**.
+- **Accessibility** (only needed for **Act** mode clicking/typing): click the in-HUD **Open Accessibility** button to grant permission.
+
+### How to Use It
+1. Choose **Mode**:
+   - **`Guide` (Show):** Captures your screen locally, analyzes it with **`qwen3.5:9b`** (~3.8 s), narrates the next step, and draws glowing **circles, highlight boxes, arrows, and callout labels** directly on a transparent click-through overlay over your apps. Never clicks or types.
+   - **`Act` (Do):** Proposes and executes guarded mouse/keyboard actions (`click`, `double_click`, `type`, `scroll`, `open_app`).
+2. Choose **Tempo**: `Deliberate` (2.4 s pause) · `Balanced` (1.0 s) · `Fast` (0.35 s).
+3. Type what you want (or press **`⌘D`** to speak) and click **Step** (single step) or **Auto** (continuous loop until done).
+4. Click **Clear** to dismiss on-screen drawings.
+
+### Built-In Safety & Privacy Controls
+- **🔒 Local Privacy Shield (ON by default):** Automatically pauses and refuses to capture whenever `1Password`, `Keychain Access`, `Passwords`, `Bitwarden`, `KeePass`, `Authy`, `Authenticator`, or banking windows are frontmost — zero pixels ever leave your Mac.
+- **Destructive Action Confirmation:** In `Act` mode, any delete, send, submit, payment, or password action pauses automatically and shows an **Approve Once / Reject** banner before executing.
+- **Driver's Seat Override:** Moving your physical mouse in `Act` mode immediately stops the agent.
+- **Instant Kill Switch:** Press **`Esc + Esc`** within 0.9 s (or click **Stop**) at any time.
+
+---
+
+## Research: answers with checked sources
+
+Ask in **Auto** for something that needs sources ("Compare SQLite and PouchDB for an offline app, with sources"), or type `/research <question>`. This is in the Mac app, and needs Claude Code with your Claude plan.
+
+1. **A card shows the parts.** A model on this Mac splits the question, up to four parts. Untick a part you do not need: each one uses some of your Claude allowance. Nothing is looked up yet.
+2. **Search the web** starts it. One Claude run for each part, all at the same time. These runs can search and read web pages and do nothing else: no files, no commands, no memory, none of your projects.
+3. **Bunny checks every quote itself.** It opens each page in its own browser and looks for the quoted words. No model decides that. You see the whole sentence from the page, not only the part that was quoted. On a Mac it reads PDFs too. Some websites do not let programs read them (many newspapers, for example): Bunny does not get around that, and lists those quotes as not checked.
+4. **The answer.** One more Claude run, without web access, writes it from the checked quotes only. Every statement has the number of its source, or says that it has none. What could not be checked is listed at the end with the reason.
+
+**Just answer** skips the search: the answer then comes from the model's memory. **Stop** ends everything at once. One research runs at a time, for at most ten minutes.
+
+What leaves this Mac: the question and its parts, to Claude and from there to the web search. With **Local only**, or when everything has to stay on this Mac, nothing is looked up, and the answer says that it has no sources. An earlier answer that used a private note is never used to split a question.
+
+A checked quote stands on its page. That does not mean that the page is right, so look at who wrote it.
+
+---
+
+## SkyDive: research in four stages
+
+Open **Tasks (`⌘2`) → SkyDive** (or type `/skydive <topic>` in Chat).
+
+1. Enter any topic, architecture question, or audit target.
+2. Pick a preset:
+   - **`Research`** (First Principles · Trade-offs & Risks · Practical Action Plan)
+   - **`Codebase`** (Architecture Map · Reliability & Security · Refactor & Test Plan)
+   - **`Strategy`** (Opportunity & Leverage · Pre-Mortem Risks · 90-Day Roadmap)
+   - **`Technical Audit`** (Attack Surface · Operational Resilience · Remediation Priorities)
+   - Or type up to 5 comma-separated **Custom Tracks**.
+3. Click **🪂 Launch SkyDive**. Bunny descends through all 4 altitudes:
+   - **30,000 ft** Horizon Scan → **15,000 ft** Specialist Tracks → **5,000 ft** Canopy Cross-Check → **0 ft** Touchdown Briefing.
+4. Finished briefings auto-archive to **`~/BunnySkyDrive/SkyDive/`** — click **Open in SkyDrive** or **Copy Briefing**.
+
+A SkyDive reads no sources: the model writes from memory, and the briefing says so. Exact figures are left out; where one matters, it says what to look up.
+
+---
+
+## Agents, Missions, teams and connected tasks
+
+Open **Tasks (`⌘2`)** to supervise autonomous work:
+
+- **Agents Sub-Tab:** View all 4 Personal Agents (**Gada**, **Spear**, **Vishnu Chakra**, **Sword**), inspect active Missions/steps, pause/resume/stop tasks, or jump to plan review. A Mission that needs you stands first and says why it stopped. **Try again** runs the failed step once more; when your approval has run out (it holds for half an hour up to two hours) Bunny makes a new plan for the whole Mission instead, which waits for your approval.
+- **Projects Sub-Tab:**
+  - **Register Workspace Folder:** Add any local repository/folder so Bunny-A can inspect it and attach `@project:` / `@file:` context safely.
+  - **Submit Multi-Agent Mission:** Draft a Planner → Worker → Tester execution plan for a project.
+  - **New Agent Team:** Define an objective + testable requirements (`html_id`, `markdown_heading`, etc.) to build deliverables in a dedicated output folder.
+- **Connected Sub-Tab:** Create a local-only **Persistent Task** with explicit read-only folder grants, pinned local model, and step-by-step review before creation.
+- **History Sub-Tab:** Audit finished tasks, missions, and canonical Host receipt chains.
+
+---
+
+## Approvals (`⌘4`)
+
+Consequential actions (launching a Mission plan, writing/promoting files, running external tools, or cloud model calls) **never run silently** — they pause in **Approvals (`⌘4`)**.
+
+1. Select a pending item to inspect its exact scope, target digest/SHA-256, and diff.
+2. For persistent-task actions, click **Inspect** first to load the Host's exact grant details.
+3. Click **Approve** or **Deny**. The sidebar badge and 🐰 Menu Bar (`🐰 !N`) show pending counts in real time.
+
+---
+
+## SkyDrive: your files (`⌘3`)
+
+Your private local-first file vault stored at **`~/BunnySkyDrive/`** (synced across macOS, Windows, iOS, and Android companions through the Host):
+
+- **Browse & Create:** Navigate folders, click **New Folder** or **New File**, edit text/Markdown directly, and save with compare-and-swap safety.
+- **Search:** Instant filename + full-text content search across your vault.
+- **SHA-256 Version History:** Every overwrite archives the previous version automatically; click **Restore** on any prior version.
+- **Temporary Share Links:** Create time-limited share links (`ttlMinutes`) and revoke them anytime.
+- **Soft-Delete Trash:** Deleted files move to Trash where you can **Restore** or permanently **Purge** (workstation-only).
+- **Use in AI:** Reference any file in Chat with `@skydrive:<path>` or click **SkyDrive** on any Chat code block to save snippets into `~/BunnySkyDrive/Snippets/`.
+
+---
+
+## Memory (`⌘5`)
+
+One shared memory for the chat, every task, every Mission and all four agents. What you tell Bunny once, they all know.
+
+- **Add something:** type `/remember Export: always GLB` in the chat, or fill in a name and a text under Memory. Passwords and keys are refused.
+- **How it is used:** before a request starts, Bunny looks for entries that fit its meaning and adds at most six of them. It prefers one note too many to a missed one. A Mission gets the eight closest, because a rule can matter for work that hardly mentions it. The chat shows them as `Memory: …`. A request that needs none stays as you typed it.
+- **Stays on this Mac:** an entry with this mark is only given to models that run on this computer, never to Claude, Codex or another cloud model. Bunny also does not pass on an answer that a local model wrote with it. Text that you copy yourself, or a plan that you turn into a Mission, does go along.
+- **Only for one agent:** choose an agent instead of *Every agent*. Only that agent is given the note, also when Claude or Codex does its work.
+- **Suggestions:** when you say something that holds for later too ("always export as GLB"), or a finished Mission found something out, Bunny asks under the newest message whether to remember that sentence. **Keep** makes it a note, **Drop** ends it for good. Nothing is remembered without Keep, and it is always the exact sentence. A model on this Mac looks for them after the answer, never a cloud model. Open ones wait on the Memory page.
+- **Categories:** type `/category 3D for Gada: models and scenes in Blender`, or use the Memory page. The agent and the description may be left out.
+  - Work from the chat finds its category by itself. Its card then says, for example, `3D · Gada`: Gada does the work and is given the notes of that category. Nothing runs before you approve it.
+  - Notes are sorted by themselves too. Under Memory you can put a note somewhere else; your choice stays.
+  - The same name again changes a category, `/category` lists them, `/category forget 3D` removes one. Its notes stay in the memory.
+  - A model on this Mac sorts, never a cloud model. It is sometimes wrong (3 of 26 requests and 4 of 47 notes when we measured it); then a Mission only gets fewer fitting notes or another agent.
+  - Work that an agent does can be approved on the Mac only, not on a phone.
+- **Find, forget:** *Find* shows what an agent would be given for a question. *Forget* deletes an entry for good.
+- **Search by meaning** needs the small model `nomic-embed-text` (`ollama pull nomic-embed-text`). Without it Bunny only finds entries that share words with the request.
+
+Phones cannot see or use the memory. Team Missions, workers and Goals do not read it yet.
+
+---
+
+## Voice
+
+Available inline in **Chat** (bottom voice bar), inside **Live Skydive (`⌘D`)**, and in **Settings (`⌘6`) → Voice**:
+
+- **Local Pipeline:** Hardware echo-cancelled `AVAudioEngine` + on-device `SFSpeechRecognizer` + local `mlx_whisper` (`whisper-large-v3-turbo`) + local `Kokoro-82M (MLX)` TTS.
+- **Controls:** Tap **Voice** / **Listen** to speak, **Stop Mic** to send, **Mute** to pause mic, or **Barge-In** (or simply say *"stop"* / *"wait"* in **Hands-Free** duplex mode) to immediately cut off playback and redirect Bunny.
+
+---
+
+## Glass Notch and Settings (`⌘6`)
+
+- **Glass Notch (`⌘G`):** Stays docked along any screen edge (drag to snap to Top / Right / Bottom / Left; auto-hides during fullscreen video/apps). Shows animated Personal Agent status chips, approval alerts, and live voice meter.
+- **Settings → General & Notch:** Change Notch edge, theme (`System`, `Light`, `Dark`, `HighContrast`), reduced motion, and check local macOS AI ecosystem status (Ollama, MLX, ComfyUI, Blender, CLI).
+- **Settings → Models:** Inspect discovered local/cloud providers, configure routing policy, or refresh Ollama discovery.
+- **Settings → Connections:** Add keys and accounts for cloud models. Bunny can check a Google key but does not run work on Gemini.
+- **Settings → Pairing:** Generate a one-time pairing code to connect the **iOS** or **Android** companion app (paired devices can chat locally, browse SkyDrive, monitor/cancel SkyDives, and supervise/emergency-stop Live Skydive while workstation-only controls stay locked to your Mac/PC).
+
+---
+
+## Which model for what
+
+Measured on an Apple M6 with 32 GB. Test your own with `/models`.
+
+| For | Model | Measured |
+|---|---|---|
+| Chat and looking at the screen | `qwen3.5:9b` | about 0.5–2 s for an answer, 3.8 s for a picture |
+| Writing code and reviewing, in Goals | `inkling-2-mini` | 88 of 100 for code, 100 for review |
+| Planning, in Goals | `nemotron-3.5-bolt:e4b` | best at planning in the same test |
+| Long texts | `qwen3:30b-a3b` | about 4.4 tokens a second |
+| Search in your memory | `nomic-embed-text` | never offered for chat |
+
+--- | :--- | :--- |
+| **Daily Chat, Code & Live Skydive Vision** | **`qwen3.5:9b`** (default) | ~0.5–2 s chat · ~3.8 s vision |
+| **Deeper Visual Analysis & Reasoning** | **`inkling-2-mini:latest`** | ~8.5 s vision · ~6.9 tok/s |
+| **Heavy Text / Code MoE** | **`qwen3:30b-a3b`** | ~7.6 s cold · ~4.4 tok/s |
+| **Local Embeddings** | **`nomic-embed-text:latest`** | 768d in ~326 ms (auto-guarded from Chat) |
+
+---
+
+## NOCA: an agent that uses the computer
+
+Open **Tasks (`⌘2`) → NOCA** (or type **`/noca <goal>`** in Chat) to run structured multi-profile computer tasks with all five NOCA security controls enforced *outside* the LLM:
+
+1. **Three Decoupled Target Profiles:**
+   - **`computer_use`:** Window/app observation (`System Events` / UIA, Privacy Shield enforced) + allowlisted focus/open actions.
+   - **`browser_use`:** Safe public HTTP metadata/DOM heading/link observation and extraction (blocks private/loopback/metadata IPs).
+   - **`terminal_use`:** Root-confined directory/file reads and guarded `argv` execution (no shell injection, blocks `.env`/secrets/`../`, strips API keys & host tokens from child process env).
+2. **Observation-Bound Actions (`state_id`):** Every step binds to a fresh `stateId` with TTL and live target fingerprint drift detection (`STALE_STATE` rejects execution if the window, URL, or directory changed since capture).
+3. **Exact-Call Human Approvals (`callDigest`):** Read-only steps execute automatically; any mutating/write/exec step pauses with a SHA-256 `callDigest` alert card where you click **Approve Exact Call** or **Deny**.
+4. **Reconciliation over Blind Replay:** If an execution times out or ends uncertain, stepping is blocked until you click **Reconcile** to re-observe live target state.
+5. **Evidence-Gated Assessor:** Click **Assess Evidence** — a run reaches `COMPLETED` only when every requirement cites real recorded non-error `EvidenceRecord` IDs (fabricated IDs are stripped automatically).
+
+---
+
+## Your phone
+
+A paired phone can follow work, chat, browse SkyDrive and stop things. Starting Missions, changing settings and security rounds
+stay on your computer.
+
+- **Any phone, nothing to install:** build the phone page once with `npm run companion:build`, start it with `npm run companion`, and give it a
+  private address, for example with Tailscale. Then open that address on the phone and enter the one-time code from **Settings → Pairing**.
+- **Android:** the test version is on the [releases page](https://github.com/COMRADEART/bunny-A/releases).
+- **iPhone app:** has to be built with Xcode. Until then the phone page does the same job.
+
+---
+
+## In the browser
+
+The Host also serves its own pages. The menu has **Home**, **Tasks**, **Projects** and **Agents**; the rest is under **Advanced**. `⌘ K` (`Ctrl K` on Windows)
+finds any page, Task, Mission or project. Only the browser has these:
+
+- **UI Studio:** describe a screen, get a page, and see it in a sandbox without internet.
+- **Agent boxes** (Windows): a Linux box for an agent, with a read-only copy of a project. Nothing is written back.
+- **Widgets:** the cards on Home, and how they are arranged.
+- **Settings → Appearance:** light or dark, glass strength, and the other themes.
+
+---
+
+## The `bunny` command
+
+From any terminal window, you also have **`bunny`** (`~/.local/bin/bunny`, v0.2.0) installed globally alongside the desktop app:
+
+```bash
+bunny --version
+bunny --help
+```

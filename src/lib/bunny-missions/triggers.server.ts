@@ -32,8 +32,10 @@ export function validateTrigger(input: Record<string, unknown>, createdBy: strin
     parsed = { kind: "create_mission_draft", objective: action.objective.slice(0, 4000), mode: action.mode as "fast" | "balanced" | "deep", projectId: typeof action.projectId === "string" ? action.projectId : null };
   } else throw new CommandRefusedError("Trigger action must be notify or create_mission_draft.");
   const rate = (input.rateLimit ?? {}) as Record<string, unknown>;
-  const minIntervalMs = Math.max(MIN_INTERVAL, Number(rate.minIntervalMs ?? 10 * 60_000) || 10 * 60_000);
-  const maxPerHour = Math.max(1, Math.min(12, Number(rate.maxPerHour ?? 4) || 4));
+  // A schedule already says how often it runs; the general limits are for events, which may come in crowds.
+  const pause = out.intervalMs ?? 10 * 60_000, often = out.intervalMs ? Math.ceil(3_600_000 / out.intervalMs) : 4;
+  const minIntervalMs = Math.max(MIN_INTERVAL, Number(rate.minIntervalMs ?? pause) || pause);
+  const maxPerHour = Math.max(1, Math.min(12, Number(rate.maxPerHour ?? often) || often));
   // Powerful automation is never on by default: a new trigger is created disabled.
   return { id: crypto.randomUUID(), name, source, condition: out, action: parsed, enabled: false, requiresApproval: true, rateLimit: { minIntervalMs, maxPerHour }, createdAt: Date.now(), createdBy, lastFiredAt: null, firings: [] };
 }
@@ -67,9 +69,18 @@ export class TriggerEngine {
     if (trigger.firings.filter((at) => now - at < 3_600_000).length >= trigger.rateLimit.maxPerHour) return "hourly limit reached";
     return null;
   }
-  async fire(trigger: Trigger, cause: string, now = Date.now()) {
+  /** Runs already told to be held back, by the run before: a schedule asks again every half minute. */
+  private told = new Map<string, number | null>();
+  async fire(listed: Trigger, cause: string, now = Date.now()) {
+    // Another one may have run for minutes since the list was read: this one may be off, gone or done by now.
+    const trigger = this.store.triggers().find((item) => item.id === listed.id);
+    if (!trigger?.enabled) return false;
     const blocked = this.allowed(trigger, now);
-    if (blocked) { this.emit("trigger.suppressed", `${trigger.name}: ${blocked}.`); return false; }
+    if (blocked) {
+      if (this.told.get(trigger.id) !== trigger.lastFiredAt) this.emit("trigger.suppressed", `${trigger.name}: ${blocked}.`);
+      this.told.set(trigger.id, trigger.lastFiredAt);
+      return false;
+    }
     this.store.saveTrigger({ ...trigger, lastFiredAt: now, firings: [...trigger.firings.filter((at) => now - at < 3_600_000), now] });
     this.emit("trigger.fired", `${trigger.name}: ${cause}`);
     try {await this.act(trigger,cause);} catch(error) {this.emit("trigger.failed",`${trigger.name}: ${safeError(error).message}`);}

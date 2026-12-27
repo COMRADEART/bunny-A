@@ -74,3 +74,50 @@ public final class PollPolicy {
         return true
     }
 }
+
+public enum SseSignal: Equatable {
+    case ready
+    case heartbeat
+    case invalidate
+}
+
+/// Stateful line-by-line Server-Sent Events parser for `/api/bunny-events`.
+public struct SseFrameParser {
+    private var eventName: String = ""
+    private var hasData: Bool = false
+    private var pending: [UInt8] = []
+
+    public init() {}
+
+    /// Feed the raw stream. `AsyncBytes.lines` cannot be used: it leaves out empty lines, and an empty line ends a frame.
+    public mutating func feed(byte: UInt8) -> SseSignal? {
+        guard byte == 0x0A else {
+            // Only the start of a line matters here, so a very long one is not kept.
+            if pending.count < 4096 || byte == 0x0D { pending.append(byte) }
+            return nil
+        }
+        defer { pending.removeAll(keepingCapacity: true) }
+        return feed(line: String(decoding: pending, as: UTF8.self))
+    }
+
+    public mutating func feed(line rawLine: String) -> SseSignal? {
+        let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : rawLine
+        if line.isEmpty {
+            defer {
+                eventName = ""
+                hasData = false
+            }
+            if eventName == "ready" { return .ready }
+            if eventName == "hb" { return .heartbeat }
+            if hasData { return .invalidate }
+            return nil
+        }
+        if line.hasPrefix(":") { return nil }
+        if line.hasPrefix("event:") {
+            eventName = line.dropFirst("event:".count).trimmingCharacters(in: .whitespaces).lowercased()
+        } else if line.hasPrefix("data:") {
+            hasData = true
+        }
+        return nil
+    }
+}

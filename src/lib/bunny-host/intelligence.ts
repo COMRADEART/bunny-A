@@ -303,8 +303,8 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
   /\bAIza[0-9A-Za-z_-]{30,}/,
   /\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}/,
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
-  /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/]+@/i,
+  /(?<=\beyJ[A-Za-z0-9_-]{8,})\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
+  /[a-z0-9+.-]:\/\/[^\s:/@]+:[^\s@/]+@/i,
 ];
 
 /** True when text contains something shaped like a credential; such text is never sent to a hosted service. */

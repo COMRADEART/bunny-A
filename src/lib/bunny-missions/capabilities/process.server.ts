@@ -1,9 +1,8 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { delimiter, dirname, extname, join, resolve } from "node:path";
-import { trackOwnedChild } from "../../bunny-host/owned-processes.server.ts";
+import { killOwnedTree, OWN_GROUP, trackOwnedChild } from "../../bunny-host/owned-processes.server.ts";
 import { runWindowsOwnedProcess, type ProcessOwner, type OwnedProcessRecord } from "../../bunny-host/owned-process-group.server.ts";
-import { systemTool } from "../../bunny-host/system-tools.server.ts";
 import { networkPath } from "../paths.server.ts";
 
 /** How a command is actually launched: always a real executable plus argv, never a shell string. */
@@ -21,6 +20,14 @@ function onPath(name: string): string | null {
   return null;
 }
 
+/** This Node's own bundled npm/npx CLI: beside node.exe on Windows, under <prefix>/lib on macOS and Linux. Never searched on PATH. */
+export function bundledNpmCli(name: "npm" | "npx", execPath = process.execPath, platform = process.platform): string | null {
+  const folder = dirname(execPath);
+  const modules = platform === "win32" ? join(folder, "node_modules") : join(dirname(folder), "lib", "node_modules");
+  const cli = join(modules, "npm", "bin", `${name}-cli.js`);
+  return existsSync(cli) ? realpathSync(cli) : null;
+}
+
 /**
  * Resolves a command name to an executable. npm/npx run through this Node's bundled npm CLI so no
  * `.cmd` shim (and therefore no cmd.exe shell) is involved. Scripts (.cmd/.bat/.ps1) are refused.
@@ -32,9 +39,8 @@ export function resolveCommand(command: string, cwd = process.cwd()): Resolved |
   const lower = name.toLowerCase().replace(/\.exe$/, "");
   if (lower === "node") return { file: realpathSync(process.execPath), prefix: [], display: "node" };
   if (lower === "npm" || lower === "npx") {
-    const cli = join(dirname(process.execPath), "node_modules", "npm", "bin", `${lower}-cli.js`);
-    if (existsSync(cli)) return { file: realpathSync(process.execPath), prefix: [realpathSync(cli)], display: lower };
-    return null;
+    const cli = bundledNpmCli(lower);
+    return cli ? { file: realpathSync(process.execPath), prefix: [cli], display: lower } : null;
   }
   if (/[\\/]/.test(name)) {
     const path = resolve(cwd, name);
@@ -71,16 +77,12 @@ export function runProcess(resolved: Resolved, args: string[], options: RunOptio
   const max = options.maxOutput ?? 200_000; const started = Date.now();
   return new Promise((resolveRun, reject) => {
     if (options.signal.aborted) { reject(new Error("Aborted before start.")); return; }
-    const child = trackOwnedChild(spawn(resolved.file, [...resolved.prefix, ...args], { cwd: options.cwd, shell: false, windowsHide: true, env: options.env ?? process.env, stdio: ["ignore", "pipe", "pipe"] }));
+    const child = trackOwnedChild(spawn(resolved.file, [...resolved.prefix, ...args], { ...OWN_GROUP, cwd: options.cwd, shell: false, windowsHide: true, env: options.env ?? process.env, stdio: ["ignore", "pipe", "pipe"] }));
     let stdout = ""; let stderr = ""; let timedOut = false; let aborted = false;
     const append = (current: string, chunk: Buffer) => current.length >= max ? current : (current + chunk.toString("utf8")).slice(0, max);
     child.stdout.on("data", (chunk: Buffer) => { stdout = append(stdout, chunk); });
     child.stderr.on("data", (chunk: Buffer) => { stderr = append(stderr, chunk); });
-    const kill = () => {
-      if (child.pid === undefined || child.exitCode !== null) return;
-      if (process.platform === "win32") execFile(systemTool("taskkill.exe"), ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true }, () => {});
-      else child.kill("SIGKILL");
-    };
+    const kill = () => killOwnedTree(child);
     const timer = setTimeout(() => { timedOut = true; kill(); }, options.timeoutMs);
     const onAbort = () => { aborted = true; kill(); };
     options.signal.addEventListener("abort", onAbort, { once: true });

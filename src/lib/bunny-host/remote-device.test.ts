@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { realpathSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -50,7 +50,7 @@ function fakeAdapter(id: ProviderId, model: string) {
   return { adapter, launched };
 }
 async function fixture(options: { agentic?: boolean } = {}) {
-  const directory = mkdtempSync(join(tmpdir(), "bunny-t9-remote-"));
+  const directory = mkdtempSync(join(realpathSync(tmpdir()), "bunny-t9-remote-"));
   const root = join(directory, "project");
   mkdirSync(root);
   writeFileSync(join(root, "seed.txt"), "seed");
@@ -702,7 +702,7 @@ test("a request body is decoded whole, and input that never ran is refused rathe
 });
 
 test("damaged state: one unreadable task row is reported and skipped; a damaged credential file stops the start by name", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "bunny-damaged-state-"));
+  const directory = mkdtempSync(join(realpathSync(tmpdir()), "bunny-damaged-state-"));
   const root = join(directory, "project");
   mkdirSync(root);
   const start = async () => startHost({ dataDirectory: directory, root, port: await freePort(), adapters: [fakeAdapter("claude", "claude-test").adapter],

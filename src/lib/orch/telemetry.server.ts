@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { execOwnedFile } from "../bunny-host/owned-processes.server.ts";
-import { cpus, freemem, totalmem } from "node:os";
+import { cpus, totalmem } from "node:os";
+import { availableMemoryBytes } from "../bunny-host/system-memory.server.ts";
 import type { GpuSample, HostSample } from "./types";
 import { pathTool, systemTool } from "../bunny-host/system-tools.server.ts";
 
@@ -27,19 +28,9 @@ function clockMhz(): number | null {
   }
 }
 
-/** Linux MemAvailable counts reclaimable cache as free; os.freemem() (MemFree) does not and overstates pressure. */
-function linuxAvailableBytes(): number | null {
-  try {
-    const match = /^MemAvailable:\s+(\d+)\s*kB/m.exec(readFileSync("/proc/meminfo", "utf8"));
-    return match ? Number(match[1]) * 1024 : null;
-  } catch {
-    return null;
-  }
-}
-
 function memory() {
   const totalBytes = totalmem();
-  const availableBytes = Math.min(totalBytes, process.platform === "linux" ? linuxAvailableBytes() ?? freemem() : freemem());
+  const availableBytes = availableMemoryBytes();
   return { totalBytes, availableBytes, usedBytes: Math.max(0, totalBytes - availableBytes) };
 }
 

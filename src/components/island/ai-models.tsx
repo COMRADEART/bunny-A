@@ -3,7 +3,7 @@ import { Cpu, Cloud, Eye, EyeOff, KeyRound, ShieldCheck } from "lucide-react";
 import { useIsland } from "@/store/use-island";
 import { ConnectedAccounts, RoutingPrivacy } from "./accounts";
 import { HarnessManager } from "./harness-manager";
-import { SessionUsage } from "./session-usage";
+import { SessionUsage, TokenUsage } from "./session-usage";
 import { RoutingImprovement } from "./routing-improvement";
 import { FreeMesh } from "./free-mesh";
 import type { IntelligenceSnapshot } from "@/lib/bunny-host/intelligence-snapshot";
@@ -117,13 +117,14 @@ export function AiModelsSettings() {
           <FreeMesh />
         ) : section === "Usage & limits" ? (
           <>
+            <TokenUsage />
             <SessionUsage />
             {intelligence ? <PrivacyUsage key={JSON.stringify(intelligence.jev.limits)} intelligence={intelligence} /> : null}
           </>
         ) : !intelligence ? (
           <p className="caption">
             {store.viewer?.kind === "device"
-              ? "Model connections and API keys are managed on the workstation (Windows Host)."
+              ? "Model connections and API keys are managed on the workstation."
               : "AI & Models connections need the updated Bunny Host."}
           </p>
         ) : section === "Local & advice" ? (
@@ -350,7 +351,7 @@ function JevCard({ intelligence }: { intelligence: IntelligenceSnapshot }) {
             ) : null}
           </div>
           <p className="caption" id={`${keyId}-hint`}>
-            {problem ?? "Stored encrypted for your Windows account on this PC only. Never shown again, never sent to Agents or your phone."}
+            {problem ?? "Stored encrypted for your account on this computer only. Never shown again, never sent to Agents or your phone."}
           </p>
         </form>
       ) : null}

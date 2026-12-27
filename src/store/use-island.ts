@@ -232,6 +232,7 @@ type Island = Preferences & {
   }[];
   revokeDevice: (id: string) => void;
   pairCode: string | null;
+  pairCodeExpiresAt: number | null;
   localOnly: boolean;
   /** Host-owned mission state (null until a Host that knows missions answers). */
   missions: MissionSnapshot | null;
@@ -306,6 +307,11 @@ type Island = Preferences & {
   uiStudio: UiStudioView | null;
   /** Agent boxes: status, live console, pull-in summary and diff (workstation only). */
   boxes: BoxesView | null;
+  /** Security rounds on copies of the owner's projects (workstation only). */
+  security: NonNullable<HostSnapshot["security"]> | null;
+  /** Tokens used today and this week (workstation only). */
+  tokenUse: NonNullable<HostSnapshot["tokenUse"]> | null;
+  sharedMemory: NonNullable<HostSnapshot["sharedMemory"]> | null;
   /** The layout this window edits: the device's own, or the Host's. */
   shownWidgets: () => WidgetPreference;
   /** `baseRevision` is the Host revision the edit started from, so a draft opened before another window's change is refused. */
@@ -882,6 +888,9 @@ export const useIsland = create<Island>((set, get) => {
       widgets: widgetHostView(snapshot.widgets) ?? state.widgets,
       uiStudio: snapshot.uiStudio ?? null,
       boxes: snapshot.boxes ?? null,
+      security: snapshot.security ?? null,
+      tokenUse: snapshot.tokenUse ?? null,
+      sharedMemory: snapshot.sharedMemory ?? null,
       intelligence: snapshot.intelligence ?? null,
       connections: snapshot.connections ?? null,
       deviceConnections: snapshot.deviceConnections ?? [],
@@ -959,6 +968,9 @@ export const useIsland = create<Island>((set, get) => {
       widgets: null,
       uiStudio: null,
       boxes: null,
+      security: null,
+      tokenUse: null,
+      sharedMemory: null,
       routingLearning: null,
       voicePersonalization: null,
       characterAppearance: null,
@@ -989,6 +1001,7 @@ export const useIsland = create<Island>((set, get) => {
       performance: [],
       remoteUrl: null,
       pairCode: null,
+      pairCodeExpiresAt: null,
       cursor: 0,
     });
     get().connectionEvent({ type: "pairing", code });
@@ -1372,6 +1385,7 @@ export const useIsland = create<Island>((set, get) => {
     performance: [],
     remoteConfigured: false,
     pairCode: null,
+    pairCodeExpiresAt: null,
     localOnly: false,
     remoteUrl: null,
     devices: [],
@@ -1405,6 +1419,9 @@ export const useIsland = create<Island>((set, get) => {
     deviceWidgets: null,
     uiStudio: null,
     boxes: null,
+    security: null,
+    tokenUse: null,
+    sharedMemory: null,
     shownTheme: () => effectivePreference(themeInputs()),
     setUiTheme: async (patch, onRefused) => {
       const state = get();
@@ -1906,7 +1923,10 @@ export const useIsland = create<Island>((set, get) => {
     openDecision: (decisionTaskId) => set({ decisionTaskId, sheet: "decision" }),
     createPairCode: () => {
       void command("pairing.create", {}).then((result) =>
-        set({ pairCode: result?.pairCode ?? null }),
+        set({
+          pairCode: result?.pairCode ?? null,
+          pairCodeExpiresAt: result?.pairCode ? Date.now() + 600_000 : null,
+        }),
       );
     },
     setLocalOnly: (localOnly) => set({ localOnly }),

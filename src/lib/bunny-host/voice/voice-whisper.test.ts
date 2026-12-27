@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { selectSpeechEngine, whisperFallbackMessage, whisperThreads } from "./voice-worker.server.ts";
 
+const windowsOnly = { skip: process.platform === "win32" ? false : "SKIPPED (not passed): Windows worker files" };
+
 const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
 /** A fake whisper layout: a pin, a runtime folder, a shim recorded in the build record, and a small fake model. */
@@ -51,7 +53,7 @@ function writeManifest(root: string, entries: Record<string, string>) {
   writeFileSync(join(root, "release-manifest.json"), JSON.stringify({ files: Object.entries(entries).map(([path, sha256]) => ({ path, sha256 })) }));
 }
 
-test("T10-whisper a fully verified pinned runtime selects whisper with absolute paths and a bounded thread count", () => {
+test("T10-whisper a fully verified pinned runtime selects whisper with absolute paths and a bounded thread count", windowsOnly, () => {
   const fixture = fakeWhisperRoot();
   try {
     const selection = selectSpeechEngine(fixture.root, { cpuCount: 8 });
@@ -71,7 +73,7 @@ test("T10-whisper a fully verified pinned runtime selects whisper with absolute 
   }
 });
 
-test("T10-whisper one changed byte in a runtime DLL selects SAPI with a reason and no whisper flags", () => {
+test("T10-whisper one changed byte in a runtime DLL selects SAPI with a reason and no whisper flags", windowsOnly, () => {
   const fixture = fakeWhisperRoot();
   try {
     const dll = join(fixture.runtime, "whisper.dll");
@@ -86,7 +88,7 @@ test("T10-whisper one changed byte in a runtime DLL selects SAPI with a reason a
   }
 });
 
-test("T10-whisper a changed shim is refused against the build record", () => {
+test("T10-whisper a changed shim is refused against the build record", windowsOnly, () => {
   const fixture = fakeWhisperRoot();
   try {
     writeFileSync(join(fixture.runtime, "bunny-whisper-shim.dll"), Buffer.from("tampered shim"));
@@ -96,7 +98,7 @@ test("T10-whisper a changed shim is refused against the build record", () => {
   }
 });
 
-test("T10-whisper a same-size model change is refused against the pin even after a cached pass", () => {
+test("T10-whisper a same-size model change is refused against the pin even after a cached pass", windowsOnly, () => {
   const fixture = fakeWhisperRoot();
   try {
     assert.equal(selectSpeechEngine(fixture.root).engine, "whisper", "the first pass caches the model hash");
@@ -113,7 +115,7 @@ test("T10-whisper a same-size model change is refused against the pin even after
   }
 });
 
-test("T10-whisper a release layout refuses whisper when the manifest omits a whisper file", () => {
+test("T10-whisper a release layout refuses whisper when the manifest omits a whisper file", windowsOnly, () => {
   const fixture = fakeWhisperRoot();
   try {
     const listed = { ...fixture.hashes };
@@ -137,7 +139,7 @@ test("T10-whisper a release manifest that lists a whisper file with a different 
   }
 });
 
-test("T10-whisper an unlisted file in the runtime folder is refused: nothing loads a DLL by name", () => {
+test("T10-whisper an unlisted file in the runtime folder is refused: nothing loads a DLL by name", windowsOnly, () => {
   const fixture = fakeWhisperRoot();
   try {
     writeFileSync(join(fixture.runtime, "SDL2.dll"), Buffer.from("extra"));
@@ -162,7 +164,7 @@ test("T10-whisper a pinned source with no staged runtime selects SAPI with a rea
   }
 });
 
-test("T10-whisper a missing pinned file is named in the reason", () => {
+test("T10-whisper a missing pinned file is named in the reason", windowsOnly, () => {
   const fixture = fakeWhisperRoot();
   try {
     rmSync(join(fixture.runtime, "ggml-base.dll"));

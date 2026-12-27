@@ -421,7 +421,8 @@ test("model identity: fail-closed Ollama verification rejects unapproved, malfor
   } else {
     assert.equal(realRes.verified, false);
     assert.equal(realRes.isSimulated, false);
-    assert.equal(realRes.status, "unavailable");
+    // Offline, or running without the pinned model: both must fail closed.
+    assert.match(realRes.status, /^(unavailable|unapproved_model)$/);
     assert.equal(realRes.observedDigest, null);
   }
 });

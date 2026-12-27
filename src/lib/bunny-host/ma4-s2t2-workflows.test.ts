@@ -31,7 +31,7 @@ async function bench(o: { model: ReturnType<typeof fakeModel>; services?: Return
   writeFileSync(join(project, ".env"), "DB_PASSWORD=hunter2hunter2");
   const port = await freePort();
   const options = { dataDirectory: stateDir, root: cwd, port, adapters: [], sample: telemetry,
-    ptasks: { executors: [localGenerate, localReview], call: o.model.call, modelAvailable: async (m: string) => m === MODEL },
+    ptasks: { executors: [localGenerate, localReview], call: o.model.call, modelAvailable: async (m: string) => m === MODEL, resources: () => ({ ok: true, detail: "" }) },
     connected: { allowLoopback: true, services: o.services ?? null } };
   let host: Host = await startHost(options);
   const h = () => ({ connection: "close", Authorization: `Bearer ${host.token}`, "Content-Type": "application/json" });

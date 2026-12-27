@@ -3,6 +3,7 @@ import { useIsland } from "@/store/use-island";
 import { WEAPON_LABEL, SLOT_IDS, type SlotId } from "@/lib/bunny-host/personal-agents";
 import { ROUTING_PRIORITIES, type AgentPriority, type RoutingPriority } from "@/lib/bunny-host/fairness";
 import type { Allowance, Known, Totals } from "@/lib/bunny-host/session-ledger";
+import { todayTokens, tokenRows } from "@/lib/bunny-host/token-words";
 
 const PRIORITY_LABEL: Record<RoutingPriority, [string, string]> = {
   minimize_cost: ["Minimize cost", "Prefer local models, especially for light work."],
@@ -40,7 +41,7 @@ export function SessionUsage() {
   const ledger = store.sessionLedger;
   const scheduler = store.scheduler;
   if (!ledger || !scheduler)
-    return <p className="caption">{store.viewer?.kind === "device" ? "Usage and scheduling are managed on the workstation (Windows Host)." : "Session usage needs the updated Bunny Host."}</p>;
+    return <p className="caption">{store.viewer?.kind === "device" ? "Usage and scheduling are managed on the workstation." : "Session usage needs the updated Bunny Host."}</p>;
   const nameOf = (slot: number | null) => {
     if (slot === null) return "Not owned by a Personal Agent";
     const config = store.personalAgents?.slots.find((row) => row.slot === slot);
@@ -200,5 +201,35 @@ export function SessionUsage() {
         {status}
       </p>
     </>
+  );
+}
+
+/** Everything Bunny used, local models included: what for, today and over seven days. */
+export function TokenUsage() {
+  const use = useIsland((state) => state.tokenUse);
+  if (!use) return null;
+  const rows = tokenRows(use);
+  return (
+    <section className="ai-card" aria-labelledby="token-usage">
+      <header>
+        <div style={{ minWidth: 0 }}>
+          <strong id="token-usage">Tokens today: {todayTokens(use)}</strong>
+          <p>Counted when an answer ends. Answers that were stopped halfway are not included.</p>
+        </div>
+      </header>
+      {rows.length === 0 ? (
+        <p className="caption">Nothing used in the last seven days.</p>
+      ) : (
+        rows.map((row) => (
+          <div className="setting-row" key={row.name} style={{ alignItems: "flex-start" }}>
+            <div style={{ minWidth: 0 }}>
+              <strong>{row.name}</strong>
+              <p>Today: {row.today}</p>
+              <p>Last 7 days: {row.week}</p>
+            </div>
+          </div>
+        ))
+      )}
+    </section>
   );
 }

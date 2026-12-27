@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor
 final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let store = AppStore()
+    lazy var liveSkydive = LiveSkydiveController(store: store)
     var mainWindow: NSWindow!
     var notchPanel: GlassNotchPanel!
     var statusItem: NSStatusItem?
@@ -30,19 +31,21 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         let rootView = WorkstationRootView(
             store: store,
             onToggleNotch: { [weak self] in self?.toggleNotch() },
+            onToggleLiveSkydive: { [weak self] in self?.liveSkydive.toggleHud() },
             onDockChanged: { [weak self] in self?.redockNotch() },
-            onQuit: { NSApp.terminate(nil) }
+            onQuit: { NSApp.terminate(nil) },
+            onReopen: { [weak self] in self?.reopen() }
         )
         let hosting = NSHostingController(rootView: rootView)
         mainWindow = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1040, height: 700),
+            contentRect: NSRect(x: 0, y: 0, width: 1200, height: 750),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         mainWindow.title = "Bunny A — Local AI Workstation"
         mainWindow.titlebarAppearsTransparent = true
-        mainWindow.backgroundColor = NSColor(red: 10/255, green: 13/255, blue: 22/255, alpha: 1.0)
+        mainWindow.backgroundColor = NSColor(BunnyPalette.bg)
         mainWindow.contentViewController = hosting
         mainWindow.center()
         mainWindow.delegate = self
@@ -87,7 +90,14 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
             .sink { [weak self] _ in self?.refreshStatusItemTitle() }
             .store(in: &cancellables)
 
+        store.$config
+            .map(\.reducedMotion)
+            .removeDuplicates()
+            .sink { [weak self] in self?.notchPanel.reduceMotion = $0 }
+            .store(in: &cancellables)
+
         store.start()
+        liveSkydive.installSafetyMonitors()
 
         notchPanel.userWantsVisible = true
         notchPanel.orderFrontRegardless()
@@ -98,7 +108,20 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        liveSkydive.removeSafetyMonitors()
+        store.saveCurrentChat()
+        UnsentText.keep(store.chatDraft)
         store.stop()
+    }
+
+    /// Ends this app and starts the one that is on disk now.
+    private func reopen() {
+        do {
+            try AppUpdate.relauncher(app: Bundle.main.bundlePath, after: ProcessInfo.processInfo.processIdentifier).run()
+            NSApp.terminate(nil)
+        } catch {
+            store.showToast("Reopening failed. Quit Bunny and open it again.")
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -109,12 +132,6 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if sender == mainWindow {
             mainWindow.orderOut(nil)
-            if !store.notchVisible {
-                store.notchVisible = true
-                notchPanel.userWantsVisible = true
-                notchPanel.orderFrontRegardless()
-                redockNotch()
-            }
             return false
         }
         return true
@@ -125,6 +142,7 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         item.button?.title = "🐰"
         let menu = NSMenu()
         menu.addItem(withTitle: "Open Bunny A Workstation", action: #selector(menuShowMain), keyEquivalent: "")
+        menu.addItem(withTitle: "Toggle Live Skydive HUD (⌃Space)", action: #selector(menuToggleLiveSkydive), keyEquivalent: "")
         menu.addItem(withTitle: "Open Approval Center", action: #selector(menuOpenApprovals), keyEquivalent: "")
         menu.addItem(withTitle: "Toggle Glass Notch", action: #selector(menuToggleNotch), keyEquivalent: "")
         menu.addItem(NSMenuItem.separator())
@@ -146,6 +164,7 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     }
 
     private func showMainWindow() {
+        if mainWindow.isMiniaturized { mainWindow.deminiaturize(nil) }
         mainWindow.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -162,6 +181,7 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     }
 
     private func redockNotch() {
+        notchPanel.reduceMotion = store.config.reducedMotion
         notchPanel.dock(edge: store.config.edge, offsetRatio: store.config.notchOffsetRatio)
     }
 
@@ -171,6 +191,7 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "Bunny A")
         appMenu.addItem(withTitle: "Show Workstation", action: #selector(menuShowMain), keyEquivalent: "")
+        appMenu.addItem(withTitle: "Toggle Live Skydive HUD (⌃Space)", action: #selector(menuToggleLiveSkydive), keyEquivalent: "")
         appMenu.addItem(withTitle: "Toggle Glass Notch", action: #selector(menuToggleNotch), keyEquivalent: "g")
         appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(withTitle: "Quit Bunny A", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -179,12 +200,22 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
 
         let editItem = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z").keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = editMenu
         mainMenu.addItem(editItem)
+
+        let windowItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowItem.submenu = windowMenu
+        mainMenu.addItem(windowItem)
 
         let navItem = NSMenuItem()
         let navMenu = NSMenu(title: "Navigate")
@@ -206,6 +237,7 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     }
 
     @objc private func menuShowMain() { showMainWindow() }
+    @objc private func menuToggleLiveSkydive() { liveSkydive.toggleHud() }
     @objc private func menuOpenApprovals() { store.selectedTab = .approvals; showMainWindow() }
     @objc private func menuToggleNotch() { toggleNotch() }
     @objc private func menuRefresh() { Task { await store.refreshState() } }

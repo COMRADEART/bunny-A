@@ -22,8 +22,8 @@ test("T13 studio: the draft is a content copy of the Host's four slots, in slot 
   assert.deepEqual(draft.map((slot) => slot.slot), [1, 2, 3, 4]);
   assert.deepEqual(draft.map((slot) => slot.weapon), ["gada", "spear", "chakra", "sword"]);
   assert.equal(draft[0].displayName, "Gada", "an unnamed slot keeps the weapon's own name, as the Host projects it");
-  draft[0].responsibilities.push("coding");
-  assert.deepEqual(base()[0].responsibilities, [], "editing a draft never edits the source");
+  draft[0].responsibilities.push("writing");
+  assert.deepEqual(base()[0].responsibilities, ["coding", "testing"], "editing a draft never edits the source");
 });
 
 test("T13 studio: a fresh default draft validates with no errors", () => {

@@ -298,6 +298,34 @@ test("T3 §17/§27/R30: a MANUAL model that disappears before launch refuses the
   } finally { env.cleanup(); }
 });
 
+/** What the check says on every Mac today: Codex works, but no version has been proven safe for Missions there. */
+const unproven = () => ({ ...fixtureProfile(Date.now()), compatibilityClass: "UNVALIDATED" as const, reason: "Codex version output is empty or unrecognized." });
+
+test("approving a normal Codex request starts it, although Codex is not proven for Missions", async () => {
+  const env = await t3Fixture(["codex"]);
+  try {
+    env.parts.codex.state.securityCompatibility = unproven();
+    await env.tasks.discover();
+    const task = env.tasks.submit({ prompt: RESEARCH, mode: "fast", override: "codex", modelOverride: "gpt-5.3" });
+    assert.equal(task.state, "waiting_for_approval");
+    env.tasks.approve(task.id);
+    await until(() => env.parts.codex.launched.length === 1, "the approved start", () => eventsOf(env, task.id).slice(-4));
+    env.parts.codex.launched[0].finish({ ok: true, output: "done", exitCode: 0 });
+    await until(() => env.db.get(task.id).state === "completed", "completion");
+  } finally { env.cleanup(); }
+});
+
+test("a Codex that is known to lack the safety controls is still refused for a normal request", async () => {
+  const env = await t3Fixture(["codex"]);
+  try {
+    env.parts.codex.state.securityCompatibility = { ...unproven(), compatibilityClass: "UNSUPPORTED", reason: "Required --sandbox read-only support unavailable." };
+    await env.tasks.discover();
+    const task = env.tasks.submit({ prompt: RESEARCH, mode: "fast", override: "codex", modelOverride: "gpt-5.3" });
+    assert.throws(() => env.tasks.approve(task.id), /--sandbox read-only support unavailable/);
+    assert.equal(env.parts.codex.launched.length, 0);
+  } finally { env.cleanup(); }
+});
+
 test("T3 §17/§28/R31: an AUTO task whose selected Codex evidence goes stale reroutes at launch to the next eligible candidate", async () => {
   const env = await t3Fixture(["codex", "claude"]);
   try {
@@ -330,6 +358,22 @@ test("T3 §17/§28/R31: an AUTO task whose selected Codex evidence goes stale re
     assert.ok(events.some(([type, detail]) => type === "routing.rerouted" && /Launch revalidation failed \((.*)\); re-routed to claude · provider default\./.test(detail)));
     env.parts.claude.launched[0].finish({ ok: true, output: "done", exitCode: 0 });
     await until(() => env.db.get(task.id).state === "completed", "completion");
+  } finally { env.cleanup(); }
+});
+
+test("a task that moves to another model asks the shared memory again, for that model", async () => {
+  const env = await t3Fixture(["codex", "claude"]);
+  try {
+    await env.tasks.connections.command("connections.policy.set", { policy: { ...env.tasks.connections.policy(), switchAllowlist: ["openai", "anthropic"] } }, "workstation");
+    env.tasks.taskMemory = (run, here) => `memory for ${run.provider}, ${here ? "here" : "elsewhere"}`;
+    const task = env.tasks.submit({ prompt: RESEARCH, mode: "balanced", executionScope: { access: "read" }, memory: true });
+    env.tasks.approve(task.id);
+    await until(() => env.parts.claude.launched.length === 1, "claude launch");
+    env.parts.claude.launched[0].finish({ ok: false, output: "", error: "usage limit reached (429)", exitCode: 1 });
+    await until(() => env.parts.codex.launched.length === 1, "codex reroute");
+    assert.equal(env.parts.claude.launched[0].task.prompt, `memory for claude, elsewhere\n\n${RESEARCH}`);
+    assert.equal(env.parts.codex.launched[0].task.prompt, `memory for codex, elsewhere\n\n${RESEARCH}`, "nothing of the first run's memory is left");
+    assert.equal(env.db.get(task.id).prompt, RESEARCH);
   } finally { env.cleanup(); }
 });
 

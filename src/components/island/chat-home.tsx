@@ -9,6 +9,8 @@ import { appearanceFor } from "./character-style-model";
 import { displayState, hostLive } from "./character-model";
 import { CHAT_QUESTION, composerChips, QUICK_ACTIONS, recentMissionRows, RECENT_MISSIONS_EMPTY } from "./chat-model";
 import { sheetForView } from "./nav-model";
+import { ThinkingOrb } from "./thinking-orb";
+import { orbStateForTaskPhase } from "./thinking-orb-model";
 
 /** Composer chips prefill a sentence about existing context. They attach nothing and start nothing by themselves. */
 const CHIP_PREFIX: Record<"web" | "files" | "code", string> = {
@@ -48,7 +50,7 @@ export function ChatHome({ now, setup }: { now: number; setup?: ReactNode }) {
       <section className="ch-hero" aria-labelledby="chat-greeting">
         <h1 id="chat-greeting">{CHAT_QUESTION}</h1>
       </section>
-      <section className="t8-surface chat-compose" aria-label="Ask Bunny">
+      <section className="t8-surface chat-compose" data-fl-card="" aria-label="Ask Bunny">
         {store.submitting ? <Routing /> : <Composer embedded />}
         {/* One row under the box: context chips, then the starters (on the single-column homes). */}
         <div className="ch-tools">
@@ -75,22 +77,28 @@ export function ChatHome({ now, setup }: { now: number; setup?: ReactNode }) {
             </button>
           </div>
           <div className="ch-agent-grid">
-            {slots.map((slot) => (
-              <button key={slot.slot} type="button" className="t8-surface ch-agent" onClick={() => store.setSheet("agents")} aria-label={`${slot.displayName}: ${slot.presentation.label}`}>
-                <WeaponCharacter
-                  weapon={slot.weapon}
-                  state={displayState(slot.presentation.state, live)}
-                  size="compact"
-                  reduced={systemReduced || store.appearance.motion !== "full"}
-                  displayName={slot.displayName}
-                  appearance={appearanceFor(store.characterAppearance, slot.slot)}
-                />
-                <span className="ch-copy">
-                  <strong>{slot.displayName}</strong>
-                  <small>{live ? slot.presentation.label : `Last known: ${slot.presentation.label}`}</small>
-                </span>
-              </button>
-            ))}
+            {slots.map((slot) => {
+              const slotOrb = live ? orbStateForTaskPhase(slot.presentation.state) : null;
+              return (
+                <button key={slot.slot} type="button" className="t8-surface ch-agent" data-fl-card="" data-active={slotOrb ? "true" : undefined} onClick={() => store.setSheet("agents")} aria-label={`${slot.displayName}: ${slot.presentation.label}`}>
+                  <WeaponCharacter
+                    weapon={slot.weapon}
+                    state={displayState(slot.presentation.state, live)}
+                    size="compact"
+                    reduced={systemReduced || store.appearance.motion !== "full"}
+                    displayName={slot.displayName}
+                    appearance={appearanceFor(store.characterAppearance, slot.slot)}
+                  />
+                  <span className="ch-copy">
+                    <strong>
+                      {slot.displayName}
+                      {slotOrb ? <ThinkingOrb state={slotOrb} size={20} theme="auto" aria-hidden="true" /> : null}
+                    </strong>
+                    <small>{live ? slot.presentation.label : `Last known: ${slot.presentation.label}`}</small>
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </section>
       )}
@@ -101,7 +109,7 @@ export function ChatHome({ now, setup }: { now: number; setup?: ReactNode }) {
             All Missions
           </button>
         </div>
-        <div className="t8-surface">
+        <div className="t8-surface" data-fl-card="">
           {missions.map((row) => (
             <button
               key={row.id}
@@ -143,7 +151,7 @@ export function ChatHome({ now, setup }: { now: number; setup?: ReactNode }) {
         <div className="section-heading">
           <h2>Recent tasks</h2>
         </div>
-        <div className="task-list t8-surface">
+        <div className="task-list t8-surface" data-fl-card="">
           {store.tasks
             .filter((row) => !row.mission)
             .slice(0, 8)

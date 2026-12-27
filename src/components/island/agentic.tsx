@@ -36,7 +36,7 @@ import {
 } from "./workspace-model";
 import { ActivityTimeline } from "./activity";
 import { autonomyLabel, stepDependencyLabel, stepResourceTrail } from "./mission-model";
-import { Empty, NAMES } from "./ui";
+import { Empty, NAMES, PageHeading } from "./ui";
 import { openTask } from "./task";
 import { artifactStatus } from "@/lib/bunny-host/presentation";
 import type { MissionView, ArtifactSummary } from "@/lib/bunny-missions/types";
@@ -319,12 +319,7 @@ export function AgenticWorkspace() {
     );
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <p className="eyebrow">Missions</p>
-          <h1>Missions</h1>
-          <p>Persistent work on your Host. Closing this window does not stop a Mission; you stay in control.</p>
-        </div>
+      <PageHeading title="Missions" detail="Persistent work on your Host. Closing this window does not stop a Mission; you stay in control.">
         {isDevice(store.viewer) ? (
           <p className="control-caption">New Agents · {WORKSTATION_CAPTION}</p>
         ) : (
@@ -343,7 +338,7 @@ export function AgenticWorkspace() {
             New Agent team
           </button>
         )}
-      </div>
+      </PageHeading>
       <div className="agentic-summary" aria-label="Agent overview">
         {[
           [

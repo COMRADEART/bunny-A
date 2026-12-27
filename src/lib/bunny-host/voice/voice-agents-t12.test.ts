@@ -11,7 +11,7 @@ import { missionCommand } from "../../bunny-missions/commands.server.ts";
 
 test("T12 wiring: a voice draft is a canonical mission.create that waits for review and is never started", async () => {
   const directory = mkdtempSync(join(tmpdir(), "bunny-t12-voice-agents-"));
-  const host = await startHost({ dataDirectory: directory, root: directory, port: 45317 });
+  const host = await startHost({ dataDirectory: directory, root: directory, port: 45317, adapters: [] }); // no agents of this computer: whether one can run the draft is not the point here
   try {
     // Missions are off by default: a draft is refused and nothing is created.
     await assert.rejects(

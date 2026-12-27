@@ -298,3 +298,21 @@ test("T14 review F9: a parent held by a worker that waits for the owner says so"
   assert.equal(view.phase, "WAITING_AUTHORIZATION");
   assert.match(view.basis, /1 worker\(s\) wait for your approval/);
 });
+
+test("triggers: a drafted Mission waits for a person, and no second draft joins one that still waits", async () => {
+  const env = await setup();
+  try {
+    env.missions.configure({ triggersEnabled: true }, "workstation");
+    const made = env.missions.triggers.create({ name: "Nightly", source: "schedule", condition: { intervalMs: 300_000 }, action: { kind: "create_mission_draft", objective: "Read the notes", mode: "fast" } }, "workstation");
+    env.missions.triggers.setEnabled(made.id, true, "workstation");
+    const drafts = () => env.missions.store.missionsIn(["draft", "planning", "waiting_for_approval", "stopped"]).filter((mission) => mission.origin === `trigger:${made.id}`);
+    const start = Date.now();
+    for (let step = 0; step < 4; step++) await env.missions.triggers.tick(true, start + step * 300_000);
+    assert.equal(drafts().length, 1, "a night of runs leaves one question, not a pile");
+    assert.equal(drafts()[0]!.state, "waiting_for_approval");
+    assert.equal(env.launched.length, 0, "nothing ran without a yes");
+    await env.missions.stop(drafts()[0]!.id, "workstation");
+    await env.missions.triggers.tick(true, start + 4 * 300_000);
+    assert.equal(drafts().length, 2, "once it was answered, the next run drafts again");
+  } finally { await env.cleanup(); }
+});

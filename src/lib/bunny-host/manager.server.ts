@@ -1,4 +1,5 @@
 import { isTrustedLocalActor } from "../bunny-missions/authorization.server.ts";
+import { workTitle } from "../orch/work-title.ts";
 import type { PersistentTaskRuntime } from "./ma4/task-runtime.server.ts";
 import type { ConnectedActions } from "./ma4/connected-actions.server.ts";
 import { TaskSpecSchema, EnvelopeSchema, validateTask } from "./ma4/task-runtime.ts";
@@ -20,7 +21,8 @@ function servedFromReceipt(detail: string): { name: string; digest: string | nul
 }
 import { composeTeam } from "./ma4/coordinator.ts";
 import { EventEmitter } from "node:events";
-import { appendFileSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { canTransition } from "../orch/machine.ts";
 import type { Mode, OrchTask, Project, ProviderId, ProviderLive, TaskState, HostSample, TaskProgress, TokenUsage, ProcessInfo, ProviderExecutionScope, TaskConstraints, RouteDecision ,
@@ -35,6 +37,7 @@ import { PolicyEngine, toRecorded } from "./learning.server.ts";
 import { effortRequirement, type TaskRequirements ,
 } from "../orch/router-requirements.ts";
 import { ADAPTER_TOOL_CONTRACTS, ROUTING_POLICY_VERSION, PROVIDER_EFFORT_CONTRACTS, buildCandidates, selectRoutingCandidate, safeDecisionRecord, preLaunchRevalidate, codexCompatibilityFresh, classifyFailure, planRecovery, exhaustionNote, STOP_WRITE_PAUSE, OUTCOME_UNCERTAIN_PAUSE, writePause, RECOVERY_BOUNDS, ROUTING_PRIORITIES, type RoutingDecisionRecord, type RoutingFailureTaxonomy, type RoutingPriority,
+  type LocalScore,
 } from "./routing.server.ts";
 import { ProviderCircuit } from "./provider-circuit.ts";
 import { RoutingDecisionStore } from "./routing-store.server.ts";
@@ -115,6 +118,25 @@ export class TaskManager {
   sessionLedger: SessionLedger;
   /** M-A-3 T13.3 Gate F: owner routing priority (setting `routing_priority`). */
   routingPriority: RoutingPriority = "balanced";
+  /** What the owner's model test measured; the Host connects it. */
+  localScores: () => readonly LocalScore[] = () => [];
+  /** Told what each finished attempt used, when its provider reported it. */
+  onTokens: (usage: TokenUsage, task: OrchTask) => void = () => undefined;
+  /** What the shared memory adds to one run; `here` says its model runs on this computer. The Host connects it. */
+  taskMemory: (task: OrchTask, here: boolean) => string = () => "";
+  /**
+   * What an adapter gets: a detached, immutable authority snapshot, never the persisted task object. The memory is added
+   * here, for the model this very run starts with, so a task that moves to a cloud model leaves private entries behind.
+   */
+  private forAdapter(task: OrchTask): OrchTask {
+    const run = structuredClone(task);
+    const memory = this.taskMemory(run, runsLocally(this.live().find((provider) => provider.id === run.provider), run.model));
+    if (memory) run.prompt = `${memory}\n\n${run.prompt}`;
+    delete run.connectionRoute; delete run.proposedRoute;
+    if (run.executionScope) Object.freeze(run.executionScope);
+    if (run.mission) Object.freeze(run.mission);
+    return Object.freeze(run);
+  }
   setRoutingPriority(priority: RoutingPriority) {
     this.db.db.prepare("INSERT INTO settings(key,value) VALUES('routing_priority',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(priority);
     this.routingPriority = priority;
@@ -403,6 +425,7 @@ export class TaskManager {
       detached.push(id);
       void result;
     }));
+    if (this.empty) { try { rmSync(this.empty, { recursive: true, force: true }); } catch { /* the system clears its temporary folder */ } }
     this.shutdownState = "complete";
     return { stopped, detached, timersCleared };
   }
@@ -1016,6 +1039,7 @@ export class TaskManager {
       requirements,
       constraints: this.routingPriority === "local_only" ? { ...input.constraints, localOnly: true } : input.constraints,
       priority: this.routingPriority,
+      localScores: this.localScores(),
       override: input.override ?? "auto",
       modelOverride: input.modelOverride,
       mode: input.mode,
@@ -1164,7 +1188,7 @@ export class TaskManager {
     if (task.constraints?.preferredLocalModel && !pin && task.model !== task.constraints.preferredLocalModel) {
       return { ok: false, reason: "Preferred local model was replaced. No authorized alternate was selected." };
     }
-    const fresh = codexCompatibilityFresh(provider, Date.now());
+    const fresh = codexCompatibilityFresh(provider, Date.now(), task);
     return fresh.ok
       ? { ok: true }
       : {
@@ -1230,7 +1254,7 @@ export class TaskManager {
       );
       if (check.ok) {
         const provider = live.find((entry) => entry.id === next.provider_id)!;
-        const fresh = codexCompatibilityFresh(provider, Date.now());
+        const fresh = codexCompatibilityFresh(provider, Date.now(), task);
         if (fresh.ok)
           return {
             provider: next.provider_id,
@@ -1284,7 +1308,13 @@ export class TaskManager {
   ): OrchTask {
     if (this.shutdownState !== "open") throw new Error("Host is shutting down; new tasks are refused.");
     this.containment.assertAccepting("tasks");
-    if (!delegated) {
+    if (input.tools) {
+      if (delegated || input.projectId || input.constraints?.workingDirectory) throw new Error("A research run gets no project folder.");
+      if (input.override && !["auto", "claude"].includes(input.override)) throw new Error("Only Claude can run research.");
+      // Built anew: nothing else a caller passes along, such as the shared memory, may reach a run that reads web pages.
+      input = { prompt: input.prompt, mode: input.mode, tools: input.tools, constraints: input.constraints, routingPrompt: "Answer a question with sources.", override: "claude", executionScope: { access: "read" } };
+    }
+    if (!delegated && !input.tools) {
       const directive = ownerDirective(input.prompt);
       if (directive && !directive.task && Object.keys(directive.agents).length) throw new Error("Agent-level model instructions require a bounded Mission with those roles; no model was selected.");
       const pin = directive?.task;
@@ -1354,6 +1384,7 @@ export class TaskManager {
         );
       cwd = folder;
     }
+    if (input.tools) cwd = this.emptyFolder();
     const live = this.live();
     const policy = this.policy.active();
     let decision: RouteDecision;
@@ -1505,7 +1536,7 @@ export class TaskManager {
       ...(delegated
         ? { mission: { missionId: delegated.missionId, stepId: delegated.stepId } }
         : {}),
-      title: input.prompt.trim().split("\n")[0].slice(0, 80),
+      title: workTitle(input.prompt),
       ...(input.submittedBy ? { submittedBy: input.submittedBy } : {}),
       prompt: input.prompt,
       mode: input.mode,
@@ -1543,6 +1574,8 @@ export class TaskManager {
     };
     if (executionScope) task.executionScope = executionScope;
     if (input.routingPrompt !== undefined) task.routingPrompt = input.routingPrompt;
+    if (input.memory) task.memory = true;
+    if (input.tools) task.tools = input.tools;
     if (task.executionPlan && (task.executionPlan.complexity === "C2" || task.executionPlan.complexity === "C3")) {
       const proposal = this.buildDraftProposal(task, routingText);
       task.proposal = proposal;
@@ -1760,6 +1793,12 @@ export class TaskManager {
       "Spoken question admitted as a local tool-free generation.",
     );
   }
+  private empty: string | null = null;
+  /** Where a research run starts. Its path is told to the model, so it is empty and its name says nothing about the owner. */
+  private emptyFolder(): string {
+    if (!this.empty || !existsSync(this.empty)) this.empty = realpathSync(mkdtempSync(join(tmpdir(), "bunny-research-")));
+    return this.empty;
+  }
   approve(id: string, by = "workstation"): OrchTask {
     // M-A-3 T9R (DEV-01): a device approved a tool-free route; no launch-time or recovery reroute may leave it.
     // Only an approval that can still launch changes the marker; a refused duplicate approve leaves it intact.
@@ -1786,6 +1825,7 @@ export class TaskManager {
   reconcile(id: string, resolution: unknown, by: string): { task: OrchTask; retry: OrchTask | null } {
     const task = this.db.get(id);
     if (task.mission) throw new CommandRefusedError("A Mission's task is reconciled through its Mission.");
+    if (task.tools && resolution === "retry") throw new CommandRefusedError("This was one part of a research. Start the research again instead.");
     if (!["failed", "stopped"].includes(task.state) || !task.reconciliation?.required) throw new CommandRefusedError("This task has no uncertain outcome waiting for reconciliation.");
     if (resolution !== "retry" && resolution !== "close") throw new CommandRefusedError("Resolution must be retry or close.");
     // A retry never runs beside a process of the original that may still be alive (this Host's or one from before a restart).
@@ -1799,7 +1839,7 @@ export class TaskManager {
       ? this.routingStore.decision(task.routingDecisionId)?.candidates_considered.find((row) => row.provider_id === task.provider && row.model_id === task.model)
       : undefined;
     const retry = resolution === "retry"
-      ? this.submit({ prompt: task.prompt, mode: task.mode, projectId: task.projectId ?? null, override: task.provider, modelOverride: considered && considered.candidate_kind !== "PROVIDER_DEFAULT" ? task.model : null, constraints: task.constraints, verify: task.verify ?? null, ...(task.executionScope ? { executionScope: task.executionScope } : {}) })
+      ? this.submit({ prompt: task.prompt, mode: task.mode, projectId: task.projectId ?? null, override: task.provider, modelOverride: considered && considered.candidate_kind !== "PROVIDER_DEFAULT" ? task.model : null, constraints: task.constraints, verify: task.verify ?? null, ...(task.executionScope ? { executionScope: task.executionScope } : {}), ...(task.memory ? { memory: true } : {}) })
       : null;
     const reconciled = this.update(
       task,
@@ -2124,6 +2164,7 @@ export class TaskManager {
     let pendingProgress: TaskProgress | null = null;
     let reportedUsage: TokenUsage | null = null;
     let settledUsage: TokenUsage | null = null;
+    let countedUsage: TokenUsage | null = null;
     const flush = () => {
       if (flushTimer) {
         clearTimeout(flushTimer);
@@ -2311,12 +2352,7 @@ export class TaskManager {
           id,
           Math.min(retried.maxRuntimeMs ?? 120000, this.missionAttemptRuntimeLimit?.(retried) ?? Infinity),
         );
-        // Adapters receive a detached, immutable authority snapshot, never the persisted task object.
-        const adapterTask = structuredClone(retried);
-        delete adapterTask.connectionRoute; delete adapterTask.proposedRoute;
-        if (adapterTask.executionScope) Object.freeze(adapterTask.executionScope);
-        if (adapterTask.mission) Object.freeze(adapterTask.mission);
-        Object.freeze(adapterTask);
+        const adapterTask = this.forAdapter(retried);
         connectionReservation=null;
         const nextSession = targetAdapter.launch(adapterTask, adapterHooks);
         this.sessions.set(id, nextSession);
@@ -2335,13 +2371,7 @@ export class TaskManager {
     };
     let session: RunningSession;
     try {
-      // Adapters receive a detached, immutable authority snapshot, never the persisted task object.
-      const adapterTask = structuredClone(launching);
-      delete adapterTask.connectionRoute; delete adapterTask.proposedRoute;
-      if (adapterTask.executionScope) Object.freeze(adapterTask.executionScope);
-      if (adapterTask.mission) Object.freeze(adapterTask.mission);
-      Object.freeze(adapterTask);
-      session = adapter.launch(adapterTask, adapterHooks);
+      session = adapter.launch(this.forAdapter(launching), adapterHooks);
     } catch (error) {
       this.missionAttemptSettled?.(this.db.get(id), false);
       this.flushers.delete(id);
@@ -2400,6 +2430,7 @@ export class TaskManager {
         }[] = [];
         for (;;) {
           const result = await session.done;
+          if (reportedUsage && reportedUsage !== countedUsage) this.onTokens(countedUsage = reportedUsage, this.db.get(id));
           if(connectionReservation!==null){
             this.connections.settle(connectionReservation,result.ok);
             this.sessionLedger.settle(connectionReservation,result.ok,this.db.get(id),reportedUsage!==settledUsage?reportedUsage:null);

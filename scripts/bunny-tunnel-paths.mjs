@@ -30,7 +30,10 @@ export function tunnelPaths(env = process.env, _cwd = process.cwd()) {
 }
 
 export function assertOutsideGit(path) {
-  for (let folder = resolve(path); ; folder = dirname(folder)) {
+  let full = resolve(path);
+  // macOS itself links /var, /tmp and /etc into /private; the Host accepts those (assertApplicationDirectory), and no others.
+  if (process.platform === "darwin" && /^\/(var|tmp|etc)(\/|$)/.test(full)) full = `/private${full}`;
+  for (let folder = full; ; folder = dirname(folder)) {
     if (existsSync(join(folder, ".git"))) throw new Error("Tunnel dependencies must be outside Git.");
     if (existsSync(folder) && lstatSync(folder).isSymbolicLink()) throw new Error("Installed tunnel dependencies cannot use links.");
     if (dirname(folder) === folder) break;

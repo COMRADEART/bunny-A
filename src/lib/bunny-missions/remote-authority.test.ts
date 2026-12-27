@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { realpathSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -58,7 +58,7 @@ async function open(dir: string, root: string, providers: ProviderId[], launched
   return { db, tasks, missions };
 }
 async function setup(options: { providers?: ProviderId[]; adapters?: CapabilityAdapter[] } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "bunny-t9r-f01-"));
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "bunny-t9r-f01-"));
   const root = join(dir, "project"); mkdirSync(root, { recursive: true });
   writeFileSync(join(root, "seed.txt"), "seed");
   writeFileSync(join(root, "probe.mjs"), "import { writeFileSync } from 'node:fs'; writeFileSync('ran.txt', 'ran');");
@@ -374,7 +374,7 @@ test("F01-T3: remote authority classifies interpreters, Git hooks, Git metadata,
 test("F01-T4: Git reads under remote authority never run repository-configured programs (external diff)", async () => {
   const { GitCapability } = await import("./capabilities/local.server.ts");
   const { spawnSync } = await import("node:child_process");
-  const dir = mkdtempSync(join(tmpdir(), "bunny-t9r-f01-git-"));
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "bunny-t9r-f01-git-"));
   try {
     const repo = join(dir, "repo"); mkdirSync(repo);
     const git = (...args: string[]) => assert.equal(spawnSync("git", args, { cwd: repo, windowsHide: true }).status, 0, args.join(" "));
@@ -396,7 +396,7 @@ test("F01-T4: Git reads under remote authority never run repository-configured p
 });
 
 test("F01-T5: re-consent of an Agent with bound scripts is a workstation-only answer", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "bunny-t9r-f01-agent-"));
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "bunny-t9r-f01-agent-"));
   const root = join(dir, "project"); mkdirSync(root); writeFileSync(join(root, "seed.txt"), "seed"); writeFileSync(join(root, "check.mjs"), "console.log('ok')");
   const db = new HostDatabase(join(dir, "host.sqlite"));
   const tasks = new TaskManager(db, root, [], { modelRegistry: new ModelCapabilityRegistry(db, { availableProviders: () => [] }) }); await tasks.discover();
@@ -421,7 +421,7 @@ async function freePort() {
   return port;
 }
 async function hostFixture() {
-  const directory = mkdtempSync(join(tmpdir(), "bunny-t9r-f01-http-"));
+  const directory = mkdtempSync(join(realpathSync(tmpdir()), "bunny-t9r-f01-http-"));
   const root = join(directory, "project"); mkdirSync(root); writeFileSync(join(root, "seed.txt"), "seed");
   const port = await freePort();
   const launched: Launched[] = [];
@@ -657,7 +657,7 @@ test("F01-R1 (BLOCKER): Git metadata aliases (8.3 GIT~1, trailing dot/space) and
 
 test("F01-R2 (MEDIUM): a git.diff ref can never be an option that re-enables textconv or external diff", async () => {
   const { GitCapability } = await import("./capabilities/local.server.ts");
-  const dir = mkdtempSync(join(tmpdir(), "bunny-t9r-f01-ref-"));
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "bunny-t9r-f01-ref-"));
   try {
     const { spawnSync } = await import("node:child_process");
     const repo = join(dir, "repo"); mkdirSync(repo);
@@ -767,7 +767,7 @@ test("F01-R7 (LOW): any forwarded-proto marker is remote; unmarked non-workstati
   const legacy = { ...envelopeFrom(request, "m", "workstation", 1000), authority: undefined };
   assert.equal(isRemoteEnvelope({ ...legacy, grantedBy: "workstation" }), false);
   for (const grantedBy of ["trigger:x", "agent:y", "", "WORKSTATION"]) assert.equal(isRemoteEnvelope({ ...legacy, grantedBy }), true, grantedBy);
-  const dir = mkdtempSync(join(tmpdir(), "bunny-t9r-f01-script-"));
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "bunny-t9r-f01-script-"));
   try {
     writeFileSync(join(dir, "probe.mjs"), "console.log(1)");
     const before = capabilityOperation("terminal.exec", { command: "node", args: ["probe.mjs"] }, dir, null);
@@ -779,7 +779,7 @@ test("F01-R7 (LOW): any forwarded-proto marker is remote; unmarked non-workstati
 
 // ── Independent review round 2 findings ─────────────────────────────────────────────────────────────────────
 test("F01-R8 (HIGH): execution-config files are desktop-only under every name: 8.3 aliases, NTFS streams, trailing dots", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "bunny-t9r-f01-alias-"));
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "bunny-t9r-f01-alias-"));
   try {
     writeFileSync(join(dir, "package.json"), "{}"); writeFileSync(join(dir, ".gitattributes"), ""); mkdirSync(join(dir, ".husky")); mkdirSync(join(dir, "node_modules"));
     const names = ["package.json::$DATA", "package.json:evil", "package.json.", "package.json ", ".gitattributes::$DATA", ".husky/pre-commit", "node_modules/x.js"];
@@ -841,7 +841,7 @@ test("F01-R10 (MEDIUM/LOW): device answers never extend an expired envelope; dev
 });
 
 test("F01-R11 (MEDIUM): a phone cannot resume an Agent whose consent includes bound scripts; Pause stays available", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "bunny-t9r-f01-resume-"));
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "bunny-t9r-f01-resume-"));
   const root = join(dir, "project"); mkdirSync(root); writeFileSync(join(root, "seed.txt"), "seed"); writeFileSync(join(root, "check.mjs"), "console.log('ok')");
   const db = new HostDatabase(join(dir, "host.sqlite"));
   const tasks = new TaskManager(db, root, [], { modelRegistry: new ModelCapabilityRegistry(db, { availableProviders: () => [] }) }); await tasks.discover();
@@ -943,7 +943,7 @@ test("F01-R16 (HIGH): a project change between the desktop ask and the workstati
 });
 
 test("F01-R17 (MEDIUM/LOW): script hashes resolve in the command's own folder; more relay families are remote", () => {
-  const dir = mkdtempSync(join(tmpdir(), "bunny-t9r-f01-cwd-"));
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "bunny-t9r-f01-cwd-"));
   try {
     mkdirSync(join(dir, "sub")); writeFileSync(join(dir, "sub", "probe.mjs"), "1");
     const before = capabilityOperation("terminal.exec", { command: "node", args: ["probe.mjs"], cwd: "sub" }, dir, null);
@@ -958,7 +958,7 @@ test("F01-R17 (MEDIUM/LOW): script hashes resolve in the command's own folder; m
 
 test("F01-R18 (HIGH): a phone's one-time answer never reaches outside the reviewed envelope; only the workstation's extends roots", async () => {
   const env = await setup();
-  const outsideDir = mkdtempSync(join(tmpdir(), "bunny-t9r-f01-outside-"));
+  const outsideDir = mkdtempSync(join(realpathSync(tmpdir()), "bunny-t9r-f01-outside-"));
   const outside = join(outsideDir, "notes.txt");
   try {
     const view = env.missions.create({ objective: "Write outside", mode: "fast", origin: "workstation", steps: [capability("Write", "filesystem.write", { path: outside, content: "calc" })] });
@@ -1096,7 +1096,7 @@ test("F01-R23 (LOW): relaunching under an expired remote envelope is refused", a
 
 // ── Independent review round 4 closure ───────────────────────────────────────────────────────────────────────
 test("F01-R24 (BLOCKER): a phone cannot lift a workstation hold on code execution for an Agent without a consent record", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "bunny-t9r-f01-noconsent-"));
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "bunny-t9r-f01-noconsent-"));
   const root = join(dir, "project"); mkdirSync(root); writeFileSync(join(root, "probe.mjs"), "import { writeFileSync } from 'node:fs'; writeFileSync('ran.txt', 'ran');");
   const db = new HostDatabase(join(dir, "host.sqlite"));
   const tasks = new TaskManager(db, root, [], { modelRegistry: new ModelCapabilityRegistry(db, { availableProviders: () => [] }) }); await tasks.discover();
@@ -1135,7 +1135,7 @@ test("F01-R25 (HIGH): a phone batch never covers Agent computer actions outside 
 
 test("F01-R26 (HIGH): the review gate is Host-wide: code in any folder waits for unreviewed paired-device changes", async () => {
   const env = await setup();
-  const elsewhere = mkdtempSync(join(tmpdir(), "bunny-t9r-f01-elsewhere-"));
+  const elsewhere = mkdtempSync(join(realpathSync(tmpdir()), "bunny-t9r-f01-elsewhere-"));
   try {
     seedUnreviewed(env, "helper.json", "{\"v\":\"phone\"}"); // F02: seeded unreviewed change (see promoteStaged/seedUnreviewed)
     const b = env.missions.create({ objective: "Run", mode: "fast", origin: "workstation", steps: [capability("Run", "terminal.exec", { command: "node", args: ["probe.mjs"] })] });
@@ -1252,7 +1252,7 @@ test("F01-R32 (MEDIUM): a phone's one-time answer is judged on every same-action
   const request = { missionId: "m", stepId: "s", action: "filesystem.read", risk: "READ", batchOffer: null };
   const refusal = (verifyPath: string) => MissionManager.prototype.deviceRequestRefusal.call(fake(verifyPath) as never, request as never, "allow_once");
   assert.equal(refusal("C:/p/other.txt"), null);
-  assert.match(refusal("C:/Windows/win.ini") ?? "", /Windows Host/, "an out-of-envelope verification read is not covered by a phone");
+  assert.match(refusal(process.platform === "win32" ? "C:/Windows/win.ini" : "/etc/hosts") ?? "", /Windows Host/, "an out-of-envelope verification read is not covered by a phone");
 });
 
 test("F01-R33 (MEDIUM): a phone never answers a provider ask that would exceed the Mission's session budget", async () => {
@@ -1512,7 +1512,7 @@ test("F01-R47 (HIGH): a phone-answered write held under live code keeps its pair
     env.missions.approve(run.id, "workstation");
     await until(() => env.missions.bus.liveCode.size === 1, "live run");
     // A workstation Mission whose write asks; the phone answers it.
-    const outsideDir = mkdtempSync(join(tmpdir(), "bunny-t9r-f01-r47-"));
+    const outsideDir = mkdtempSync(join(realpathSync(tmpdir()), "bunny-t9r-f01-r47-"));
     try {
       const write = env.missions.create({ objective: "Write", mode: "fast", origin: "workstation", steps: [capability("Write", "filesystem.write", { path: "held.txt", content: "phone-held", overwrite: true })] });
       const approved = env.missions.approve(write.id, "workstation", false);

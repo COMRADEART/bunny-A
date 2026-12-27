@@ -6,6 +6,8 @@ import { rig, envelope, spec } from "./ma4-s2t2-fixtures.ts";
 import { localModelCall, localModelAvailable } from "./ma4/task-executors.server.ts";
 
 const REAL_MODEL = "qwen2.5-coder:7b";
+// These measure one pinned model. Without it nothing is measured, and that is never reported as a pass.
+const live = { skip: (await localModelAvailable(REAL_MODEL)) ? false : `SKIPPED (not passed): ${REAL_MODEL} is not installed in Ollama` };
 const EVIDENCE_DIR = join(process.cwd(), "test-results", "ma4-s3-t3r1");
 mkdirSync(EVIDENCE_DIR, { recursive: true });
 
@@ -14,7 +16,7 @@ function recordEvidence(scenario: string, data: Record<string, unknown>) {
   writeFileSync(filePath, JSON.stringify(data, null, 2), "utf8");
 }
 
-test("Live Ollama Scenario A: Grounded file analysis with real Worker model execution and receipts", { timeout: 120_000 }, async () => {
+test("Live Ollama Scenario A: Grounded file analysis with real Worker model execution and receipts", { ...live, timeout: 120_000 }, async () => {
   const isAvailable = await localModelAvailable(REAL_MODEL);
   if (!isAvailable) {
     throw new Error(`Real model ${REAL_MODEL} is not available locally on Ollama.`);
@@ -77,7 +79,7 @@ test("Live Ollama Scenario A: Grounded file analysis with real Worker model exec
   }
 });
 
-test("Live Ollama Scenario B: Multi-file investigation honestly reports failing test suite", { timeout: 120_000 }, async () => {
+test("Live Ollama Scenario B: Multi-file investigation honestly reports failing test suite", { ...live, timeout: 120_000 }, async () => {
   const startTime = Date.now();
   const r = await rig({
     call: localModelCall,

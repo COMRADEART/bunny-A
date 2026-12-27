@@ -89,7 +89,12 @@ public sealed record ChatMessage(
     bool IsUser,
     long Timestamp,
     string? Model = null,
-    string? Status = null
+    string? Status = null,
+    string Mode = "ASK",
+    string? Thinking = null,
+    string? AttachmentsSummary = null,
+    bool CanPromotePlan = false,
+    string? FirstCodeBlock = null
 )
 {
     public HorizontalAlignment Alignment => IsUser ? HorizontalAlignment.Right : HorizontalAlignment.Left;
@@ -102,6 +107,10 @@ public sealed record ChatMessage(
     public SolidColorBrush SenderColor => IsUser 
         ? new SolidColorBrush(Color.FromRgb(121, 170, 255)) 
         : new SolidColorBrush(Color.FromRgb(134, 232, 171));
+    public Visibility ThinkingVisibility => string.IsNullOrWhiteSpace(Thinking) ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility AttachmentsVisibility => string.IsNullOrWhiteSpace(AttachmentsSummary) ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility PromoteVisibility => CanPromotePlan ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility CodeCopyVisibility => string.IsNullOrWhiteSpace(FirstCodeBlock) ? Visibility.Collapsed : Visibility.Visible;
 }
 
 public sealed record ProjectItem(

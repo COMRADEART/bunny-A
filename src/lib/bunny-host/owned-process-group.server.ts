@@ -74,12 +74,13 @@ export function windowsArgument(value: string) {
   if (value.includes("\0")) throw new Error("Process arguments cannot contain NUL.");
   return '"' + value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/g, '$1$1') + '"';
 }
-export function windowsEnvironment(env: NodeJS.ProcessEnv) {
+export function windowsEnvironment(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = "win32") {
   const unique = new Map<string,[string,string]>();
   for (const [key,value] of Object.entries(env)) {
     if (value === undefined) continue;
     if (key.includes("=") || key.includes("\0") || value.includes("\0")) throw new Error("Invalid process environment.");
-    unique.set(key.toUpperCase(),[key,value]);
+    // Only Windows ignores case here; elsewhere http_proxy and HTTP_PROXY are two variables.
+    unique.set(platform === "win32" ? key.toUpperCase() : key,[key,value]);
   }
   return [...unique.values()].sort(([a],[b]) => a.toUpperCase().localeCompare(b.toUpperCase())).map(([key,value]) => `${key}=${value}`).join("\0") + "\0\0";
 }
@@ -205,11 +206,13 @@ export class OwnedProcessGroup {
    * closed; `true` keeps a bounded Host-held writer for JSON-RPC probes (`writeInput`/`endInput`). */
   spawn(file: string,args: string[],cwd: string,env: NodeJS.ProcessEnv,out: string,err: string,input?: Buffer | true) {
     if(this.handle) throw new Error("An ownership group can spawn only one root.");
+    // Arguments are NUL-separated on macOS, so a NUL inside one would become another argument.
+    if (process.platform === "darwin" && [file, ...args].some((arg) => arg.includes("\0"))) throw new Error("Process arguments cannot contain NUL.");
     const line = process.platform === "darwin"
       ? [file, ...args].join("\0") + "\0\0"
       : [file, ...args].map(windowsArgument).join(" ");
     try {
-      this.handle=input===undefined ? this.native.launch(file,line,cwd,windowsEnvironment(env),out,err) : this.native.launch(file,line,cwd,windowsEnvironment(env),out,err,input);
+      this.handle=input===undefined ? this.native.launch(file,line,cwd,windowsEnvironment(env,process.platform),out,err) : this.native.launch(file,line,cwd,windowsEnvironment(env,process.platform),out,err,input);
       spawnedPipes.add(out);spawnedPipes.add(err);
     } catch(error) {
       // Native launch failures all precede the root's first instruction (T9R-F04 review round 2, L4).

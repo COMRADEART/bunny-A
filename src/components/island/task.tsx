@@ -38,6 +38,7 @@ import { publicTaskLogs } from "./motion-model";
 import { ActivityTimeline } from "./activity";
 import { taskStatus, UNCERTAIN_LABEL } from "@/lib/bunny-host/presentation";
 import { VoicePanel } from "./voice";
+import { ThinkingOrb } from "./thinking-orb";
 
 export function openTask(id: string) {
   useIsland.setState({ decisionTaskId: id, sheet: "task" });
@@ -241,10 +242,13 @@ export function Routing({ task, pending = true }: { task?: OrchTask; pending?: b
     <div className="routing-view" role="status">
       <RoutingGraph decision={task?.decision} selected={task?.provider} pending={pending} />
       <p className="eyebrow">BunnyRouter</p>
-      <h2>
-        {pending
-          ? "Choosing the best agent…"
-          : `${NAMES[task?.provider ?? "codex"]} is the best match.`}
+      <h2 className="routing-headline">
+        {pending ? <ThinkingOrb state="solving" size={20} theme="auto" aria-hidden="true" /> : null}
+        <span>
+          {pending
+            ? "Choosing the best agent…"
+            : `${NAMES[task?.provider ?? "codex"]} is the best match.`}
+        </span>
       </h2>
       <ul className="routing-checks">
         <li>

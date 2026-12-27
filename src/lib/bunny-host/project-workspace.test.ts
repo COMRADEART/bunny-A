@@ -465,4 +465,5 @@ test("T7 dashboard data is restricted to explicit Project projection commands",(
   assert.equal("data" in dashboardCommand(result,"capability.execute"),false);
   assert.equal("data" in dashboardCommand(result,"project.unknown"),false);
   assert.equal("data" in dashboardCommand({snapshot,data:{projects:[]}},"project.list"),true);
+  for (const action of ["securityround.start","securityround.report","securityround.apply","ui.design.create","ui.design.refine","ui.version.get","ui.version.polish","ui.version.retry","ui.version.save","box.start","box.exec","lotus.export"]) assert.equal("data" in dashboardCommand({snapshot,data:{changes:[]}},action),true,`${action}: its page needs the answer`);
 });

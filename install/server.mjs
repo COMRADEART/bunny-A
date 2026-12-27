@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { readFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { desktopManifest, allowedOrigins, requestAllowed } from "./manifest.mjs";
+import { allowedOrigins, requestAllowed } from "./manifest.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const remoteConfig = join(root, "remote.json");
@@ -19,13 +19,6 @@ const server = createServer(async (req, res) => {
   if (req.method === "GET" && path === "/jev-health") {
     res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
     res.end(JSON.stringify({ app: "JEV", packageVersion: 1 }));
-    return;
-  }
-  // Adapt the installed app's manifest while retaining the platform middleware,
-  // branding, install tutorial and assets in the unchanged production handler.
-  if (req.method === "GET" && ["/__grok/manifest.webmanifest", "/__grok/manifest.json"].includes(path)) {
-    res.writeHead(200, { "content-type": "application/manifest+json", "cache-control": "no-cache" });
-    res.end(JSON.stringify(desktopManifest));
     return;
   }
   try {

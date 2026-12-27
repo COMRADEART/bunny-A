@@ -7,11 +7,11 @@ import { join } from "node:path";
 import { CodexAdapter, ClaudeAdapter, DetectOnlyAdapter, OllamaAdapter, providerBase } from "./adapters.server.ts";
 import { locate, parseNpmShim, newestVersionFolder, systemContext, type DiscoveryContext } from "./discovery.server.ts";
 import { ClaudeNormalizer, CodexNormalizer, classifyCommand, displayCommand } from "./events.ts";
-import { bunnyRoute, eligibility, structuredDecision } from "./router.ts";
+import { bunnyRoute, eligibility, isEmbeddingModel, localModel, preferenceUnavailable, structuredDecision } from "./router.ts";
 import { HostDatabase } from "./persistence.server.ts";
 import { ModelCapabilityRegistry } from "./model-capability.server.ts";
 import { TaskManager } from "./manager.server.ts";
-import { ProviderRegistry, applyUsage } from "./registry.server.ts";
+import { ProviderRegistry, applyUsage, describeChange, materialSignature } from "./registry.server.ts";
 import { codexUsageWindows } from "./codex-probe.server.ts";
 import { descendants, survivors } from "./process-tree.server.ts";
 import { ringPlacement } from "./usage.ts";
@@ -125,8 +125,32 @@ test("MA1: local-only routing never inherits an Ollama cloud-hosted default; oth
   const onlyCloud = ready("ollama", { current_model: "deepseek-v4.1-flash:cloud", models: ["deepseek-v4.1-flash:cloud"], remoteModels: ["deepseek-v4.1-flash:cloud"] });
   assert.match(eligibility(onlyCloud, { localOnly: true })!, /cloud-hosted/);
   assert.throws(() => bunnyRoute({ prompt: "Summarize hello", mode: "fast", providers: [onlyCloud], constraints: { localOnly: true } }), /hard constraints/);
+  // A model that only compares texts cannot answer, so it is no way out either.
+  for (const only of ["nomic-embed-text:latest", "bge-m3:latest", "all-minilm:l6-v2", "multilingual-e5-large:latest", "gte-large:latest", "hf.co/someone/bge-m3-GGUF:Q8_0", "paraphrase-multilingual:latest"]) {
+    const comparing = ready("ollama", { current_model: "deepseek-v4.1-flash:cloud", models: ["deepseek-v4.1-flash:cloud", only], remoteModels: ["deepseek-v4.1-flash:cloud"] });
+    assert.equal(localModel(comparing), null, only);
+    assert.equal(localModel(comparing, only), null, only);
+    const why = eligibility(comparing, { localOnly: true })!;
+    assert.match(why, /only compare texts/, only);
+    assert.doesNotMatch(why, /cloud-hosted/, "the model on this computer is not in the cloud");
+  }
+  for (const chat of ["gemma3n:e4b", "nemotron-3.5-bolt:e4b", "qwen3.5:9b", "phi4-mini:latest", "hf.co/someone/Muse-30B-GGUF:Q4_K_M", "granite4:tiny-h"]) assert.equal(isEmbeddingModel(chat), false, chat);
+  // It is not offered as the way out of an unavailable preference either, also when it is the preference itself.
+  const both = ready("ollama", { current_model: "qwen3:8b", models: ["bge-m3:latest", "qwen3:8b"] });
+  for (const wanted of ["bge-m3:latest", "gone:1b"]) assert.match(preferenceUnavailable(wanted, [both]), /Choose another authorized local model: qwen3:8b\. /);
   // Name-only cloud tags (older Ollama without remote_host) are still never local.
   assert.match(eligibility(ready("ollama", { current_model: "x:cloud", models: ["x:cloud"] }), { localOnly: true })!, /cloud-hosted/);
+});
+
+test("which local model is in memory just now is no change of status; a new default of a hosted provider is", () => {
+  const models = ["qwen3.5:9b", "inkling-2-mini:latest"], before = ready("ollama", { current_model: models[0], models }), after = ready("ollama", { current_model: models[1], models });
+  assert.equal(materialSignature(before), materialSignature(after));
+  const less = ready("ollama", { current_model: models[1], models: models.slice(1) });
+  assert.notEqual(materialSignature(before), materialSignature(less));
+  assert.doesNotMatch(describeChange(before, less), /→/);
+  const old = ready("codex", { current_model: "gpt-a" }), now = ready("codex", { current_model: "gpt-b" });
+  assert.notEqual(materialSignature(old), materialSignature(now));
+  assert.match(describeChange(old, now), /model gpt-a → gpt-b/);
 });
 
 test("MA1: a stale local-only task whose model is cloud-hosted is refused at launch", async () => {
@@ -219,6 +243,7 @@ test("event normalization: only evidence-backed activity, plans give determinate
   assert.ok(!JSON.stringify(tools).includes("secret contents"));
   const denied = claude.normalize({ type: "result", subtype: "success", is_error: false, num_turns: 2, permission_denials: [{ tool_name: "PowerShell" }], usage: { input_tokens: 5, cache_creation_input_tokens: 1, cache_read_input_tokens: 7, output_tokens: 2 } });
   assert.deepEqual(denied.map((item) => item.type), ["agent.warning", "agent.completed"]);
+  assert.deepEqual(denied[1].usage, { inputTokens: 6, outputTokens: 2, cachedInputTokens: 7, source: "claude result" }, "tokens put in the cache are paid input, tokens read from it are counted apart");
   assert.ok(!denied.some((item) => item.type === "agent.waiting_for_approval"), "print mode denies immediately; nothing waits");
   // Exact shape Codex 0.153 emitted on this workstation: a POSIX-quoted PowerShell script with '"' splices.
   const real = `"C:\\\\WINDOWS\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe" -Command '$taskPath = Join-Path (Get-Location).Path '"'bunny_codex_test.txt'\n[System.IO.File]::WriteAllText("'$taskPath, '"'BUNNY_A_CODEX_OK', [System.Text.UTF8Encoding]::new("'$false))\n$taskContent = [System.IO.File]::ReadAllText($taskPath)'`;

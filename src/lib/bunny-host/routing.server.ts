@@ -20,6 +20,7 @@ import type { ProviderUsageSnapshot, UsageState } from "./provider-usage.server.
 import { CODEX_COMPATIBILITY_MAX_AGE_MS, CODEX_SECURITY_POLICY_VERSION } from "../orch/compatibility.ts";
 import { eligibility } from "./router.ts";
 import type { CircuitView } from "./provider-circuit.ts";
+import type { LabScore } from "./model-lab.server.ts";
 
 export const ROUTING_POLICY_VERSION = "routing-policy-ma4-s1-v1";
 
@@ -131,7 +132,10 @@ export type CandidateInput = {
   freeMesh?: (model: string | null) => { points: number; detail: string } | null;
   /** M-A-3 T13.3 Gate F: the owner's routing priority. It only reorders eligible candidates; it never widens eligibility. */
   priority?: RoutingPriority;
+  /** What the owner's model test measured. It only ranks local models against each other. */
+  localScores?: readonly LocalScore[];
 };
+export type LocalScore = Pick<LabScore, "model" | "plan" | "code" | "review" | "tokensPerSecond" | "error">;
 
 /**
  * M-A-3 T13.3 Gate F (§18): quota exhaustion during write work pauses instead of switching providers, because Bunny
@@ -155,7 +159,7 @@ export function writePause(taxonomy: RoutingFailureTaxonomy): string {
 
 import type { RoutingPriority } from "./fairness.ts";
 export { ROUTING_PRIORITIES, type RoutingPriority } from "./fairness.ts";
-/** Points the owner's priority may add (doubled for lightweight work under minimize_cost); eligibility is decided before scoring. */
+/** Points the owner's priority may add (doubled for lightweight work under minimize_cost and fastest); eligibility is decided before scoring. */
 export const PRIORITY_WEIGHT = 8;
 
 function priorityComponent(candidate: RoutingCandidate, requirements: TaskRequirements, priority: RoutingPriority | undefined): ScoreComponent | null {
@@ -166,7 +170,7 @@ function priorityComponent(candidate: RoutingCandidate, requirements: TaskRequir
   if (priority === "prioritize_quality")
     return { name: "priority", points: round(rankFor(candidate.routing_profile, requirements.task_class) / 100 * PRIORITY_WEIGHT), detail: "Owner priority: quality (policy rank for this task class)." };
   if (priority === "fastest")
-    return { name: "priority", points: round((candidate.routing_profile?.latency_rank ?? 50) / 100 * (PRIORITY_WEIGHT / 2) + (local ? PRIORITY_WEIGHT / 2 : 0)), detail: "Owner priority: fastest eligible (latency prior plus local advantage)." };
+    return { name: "priority", points: round(((candidate.routing_profile?.latency_rank ?? 50) / 100 * (PRIORITY_WEIGHT / 2) + (local ? PRIORITY_WEIGHT / 2 : 0)) * (lightweight ? 2 : 1)), detail: `Owner priority: fastest eligible${lightweight ? " (lightweight work)" : ""} (latency prior plus local advantage).` };
   return null;
 }
 
@@ -239,6 +243,7 @@ export function hardExclusions(input: { provider: ProviderLive; record: ModelCap
 
   if (candidateKind === "DISCOVERED_MODEL") {
     if (!record) reasons.push("Model is not a currently discovered model.");
+    if (record?.embedding === true) reasons.push("Verified fact: this is an embedding model; it cannot generate text.");
   }
   const isLocal = candidateKind === "PROVIDER_DEFAULT" ? provider.local_or_cloud === "local" : (record?.local ?? provider.local_or_cloud === "local");
   if (requirements.privacy_requirement === "local_only" && !isLocal) reasons.push("Privacy requirement keeps data on this workstation; this candidate leaves the machine.");
@@ -417,15 +422,20 @@ export function preLaunchRevalidate(candidate: { provider_id: ProviderId; model_
   return { ok: true };
 }
 
-/** M-A-2 Codex binary-compatibility freshness, mirrored from orch/compatibility.ts as a fail-fast pre-launch (§17). The adapter's own gate stays the authority. */
-export function codexCompatibilityFresh(provider: ProviderLive, now: number): { ok: boolean; reason?: string } {
+/**
+ * M-A-2 Codex binary-compatibility freshness, mirrored from orch/compatibility.ts as a fail-fast pre-launch (§17). The adapter's own gate stays the authority.
+ * `task` says who asks. Only Missions and scoped requests need a Codex that was proven safe for them, exactly as in the adapter: no Codex on a Mac is, and a
+ * normal request, approved by the person, runs there in Codex's own sandbox. A Codex known to lack the controls is refused for everyone.
+ */
+export function codexCompatibilityFresh(provider: ProviderLive, now: number, task?: { mission?: unknown; executionScope?: unknown }): { ok: boolean; reason?: string } {
   if (provider.id !== "codex") return { ok: true };
   const profile = provider.securityCompatibility;
   // Absence here is UNKNOWN, never a refusal: the adapter's own MA2 binary gate (untouched, §34)
   // remains the authority that refuses an unvalidated codex at launch.
   if (!profile) return { ok: true };
   if (profile.policyVersion !== CODEX_SECURITY_POLICY_VERSION) return { ok: false, reason: "Codex security policy version has not been validated." };
-  if (profile.compatibilityClass !== "VALIDATED") return { ok: false, reason: profile.reason };
+  const normalRequest = !!task && !task.mission && !task.executionScope;
+  if (profile.compatibilityClass !== "VALIDATED" && !(normalRequest && profile.compatibilityClass === "UNVALIDATED")) return { ok: false, reason: profile.reason };
   if (!Number.isFinite(profile.checkedAt) || now - profile.checkedAt >= CODEX_COMPATIBILITY_MAX_AGE_MS || profile.checkedAt > now + 1000) return { ok: false, reason: "Codex security compatibility evidence is stale; refresh providers." };
   return { ok: true };
 }
@@ -525,6 +535,34 @@ export function planRecovery(input: { taxonomy: RoutingFailureTaxonomy; attemptI
   }
 }
 
+/**
+ * Every local model has the same policy prior, so without this Chat's default took all work, whatever it is good at.
+ * The best one keeps its score: local stays where it stood against the cloud. A failed or too slow model comes last.
+ */
+function rankLocal(candidates: RoutingCandidate[], input: CandidateInput): void {
+  const scores = new Map((input.localScores ?? []).map((item) => [item.model, item]));
+  const local = candidates.filter((candidate) => candidate.provider_id === "ollama" && candidate.local_or_cloud === "local" && candidate.eligibility === "eligible" && candidate.model_id);
+  const tested = local.flatMap((candidate) => scores.get(candidate.model_id!) ?? []).filter((item) => !item.error);
+  if (!tested.length) return;
+  const { task_class: kind } = input.requirements;
+  const skill = (item: LocalScore) => ["coding", "repository_coding", "structured_generation"].includes(kind) ? item.code
+    : ["research", "reasoning", "math", "verification"].includes(kind) ? (item.plan + item.review) / 2 : (item.plan + item.code + item.review) / 3;
+  const quickest = Math.max(...tested.map((item) => item.tokensPerSecond), 1);
+  const lost = (candidate: RoutingCandidate) => {
+    const item = scores.get(candidate.model_id!);
+    if (!item) return 5; // never tested: neither the best nor the worst
+    if (item.error) return 20;
+    return (100 - skill(item)) / 10 + (1 - item.tokensPerSecond / quickest) * (input.priority === "fastest" ? 12 : 1);
+  };
+  const least = Math.min(...local.map(lost));
+  for (const candidate of local) {
+    const item = scores.get(candidate.model_id!);
+    const points = round(least - lost(candidate));
+    candidate.score_components!.push({ name: "model_test", points, detail: item ? item.error ?? `Model test on this computer: ${Math.round(skill(item))} of 100 for this work, ${item.tokensPerSecond} tokens per second.` : "Not in the model test yet." });
+    candidate.final_score = round(candidate.final_score! + points);
+  }
+}
+
 /** Builds the complete candidate list (filter then score) for one routing call. Pure. */
 export function buildCandidates(input: CandidateInput): RoutingCandidate[] {
   const { providers, modelSnapshot, usage, requirements, constraints, override, modelOverride } = input;
@@ -588,6 +626,7 @@ export function buildCandidates(input: CandidateInput): RoutingCandidate[] {
       candidates.push(candidate);
     }
   }
+  rankLocal(candidates, input);
   return candidates;
 }
 

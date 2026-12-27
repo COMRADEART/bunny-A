@@ -16,6 +16,7 @@ import type { ProviderId } from "../orch/types.ts";
 import { probeCodexCatalog } from "./codex-probe.server.ts";
 import { locate, systemContext, type Launchable } from "./discovery.server.ts";
 import type { HostDatabase } from "./persistence.server.ts";
+import { defaultLocalChatModel } from "./router.ts";
 
 /** Probe source for tags as used by OllamaAdapter (same shape, injected for tests). */
 export type OllamaTags = { up: boolean; models: string[]; remote?: string[] };
@@ -111,9 +112,9 @@ export type ModelCapabilityOptions = {
 };
 const DEFAULT_INTERVAL_MS = 30 * 60_000;
 
-/** Fields whose change is a real model fact change. Timestamps and evidence text are not. */
+/** Fields whose change is a real model fact change. Timestamps, evidence text and whether it is in memory just now are not. */
 function recordSignature(record: ModelCapabilityRecord): string {
-  return JSON.stringify([record.model, record.local, record.toolCalling ?? null, record.vision ?? null, record.embedding ?? null, record.contextWindow ?? null, record.loaded ?? null, record.isDefault ?? null]);
+  return JSON.stringify([record.model, record.local, record.toolCalling ?? null, record.vision ?? null, record.embedding ?? null, record.contextWindow ?? null, record.isDefault ?? null]);
 }
 
 /**
@@ -207,6 +208,8 @@ export class ModelCapabilityRegistry {
     const evidence: string[] = [`GET http://127.0.0.1:11434/api/tags → ${tags.models.length} models, cloud-hosted: ${(tags.remote ?? []).join(", ") || "none"}`];
     if (psRead) evidence.push(`GET http://127.0.0.1:11434/api/ps → loaded: ${(ps?.models ?? []).map((entry) => entry.name ?? "?").join(", ") || "none"}`);
     const records: ModelCapabilityRecord[] = [];
+    // Ollama has no catalogue default, so equal-scoring local models would tie-break by name. Name the one Chat prefers.
+    const preferred = defaultLocalChatModel(tags.models.filter((tag) => !remote.has(tag)));
     for (const tag of tags.models) {
       const show = await this.opts.ollamaShow(tag);
       const capabilities = Array.isArray(show?.capabilities) ? show?.capabilities : null; // Older servers omit it: UNKNOWN, not a negative.
@@ -217,7 +220,7 @@ export class ModelCapabilityRegistry {
         toolCalling: capabilities === null ? null : capabilities.includes("tools"), vision: capabilities === null ? null : capabilities.includes("vision"), embedding: capabilities === null ? null : capabilities.includes("embedding"),
         contextWindow: ollamaContext(show),
         loaded: psRead ? loaded.has(tag) : null,
-        isDefault: null,
+        isDefault: tag === preferred,
         source: ["ollama /api/tags", show ? "ollama /api/show" : null, ...(psRead ? ["ollama /api/ps"] : [])].filter(Boolean).join(" + "),
         probedAt: now,
         evidence: [...evidence, show ? `POST /api/show ${tag} → ${capabilities ? `capabilities: ${capabilities.join("; ")}` : "no capability list"}${typeof show?.context_length === "number" ? `; context ${show.context_length}` : ""}` : `POST /api/show ${tag} → no metadata`],
@@ -275,7 +278,7 @@ export class ModelCapabilityRegistry {
     for (const [model, after] of nowFacts) {
       const was = wasFacts.get(model);
       if (!was) continue;
-      const diffs = (["contextWindow", "toolCalling", "vision", "embedding", "loaded", "isDefault"] as const).map((field) => {
+      const diffs = (["contextWindow", "toolCalling", "vision", "embedding", "isDefault"] as const).map((field) => {
         const a = was[field] ?? null; const b = after[field] ?? null;
         return a === b ? null : `${field.replace(/[A-Z]/g, (c) => ` ${c.toLowerCase()}`)} ${JSON.stringify(a)}→${JSON.stringify(b)}`;
       }).filter(Boolean);
@@ -294,8 +297,8 @@ export class ModelCapabilityRegistry {
     try {
       const rows = JSON.parse(signature) as string[];
       return rows.map((row) => {
-        const [model, local, toolCalling, vision, embedding, contextWindow, loaded, isDefault] = JSON.parse(row) as (string | number | boolean | null)[];
-        return { provider: id, model: model as string, local: local as boolean, toolCalling: toolCalling as boolean | null, vision: vision as boolean | null, embedding: embedding as boolean | null, contextWindow: contextWindow as number | null, loaded: loaded as boolean | null, isDefault: isDefault as boolean | null, source: "previous facts", probedAt: 0, evidence: [] } satisfies ModelCapabilityRecord;
+        const [model, local, toolCalling, vision, embedding, contextWindow, isDefault] = JSON.parse(row) as (string | number | boolean | null)[];
+        return { provider: id, model: model as string, local: local as boolean, toolCalling: toolCalling as boolean | null, vision: vision as boolean | null, embedding: embedding as boolean | null, contextWindow: contextWindow as number | null, loaded: null, isDefault: isDefault as boolean | null, source: "previous facts", probedAt: 0, evidence: [] } satisfies ModelCapabilityRecord;
       });
     } catch { return []; }
   }

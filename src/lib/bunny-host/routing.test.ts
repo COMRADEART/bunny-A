@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { providerBase } from "./adapters.server.ts";
+import { defaultLocalChatModel } from "./router.ts";
 import { classifyRequirements, effortRequirement, LARGE_CONTEXT_CHARS, type TaskRequirements } from "../orch/router-requirements.ts";
 import {
   ADAPTER_TOOL_CONTRACTS,
@@ -378,6 +379,45 @@ test("T3 §13/§26: exact ties break to the catalogue default, then display orde
     plain.order.map((candidate) => candidate.model_id),
   );
 });
+test("an embedding model is never routed text work, and equal local models fall to Chat's default instead of the alphabet", () => {
+  const installed = ["nomic-embed-text:latest", "hf.co/someone/Raw-30B-GGUF:Q4_K_M", "qwen3.5:9b"];
+  assert.equal(defaultLocalChatModel(installed), "qwen3.5:9b");
+  assert.equal(defaultLocalChatModel(["nomic-embed-text:latest", "custom:7b"]), "custom:7b");
+  assert.equal(defaultLocalChatModel(["nomic-embed-text:latest"]), null, "an embedding model is not a chat fallback");
+  const candidates = buildCandidates(baseInput({
+    providers: [live("ollama")],
+    modelSnapshot: snapshot([ollamaSnapshot(installed.map((model) => fact({ model, embedding: /embed/.test(model), isDefault: model === defaultLocalChatModel(installed) })))]),
+  }));
+  const embedding = candidates.find((candidate) => candidate.model_id === "nomic-embed-text:latest")!;
+  assert.equal(embedding.eligibility, "excluded");
+  assert.match(embedding.exclusion_reasons.join(" "), /embedding model/);
+  assert.equal(selectRoutingCandidate({ candidates, requirements: research }).selected?.model_id, "qwen3.5:9b");
+});
+
+test("local models are ranked by how well they did in the model test, without moving local against cloud", () => {
+  const score = (model: string, plan: number, code: number, review: number, tokensPerSecond: number, error: string | null = null) => ({ model, size: 1, plan, code, review, tokensPerSecond, error, testedAt: 1, detail: [] });
+  // The real results on a 32 GB Mac.
+  const localScores = [
+    score("nemotron:e4b", 100, 48, 50, 113.7), score("qwen3.5:9b", 100, 21, 50, 41.3), score("inkling:latest", 100, 88, 100, 46.5),
+    score("a-slow:30b", 100, 95, 100, 7.8, "Too slow on this computer"),
+  ];
+  const installed = [...localScores.map((item) => item.model), "b-unknown:7b"];
+  const candidatesFor = (requirements: TaskRequirements, extra: Partial<CandidateInput> = {}) => buildCandidates({ ...baseInput({
+    providers: [live("claude"), live("ollama")], requirements,
+    modelSnapshot: snapshot([ollamaSnapshot(installed.map((model) => fact({ model, isDefault: model === "qwen3.5:9b" })))]),
+  }), ...extra });
+  const localOrder = (requirements: TaskRequirements, extra: Partial<CandidateInput> = {}) =>
+    selectRoutingCandidate({ candidates: candidatesFor(requirements, extra), requirements }).order.filter((item) => item.provider_id === "ollama").map((item) => item.model_id);
+  const coding = classifyRequirements({ prompt: "Write a function that sorts a list of dates", mode: "balanced" });
+  const light = classifyRequirements({ prompt: "Say hello in one sentence", mode: "balanced" });
+  assert.equal(localOrder(coding)[0], "qwen3.5:9b", "without a test, Chat's default");
+  assert.equal(localOrder(coding, { localScores })[0], "inkling:latest", "the best at code writes the code");
+  assert.equal(localOrder(coding, { localScores }).at(-1), "a-slow:30b", "too slow is the last resort");
+  assert.equal(localOrder(light, { localScores, priority: "fastest" })[0], "nemotron:e4b", "the quickest when speed is what counts");
+  const best = (extra: Partial<CandidateInput> = {}) => Math.max(...candidatesFor(coding, extra).filter((item) => item.provider_id === "ollama").map((item) => item.final_score!));
+  assert.equal(best({ localScores }), best(), "the best local model stands where it stood against the cloud");
+});
+
 test("T3 §7: routing profiles are Bunny policy priors (POLICY_DEFAULT), never provider-reported", () => {
   const profile = routingProfileFor("claude", null, "PROVIDER_DEFAULT");
   assert.equal(profile.provenance, "POLICY_DEFAULT");
@@ -487,6 +527,12 @@ test("T3 §17/§34: codex compatibility freshness is a pre-launch gate; absent p
   assert.match(stale.reason ?? "", /stale/);
   assert.equal(codexCompatibilityFresh(live("codex"), now).ok, true, "absence is UNKNOWN: the untouched MA2 adapter gate remains the authority");
   assert.equal(codexCompatibilityFresh(live("claude"), now).ok, true);
+  // Not proven for Missions: a Mission (or any request with an approved scope) is refused, a normal request is not.
+  const unproven = live("codex", { securityCompatibility: { ...profile(now), compatibilityClass: "UNVALIDATED" } as ProviderLive["securityCompatibility"] });
+  assert.equal(codexCompatibilityFresh(unproven, now).ok, false, "without word that it is a normal request, it is refused");
+  assert.equal(codexCompatibilityFresh(unproven, now, { executionScope: { access: "read" } }).ok, false);
+  assert.equal(codexCompatibilityFresh(unproven, now, { mission: { missionId: "m", stepId: "s" } }).ok, false);
+  assert.equal(codexCompatibilityFresh(unproven, now, {}).ok, true);
 });
 // ── §21 taxonomy ─────────────────────────────────────────────────────────────
 test("T3 §21: every failure signature classifies into exactly one taxonomy; the default stays EXECUTION_FAILED", () => {
@@ -629,9 +675,14 @@ test("T13.3 F §17: owner priority reorders eligible candidates only; balanced l
   assert.ok(pointsFor(quality.find((c) => c.provider_id === "claude")!, "priority") > pointsFor(quality.find((c) => c.provider_id === "ollama")!, "priority"));
   // A priority never makes an ineligible candidate eligible.
   const heavy: TaskRequirements = { ...withComplexity("Refactor the repository and run the full test suite", "MAX"), needs_tools: true };
+  assert.equal(pick("fastest"), "ollama", "lightweight work goes to the model that answers first");
+  const fast = buildCandidates(input("fastest"));
+  assert.ok(pointsFor(fast.find((c) => c.provider_id === "claude")!, "priority") > 0, "a cloud model keeps its own speed prior");
   const toolsNeeded = buildCandidates({ ...input("minimize_cost"), requirements: heavy });
   assert.ok(toolsNeeded.filter((c) => c.provider_id === "ollama").every((c) => c.eligibility !== "eligible"), "cost preference cannot route tool work to a tool-less model");
   assert.equal(selectRoutingCandidate({ candidates: toolsNeeded, requirements: heavy }).selected?.provider_id, "claude", "heavy tool work still selects the stronger authorized provider");
+  const thinking = withComplexity("Prove this theorem step by step", "MAX");
+  assert.equal(selectRoutingCandidate({ candidates: buildCandidates({ ...input("fastest"), requirements: thinking }), requirements: thinking }).selected?.provider_id, "claude", "fast is no reason to give hard thinking to a small model");
 });
 
 // ── APEX RTR-03 privacy instructions ─────────────────────────────────────────

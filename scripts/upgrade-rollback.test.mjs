@@ -77,3 +77,11 @@ test("Upgrade & Rollback Lifecycle Invariants", async (t) => {
     console.log(`[MSIX Version Mapping] Reconciled: ${versions.msixVersion} maps to candidate release pin ${versions.version}.`);
   });
 });
+
+test("the Android pairing screen offers scanning only when the app can open the scanned link", () => {
+  const app = join(workspace, "android", "app", "src", "main");
+  const opensLinks = readFileSync(join(app, "AndroidManifest.xml"), "utf8").includes("android.intent.action.VIEW");
+  const screen = readFileSync(join(app, "java", "com", "routeragent", "jev", "NativeCompanionActivity.java"), "utf8");
+  assert.ok(opensLinks || !/"Scan a QR code/.test(screen), "a scanned QR code opens the browser, not the app");
+  assert.ok(opensLinks || /opens? (in )?your browser/.test(screen), "the screen says where a scanned QR code leads");
+});

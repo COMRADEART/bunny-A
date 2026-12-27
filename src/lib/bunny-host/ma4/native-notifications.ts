@@ -5,6 +5,7 @@
  *   summaries, accurate pending-approval wording, revocation & offline suppression, no unapproved remote push relay).
  * - T5-E: Paired-device diagnostics & management projection with zero credential/token leakage.
  */
+import { isEmbeddingModel } from "../router.ts";
 
 export const GUIDED_ONBOARDING_STAGE_IDS = [
   "welcome",
@@ -110,7 +111,7 @@ export function evaluateLocalModelReadiness(input: {
   remoteModels?: readonly string[];
 }): LocalModelReadinessReport {
   const remoteSet = new Set(input.remoteModels ?? []);
-  const runnableLocalModels = input.models.filter((m) => !remoteSet.has(m) && !m.endsWith(":cloud"));
+  const runnableLocalModels = input.models.filter((m) => !remoteSet.has(m) && !m.endsWith(":cloud") && !isEmbeddingModel(m));
   const blockedRemoteModels = input.models.filter((m) => remoteSet.has(m) || m.endsWith(":cloud"));
   if (!input.ollamaAvailable) {
     return {
@@ -127,7 +128,7 @@ export function evaluateLocalModelReadiness(input: {
       runnableLocalModels: [],
       blockedRemoteModels,
       ready: false,
-      userGuidance: "Ollama is running, but no local model is installed yet. Install a local model such as qwen2.5-coder:7b in Models.",
+      userGuidance: "Ollama is running, but no local model that can answer is installed yet. Install a local model such as qwen2.5-coder:7b in Models.",
     };
   }
   return {
@@ -183,8 +184,9 @@ const SENSITIVE_PATTERNS: readonly RegExp[] = [
   /[A-Za-z]:\\[^\s"']+/g,
   /\/(?:home|Users|var|etc|tmp)\/[^\s"']+/g,
   /\b(?:sk-[A-Za-z0-9]{16,}|Bearer\s+[A-Za-z0-9._-]+|eyJ[A-Za-z0-9_-]{10,})\b/g,
-  /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
 ];
+/** Hides e-mail addresses. Each run of letters is looked at once, however long it is. */
+export const hideAddresses = (text: string, mark: string) => text.replace(/[A-Za-z0-9._%+-]+(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})?/g, (run: string, host?: string) => (host ? mark : run));
 
 /**
  * Redacts file paths, tokens, and email addresses from lock-screen / native notification banners.
@@ -194,7 +196,7 @@ export function sanitizeNotificationText(raw: string, maxLength = 140): string {
   for (const pat of SENSITIVE_PATTERNS) {
     cleaned = cleaned.replace(pat, "[redacted]");
   }
-  cleaned = cleaned.replace(/\s+/g, " ").trim();
+  cleaned = hideAddresses(cleaned, "[redacted]").replace(/\s+/g, " ").trim();
   return cleaned.length > maxLength ? `${cleaned.slice(0, maxLength - 1)}…` : cleaned;
 }
 

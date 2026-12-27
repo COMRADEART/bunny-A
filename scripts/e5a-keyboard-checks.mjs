@@ -105,7 +105,7 @@ for (const variant of ["light", "dark"]) {
       .getByRole("button", { name: "Settings", exact: true });
     await settings.focus();
     await page.keyboard.press("Enter");
-    await page.getByRole("heading", { name: "Make Bunny feel like yours.", exact: true }).waitFor();
+    await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
     return "Mobile menu exposes Advanced and keyboard opens Settings";
   });
   await ctx.close();

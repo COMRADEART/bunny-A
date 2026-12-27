@@ -19,8 +19,8 @@ export type LotusLayer = (typeof LOTUS_LAYERS)[number];
 export const LOTUS_TRUST = ["user", "host", "model", "untrusted"] as const;
 export type LotusTrust = (typeof LOTUS_TRUST)[number];
 
-/** `agent:<slot>` is one Personal Agent's private scope; `project:<id>` is a Project boundary shared by its owners. */
-export type LotusScope = `agent:${SlotId}` | `project:${string}`;
+/** `shared` is read by the chat, every task and every Agent; `agent:<slot>` is one Personal Agent's private scope; `project:<id>` is a Project boundary shared by its owners. */
+export type LotusScope = "shared" | `agent:${SlotId}` | `project:${string}`;
 
 export type LotusMemory = {
   id: string;
@@ -33,6 +33,8 @@ export type LotusMemory = {
   provenance: string;
   /** Memory ids a summary or handoff was built from. */
   sources: string[];
+  /** Stays on this Mac: never given to a model that runs elsewhere. */
+  localOnly?: true;
   revision: number;
   createdAt: number;
   updatedAt: number;
@@ -44,6 +46,8 @@ export const LOTUS_LIMITS = {
   provenance: 200,
   /** Per scope and layer; the oldest rows of a full layer are dropped first, central facts last. */
   perLayer: { bud: 400, outer: 100, inner: 100, central: 40 } as Record<LotusLayer, number>,
+  /** The shared memory is never trimmed: when it is full, a new entry is refused and the owner decides what goes. */
+  shared: 1000,
   /** Outer petals are recent context; older rows are compacted into a summary or dropped. */
   outerTtlMs: 14 * 24 * 60 * 60 * 1000,
   retrieve: 6,
@@ -61,9 +65,10 @@ const STEERING =
 export const isSteering = (text: string) => STEERING.test(text);
 
 export function parseScope(value: unknown): LotusScope {
+  if (value === "shared") return value;
   if (typeof value === "string" && /^agent:[1-4]$/.test(value)) return value as LotusScope;
   if (typeof value === "string" && /^project:[A-Za-z0-9_.:-]{1,120}$/.test(value)) return value as LotusScope;
-  throw new Error("Memory scope must be one Personal Agent (agent:1 to agent:4) or one Project.");
+  throw new Error("Memory scope must be shared, one Personal Agent (agent:1 to agent:4) or one Project.");
 }
 
 export function parseLayer(value: unknown): LotusLayer {
@@ -71,7 +76,7 @@ export function parseLayer(value: unknown): LotusLayer {
   return value as LotusLayer;
 }
 
-export type LotusInput = { scope: LotusScope; layer: LotusLayer; key: string; value: string; trust: LotusTrust; provenance: string; sources?: string[] };
+export type LotusInput = { scope: LotusScope; layer: LotusLayer; key: string; value: string; trust: LotusTrust; provenance: string; sources?: string[]; localOnly?: true };
 
 /**
  * Validates a write. Credentials are refused outright; steering text and anything above its trust ceiling is held lower
@@ -85,10 +90,19 @@ export function admit(input: LotusInput): LotusInput {
   if (!LOTUS_TRUST.includes(input.trust)) throw new Error("Unknown memory trust.");
   const provenance = clean(input.provenance, LOTUS_LIMITS.provenance, "Memory source");
   if (!provenance) throw new Error("Every memory records where it came from.");
+  if (input.localOnly && input.scope !== "shared") throw new Error("Only an entry in the shared memory can be marked to stay on this Mac.");
   const trust: LotusTrust = isSteering(`${key} ${value}`) && input.trust !== "user" ? "untrusted" : input.trust;
   const ceiling = CEILING[trust];
   const layer = RANK[input.layer] > RANK[ceiling] ? ceiling : input.layer;
-  return { scope: parseScope(input.scope), layer, key, value, trust, provenance, sources: [...new Set(input.sources ?? [])].slice(0, 50) };
+  return { scope: parseScope(input.scope), layer, key, value, trust, provenance, sources: [...new Set(input.sources ?? [])].slice(0, 50), ...(input.localOnly ? { localOnly: true } : {}) };
+}
+
+/** What the owner typed after "/remember": "Export: always GLB" brings its own name, otherwise the first words are the name. */
+export function noteFrom(text: string): { key: string; value: string } {
+  const value = text.trim().replace(/\s+/g, " ");
+  const named = /^([^:]{2,60}): (\S.*)$/.exec(value);
+  if (named) return { key: named[1]!, value: named[2]! };
+  return { key: value.length <= 48 ? value : `${value.slice(0, 48).replace(/\s+\S*$/, "")}…`, value };
 }
 
 /** Promotion: the user may move any memory; the Host only memories it or the user wrote; nothing else promotes. */
@@ -111,8 +125,14 @@ export function memoryHash(key: string, value: string): string {
 }
 
 const STOP = new Set(["the", "and", "for", "with", "what", "about", "this", "that", "from", "have", "has", "are", "was", "how", "you", "your", "my", "our"]);
-const words = (text: string) => new Set(text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter((w) => w.length > 2 && !STOP.has(w)));
+export const words = (text: string) => new Set(text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter((w) => w.length > 2 && !STOP.has(w)));
 const TRUST_WEIGHT: Record<LotusTrust, number> = { user: 3, host: 2, model: 0.5, untrusted: 0 };
+
+/** A user statement about a key hides every non-user memory with the same key (corrections beat stale inferences). */
+export function withoutOverruled(memories: readonly LotusMemory[]): LotusMemory[] {
+  const userKeys = new Set(memories.filter((m) => m.trust === "user").map((m) => m.key.toLowerCase()));
+  return memories.filter((m) => m.trust === "user" || !userKeys.has(m.key.toLowerCase()));
+}
 
 /**
  * The stem: ranks memories already limited to the caller's authorized scopes. A user statement about a key hides every
@@ -120,10 +140,8 @@ const TRUST_WEIGHT: Record<LotusTrust, number> = { user: 3, host: 2, model: 0.5,
  * with it are returned; without one, the highest layers come first.
  */
 export function rank(memories: readonly LotusMemory[], query: string, now: number, limit: number = LOTUS_LIMITS.retrieve): LotusMemory[] {
-  const userKeys = new Set(memories.filter((m) => m.trust === "user").map((m) => m.key.toLowerCase()));
   const wanted = words(query);
-  return memories
-    .filter((m) => m.trust === "user" || !userKeys.has(m.key.toLowerCase()))
+  return withoutOverruled(memories)
     .map((m) => {
       const have = words(`${m.key} ${m.value}`);
       const overlap = [...wanted].filter((w) => have.has(w)).length;

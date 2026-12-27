@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,6 +20,8 @@ import {
 import { FreeMeshAdapter, FreeMeshStore, validateFreeMeshConfig } from "./freemesh.server.ts";
 
 const T0 = Date.parse("2026-12-02T12:00:00.000Z");
+// The registry's price facts expire after 30 days, so these tests run at the date the facts were read, not at today's.
+mock.timers.enable({ apis: ["Date"], now: T0 });
 const groq = vendorEntry("groq")!;
 const google = vendorEntry("google")!;
 const cohere = vendorEntry("cohere")!;

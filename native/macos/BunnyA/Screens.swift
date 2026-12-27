@@ -3,164 +3,144 @@ import AVFoundation
 import Speech
 import SwiftUI
 
-// MARK: - Main Workstation Shell (Streamlined 5-Tab Minimal Shell)
+// MARK: - Main Workstation Shell (Orbit)
 
 struct WorkstationRootView: View {
     @ObservedObject var store: AppStore
     let onToggleNotch: () -> Void
+    let onToggleLiveSkydive: () -> Void
     let onDockChanged: () -> Void
     let onQuit: () -> Void
+    let onReopen: () -> Void
 
     var body: some View {
-        HStack(spacing: 0) {
-            sidebar
-            Divider().background(BunnyPalette.border)
+        VStack(spacing: 0) {
+            navigation
+            Rectangle().fill(BunnyPalette.border).frame(height: 1)
+            if store.newVersionWaiting {
+                ReopenNotice(store: store, onReopen: onReopen)
+                Rectangle().fill(BunnyPalette.border).frame(height: 1)
+            }
             ZStack(alignment: .bottomTrailing) {
                 contentView
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(BunnyPalette.bg)
+                    .background(AtmosphericWorkspaceBackdrop())
                 if let toast = store.toastMessage {
-                    Text(toast)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(BunnyPalette.text)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .background(BunnyPalette.elevated)
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(BunnyPalette.glow, lineWidth: 1))
-                        .cornerRadius(10)
-                        .shadow(radius: 10)
-                        .padding(16)
+                    let isFailure = ["error", "failed", "missing", "refused", "denied", "unavailable", "not connected"]
+                        .contains { toast.localizedCaseInsensitiveContains($0) }
+                    HStack(spacing: 8) {
+                        Image(systemName: isFailure ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(isFailure ? BunnyPalette.negative : BunnyPalette.positive)
+                        Text(toast)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(BunnyPalette.text)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(
+                        ZStack {
+                            VisualEffectSurface(material: .popover, blendingMode: .withinWindow)
+                            BunnyPalette.elevated.opacity(0.92)
+                        }
+                    )
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.22), BunnyPalette.glow.opacity(0.35), Color.white.opacity(0.06)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 1
+                            )
+                    )
+                    .beautifulShadow(.lg)
+                    .allowsHitTesting(false)
+                    .padding(18)
                 }
             }
         }
         .preferredColorScheme(.dark)
+        .tint(BunnyPalette.action)
+        .foregroundStyle(BunnyPalette.text)
         .frame(minWidth: 820, minHeight: 560)
     }
 
-    private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // Hero Header
-            HStack(spacing: 10) {
-                if let img = CharacterArt.image(named: "bunny.hero") {
-                    Image(nsImage: img).resizable().scaledToFit().frame(width: 40, height: 40).clipShape(RoundedRectangle(cornerRadius: 10))
-                } else {
-                    Text("🐰").font(.system(size: 28))
-                }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("BUNNY A")
-                        .font(.system(size: 15, weight: .heavy))
-                        .foregroundColor(BunnyPalette.text)
-                    Text("LOKAM · macOS Native")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundColor(BunnyPalette.muted)
-                }
+    private var navigation: some View {
+        HStack(spacing: 12) {
+            if let image = CharacterArt.image(named: "bunny.hero") {
+                Image(nsImage: image).resizable().scaledToFit().frame(width: 32, height: 32)
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 14)
-
-            // Host Connection Capsule
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(store.connected ? BunnyPalette.positive : BunnyPalette.negative)
-                        .frame(width: 8, height: 8)
-                    Text(store.connected ? "Host Connected" : "Disconnected")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundColor(BunnyPalette.text)
-                }
-                Text(store.connected
-                     ? "Epoch \(store.hostEpoch.prefix(8)) · \(store.eventsConnected ? "live stream" : "3s poll")"
-                     : store.statusText)
-                    .font(.system(size: 10))
-                    .foregroundColor(BunnyPalette.muted)
-                    .lineLimit(2)
+            Text("Bunny A").font(.system(size: 19, weight: .bold)).tracking(-0.6)
+            Spacer(minLength: 0)
+            ViewThatFits(in: .horizontal) {
+                destinations(showIcons: true).fixedSize()
+                destinations(showIcons: false).fixedSize()
             }
-            .padding(9)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(BunnyPalette.field)
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(BunnyPalette.border, lineWidth: 1))
-            .cornerRadius(10)
-            .padding(.horizontal, 10)
-
-            // 5 Minimal Navigation Tabs
-            VStack(spacing: 4) {
-                ForEach(WorkstationTab.allCases) { tab in
-                    let selected = store.selectedTab == tab
-                    Button {
-                        store.selectedTab = tab
-                        if tab == .tasks && store.tasksSubTab == .connected {
-                            Task { await store.loadConnectorRoots() }
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: tab.icon)
-                                .font(.system(size: 13))
-                                .frame(width: 18)
-                            Text(tab.label)
-                                .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                            Spacer()
-                            if tab == .approvals && !store.pendingApprovals.isEmpty {
-                                Text("\(store.pendingApprovals.count)")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundColor(.black)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(BunnyPalette.warning)
-                                    .clipShape(Capsule())
-                            } else if let d = tab.shortcutDigit {
-                                Text("⌘\(d)")
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundColor(BunnyPalette.subtle)
-                            }
-                        }
-                        .foregroundColor(selected ? .white : BunnyPalette.muted)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(selected ? BunnyPalette.action.opacity(0.9) : Color.clear)
-                        .cornerRadius(8)
-                    }
-                    .buttonStyle(.plain)
-                }
+            Spacer(minLength: 0)
+            Button(action: onToggleLiveSkydive) {
+                Label("HUD", systemImage: "macwindow")
             }
-            .padding(.horizontal, 8)
-
-            Spacer()
-            Divider().background(BunnyPalette.border)
-
-            // Compact Footer Actions
-            VStack(spacing: 6) {
-                Button(action: onToggleNotch) {
-                    Label(store.notchVisible ? "Hide Glass Notch" : "Show Glass Notch", systemImage: "sparkles.rectangle.stack")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(SidebarFooterButtonStyle())
-
-                Button { Task { await store.refreshState() } } label: {
-                    Label("Refresh (⌘R)", systemImage: "arrow.clockwise")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(SidebarFooterButtonStyle())
-
-                Button(action: onQuit) {
-                    Label("Quit Bunny A", systemImage: "power")
-                        .foregroundColor(BunnyPalette.negative)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(SidebarFooterButtonStyle())
-            }
-            .padding(10)
+            .buttonStyle(.plain)
+            .help("Live Skydive · Control Space")
+            Menu {
+                Button(store.notchVisible ? "Hide Glass Notch" : "Show Glass Notch", action: onToggleNotch)
+                Button("Refresh Host State") { Task { await store.refreshState() } }
+                Divider()
+                Button("Quit Bunny A", action: onQuit)
+            } label: { Image(systemName: "ellipsis.circle") }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .accessibilityLabel("Workstation actions")
         }
-        .frame(width: 208)
+        .padding(.horizontal, 22)
+        .frame(height: 60)
         .background(BunnyPalette.sidebar)
+    }
+
+    private func destinations(showIcons: Bool) -> some View {
+        HStack(spacing: 4) {
+            ForEach(WorkstationTab.allCases) { tab in
+                let selected = store.selectedTab == tab
+                Button { store.selectedTab = tab } label: {
+                    HStack(spacing: 7) {
+                        if showIcons { Image(systemName: tab.icon) }
+                        Text(tab.label)
+                        if tab == .approvals && !store.pendingApprovals.isEmpty {
+                            Text(String(store.pendingApprovals.count)).foregroundColor(BunnyPalette.warning)
+                        }
+                    }
+                    .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                    .foregroundColor(selected ? BunnyPalette.glow : BunnyPalette.text)
+                    .padding(.horizontal, showIcons ? 13 : 9)
+                    .padding(.vertical, 9)
+                    .background(RoundedRectangle(cornerRadius: 9).fill(BunnyPalette.action.opacity(selected ? 0.17 : 0)))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(tab.label + "  ⌘" + (tab.shortcutDigit ?? ""))
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
     }
 
     @ViewBuilder
     private var contentView: some View {
         switch store.selectedTab {
         case .chat: ChatScreen(store: store)
-        case .tasks: TasksHubScreen(store: store)
+        case .tasks: TasksHubScreen(store: store, onToggleLiveSkydive: onToggleLiveSkydive)
         case .skydrive: SkyDriveScreen(store: store)
-        case .approvals: ApprovalsScreen(store: store)
+        case .approvals:
+            VStack(spacing: 0) {
+                OrbitSummary(items: [("Review queue", String(store.pendingApprovals.count)),
+                                     ("Task launches", String(store.pendingApprovals.filter { $0.category == "task_launch" }.count)),
+                                     ("Action requests", String(store.pendingApprovals.filter { $0.category == "action" }.count))],
+                             available: store.connected)
+                    .padding(.horizontal, 20).padding(.top, 18)
+                ApprovalsScreen(store: store)
+            }
         case .memory: LotusScreen(store: store)
         case .settings: SettingsHubScreen(store: store, onDockChanged: onDockChanged)
         }
@@ -169,35 +149,305 @@ struct WorkstationRootView: View {
 
 struct TasksHubScreen: View {
     @ObservedObject var store: AppStore
+    let onToggleLiveSkydive: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Text("Tasks & Agents")
-                    .font(.system(size: 18, weight: .bold))
-                Spacer()
-                Picker("Tasks View", selection: $store.tasksSubTab) {
-                    ForEach(TasksSubTab.allCases) { sub in
-                        Text(sub.rawValue).tag(sub)
+            AdaptiveToolbar(spacing: 12) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text("02")
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .foregroundColor(BunnyPalette.glow)
+                            Text("ORCHESTRATION")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .tracking(0.8)
+                                .foregroundColor(BunnyPalette.muted)
+                        }
+                        Text("Tasks & Agents")
+                            .font(.system(size: 18, weight: .semibold))
+                            .tracking(-0.3)
+                            .foregroundColor(BunnyPalette.text)
                     }
+                    Spacer()
+                    Button {
+                        onToggleLiveSkydive()
+                    } label: {
+                        Label("Live Skydive HUD", systemImage: "eye.circle.fill")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .buttonStyle(GlassPrimaryButtonStyle(tint: BunnyPalette.action))
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 340)
+            } trailing: {
+                HStack(spacing: 12) {
+                    SegmentedFieldDock(
+                        options: TasksSubTab.allCases,
+                        selection: $store.tasksSubTab,
+                        label: { $0.rawValue }
+                    )
+                }
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 14)
-            .padding(.bottom, 8)
-            Divider().background(BunnyPalette.border)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .background(BunnyPalette.field.opacity(0.76))
+            Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
 
             switch store.tasksSubTab {
             case .agents: AgentsScreen(store: store)
+            case .skydive: SkyDiveScreen(store: store)
+            case .noca: NocaScreen(store: store)
             case .projects: ProjectsScreen(store: store)
             case .connected: ConnectedTaskScreen(store: store)
             case .history: HistoryScreen(store: store)
             }
         }
-        .onChange(of: store.tasksSubTab) {
-            if store.tasksSubTab == .connected { Task { await store.loadConnectorRoots() } }
+    }
+}
+
+struct SkyDiveScreen: View {
+    @ObservedObject var store: AppStore
+
+    var body: some View {
+        let dives = store.skyDiveDives
+        let activeDetail = store.selectedSkyDiveDetail
+
+        return VStack(spacing: 12) {
+            // Launch Card
+            GlassCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("Bunny SkyDive · Multi-Altitude Deep-Dive Swarm", systemImage: "paperplane.circle.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(BunnyPalette.text)
+                        Spacer()
+                        Text("30,000 ft → 15,000 ft → 5,000 ft → 0 ft Touchdown")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundColor(BunnyPalette.glow)
+                    }
+
+                    HStack(spacing: 8) {
+                        TextField("Topic or question to SkyDive into…", text: $store.skyDiveTopic)
+                            .glassInputWell()
+                            .onSubmit { launchDive() }
+                        Picker("Preset", selection: $store.skyDivePreset) {
+                            Text("Research").tag("research")
+                            Text("Codebase").tag("codebase")
+                            Text("Strategy").tag("strategy")
+                            Text("Technical Audit").tag("audit")
+                        }
+                        .labelsHidden()
+                        .frame(width: 140)
+                        Button { launchDive() } label: {
+                            Label("Launch SkyDive", systemImage: "scope")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                            .buttonStyle(GlassPrimaryButtonStyle())
+                            .disabled(store.skyDiveTopic.trimmingCharacters(in: .whitespaces).isEmpty || !store.connected)
+                    }
+
+                    TextField("Optional custom tracks (comma-separated, e.g. Architecture, Security, Performance)", text: $store.skyDiveCustomTracks)
+                        .glassInputWell(verticalPadding: 6)
+                }
+            }
+
+            // Split: Dives List (left) + 4-Altitude Dossier (right)
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Dives (\(dives.count))").font(.headline)
+                        Spacer()
+                        Button("Refresh") {
+                            Task {
+                                await store.refreshState()
+                                if !store.selectedSkyDiveId.isEmpty { await store.loadSkyDiveDetail(store.selectedSkyDiveId) }
+                            }
+                        }.font(.system(size: 11))
+                    }
+                    ScrollView {
+                        VStack(spacing: 6) {
+                            if dives.isEmpty {
+                                GlassCard {
+                                    Text("No SkyDives yet. Enter any topic above to get a briefing in four steps. It is written from the model's memory; no sources are read.")
+                                        .font(.system(size: 12)).foregroundColor(BunnyPalette.muted)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                            ForEach(Array(dives.enumerated()), id: \.offset) { _, d in
+                                let did = jsonStr(d, "id")
+                                let status = jsonStr(d, "status")
+                                let alt = jsonInt(d, "altitude", default: 30000)
+                                let sel = store.selectedSkyDiveId == did
+                                Button {
+                                    Task { await store.loadSkyDiveDetail(did) }
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(jsonStr(d, "topic", default: did))
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                            .foregroundColor(BunnyPalette.text)
+                                            .lineLimit(2)
+                                        HStack {
+                                            if status == "running" {
+                                                ThinkingOrbView(state: .searching, size: .compact20)
+                                            }
+                                            Text("\(alt) ft · \(status.uppercased())")
+                                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                                .foregroundColor(status == "completed" ? BunnyPalette.positive : (status == "running" ? BunnyPalette.glow : BunnyPalette.warning))
+                                            Spacer()
+                                            Text("\(jsonInt(d, "completedTracks"))/\(jsonInt(d, "trackCount")) tracks")
+                                                .font(.system(size: 10, design: .monospaced))
+                                                .foregroundColor(BunnyPalette.muted)
+                                        }
+                                    }
+                                    .padding(9).frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(sel ? BunnyPalette.action.opacity(0.32) : BunnyPalette.elevated.opacity(0.55))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(sel ? BunnyPalette.glow : BunnyPalette.border, lineWidth: 1))
+                                    .cornerRadius(8)
+                                }.buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+                .frame(width: 300)
+
+                // Right: Live Altitude Dossier
+                ScrollView {
+                    if !activeDetail.isEmpty {
+                        let did = jsonStr(activeDetail, "id")
+                        let status = jsonStr(activeDetail, "status")
+                        let alt = jsonInt(activeDetail, "altitude", default: 30000)
+                        let savedPath = jsonStr(activeDetail, "savedSkyDrivePath")
+                        let horizon = jsonDict(activeDetail, "horizon") ?? [:]
+                        let tracks = jsonArray(activeDetail, "tracks")
+                        let canopy = jsonDict(activeDetail, "canopy") ?? [:]
+                        let touchdown = jsonDict(activeDetail, "touchdown") ?? [:]
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            GlassCard {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(jsonStr(activeDetail, "topic")).font(.headline)
+                                            Text("Altitude: \(alt) ft · Status: \(status.uppercased()) · Preset: \(jsonStr(activeDetail, "preset"))")
+                                                .font(.system(size: 11, design: .monospaced))
+                                                .foregroundColor(BunnyPalette.muted)
+                                        }
+                                        Spacer()
+                                        if status == "running" {
+                                            Button("Abort Dive") {
+                                                Task {
+                                                    _ = await store.sendCommand("skydive.cancel", data: ["id": did])
+                                                    await store.refreshState()
+                                                    await store.loadSkyDiveDetail(did)
+                                                }
+                                            }
+                                            .buttonStyle(GlassDangerButtonStyle())
+                                        }
+                                        if !savedPath.isEmpty {
+                                            Button("Open in SkyDrive") {
+                                                store.selectedTab = .skydrive
+                                                Task { await store.openSkyDriveFile(savedPath) }
+                                            }
+                                            .buttonStyle(GlassSecondaryButtonStyle())
+                                        }
+                                        let finalOut = jsonStr(touchdown, "output")
+                                        if !finalOut.isEmpty {
+                                            Button("Copy Briefing") {
+                                                NSPasteboard.general.clearContents()
+                                                NSPasteboard.general.setString(finalOut, forType: .string)
+                                                store.showToast("Briefing copied")
+                                            }
+                                            .buttonStyle(GlassSecondaryButtonStyle())
+                                        }
+                                    }
+                                    SkyDiveAltitudeGauge(altitude: alt, status: status)
+                                }
+                            }
+
+                            stageCard(title: "30,000 ft — Horizon Scan", stage: horizon)
+
+                            ForEach(Array(tracks.enumerated()), id: \.offset) { _, tr in
+                                stageCard(title: "15,000 ft — Track: \(jsonStr(tr, "name"))", stage: tr)
+                            }
+
+                            stageCard(title: "5,000 ft — Canopy Cross-Check", stage: canopy)
+                            stageCard(title: "0 ft — Touchdown Briefing", stage: touchdown)
+                        }
+                    } else {
+                        GlassCard {
+                            Text("Select a SkyDive on the left to inspect all 4 altitude layers (30,000 ft → 15,000 ft → 5,000 ft → 0 ft Touchdown).")
+                                .foregroundColor(BunnyPalette.muted)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(18)
+        .onAppear {
+            if store.selectedSkyDiveId.isEmpty, let first = store.skyDiveDives.first {
+                Task { await store.loadSkyDiveDetail(jsonStr(first, "id")) }
+            }
+        }
+    }
+
+    private func stageCard(title: String, stage: [String: Any]) -> some View {
+        let st = jsonStr(stage, "state", default: "pending")
+        let model = jsonStr(stage, "model")
+        let out = jsonStr(stage, "output")
+        let err = jsonStr(stage, "error")
+        return GlassCard(cornerRadius: 12, padding: 13, elevation: .sm, interactive: true) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(title).font(.system(size: 13, weight: .semibold))
+                    Spacer()
+                    StatusBadgePill(
+                        text: "\(st.uppercased())\(model.isEmpty ? "" : " · \(model)")",
+                        color: st == "completed" ? BunnyPalette.positive : (st == "running" ? BunnyPalette.glow : BunnyPalette.muted),
+                        showDot: st == "running"
+                    )
+                }
+                if !out.isEmpty {
+                    Text(out).font(.system(size: 12)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                } else if !err.isEmpty {
+                    Text(err).font(.system(size: 11.5)).foregroundColor(BunnyPalette.negative)
+                } else {
+                    Text(st == "running" ? "Analyzing locally…" : "Waiting for descent…")
+                        .font(.system(size: 11.5)).foregroundColor(BunnyPalette.subtle)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func launchDive() {
+        let topic = store.skyDiveTopic.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !topic.isEmpty else { return }
+        let custom = store.skyDiveCustomTracks
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var payload: [String: Any] = [
+            "topic": topic,
+            "preset": store.skyDivePreset,
+            "localOnly": store.localOnly,
+            "saveToSkyDrive": true,
+        ]
+        if !custom.isEmpty { payload["customTracks"] = custom }
+        if store.selectedModelId != "auto" { payload["model"] = store.selectedModelId }
+        store.skyDiveTopic = ""
+        store.skyDiveCustomTracks = ""
+        Task {
+            let res = await store.sendCommand("skydive.start", data: payload)
+            if res.ok {
+                let d = jsonDict(res.data, "data") ?? res.data
+                let dive = jsonDict(d, "dive") ?? [:]
+                let did = jsonStr(dive, "id")
+                store.showToast("SkyDive launched at 30,000 ft")
+                await store.refreshState()
+                if !did.isEmpty { await store.loadSkyDiveDetail(did) }
+            } else {
+                store.showToast("SkyDive failed: \(res.error ?? "error")")
+            }
         }
     }
 }
@@ -216,6 +466,8 @@ struct SkyDriveScreen: View {
         let rootPath = jsonStr(s, "root", default: "~/BunnySkyDrive")
 
         return VStack(spacing: 12) {
+            OrbitSummary(items: [("Folders", String(folderCount)), ("Files", String(fileCount)),
+                                 ("Stored locally", formatBytes(totalBytes))], available: store.connected)
             // Header stats + search + actions
             GlassCard {
                 VStack(alignment: .leading, spacing: 8) {
@@ -226,37 +478,46 @@ struct SkyDriveScreen: View {
                         VStack(alignment: .leading, spacing: 1) {
                             Text("Bunny SkyDrive · Private Local Cloud")
                                 .font(.system(size: 14, weight: .bold))
-                            Text("\(rootPath) · \(fileCount) files · \(folderCount) folders · \(formatBytes(totalBytes)) · \(versionCount) versions · sync \(syncCursor.prefix(8))")
+                            Text("\(rootPath) · \(versionCount) versions · sync \(syncCursor.prefix(8))")
                                 .font(.system(size: 10.5, design: .monospaced))
                                 .foregroundColor(BunnyPalette.muted)
                                 .lineLimit(1)
                         }
                         Spacer()
-                        Button("Upload…") { pickAndUploadFile() }
-                            .buttonStyle(.borderedProminent)
+                        Button { pickAndUploadFile() } label: {
+                            Label("Upload…", systemImage: "arrow.up.doc")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                            .buttonStyle(GlassPrimaryButtonStyle())
                         Button(store.skyDriveShowTrash ? "Browse Vault" : "Trash (\(trashCount))") {
                             store.skyDriveShowTrash.toggle()
                             Task { await store.loadSkyDrive() }
                         }
+                        .buttonStyle(GlassSecondaryButtonStyle())
                         Button("Refresh") { Task { await store.loadSkyDrive() } }
+                            .buttonStyle(GlassSecondaryButtonStyle())
                     }
 
                     HStack(spacing: 8) {
                         TextField("Search filenames or text content…", text: $store.skyDriveSearchQuery)
-                            .textFieldStyle(.roundedBorder)
+                            .glassInputWell()
                             .onSubmit { runSearch() }
                         Button("Search") { runSearch() }
+                            .buttonStyle(GlassSecondaryButtonStyle())
                             .disabled(store.skyDriveSearchQuery.trimmingCharacters(in: .whitespaces).isEmpty)
                         if !store.skyDriveSearchHits.isEmpty {
                             Button("Clear") { store.skyDriveSearchHits = []; store.skyDriveSearchQuery = "" }
+                                .buttonStyle(GlassSecondaryButtonStyle())
                         }
                         Divider().frame(height: 18)
                         TextField("New folder or note.md…", text: $store.skyDriveNewName)
-                            .textFieldStyle(.roundedBorder)
+                            .glassInputWell()
                             .frame(width: 190)
                         Button("+ Folder") { createFolder() }
+                            .buttonStyle(GlassSecondaryButtonStyle())
                             .disabled(store.skyDriveNewName.trimmingCharacters(in: .whitespaces).isEmpty)
                         Button("+ Note") { createNote() }
+                            .buttonStyle(GlassPrimaryButtonStyle())
                             .disabled(store.skyDriveNewName.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                 }
@@ -337,7 +598,11 @@ struct SkyDriveScreen: View {
                                         else { Task { await store.openSkyDriveFile(hp) } }
                                     } label: {
                                         VStack(alignment: .leading, spacing: 2) {
-                                            Text("\(isDir ? "📁" : "📄") \(hp)").font(.system(size: 12, weight: .semibold)).foregroundColor(BunnyPalette.text)
+                                            HStack(spacing: 6) {
+                                                Image(systemName: isDir ? "folder.fill" : "doc.text.fill")
+                                                    .foregroundColor(isDir ? BunnyPalette.glow : BunnyPalette.muted)
+                                                Text(hp).font(.system(size: 12, weight: .semibold)).foregroundColor(BunnyPalette.text)
+                                            }
                                             if let snip = hit["snippet"] as? String, !snip.isEmpty {
                                                 Text(snip).font(.system(size: 10.5)).foregroundColor(BunnyPalette.muted).lineLimit(2)
                                             }
@@ -413,7 +678,7 @@ struct SkyDriveScreen: View {
                                                 await store.refreshState()
                                             }
                                         }
-                                        .buttonStyle(.borderedProminent)
+                                        .buttonStyle(GlassPrimaryButtonStyle())
                                     }
                                     Button("Share 60m") {
                                         let target = store.skyDriveSelectedPath
@@ -509,7 +774,9 @@ struct SkyDriveScreen: View {
             }
         }
         .padding(18)
-        .onAppear { Task { await store.loadSkyDrive() } }
+        .task(id: store.connected) {
+            if store.connected { await store.loadSkyDrive() }
+        }
     }
 
     private func runSearch() {
@@ -601,24 +868,36 @@ struct SettingsHubScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Text("Settings")
-                    .font(.system(size: 18, weight: .bold))
-                Spacer()
-                Picker("Settings View", selection: $store.settingsSubTab) {
-                    ForEach(SettingsSubTab.allCases) { sub in
-                        Text(sub.rawValue).tag(sub)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("06")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundColor(BunnyPalette.glow)
+                        Text("SYSTEM & POLICY")
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .tracking(0.8)
+                            .foregroundColor(BunnyPalette.muted)
                     }
+                    Text("Settings")
+                        .font(.system(size: 18, weight: .semibold))
+                        .tracking(-0.3)
+                        .foregroundColor(BunnyPalette.text)
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 380)
+                Spacer()
+                SegmentedFieldDock(
+                    options: SettingsSubTab.allCases,
+                    selection: $store.settingsSubTab,
+                    label: { $0.rawValue }
+                )
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 14)
-            .padding(.bottom, 8)
-            Divider().background(BunnyPalette.border)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .background(BunnyPalette.field.opacity(0.76))
+            Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
 
             switch store.settingsSubTab {
             case .general: SettingsScreen(store: store, onDockChanged: onDockChanged)
+            case .connections: ConnectionsScreen(store: store)
             case .models: ModelsScreen(store: store)
             case .voice: VoiceScreen(store: store)
             case .pairing: DevicesScreen(store: store)
@@ -627,234 +906,9 @@ struct SettingsHubScreen: View {
     }
 }
 
-struct SidebarFooterButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 12, weight: .medium))
-            .foregroundColor(BunnyPalette.text)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(configuration.isPressed ? BunnyPalette.elevated : BunnyPalette.field)
-            .overlay(RoundedRectangle(cornerRadius: 7).stroke(BunnyPalette.border, lineWidth: 1))
-            .cornerRadius(7)
-    }
-}
-
-struct GlassCard<Content: View>: View {
-    let content: Content
-    init(@ViewBuilder content: () -> Content) { self.content = content() }
-    var body: some View {
-        content
-            .padding(14)
-            .background(BunnyPalette.elevated.opacity(0.65))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(BunnyPalette.border, lineWidth: 1))
-            .cornerRadius(12)
-    }
-}
-
 // MARK: - 1. Chat Screen
 
-struct ChatScreen: View {
-    @ObservedObject var store: AppStore
-
-    var body: some View {
-        VStack(spacing: 12) {
-            // Top bar
-            HStack(spacing: 10) {
-                Text("Chat & Conversation")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundColor(BunnyPalette.text)
-                Spacer()
-                Picker("Speaker", selection: $store.selectedSpeakerSlot) {
-                    Text("Bunny (Main)").tag(0)
-                    Text("Gada (Slot 1)").tag(1)
-                    Text("Spear (Slot 2)").tag(2)
-                    Text("Chakra (Slot 3)").tag(3)
-                    Text("Sword (Slot 4)").tag(4)
-                }
-                .frame(width: 150)
-
-                Picker("Model", selection: $store.selectedModelId) {
-                    ForEach(store.modelOptions) { opt in
-                        Text(opt.label).tag(opt.id)
-                    }
-                }
-                .frame(width: 220)
-
-                Toggle("Local only", isOn: $store.localOnly)
-                    .toggleStyle(.checkbox)
-
-                Button("New Chat") { store.chatMessages.removeAll() }
-            }
-
-            // Messages
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        if store.chatMessages.isEmpty {
-                            GlassCard {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text("Local-first AI on Apple M6")
-                                        .font(.headline)
-                                    Text("Ask Bunny anything. Local Ollama queries launch automatically; external/tool actions route safely through the Approval Center.")
-                                        .font(.subheadline)
-                                        .foregroundColor(BunnyPalette.muted)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                        ForEach(store.chatMessages) { msg in
-                            VStack(alignment: msg.isUser ? .trailing : .leading, spacing: 4) {
-                                HStack {
-                                    Text(msg.speaker)
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundColor(msg.isUser ? BunnyPalette.glow : BunnyPalette.positive)
-                                    if !msg.meta.isEmpty {
-                                        Text(msg.meta)
-                                            .font(.system(size: 10, design: .monospaced))
-                                            .foregroundColor(BunnyPalette.subtle)
-                                    }
-                                    Spacer()
-                                    Button("Copy") {
-                                        NSPasteboard.general.clearContents()
-                                        NSPasteboard.general.setString(msg.text, forType: .string)
-                                        store.showToast("Copied to clipboard")
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .font(.system(size: 10.5))
-                                }
-                                Text(msg.text)
-                                    .textSelection(.enabled)
-                                    .font(.system(size: 13))
-                                    .foregroundColor(BunnyPalette.text)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .padding(12)
-                            .background(msg.isUser ? BunnyPalette.action.opacity(0.22) : BunnyPalette.elevated.opacity(0.65))
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(msg.isUser ? BunnyPalette.action.opacity(0.5) : BunnyPalette.border, lineWidth: 1))
-                            .cornerRadius(10)
-                            .id(msg.id)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-                .onChange(of: store.chatMessages.count) {
-                    if let last = store.chatMessages.last { proxy.scrollTo(last.id, anchor: .bottom) }
-                }
-            }
-
-            // Inline Voice Quick Bar (Voice Studio folded into Chat + Settings -> Voice)
-            let v = store.voiceState
-            let voiceOpen = jsonBool(v, "open")
-            let voiceStateLabel = jsonStr(v, "state", default: "OFF")
-            let voiceMuted = jsonBool(v, "muted")
-            let voiceCapturing = jsonBool(v, "capturing")
-            HStack(spacing: 8) {
-                Button {
-                    Task {
-                        if !voiceOpen {
-                            let res = await store.sendCommand("voice.session.open", data: ["mode": "push_to_talk"])
-                            if res.ok {
-                                _ = await store.sendCommand("voice.listen.start", data: ["source": "chat_inline"])
-                            } else {
-                                store.showToast("Voice: \(res.error ?? "unavailable")")
-                            }
-                        } else if voiceCapturing {
-                            let tid = jsonStr(v, "activeTurnId")
-                            _ = await store.sendCommand("voice.listen.end", data: ["turnId": tid])
-                        } else {
-                            _ = await store.sendCommand("voice.listen.start", data: ["source": "chat_inline"])
-                        }
-                        await store.refreshState()
-                    }
-                } label: {
-                    Label(voiceCapturing ? "Stop Mic" : (voiceOpen ? "Listen" : "Voice"), systemImage: voiceCapturing ? "waveform.circle.fill" : "mic.fill")
-                        .font(.system(size: 11.5, weight: .medium))
-                }
-                .buttonStyle(.bordered)
-                .tint(voiceCapturing ? BunnyPalette.positive : BunnyPalette.action)
-                .disabled(!store.connected)
-
-                if voiceOpen {
-                    Button(voiceMuted ? "Unmute" : "Mute") {
-                        Task { _ = await store.sendCommand("voice.mute", data: ["muted": !voiceMuted]); await store.refreshState() }
-                    }
-                    .font(.system(size: 11))
-
-                    Button("Barge-In") {
-                        Task { _ = await store.sendCommand("voice.interrupt", data: ["source": "chat_inline"]); await store.refreshState() }
-                    }
-                    .font(.system(size: 11))
-
-                    Button("End") {
-                        Task { _ = await store.sendCommand("voice.session.close", data: ["source": "chat_inline"]); await store.refreshState() }
-                    }
-                    .font(.system(size: 11))
-                    .tint(BunnyPalette.negative)
-
-                    Text(voiceStateLabel)
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .foregroundColor(BunnyPalette.glow)
-                } else {
-                    Text("Voice ready · tap Mic or open Settings → Voice")
-                        .font(.system(size: 11))
-                        .foregroundColor(BunnyPalette.subtle)
-                }
-
-                Spacer()
-                Button("Voice Settings") {
-                    store.settingsSubTab = .voice
-                    store.selectedTab = .settings
-                }
-                .buttonStyle(.borderless)
-                .font(.system(size: 11))
-                .foregroundColor(BunnyPalette.muted)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(BunnyPalette.field)
-            .overlay(RoundedRectangle(cornerRadius: 9).stroke(BunnyPalette.border, lineWidth: 1))
-            .cornerRadius(9)
-
-            // Composer
-            HStack(spacing: 8) {
-                TextField("Message Bunny… (Enter to send)", text: $store.chatDraft)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { triggerSend() }
-
-                Button("Send") { triggerSend() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(store.chatSending || store.chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.connected)
-
-                if store.chatSending || store.activeStoppableItem != nil {
-                    Button("Stop") { Task { await store.stopActive() } }
-                        .tint(BunnyPalette.negative)
-                }
-
-                Button("Delegate") {
-                    let obj = store.chatDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !obj.isEmpty else { return }
-                    store.chatDraft = ""
-                    Task {
-                        let res = await store.sendCommand("mission.create", data: ["objective": obj, "mode": "fast", "localOnly": store.localOnly])
-                        store.showToast(res.ok ? "Mission drafted — open Tasks" : "Failed: \(res.error ?? "error")")
-                        store.tasksSubTab = .agents
-                        store.selectedTab = .tasks
-                        await store.refreshState()
-                    }
-                }
-                .disabled(store.chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.connected)
-            }
-        }
-        .padding(18)
-    }
-
-    private func triggerSend() {
-        let text = store.chatDraft
-        store.chatDraft = ""
-        Task { await store.sendChat(prompt: text) }
-    }
-}
+// ChatScreen now lives in ChatComposer.swift (Claude Code / Codex-grade Markdown & Composer)
 
 // MARK: - 2. Agent Dashboard Screen
 
@@ -864,8 +918,16 @@ struct AgentsScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Agent Dashboard")
-                    .font(.system(size: 18, weight: .bold))
+                HStack {
+                    Text("Agent dashboard").font(.system(size: 26, weight: .semibold))
+                    Spacer()
+                    Button("New mission") { store.tasksSubTab = .projects }.buttonStyle(GlassPrimaryButtonStyle())
+                }
+                OrbitSummary(items: [
+                    ("Active agents", String(store.notchChips.filter { $0.kind == "slot" && $0.isActive }.count)),
+                    ("Running missions", String(store.missions.filter { jsonStr($0, "state") == "running" }.count)),
+                    ("Pending approvals", String(store.pendingApprovals.count))
+                ], available: store.connected)
 
                 // 4 Personal Agent Slots
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
@@ -877,15 +939,33 @@ struct AgentsScreen: View {
                         let st = jsonStr(pres, "state", default: "idle")
                         let lbl = jsonStr(pres, "label", default: names[idx])
                         let weapon = jsonStr(slot, "weapon", default: weapons[idx]).lowercased()
-                        GlassCard {
-                            VStack(spacing: 6) {
-                                if let img = CharacterArt.image(named: "\(weapon).compact") {
-                                    Image(nsImage: img).resizable().scaledToFit().frame(width: 34, height: 34)
+                        GlassCard(cornerRadius: 14, padding: 13, elevation: .sm, interactive: true) {
+                            VStack(spacing: 8) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(
+                                            RadialGradient(
+                                                colors: [BunnyPalette.elevated, BunnyPalette.field],
+                                                center: UnitPoint(x: 0.5, y: 0.35),
+                                                startRadius: 2,
+                                                endRadius: 34
+                                            )
+                                        )
+                                    if let img = CharacterArt.image(named: "\(weapon).compact") {
+                                        Image(nsImage: img).resizable().scaledToFit().padding(6)
+                                    }
                                 }
-                                Text(lbl).font(.system(size: 13, weight: .semibold))
-                                Text(st.uppercased())
-                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                    .foregroundColor(st == "idle" ? BunnyPalette.muted : BunnyPalette.glow)
+                                .frame(width: 48, height: 48)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
+                                )
+                                Text(lbl).font(.system(size: 13, weight: .semibold)).foregroundColor(BunnyPalette.text)
+                                StatusBadgePill(
+                                    text: st.uppercased(),
+                                    color: st == "idle" ? BunnyPalette.muted : BunnyPalette.glow,
+                                    showDot: st != "idle"
+                                )
                             }
                             .frame(maxWidth: .infinity)
                         }
@@ -900,14 +980,14 @@ struct AgentsScreen: View {
                             Spacer()
                             if !store.pendingApprovals.isEmpty {
                                 Button("Review Plan & Approve") { store.selectedTab = .approvals }
-                                    .buttonStyle(.borderedProminent)
+                                    .buttonStyle(GlassPrimaryButtonStyle())
                             }
                         }
                         if store.missions.isEmpty && store.tasks.isEmpty {
                             Text("No active missions or tasks yet. Create one in Projects & Tasks or Chat.")
                                 .foregroundColor(BunnyPalette.muted)
                         } else {
-                            ForEach(Array(store.missions.prefix(15).enumerated()), id: \.offset) { _, m in
+                            ForEach(Array(MissionWords.ordered(store.missions).prefix(15).enumerated()), id: \.offset) { _, m in
                                 let mid = jsonStr(m, "id")
                                 let title = jsonStr(m, "title", default: jsonStr(m, "objective", default: mid))
                                 let state = jsonStr(m, "state")
@@ -920,22 +1000,18 @@ struct AgentsScreen: View {
                                         } label: {
                                             VStack(alignment: .leading, spacing: 2) {
                                                 Text(title).font(.system(size: 13, weight: .semibold)).foregroundColor(BunnyPalette.text)
-                                                Text("ID \(mid.prefix(8)) · State: \(state) · Steps: \(steps.count)")
+                                                Text("ID \(mid.prefix(8)) · State: \(MissionWords.state(m)) · Steps: \(steps.count)")
                                                     .font(.system(size: 11, design: .monospaced))
                                                     .foregroundColor(BunnyPalette.muted)
                                             }
                                         }.buttonStyle(.plain)
                                         Spacer()
                                         if state == "waiting_for_approval" {
-                                            Button("Approve") { store.selectedTab = .approvals }.buttonStyle(.borderedProminent)
+                                            Button("Approve") { store.selectedTab = .approvals }.buttonStyle(GlassPrimaryButtonStyle())
                                         }
-                                        if ["running", "planning", "waiting_for_approval"].contains(state) {
-                                            Button("Stop") {
-                                                Task { _ = await store.sendCommand("mission.stop", data: ["id": mid]); await store.refreshState() }
-                                            }
-                                            .tint(BunnyPalette.negative)
-                                        }
+                                        MissionButtons(mission: m, store: store)
                                     }
+                                    MissionWhy(mission: m, store: store)
                                     if isSelected && !steps.isEmpty {
                                         Divider().background(BunnyPalette.border)
                                         ForEach(Array(steps.enumerated()), id: \.offset) { sIdx, st in
@@ -999,7 +1075,7 @@ struct AgentsScreen: View {
                                     if st == "CREATED" {
                                         Button("Start Planning") {
                                             Task { _ = await store.sendCommand("agent.start", data: ["id": aid]); await store.refreshState() }
-                                        }.buttonStyle(.borderedProminent)
+                                        }.buttonStyle(GlassPrimaryButtonStyle())
                                     }
                                     if st == "RUNNING" {
                                         Button("Pause") { Task { _ = await store.sendCommand("agent.pause", data: ["id": aid]); await store.refreshState() } }
@@ -1033,13 +1109,14 @@ struct ProjectsScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Projects & Tasks").font(.system(size: 18, weight: .bold))
+                Text("Projects & Tasks").font(.system(size: 24, weight: .bold))
+                OrbitSummary(items: [("Projects", String(store.projects.count)), ("Agent slots", String(store.personalAgentSlots.count)), ("Missions", String(store.missions.count))], available: store.connected)
 
                 GlassCard {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Register Workspace").font(.headline)
                         HStack {
-                            TextField("Folder path (/Users/...)", text: $store.projFolderPath).textFieldStyle(.roundedBorder)
+                            TextField("Folder path (/Users/...)", text: $store.projFolderPath).glassInputWell()
                             Button("Browse…") {
                                 let panel = NSOpenPanel()
                                 panel.canChooseFiles = false
@@ -1051,8 +1128,8 @@ struct ProjectsScreen: View {
                             }
                         }
                         HStack {
-                            TextField("Project name", text: $store.projName).textFieldStyle(.roundedBorder)
-                            TextField("Description (optional)", text: $store.projDesc).textFieldStyle(.roundedBorder)
+                            TextField("Project name", text: $store.projName).glassInputWell()
+                            TextField("Description (optional)", text: $store.projDesc).glassInputWell()
                             Button("Register") {
                                 Task {
                                     let res = await store.sendCommand("project.add", data: ["path": store.projFolderPath, "name": store.projName, "description": store.projDesc])
@@ -1060,7 +1137,7 @@ struct ProjectsScreen: View {
                                     await store.refreshState()
                                 }
                             }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(GlassPrimaryButtonStyle())
                             .disabled(store.projFolderPath.isEmpty || store.projName.isEmpty)
                         }
                     }
@@ -1087,7 +1164,7 @@ struct ProjectsScreen: View {
                 GlassCard {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Submit Multi-Agent Mission").font(.headline)
-                        TextField("Mission objective…", text: $store.missionObjective).textFieldStyle(.roundedBorder)
+                        TextField("Mission objective…", text: $store.missionObjective).glassInputWell()
                         Button("Propose Plan") {
                             var payload: [String: Any] = ["objective": store.missionObjective, "mode": "fast", "localOnly": store.localOnly]
                             if !store.selectedProjectId.isEmpty { payload["projectId"] = store.selectedProjectId }
@@ -1100,7 +1177,7 @@ struct ProjectsScreen: View {
                                 await store.refreshState()
                             }
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(GlassPrimaryButtonStyle())
                         .disabled(store.missionObjective.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                 }
@@ -1108,16 +1185,15 @@ struct ProjectsScreen: View {
                 GlassCard {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Create Agent Team").font(.headline)
-                        TextField("Team objective…", text: $store.teamObjective).textFieldStyle(.roundedBorder)
-                        TextField("Output folder (optional)", text: $store.teamOutputDir).textFieldStyle(.roundedBorder)
+                        TextField("Team objective…", text: $store.teamObjective).glassInputWell()
+                        TextField("Output folder (optional)", text: $store.teamOutputDir).glassInputWell()
                         Text("Requirements (one per line: `check [value] | description` — supports html_id, html_text, markdown_heading, link_to, dataset_values, no_external_resources)")
                             .font(.system(size: 10.5)).foregroundColor(BunnyPalette.muted)
                         TextEditor(text: $store.teamRequirementsText)
                             .font(.system(size: 11.5, design: .monospaced))
                             .frame(height: 68)
                             .padding(4)
-                            .background(BunnyPalette.field)
-                            .cornerRadius(6)
+                            .insetGlassWell(cornerRadius: 8)
                         Button("Create Team") {
                             let parsedReqs = parseTeamRequirements(store.teamRequirementsText)
                             var team: [String: Any] = ["requirements": parsedReqs]
@@ -1134,6 +1210,7 @@ struct ProjectsScreen: View {
                                 await store.refreshState()
                             }
                         }
+                        .buttonStyle(GlassPrimaryButtonStyle())
                         .disabled(store.teamObjective.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                 }
@@ -1143,115 +1220,7 @@ struct ProjectsScreen: View {
     }
 }
 
-// MARK: - 3b. Connected Task Screen
-
-struct ConnectedTaskScreen: View {
-    @ObservedObject var store: AppStore
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("New Connected Task").font(.system(size: 18, weight: .bold))
-
-                GlassCard {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("Connected Folders (\(store.connectorRoots.count))").font(.headline)
-                            Spacer()
-                            Button("Refresh") { Task { await store.loadConnectorRoots() } }
-                            Button("Add Folder…") {
-                                let panel = NSOpenPanel()
-                                panel.canChooseFiles = false
-                                panel.canChooseDirectories = true
-                                if panel.runModal() == .OK, let u = panel.url {
-                                    let slug = u.lastPathComponent.lowercased().replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
-                                    var roots = store.connectorRoots
-                                    roots.append(["id": slug.isEmpty ? "folder" : slug, "label": u.lastPathComponent, "path": u.path])
-                                    Task {
-                                        _ = await store.sendCommand("connector.roots.set", data: ["roots": roots])
-                                        await store.loadConnectorRoots()
-                                    }
-                                }
-                            }
-                        }
-                        ForEach(Array(store.connectorRoots.enumerated()), id: \.offset) { idx, r in
-                            HStack {
-                                Text("\(jsonStr(r, "label")) — \(jsonStr(r, "path"))")
-                                    .font(.system(size: 12, design: .monospaced))
-                                Spacer()
-                                Button("Remove") {
-                                    var roots = store.connectorRoots
-                                    roots.remove(at: idx)
-                                    Task {
-                                        _ = await store.sendCommand("connector.roots.set", data: ["roots": roots])
-                                        await store.loadConnectorRoots()
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                GlassCard {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Plan Local Read-Only Connected Task").font(.headline)
-                        TextField("Goal…", text: $store.connGoal).textFieldStyle(.roundedBorder)
-                        Button(store.connGenerating ? "Planning…" : "Generate Plan") {
-                            store.connGenerating = true
-                            store.connReviewed = false
-                            let localOllama = store.modelOptions.first(where: { $0.provider == "ollama" && $0.isLocal })?.model ?? "qwen3.5:9b"
-                            let envelope: [String: Any] = [
-                                "maxModelCalls": 10, "maxWallMs": 3600000,
-                                "sideEffects": false, "background": false, "localOnly": true
-                            ]
-                            Task {
-                                let res = await store.sendCommand("ptask.plan", data: [
-                                    "request": store.connGoal, "projectId": "personal",
-                                    "model": store.connSelectedModel.isEmpty ? localOllama : store.connSelectedModel,
-                                    "envelope": envelope
-                                ], longTimeout: true)
-                                store.connGenerating = false
-                                if res.ok {
-                                    store.pendingPlan = jsonDict(res.data, "data") ?? res.data
-                                } else {
-                                    store.showToast("Plan failed: \(res.error ?? "error")")
-                                }
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(store.connGenerating || store.connGoal.trimmingCharacters(in: .whitespaces).isEmpty)
-
-                        if let plan = store.pendingPlan {
-                            Text(prettyJSON(plan))
-                                .font(.system(size: 11, design: .monospaced))
-                                .padding(8)
-                                .background(BunnyPalette.field)
-                                .cornerRadius(8)
-                            Toggle("I reviewed these steps and permissions", isOn: $store.connReviewed)
-                            HStack {
-                                Button("Create Task") {
-                                    guard let spec = plan["spec"] else { return }
-                                    let envelope: [String: Any] = ["maxModelCalls": 10, "maxWallMs": 3600000, "sideEffects": false, "background": false, "localOnly": true]
-                                    Task {
-                                        let res = await store.sendCommand("ptask.create", data: ["spec": spec, "envelope": envelope])
-                                        store.pendingPlan = nil
-                                        store.showToast(res.ok ? "Connected Task created" : "Error: \(res.error ?? "failed")")
-                                        await store.refreshState()
-                                    }
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(!store.connReviewed)
-                                Button("Discard") { store.pendingPlan = nil }
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(18)
-        }
-        .onAppear { Task { await store.loadConnectorRoots() } }
-    }
-}
+// ConnectedTaskScreen now lives in ConnectionsHub.swift
 
 // MARK: - 4. Approval Center Screen
 
@@ -1261,11 +1230,10 @@ struct ApprovalsScreen: View {
     var body: some View {
         HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Approval Center (\(store.pendingApprovals.count))")
-                    .font(.system(size: 18, weight: .bold))
+                GlassChapterHeader(index: "04", eyebrow: "Security Authority", title: "Approval Center (\(store.pendingApprovals.count))")
                 if store.pendingApprovals.isEmpty {
                     GlassCard {
-                        Text("No pending approvals. All consequential actions and plans will pause here for your explicit review.")
+                        Text(store.connected ? "No pending approvals. Actions and plans requiring review will appear here." : "Connect to Bunny Host to check pending approvals.")
                             .foregroundColor(BunnyPalette.muted)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -1338,16 +1306,27 @@ struct ApprovalsScreen: View {
                                     Text(diff).font(.system(size: 11, design: .monospaced)).frame(maxWidth: .infinity, alignment: .leading)
                                 }.frame(maxHeight: 280)
                             }
+                            if let problem = store.approvalProblem, problem.key == item.key {
+                                Label(problem.text, systemImage: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 12, weight: .semibold)).foregroundColor(BunnyPalette.warning)
+                                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                            }
                             HStack(spacing: 10) {
                                 if item.category == "action" && store.inspectedActionKey != item.key {
                                     Button("Inspect Action") { Task { await store.inspectAction(item) } }
+                                        .buttonStyle(GlassSecondaryButtonStyle())
                                 }
-                                Button("✓ Approve") { Task { await store.decideApproval(item, approve: true) } }
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(BunnyPalette.positive)
+                                Button { Task { await store.decideApproval(item, approve: true) } } label: {
+                                    Label("Approve", systemImage: "checkmark")
+                                        .font(.system(size: 12, weight: .semibold))
+                                }
+                                    .buttonStyle(GlassPrimaryButtonStyle(tint: BunnyPalette.positive))
                                     .disabled(item.category == "action" && store.inspectedActionKey != item.key)
-                                Button("✗ Deny") { Task { await store.decideApproval(item, approve: false) } }
-                                    .tint(BunnyPalette.negative)
+                                Button { Task { await store.decideApproval(item, approve: false) } } label: {
+                                    Label("Deny", systemImage: "xmark")
+                                        .font(.system(size: 12, weight: .semibold))
+                                }
+                                    .buttonStyle(GlassDangerButtonStyle())
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1379,105 +1358,168 @@ struct VoiceScreen: View {
         let mode = jsonStr(v, "mode", default: "push_to_talk")
         let errMsg = jsonDict(v, "error").map { jsonStr($0, "message") } ?? ""
         let devs = jsonDict(v, "devices") ?? [:]
+        let noInput = (jsonDict(devs, "input")?["present"] as? Bool) == false
+        let micBlocked = noInput || jsonStr(devs, "micPrivacy") == "deny"
+
+        let voiceOrbState: BunnyOrbState = {
+            switch st.uppercased() {
+            case "LISTENING", "ARMING": return .listening
+            case "TRANSCRIBING", "PROCESSING": return .solving
+            case "SPEAKING": return .composing
+            default: return .working
+            }
+        }()
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Voice Studio (Native macOS Worker)").font(.system(size: 18, weight: .bold))
+                GlassChapterHeader(index: "VOICE", eyebrow: "Native macOS Worker", title: "Voice Studio")
                 Spacer()
-                Text(isOpen ? "\(st) · \(mode)" : "SESSION CLOSED")
-                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(isOpen ? BunnyPalette.positive.opacity(0.25) : BunnyPalette.elevated)
-                    .cornerRadius(8)
+                StatusBadgePill(
+                    text: isOpen ? "\(st) · \(mode)" : "SESSION CLOSED",
+                    color: isOpen ? BunnyPalette.positive : BunnyPalette.muted,
+                    showDot: isOpen
+                )
             }
 
+            OrbitSummary(items: [("Session", isOpen ? "Open" : "Closed"),
+                                 ("Mode", mode.replacingOccurrences(of: "_", with: " ").capitalized),
+                                 ("Input", muted ? "Muted" : st.capitalized)], available: store.connected)
+            if isOpen && micBlocked {
+                Text(noInput ? "No microphone detected. Connect an input device or use a text turn below." : "Microphone access denied. Check Privacy & Security in System Settings.")
+                    .foregroundColor(BunnyPalette.warning)
+            }
             if !errMsg.isEmpty {
                 Text(errMsg).foregroundColor(BunnyPalette.warning).font(.system(size: 12))
             }
 
-            GlassCard {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        Button(isOpen ? "Close Voice Session" : "Open Voice Session") {
-                            Task {
-                                if isOpen {
-                                    _ = await store.sendCommand("voice.session.close", data: ["source": "button"])
-                                } else {
-                                    let res = await store.sendCommand("voice.session.open", data: ["mode": "push_to_talk"])
-                                    if !res.ok { store.showToast("Voice open: \(res.error ?? "failed")") }
-                                }
-                                await store.refreshState()
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-
-                        Button("Start Listening") {
-                            Task { _ = await store.sendCommand("voice.listen.start", data: ["source": "button"]); await store.refreshState() }
-                        }.disabled(!isOpen)
-
-                        Button("Stop Listening") {
-                            let tid = jsonStr(v, "activeTurnId")
-                            Task { _ = await store.sendCommand("voice.listen.end", data: ["turnId": tid]); await store.refreshState() }
-                        }.disabled(!isOpen)
-
-                        Button("⚡ Barge-In") {
-                            Task { _ = await store.sendCommand("voice.interrupt", data: ["source": "button"]); await store.refreshState() }
-                        }.disabled(!isOpen)
-
-                        Button(muted ? "Unmute Mic" : "Mute Mic") {
-                            Task { _ = await store.sendCommand("voice.mute", data: ["muted": !muted]); await store.refreshState() }
-                        }.disabled(!isOpen)
-
-                        Button(mode == "hands_free" && isOpen ? "Stop Hands-Free" : "Hands-Free") {
-                            Task {
-                                if mode == "hands_free" && isOpen {
-                                    _ = await store.sendCommand("voice.session.open", data: ["mode": "push_to_talk"])
-                                } else {
-                                    _ = await store.sendCommand("voice.session.open", data: ["mode": "hands_free"])
-                                    _ = await store.sendCommand("voice.listen.start", data: ["source": "hands_free"])
-                                }
-                                await store.refreshState()
-                            }
-                        }
+            GlassCard(cornerRadius: 16, padding: 16, elevation: .md, interactive: true) {
+                HStack(spacing: 18) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(
+                                RadialGradient(
+                                    colors: [BunnyPalette.elevated, BunnyPalette.field],
+                                    center: .center,
+                                    startRadius: 4,
+                                    endRadius: 56
+                                )
+                            )
+                        ThinkingOrbView(state: voiceOrbState, size: .hero64, paused: !isOpen || muted)
                     }
+                    .frame(width: 88, height: 88)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.22), (isOpen ? BunnyPalette.positive : BunnyPalette.glow).opacity(0.32), Color.white.opacity(0.05)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 1
+                            )
+                    )
 
-                    HStack {
-                        Text("Devices: Input = \(jsonDict(devs, "input").map { jsonStr($0, "name", default: "none") } ?? "none") · Output = \(jsonDict(devs, "output").map { jsonStr($0, "name", default: "none") } ?? "none") · Mic Privacy = \(jsonStr(devs, "micPrivacy", default: "unknown"))")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(BunnyPalette.muted)
-                        Spacer()
-                        Button("Grant macOS Mic & Speech Access") {
-                            AVCaptureDevice.requestAccess(for: .audio) { granted in
-                                DispatchQueue.main.async {
-                                    store.micAuthStatus = granted ? "authorized" : "denied"
-                                    store.showToast(granted ? "Microphone authorized" : "Microphone denied in System Settings")
+                    VStack(alignment: .leading, spacing: 10) {
+                        AdaptiveToolbar(spacing: 8) {
+                            HStack(spacing: 8) {
+                                Button(isOpen ? "Close Session" : "Open Voice Session") {
+                                    Task {
+                                        if isOpen {
+                                            _ = await store.sendCommand("voice.session.close", data: ["source": "button"])
+                                        } else {
+                                            let res = await store.sendCommand("voice.session.open", data: ["mode": "push_to_talk"])
+                                            if !res.ok { store.showToast("Voice open: \(res.error ?? "failed")") }
+                                        }
+                                        await store.refreshState()
+                                    }
                                 }
+                                .buttonStyle(GlassPrimaryButtonStyle(tint: isOpen ? BunnyPalette.negative : BunnyPalette.action))
+
+                                Button("Start Listening") {
+                                    Task { _ = await store.sendCommand("voice.listen.start", data: ["source": "button"]); await store.refreshState() }
+                                }
+                                .buttonStyle(GlassSecondaryButtonStyle())
+                                .disabled(!isOpen || micBlocked || jsonBool(v, "capturing"))
+
+                                Button("Stop") {
+                                    let tid = store.inputTurn
+                                    Task { _ = await store.sendCommand("voice.listen.end", data: ["turnId": tid]); await store.refreshState() }
+                                }
+                                .buttonStyle(GlassSecondaryButtonStyle())
+                                .disabled(!isOpen || !jsonBool(v, "capturing"))
                             }
-                            SFSpeechRecognizer.requestAuthorization { status in
-                                DispatchQueue.main.async {
-                                    store.speechAuthStatus = (status == .authorized) ? "authorized" : "not_authorized"
+                        } trailing: {
+                            HStack(spacing: 8) {
+                                Button {
+                                    Task { _ = await store.sendCommand("voice.interrupt", data: ["source": "button"]); await store.refreshState() }
+                                } label: {
+                                    Label("Barge-In", systemImage: "bolt.fill")
                                 }
+                                .buttonStyle(GlassSecondaryButtonStyle())
+                                .disabled(!isOpen)
+
+                                Button(muted ? "Unmute" : "Mute") {
+                                    Task { _ = await store.sendCommand("voice.mute", data: ["muted": !muted]); await store.refreshState() }
+                                }
+                                .buttonStyle(GlassSecondaryButtonStyle())
+                                .disabled(!isOpen)
+
+                                Button(mode == "hands_free" && isOpen ? "Stop Hands-Free" : "Hands-Free") {
+                                    Task {
+                                        if mode == "hands_free" && isOpen {
+                                            _ = await store.sendCommand("voice.session.open", data: ["mode": "push_to_talk"])
+                                        } else {
+                                            _ = await store.sendCommand("voice.session.open", data: ["mode": "hands_free"])
+                                            _ = await store.sendCommand("voice.listen.start", data: ["source": "hands_free"])
+                                        }
+                                        await store.refreshState()
+                                    }
+                                }
+                                .buttonStyle(GlassSecondaryButtonStyle())
                             }
                         }
-                        .font(.system(size: 11))
+
+                        HStack {
+                            Text("Input: \(jsonDict(devs, "input").map { jsonStr($0, "name", default: "none") } ?? "none") · Output: \(jsonDict(devs, "output").map { jsonStr($0, "name", default: "none") } ?? "none") · Mic: \(jsonStr(devs, "micPrivacy", default: "unknown"))")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundColor(BunnyPalette.muted)
+                            Spacer()
+                            Button("Grant Mic & Speech") {
+                                AVCaptureDevice.requestAccess(for: .audio) { granted in
+                                    DispatchQueue.main.async {
+                                        store.micAuthStatus = granted ? "authorized" : "denied"
+                                        store.showToast(granted ? "Microphone authorized" : "Microphone denied in System Settings")
+                                    }
+                                }
+                                SFSpeechRecognizer.requestAuthorization { status in
+                                    DispatchQueue.main.async {
+                                        store.speechAuthStatus = (status == .authorized) ? "authorized" : "not_authorized"
+                                    }
+                                }
+                            }
+                            .buttonStyle(GlassSecondaryButtonStyle())
+                        }
                     }
                 }
             }
 
-            HStack {
+            HStack(spacing: 8) {
                 TextField("Send text turn to Voice pipeline (e.g. 'what are my agents doing?')…", text: $store.voiceTextTurn)
-                    .textFieldStyle(.roundedBorder)
+                    .glassInputWell()
                 Button("Ask") {
                     let t = store.voiceTextTurn
-                    store.voiceTextTurn = ""
                     Task {
-                        if !isOpen { _ = await store.sendCommand("voice.session.open", data: ["mode": "push_to_talk"]) }
+                        if !isOpen {
+                            let opened = await store.sendCommand("voice.session.open", data: ["mode": "push_to_talk"])
+                            guard opened.ok else { store.showToast("Voice open failed: " + (opened.error ?? "Unavailable")); return }
+                        }
                         let res = await store.sendCommand("voice.text", data: ["text": t])
+                        if res.ok && store.voiceTextTurn == t { store.voiceTextTurn = "" }
                         if !res.ok { store.showToast("Voice text failed: \(res.error ?? "error")") }
                         await store.refreshState()
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(GlassPrimaryButtonStyle())
                 .disabled(store.voiceTextTurn.trimmingCharacters(in: .whitespaces).isEmpty)
             }
 
@@ -1606,45 +1648,75 @@ struct LotusScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Lotus Memory (\(store.lotusMemories.count))").font(.system(size: 18, weight: .bold))
+                GlassChapterHeader(index: "05", eyebrow: "What your agents know", title: "Memory")
+                OrbitSummary(items: [("Known by every agent", String(jsonInt(store.sharedMemory, "total"))),
+                                     ("Shown below", String(store.lotusMemories.count)), ("Projects", String(store.projects.count))],
+                             available: store.connected)
 
                 GlassCard {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Remember Note").font(.headline)
-                        HStack {
+                        Text("Remember something").font(.headline)
+                        Text(store.lotusLayer == "shared"
+                             ? "The chat, every task and all four agents read this. A question gets up to six notes that fit, a Mission the eight closest."
+                             : "Only this agent is given these notes, also when Claude or Codex does its work. Choose Every agent to share one.")
+                            .font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted)
+                        HStack(spacing: 8) {
                             Picker("Scope", selection: $store.lotusLayer) {
-                                Text("Gada (agent:1)").tag("agent:1")
-                                Text("Spear (agent:2)").tag("agent:2")
-                                Text("Chakra (agent:3)").tag("agent:3")
-                                Text("Sword (agent:4)").tag("agent:4")
-                            }.frame(width: 150)
-                            TextField("Key", text: $store.lotusKey).textFieldStyle(.roundedBorder)
-                            TextField("Value", text: $store.lotusValue).textFieldStyle(.roundedBorder)
+                                Text("Every agent").tag("shared")
+                                Text("Only Gada").tag("agent:1")
+                                Text("Only Spear").tag("agent:2")
+                                Text("Only Chakra").tag("agent:3")
+                                Text("Only Sword").tag("agent:4")
+                            }.labelsHidden().frame(width: 145)
+                            TextField("Name", text: $store.lotusKey).glassInputWell()
+                            TextField("What to remember", text: $store.lotusValue).glassInputWell()
                             Button("Remember") {
                                 Task {
-                                    let sc = store.lotusLayer.hasPrefix("agent:") ? store.lotusLayer : "agent:1"
-                                    let res = await store.sendCommand("lotus.remember", data: ["scope": sc, "layer": "central", "key": store.lotusKey, "value": store.lotusValue, "origin": "user"])
-                                    store.showToast(res.ok ? "Saved to Lotus Memory" : "Error: \(res.error ?? "failed")")
-                                    store.lotusKey = ""; store.lotusValue = ""
+                                    let sc = store.lotusLayer, stays = sc == "shared" && store.lotusLocalOnly
+                                    let res = await store.sendCommand("lotus.remember", data: ["scope": sc, "layer": "central", "key": store.lotusKey, "value": store.lotusValue, "origin": "user", "localOnly": stays])
+                                    store.showToast(res.ok ? "Remembered" : "Error: \(res.error ?? "failed")")
+                                    if res.ok { store.lotusKey = ""; store.lotusValue = ""; store.lotusLocalOnly = false }
                                     await store.refreshState()
                                 }
                             }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(GlassPrimaryButtonStyle())
                             .disabled(store.lotusKey.isEmpty || store.lotusValue.isEmpty)
+                        }
+                        if store.lotusLayer == "shared" {
+                            Toggle("Stays on this Mac: never given to Claude, Codex or another cloud model", isOn: $store.lotusLocalOnly)
+                                .toggleStyle(.checkbox).font(.system(size: 11.5))
                         }
                     }
                 }
 
+                if store.lotusLayer == "shared" && !store.suggestions.isEmpty {
+                    GlassCard {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Worth remembering?").font(.headline)
+                            Text("Sentences from your chat and from finished work. No agent reads them before you keep them.")
+                                .font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted)
+                            ForEach(store.suggestions.map { (id: jsonStr($0, "id"), row: $0) }, id: \.id) { SuggestionRow(suggestion: $0.row, store: store) }
+                        }
+                    }
+                }
+                if store.lotusLayer == "shared" { CategoriesCard(store: store) }
+
                 GlassCard {
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            TextField("Search / recall memory…", text: $store.lotusQuery).textFieldStyle(.roundedBorder)
-                            Button("Recall") {
+                        HStack(spacing: 8) {
+                            TextField("Ask in your own words, as an agent would…", text: $store.lotusQuery).glassInputWell()
+                                .onChange(of: store.lotusQuery) { store.lotusRecallResult = "" }
+                            Button("Find") {
                                 Task {
-                                    let res = await store.sendCommand("lotus.recall", data: ["slot": 1, "query": store.lotusQuery])
-                                    store.lotusRecallResult = prettyJSON(res.data)
+                                    await store.recallMemory()
                                 }
-                            }.disabled(store.lotusQuery.isEmpty)
+                            }
+                            .buttonStyle(GlassSecondaryButtonStyle())
+                            .disabled(store.lotusQuery.isEmpty)
+                        }
+                        if store.lotusLayer == "shared" && !jsonBool(store.sharedMemory, "byMeaning", default: true) {
+                            Text("Bunny finds entries only by exact words now: the search model does not answer. Start Ollama, or install it with: ollama pull nomic-embed-text")
+                                .font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted).textSelection(.enabled)
                         }
                         if !store.lotusRecallResult.isEmpty {
                             Text(store.lotusRecallResult).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
@@ -1654,15 +1726,28 @@ struct LotusScreen: View {
 
                 GlassCard {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Stored Memories").font(.headline)
+                        Text(store.lotusLayer == "shared" ? "What every agent knows" : "What only this agent knows").frame(maxWidth: .infinity, alignment: .leading).font(.headline)
                         ForEach(Array(store.lotusMemories.enumerated()), id: \.offset) { _, m in
-                            let mid = jsonStr(m, "id")
+                            let mid = jsonStr(m, "id"), stays = jsonBool(m, "localOnly")
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("\(jsonStr(m, "key")) [\(jsonStr(m, "layer"))]").font(.system(size: 12.5, weight: .semibold))
+                                    Text(jsonStr(m, "key") + (stays ? " · stays on this Mac" : "")).font(.system(size: 12.5, weight: .semibold))
                                     Text(jsonStr(m, "value")).font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted)
                                 }
                                 Spacer()
+                                if store.lotusLayer == "shared" {
+                                    if !store.categories.isEmpty {
+                                        Picker("Category", selection: Binding(get: { jsonStr(m, "category") }, set: { chosen in
+                                            Task { _ = await store.sendCommand("category.note", data: ["id": mid, "category": chosen.isEmpty ? NSNull() : chosen]); await store.refreshState() }
+                                        })) {
+                                            Text("No category").tag("")
+                                            ForEach(store.categories.map { (id: jsonStr($0, "id"), name: jsonStr($0, "name")) }, id: \.id) { Text($0.name).tag($0.id) }
+                                        }.labelsHidden().frame(width: 130)
+                                    }
+                                    Button(stays ? "Let cloud models read it" : "Keep on this Mac") {
+                                        Task { _ = await store.sendCommand("lotus.private", data: ["id": mid, "localOnly": !stays]); await store.refreshState() }
+                                    }
+                                }
                                 Button("Forget") {
                                     Task { _ = await store.sendCommand("lotus.forget", data: ["id": mid]); await store.refreshState() }
                                 }.tint(BunnyPalette.negative)
@@ -1677,6 +1762,54 @@ struct LotusScreen: View {
     }
 }
 
+/// What belongs together, which agent does it, and how many notes go with it.
+struct CategoriesCard: View {
+    @ObservedObject var store: AppStore
+    private func send(_ action: String, _ data: [String: Any], done: String) {
+        Task {
+            let res = await store.sendCommand(action, data: data)
+            store.showToast(res.ok ? done : "Error: \(res.error ?? "failed")")
+            if res.ok && data["text"] != nil { store.categoryText = "" }
+            await store.refreshState()
+        }
+    }
+
+    var body: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Categories").font(.headline)
+                Text("Work from the chat is prepared for the agent of its category, with the notes that belong to it. Bunny sorts both by itself, on this Mac.")
+                    .font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted)
+                HStack(spacing: 8) {
+                    TextField("3D for Gada: models and scenes in Blender", text: $store.categoryText).glassInputWell()
+                    Button("Save") { send("category.save", ["text": store.categoryText], done: "Category saved") }
+                        .buttonStyle(GlassPrimaryButtonStyle())
+                        .disabled(store.categoryText.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                ForEach(store.categories.map { (id: jsonStr($0, "id"), row: $0) }, id: \.id) { item in
+                    let notes = store.lotusMemories.filter { jsonStr($0, "category") == item.id }.count
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(jsonStr(item.row, "name")).font(.system(size: 12.5, weight: .semibold))
+                            Text((jsonStr(item.row, "about").isEmpty ? "" : jsonStr(item.row, "about") + " · ") + (notes == 1 ? "1 note" : "\(notes) notes"))
+                                .font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted)
+                        }
+                        Spacer()
+                        Picker("Agent", selection: Binding(get: { jsonInt(item.row, "slot") }, set: { slot in
+                            send("category.save", ["name": jsonStr(item.row, "name"), "slot": slot == 0 ? NSNull() : slot], done: "Category saved")
+                        })) {
+                            Text("No agent").tag(0)
+                            ForEach(1...4, id: \.self) { Text(store.agentName($0)).tag($0) }
+                        }.labelsHidden().frame(width: 130)
+                        Button("Remove") { send("category.forget", ["name": item.id], done: "Category removed. Its notes stay.") }.tint(BunnyPalette.negative)
+                    }
+                    .padding(8).background(BunnyPalette.field).cornerRadius(8)
+                }
+            }
+        }
+    }
+}
+
 // MARK: - 8. Models & AI Section (inside Settings)
 
 struct ModelsScreen: View {
@@ -1685,28 +1818,48 @@ struct ModelsScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                OrbitSummary(items: [("Model selection", store.selectedModelId == "auto" ? "Auto" : "Manual"),
+                                     ("Providers", store.connected ? String(store.providers.count) : "Offline"),
+                                     ("Local only", store.localOnly ? "On" : "Off")])
                 HStack {
-                    Text("Models & Local AI Providers").font(.system(size: 18, weight: .bold))
+                    GlassChapterHeader(index: "MODELS", eyebrow: "Local-First Runtime", title: "Models & Local AI Providers")
                     Spacer()
-                    Button("Discover Ollama Models") {
+                    Button("Discover Ollama") {
                         Task {
                             let res = await store.sendCommand("ma4.discover", data: [:])
                             store.showToast(res.ok ? "Ollama discovery refreshed" : "Error: \(res.error ?? "failed")")
                             await store.refreshState()
                         }
-                    }.buttonStyle(.borderedProminent)
-                    Button("Test Hosted Connection") {
+                    }.buttonStyle(GlassPrimaryButtonStyle())
+                    Button("Test Hosted") {
                         Task {
                             let res = await store.sendCommand("intelligence.test", data: [:])
                             store.showToast(res.ok ? "Connection check completed" : "Error: \(res.error ?? "failed")")
                             await store.refreshState()
                         }
-                    }
-                    Button("Scan Local M6 Stack") {
+                    }.buttonStyle(GlassSecondaryButtonStyle())
+                    Button("Scan Local Stack") {
                         Task {
                             let res = await store.sendCommand("macos.bridge.status", data: [:])
                             if res.ok { store.macEcosystem = jsonDict(res.data, "data") ?? res.data }
                         }
+                    }.buttonStyle(GlassSecondaryButtonStyle())
+                }
+
+                if let use = store.tokenUse {
+                    GlassCard {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Tokens used").font(.system(size: 13, weight: .semibold)).foregroundColor(BunnyPalette.text)
+                            ForEach([("Today", "today"), ("Last 7 days", "week")], id: \.1) { title, key in
+                                let day = jsonDict(use, key) ?? [:]
+                                Text("\(title): \(TokenWords.short(TokenWords.total(day)))").font(.system(size: 12, weight: .semibold)).foregroundColor(BunnyPalette.text)
+                                ForEach(TokenWords.rows(day), id: \.name) { row in
+                                    Text("\(row.name): \(row.used)").font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted)
+                                }
+                            }
+                            Text("Counted when an answer ends. Answers you stop halfway are not included.").font(.system(size: 11)).foregroundColor(BunnyPalette.subtle)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
 
@@ -1768,57 +1921,7 @@ struct DevicesScreen: View {
     @ObservedObject var store: AppStore
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Text("Device Pairing (\(store.devices.count))").font(.system(size: 18, weight: .bold))
-                    Spacer()
-                    Button("🔑 Generate 10-Min Pairing Code") {
-                        Task {
-                            let res = await store.sendCommand("pairing.create", data: [:])
-                            let code = jsonStr(res.data, "pairCode", default: jsonStr(jsonDict(res.data, "data") ?? [:], "pairCode"))
-                            store.lastPairCode = code.isEmpty ? prettyJSON(res.data) : code
-                            await store.refreshState()
-                        }
-                    }.buttonStyle(.borderedProminent)
-                }
-
-                if let code = store.lastPairCode {
-                    GlassCard {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Active Pairing Code (valid 10 min)").font(.caption).foregroundColor(BunnyPalette.muted)
-                            Text(code).font(.system(size: 24, weight: .bold, design: .monospaced)).foregroundColor(BunnyPalette.positive).textSelection(.enabled)
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-
-                GlassCard {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if store.devices.isEmpty {
-                            Text("No paired companion devices yet.").foregroundColor(BunnyPalette.muted)
-                        }
-                        ForEach(Array(store.devices.enumerated()), id: \.offset) { _, d in
-                            let id = jsonStr(d, "id")
-                            let revoked = jsonBool(d, "revoked")
-                            HStack {
-                                VStack(alignment: .leading) {
-                                    Text(jsonStr(d, "name", default: id)).font(.system(size: 13, weight: .semibold))
-                                    Text("ID \(id.prefix(8)) · \(revoked ? "Revoked" : "Active")").font(.system(size: 11, design: .monospaced)).foregroundColor(BunnyPalette.muted)
-                                }
-                                Spacer()
-                                Button("Revoke") {
-                                    Task { _ = await store.sendCommand("device.revoke", data: ["id": id]); await store.refreshState() }
-                                }
-                                .disabled(revoked)
-                                .tint(BunnyPalette.negative)
-                            }
-                            .padding(8).background(BunnyPalette.field).cornerRadius(8)
-                        }
-                    }
-                }
-            }
-            .padding(18)
-        }
+        TimelineView(.periodic(from: .now, by: 15)) { context in MacPairingHubView(store: store, now: context.date) }
     }
 }
 
@@ -1837,35 +1940,40 @@ struct SettingsScreen: View {
 
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Settings & Policy").font(.system(size: 18, weight: .bold))
+                Text("Settings & Policy").font(.system(size: 24, weight: .bold))
+                OrbitSummary(items: [("Dock edge", store.config.edge.rawValue), ("Notch theme", store.config.notchTheme), ("Reduced motion", store.config.reducedMotion ? "On" : "Off")])
 
                 GlassCard {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Glass Notch Appearance & Docking").font(.headline)
-                        Picker("Dock Edge", selection: Binding(
-                            get: { store.config.edge },
-                            set: { newEdge in
-                                store.config.edge = newEdge
-                                store.config.save()
-                                onDockChanged()
-                            }
-                        )) {
-                            ForEach(NotchEdge.allCases, id: \.self) { e in Text(e.rawValue).tag(e) }
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(width: 320)
+                        Text("Dock Edge").font(.subheadline)
+                        SegmentedFieldDock(
+                            options: NotchEdge.allCases,
+                            selection: Binding(
+                                get: { store.config.edge },
+                                set: { edge in
+                                    guard edge != store.config.edge else { return }
+                                    store.config.edge = edge
+                                    store.config.save()
+                                    onDockChanged()
+                                }
+                            ),
+                            label: { $0.rawValue }
+                        )
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("Dock Edge")
 
-                        Picker("Notch Theme", selection: Binding(
-                            get: { store.config.notchTheme },
-                            set: { v in store.config.notchTheme = v; store.config.save() }
-                        )) {
-                            Text("System").tag("System")
-                            Text("Dark").tag("Dark")
-                            Text("Light").tag("Light")
-                            Text("High Contrast").tag("HighContrast")
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(width: 360)
+                        Text("Notch Theme").font(.subheadline)
+                        SegmentedFieldDock(
+                            options: ["Orbit", "System", "Dark", "Light", "HighContrast"],
+                            selection: Binding(
+                                get: { store.config.notchTheme },
+                                set: { store.config.notchTheme = $0; store.config.save() }
+                            ),
+                            label: { $0 == "HighContrast" ? "High Contrast" : $0 }
+                        )
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("Notch Theme")
 
                         Toggle("Reduced Motion", isOn: Binding(
                             get: { store.config.reducedMotion },
@@ -1917,7 +2025,8 @@ func parseTeamRequirements(_ raw: String) -> [[String: Any]] {
         if result.count >= 12 { break }
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { continue }
-        let parts = trimmed.split(separator: "|", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+        // Keep empty parts: a line of only "|" otherwise has no first part to read.
+        let parts = trimmed.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
         let spec = parts[0]
         let desc = parts.count > 1 && !parts[1].isEmpty ? parts[1] : spec
         let tokens = spec.split(separator: " ", maxSplits: 1).map(String.init)

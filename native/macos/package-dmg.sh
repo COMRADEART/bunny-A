@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-VERSION="2.4.0"
+VERSION="2.4.1"
 ARCH="$(uname -m)"
 OUT_DIR="$ROOT/releases"
 DMG_PATH="$OUT_DIR/BunnyA-macOS-${ARCH}-${VERSION}.dmg"

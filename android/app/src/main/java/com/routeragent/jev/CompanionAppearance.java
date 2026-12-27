@@ -125,13 +125,13 @@ public final class CompanionAppearance {
 
         /** The accepted glass light palette (Silver): clear white panes over the pale page. */
         public static final Palette SILVER = new Palette(
-                0xFFEEF2FB, 0xA3FFFFFF, 0xFFF6F7FB, 0xD1FFFFFF, 0xFF121726, 0xFF4B5468, 0xFF4A5BE0, 0xFFFFFFFF,
-                0xFF1A6E44, 0xFFB42335, 0xFF8A5A00, 0xFFFFFFFF, 0xFFF7EFDD, 0xFFE7EAFB, 0xFFF9E3E6);
+                0xFFF3F5F9, 0xA3FFFFFF, 0xFFF6F7FB, 0xD1FFFFFF, 0xFF121726, 0xFF4B5468, 0xFF2A56C6, 0xFFFFFFFF,
+                0xFF1A6E44, 0xFFB42335, 0xFF8A5A00, 0xFFFFFFFF, 0xFFF7EFDD, 0xFFE8EEFC, 0xFFF9E3E6);
 
         /** The accepted glass dark palette (Graphite): the phone's committed dark tones, now as glass with cool glints. */
         public static final Palette GRAPHITE = new Palette(
-                0xFF0A0D16, 0xA8141826, 0xFF141824, 0xDB22273A, 0xFFEEF1FA, 0xFFA6AFC3, 0xFF8EA2FF, 0xFF0A0D16,
-                0xFF8FD7B0, 0xFFFFB4B0, 0xFFF0CF8F, 0xFFDFE6F5, 0xFF261E14, 0xFF242E44, 0xFF2C1418);
+                0xFF0B0D12, 0xA8141826, 0xFF141824, 0xDB22273A, 0xFFEEF1FA, 0xFFA6AFC3, 0xFF9AB6FF, 0xFF0B0D12,
+                0xFF8FD7B0, 0xFFFFB4B0, 0xFFF0CF8F, 0xFFDFE6F5, 0xFF261E14, 0xFF1A2540, 0xFF2C1418);
     }
 
     @Override public boolean equals(Object other) {

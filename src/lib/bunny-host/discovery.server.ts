@@ -139,7 +139,9 @@ export function locate(ctx: DiscoveryContext, id: ProviderId): Located {
     case "codex":
       return first(ctx, id, ["codex"], windows(ctx)
         ? [join(ctx, local, "Programs", "OpenAI", "Codex", "bin", "codex.exe"), join(ctx, npm, "codex.cmd")]
-        : [join(ctx, ctx.home, ".local", "bin", "codex"), "/usr/local/bin/codex", "/opt/homebrew/bin/codex"]);
+        : [join(ctx, ctx.home, ".local", "bin", "codex"), "/usr/local/bin/codex", "/opt/homebrew/bin/codex",
+          // The ChatGPT desktop app ships the Codex CLI and shares its sign-in; a separately installed CLI still wins.
+          ...(ctx.platform === "darwin" ? ["/Applications", join(ctx, ctx.home, "Applications")].map((apps) => join(ctx, apps, "ChatGPT.app", "Contents", "Resources", "codex-cli", "bin", "codex")) : [])]);
     case "claude":
       return first(ctx, id, ["claude"], windows(ctx)
         ? [join(ctx, ctx.home, ".local", "bin", "claude.exe"), join(ctx, npm, "claude.cmd")]

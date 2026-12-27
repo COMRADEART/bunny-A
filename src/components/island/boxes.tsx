@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { PageHeading } from "./ui";
 import { useIsland } from "@/store/use-island";
 import type { BoxRecord } from "@/lib/bunny-host/ma4/box-types";
 import { boxStatus, consoleText, diffSummary, parseCommand, skippedSummary } from "./boxes-model";
@@ -47,13 +48,7 @@ export function AgentBoxes() {
 
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <p className="eyebrow">Sandbox</p>
-          <h1>Agent boxes</h1>
-          <p>Each agent gets its own Linux box with no network and no access to your Windows drives. Pull a project in as a read-only copy, watch commands run, then review what changed. Nothing is written back to your folder.</p>
-        </div>
-      </div>
+      <PageHeading title="Agent boxes" detail="Each agent gets its own Linux box with no network and no access to your own drives. Pull a project in as a read-only copy, watch commands run, then review what changed. Nothing is written back to your folder." />
       {message ? <p className="caption" role="status">{message}</p> : null}
       <div className="us-layout">
         <aside className="t8-surface us-list" aria-label="Boxes">

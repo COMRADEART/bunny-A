@@ -12,6 +12,7 @@ export type ShellSheet =
   | "studio"
   | "ui-studio"
   | "boxes"
+  | "security"
   | "teams"
   | "widgets"
   | "characters"
@@ -52,6 +53,7 @@ export const NAV_VIEWS = [
   "studio",
   "ui-studio",
   "boxes",
+  "security",
   "widgets",
   "characters",
   "files",
@@ -94,6 +96,7 @@ export const NAV_ADVANCED: readonly NavItem[] = [
   { view: "studio", sheet: "studio", label: "Studio" },
   { view: "ui-studio", sheet: "ui-studio", label: "UI Studio" },
   { view: "boxes", sheet: "boxes", label: "Agent boxes" },
+  { view: "security", sheet: "security", label: "Security round" },
   { view: "widgets", sheet: "widgets", label: "Widgets" },
   { view: "characters", sheet: "characters", label: "Characters" },
   { view: "files", sheet: "files", label: "Files" },
@@ -127,6 +130,7 @@ export const VIEW_ALIASES: Readonly<Record<string, ShellSheet>> = {
   studio: "studio",
   "ui-studio": "ui-studio",
   boxes: "boxes",
+  security: "security",
   teams: "teams",
   widgets: "widgets",
   characters: "characters",
@@ -184,6 +188,8 @@ export function activeNavView(sheet: string | null | undefined): NavView {
       return "ui-studio";
     case "boxes":
       return "boxes";
+    case "security":
+      return "security";
     case "widgets":
       return "widgets";
     case "characters":

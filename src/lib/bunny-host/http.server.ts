@@ -1,6 +1,7 @@
 import { redactReviewListing } from "../bunny-missions/authorization.server.ts";
 import { DATA_CATEGORIES, ROUTING_MODES } from "./ma4/hybrid.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { spawn } from "node:child_process";
 import { randomBytes, createHash, timingSafeEqual, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -26,7 +27,7 @@ import type { EventEmitter } from "node:events";
 import { stopOwnedChildren } from "./owned-processes.server.ts";
 import { dashboardSnapshot, publicEventDetail, projectHostActivity } from "./presentation.ts";
 import { releaseIdentity } from "./release-identity.server.ts";
-import { AGENT_ACTIONS, AgentRuntime, agentCommand } from "./agent-runtime.server.ts";
+import { AGENT_ACTIONS, AGENT_LIMITS, AgentRuntime, agentCommand } from "./agent-runtime.server.ts";
 import { PersistentTaskRuntime, type RuntimeDeps } from "./ma4/task-runtime.server.ts";
 import { TaskStore } from "./ma4/task-store.server.ts";
 import { probeMacLocalEcosystem, runBunnyCliPlan } from "./macos-local-bridge.server.ts";
@@ -38,14 +39,17 @@ import { ProactiveEngine, type ProactiveDeps } from "./ma4/proactive.server.ts";
 import { PROACTIVE_ACTIONS, PROACTIVE_SAFE_ACTIONS, proactiveCommand } from "./ma4/proactive-commands.server.ts";
 import { LocalBetaFeedbackStore, buildOperationalHealthSummary, type BetaFeedbackCategory } from "./ma4/diagnostics-feedback.ts";
 import { decideStoredNotification, readOnboarding, saveNotificationPrefs, saveOnboarding } from "./ma4/owner-product.server.ts";
-import { isTrustedLocalActor } from "../bunny-missions/authorization.server.ts";
+import { isRemoteEnvelope, isTrustedLocalActor } from "../bunny-missions/authorization.server.ts";
 import { VOICE_ACTIONS, VOICE_SAFE_ACTIONS, type VoiceSnapshot } from "./voice/voice-protocol.ts";
-import { SLOT_IDS, clean, isUserFacingAgent, projectPersonalAgents, type SlotId } from "./personal-agents.ts";
+import { SLOT_IDS, WEAPON_LABEL, clean, isUserFacingAgent, projectPersonalAgents, type SlotId } from "./personal-agents.ts";
 import { WorkerStore } from "./workers.server.ts";
 import { HarnessStore, probeHarness } from "./harnesses.server.ts";
 import { HARNESS_SCHEMA, harnessViews, judgeHarness } from "./harnesses.ts";
 import { CONNECTION_CATALOG } from "./connections.ts";
-import { freemem, totalmem } from "node:os";
+import { totalmem } from "node:os";
+import { localContextTokens, streamLocalChat } from "./ollama-local.server.ts";
+import { TokenUse, type TokenKind } from "./token-use.server.ts";
+import { availableMemoryBytes } from "./system-memory.server.ts";
 import { FAIRNESS_SETTING, ROUTING_PRIORITIES, admitStep, readFairness, validateFairness, type FairnessSettings, type RoutingPriority } from "./fairness.ts";
 import { sessionLedgerView } from "./session-ledger.ts";
 import { routingLedgerView } from "./routing-store.server.ts";
@@ -66,8 +70,30 @@ import type { JsonValue } from "../bunny-missions/types.ts";
 import { PersonalAgentContextStore } from "./personal-agent-context.server.ts";
 import { PERSONAL_AGENT_CONTEXT_SCHEMA, answerFromOwnFacts, cleanTurn, parseIdentity, parseSlot, personalAgentName, validateProfile, type ConversationTurn } from "./personal-agent-context.ts";
 import { LotusStore } from "./lotus.server.ts";
-import { parseLayer, parseScope, rank, render, type LotusMemory, type LotusScope } from "./lotus.ts";
-import { SkyDriveError, SkyDriveVault, defaultSkyDriveRoot } from "./skydrive.server.ts";
+import { noteFrom, parseLayer, parseScope, rank, render, withoutOverruled, type LotusMemory, type LotusScope } from "./lotus.ts";
+import { localEmbed, memoryBlock, SharedMemory, withMemory } from "./shared-memory.server.ts";
+import { SkyDriveError, SKYDRIVE_MAX_FILE_BYTES, SkyDriveVault, skyDriveRootFor } from "./skydrive.server.ts";
+import { ollamaBaseUrl, onThisMachine, CHAT_IDLE_MS, idleAbort, selectOllamaModel, usableLocalModels, leastThinking, runsOnThisMachine } from "./ollama-local.server.ts";
+import { remoteReadiness } from "./remote-readiness.server.ts";
+import { parseSectionTags, stateDelta, STATE_SECTIONS_HEADER } from "./state-delta.ts";
+import { MAX_RUNNING_DIVES, SkyDiveEngine } from "./skydive.server.ts";
+import { fitHistory, GoalEngine, oneAtATime, type GoalChat } from "./goal-run.server.ts";
+import { SecurityRoundEngine } from "./security-round.server.ts";
+import { attackPages, proveAttack } from "./security-probe.server.ts";
+import { ModelLab } from "./model-lab.server.ts";
+import { tryPage } from "./page-check.server.ts";
+import { LiveSkydiveEngine, type LiveSkydiveMode, type LiveSkydiveTempo } from "./live-skydive.server.ts";
+import { createLocalNocaControllers } from "./noca/controllers.server.ts";
+import { NocaStaleStateError } from "./noca/observations.server.ts";
+import { NocaError, NocaRuntime } from "./noca/runtime.server.ts";
+import type { NocaProfile } from "./noca/types.ts";
+import { COMPOSER_COMMANDS, prepareComposerPrompt, type ComposerMode } from "./composer.server.ts";
+import { chooseCategory, decideNeed, leansOnChat, readExchange, type LocalModel } from "./request-need.server.ts";
+import { eligibility as providerProblem } from "./router.ts";
+import { pageReader, type PageReader } from "./quote-check.server.ts";
+import { ResearchDesk, researchText, splitQuestion, type ResearchRun } from "./research.server.ts";
+import { SuggestionStore, findLesson, findStatement, type Suggestion } from "./suggestions.server.ts";
+import { CategoryStore, readCategory, type CategoryInput } from "./categories.server.ts";
 import { SPOKEN_CHAT_INSTRUCTION, VoiceSessionManager, type ListenSource, type InterruptSource } from "./voice/voice-session.server.ts";
 import { VoicePersonalizationStore } from "./voice/voice-personalization.server.ts";
 import { CharacterAppearanceStore } from "./character-style.server.ts";
@@ -210,14 +236,19 @@ function equal(a: string, b: string) {
     bb = Buffer.from(b);
   return aa.length === bb.length && timingSafeEqual(aa, bb);
 }
-async function body(request: IncomingMessage) {
+/** Characters left for earlier chat turns: the window minus room for the answer, at a conservative 3 per token. */
+function historyRoom(context: number | null, used: number): number {
+  const tokens = context ?? 8_192;
+  return Math.max(2_000, (tokens - Math.min(12_000, Math.floor(tokens * 0.4))) * 3 - used);
+}
+async function body(request: IncomingMessage, limit = 4_000_000) {
   // Decoded once, from all the bytes: decoding chunk by chunk turns a character split across two chunks into U+FFFD.
   const bytes = await new Promise<Buffer>((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
     request.on("data", (chunk: Buffer) => {
       size += chunk.length;
-      if (size <= 4_000_000) return void chunks.push(chunk);
+      if (size <= limit) return void chunks.push(chunk);
       // Stop reading without destroying the socket, so the caller receives the 413 instead of a connection reset.
       request.pause();
       request.removeAllListeners("data");
@@ -263,6 +294,7 @@ export function streamSse(
 ) {
   let cursor = after,
     closed = false,
+    again = false,
     pumping = false;
   const close = () => {
     if (closed) return;
@@ -284,7 +316,12 @@ export function streamSse(
     });
   };
   const pump = async () => {
-    if (closed || pumping) return;
+    if (closed) return;
+    if (pumping) {
+      // Arrived while this client was draining: read again before going idle, or it waits for the next event.
+      again = true;
+      return;
+    }
     pumping = true;
     try {
       let batches = 0;
@@ -293,6 +330,7 @@ export function streamSse(
           close();
           return;
         }
+        again = false;
         const events = read(cursor);
         for (const event of events) {
           if (!authorized() || response.destroyed || response.writableEnded) {
@@ -308,7 +346,7 @@ export function streamSse(
             if (closed) return;
           }
         }
-        if (events.length < 500 || ++batches >= 40) break;
+        if ((events.length < 500 && !again) || ++batches >= 40) break;
       }
     } catch (error) {
       failed(error);
@@ -346,6 +384,8 @@ type HostOptions = {
     removeProcessHandlers?: () => void;
     adapters?: ProviderAdapter[];
     sample?: () => Promise<HostSample>;
+    /** Test-only: how long a silent local model is waited for. */
+    chatIdleMs?: number;
     /** M-A-3 T10 test-only voice worker flags (fixture input, null output). Never reachable from HTTP. */
     voice?: { workerExtraArgs?: string[]; recognitionOnly?: boolean };
     /**
@@ -369,6 +409,8 @@ type HostOptions = {
     connected?: ConnectedOptions;
     /** MA4-S2-T3 test-only proactive seams (recorded synthetic sources, a fake clock, a short idle sleep). Never reachable from HTTP. */
     proactive?: Partial<Pick<ProactiveDeps, "sources" | "now" | "maxSleepMs">>;
+    /** Test-only: what a research reads instead of the web. Never reachable from HTTP. */
+    pages?: () => PageReader;
     /** Sandbox phase 1 test-only agent box seams (a fake wsl.exe spawner and probe). Never reachable from HTTP. */
     boxes?: Partial<Pick<BoxDeps, "spawner" | "launcher" | "availability">>;
 };
@@ -582,8 +624,36 @@ async function openHost(
   // M-A-3 T13.3 Gate C: Lotus memory. Every read names its scopes, and the Host derives them from ownership; a request never does.
   const lotus = new LotusStore(db);
   lotus.prune(Date.now());
+  lotus.shareOwnerNotes();
+  const sharedMemory = new SharedMemory(lotus, localEmbed);
+  sharedMemory.later();
+  const categories = new CategoryStore(db);
+  /** The local chat model that sorts requests and notes. Never a cloud model. */
+  const sorter = async (chosen: string | null, signal: AbortSignal) => {
+    const base = ollamaBaseUrl();
+    const model = await selectOllamaModel({ base, requested: chosen, localOnly: true, signal }).then((choice) => choice.model, () => null);
+    return { base, model, context: model ? await localContextTokens(base, model, signal) : null, signal };
+  };
+  const sortingStops = new AbortController();
+  const suggestions = new SuggestionStore(db);
+  let sorting: Promise<void> | null = null;
+  /** Gives every note that nobody looked at a category, one after the other. What the owner chose is left alone. */
+  const sortNotes = () => { sorting ??= (async () => {
+    const tried = new Set<string>();
+    for (;;) {
+      const list = categories.list(), notes = lotus.list(["shared"]);
+      const id = list.length ? categories.unsorted(notes.map((note) => note.id)).find((one) => !tried.has(one)) : undefined;
+      const note = notes.find((one) => one.id === id);
+      if (!note) return;
+      tried.add(note.id);
+      const found = await chooseCategory({ text: `${note.key}: ${note.value}`, note: true, before: null, categories: list, ...(await sorter(null, sortingStops.signal)) });
+      if (found === undefined) return;
+      // Meanwhile the owner may have chosen, or removed the category or the note.
+      if (lotus.get(note.id) && categories.unsorted([note.id]).length && (found === null || categories.find(found))) { categories.file(note.id, found); manager.emit(db.event("category.sorted", null, "A note was given its category.")); }
+    }
+  })().catch(() => undefined).finally(() => { sorting = null; }); };
   // Bunny SkyDrive: local-first private cloud vault hosted on this workstation (synced across paired devices via HTTPS).
-  const skyDrive = new SkyDriveVault(defaultSkyDriveRoot());
+  const skyDrive = new SkyDriveVault(skyDriveRootFor({ data: dataDirectory, installed: paths.installed, explicit: !!(options.dataDirectory ?? process.env.BUNNY_HOST_DATA_DIRECTORY) }));
   const runSkyDrive = <T>(fn: () => T): T => {
     try {
       return fn();
@@ -592,6 +662,251 @@ async function openHost(
       throw err;
     }
   };
+  const liveSkydive = new LiveSkydiveEngine({ onTokens: (read, written) => tokenUse.add("live", read, written) });
+  // NVIDIA-Labs NOCA (Open Computer Agent): observation-bound, exact-call approval, evidence-gated runtime.
+  const noca = new NocaRuntime({
+    stateFile: join(dataDirectory, "noca.json"),
+    controllers: createLocalNocaControllers({ skyDriveRoot: skyDrive.root }),
+    resolveProject: (projectId) => {
+      if (!projectId) return null;
+      const found = db.projects().find((p) => p.id === projectId || p.name === projectId);
+      return found ? { id: found.id, name: found.name, path: found.path } : null;
+    },
+    onUpdate: (type, detail) => {
+      manager.emit(db.event(type, null, detail));
+    },
+  });
+  const runNoca = async <T>(fn: () => Promise<T> | T): Promise<T> => {
+    try {
+      return await fn();
+    } catch (err) {
+      if (err instanceof NocaStaleStateError) throw new CodedRefusal(err.code, err.message, err.status);
+      if (err instanceof NocaError) throw new CodedRefusal(err.code, err.message, err.status);
+      throw err;
+    }
+  };
+  // Bunny Goal: long-running work on one goal. Local models only; it writes only into its own SkyDrive folder.
+  const goalModel = async (requested: string | null, signal: AbortSignal) => {
+    const base = ollamaBaseUrl();
+    const { model, refusal } = await selectOllamaModel({ base, requested, localOnly: true, signal });
+    if (!model) throw new Error(refusal ?? "No local Ollama model is available.");
+    return { base, model, context: (await localContextTokens(base, model, signal)) ?? 8_192 };
+  };
+  const tokenUse = new TokenUse(join(dataDirectory, "token-use.json"));
+  const researchTokens = new Map<string, number>();
+  manager.onTokens = (usage, task) => {
+    tokenUse.add(task.tools ? "research" : "task", usage.inputTokens, usage.outputTokens);
+    if (task.tools) researchTokens.set(task.id, (researchTokens.get(task.id) ?? 0) + usage.inputTokens + usage.outputTokens);
+  };
+  /** One run of a research. The owner's tap on "Search the web" approved it: it can only search and read pages, or has no tools. */
+  const researchRun = (tools: "web" | "none", prompt: string, ms: number): ResearchRun => {
+    const { id } = manager.submit({ prompt, mode: "balanced", tools, constraints: { maxRuntimeMs: ms } });
+    const done = new Promise<Awaited<ResearchRun["done"]>>((resolve) => {
+      // "done" is announced before the manager saves the terminal record; read it on the next tick.
+      const off = manager.onTaskOutput(id, (event) => { if ("done" in event) { off(); setImmediate(() => {
+        let ended: OrchTask | null = null, why: string | null = null;
+        try {
+          ended = manager.db.get(id);
+          // A run that Bunny ended itself, for example over its billing, has its reason only in its history.
+          why = ended.error ?? (ended.state === "stopped" ? manager.db.taskEvents(id).filter((event) => event.type === "task.stopped").at(-1)?.detail.split(/(?<=\.)\s/)[0] ?? null : null);
+        } catch { /* the Host is closing */ }
+        const tokens = researchTokens.get(id) ?? 0;
+        researchTokens.delete(id);
+        resolve({ ok: ended?.state === "completed", output: ended?.output ?? "", error: why, tokens });
+      }); } });
+    });
+    const stop = () => void manager.stop(id, "The research was stopped.").catch(() => undefined);
+    try { manager.approve(id); } catch (error) { stop(); throw error; }
+    return { done, stop };
+  };
+  const research = new ResearchDesk(db.db, {
+    run: researchRun,
+    reader: options.pages ?? (() => pageReader()),
+    changed: (row) => manager.emit(db.event("research.changed", null, `Research is ${row.status}.`)),
+  });
+  /** Why there can be no web research now, in words for the owner; null when it can start. */
+  const noResearch = (localOnly: boolean): string | null => {
+    if (localOnly || manager.routingPriority === "local_only") return "Everything has to stay on this Mac, so nothing is looked up on the web.";
+    const claude = manager.live().find((provider) => provider.id === "claude");
+    const reason = claude ? providerProblem(claude, {}) : "Claude is not installed.";
+    if (reason) return `Searching the web needs Claude. ${reason}`;
+    const allowed = manager.connections.evaluate({ kind: "advice", provider: "claude", model: null, projectId: null, origin: "workstation", route: null });
+    return allowed.ok ? null : `Searching the web needs Claude. ${allowed.reason}`;
+  };
+  const localChat = (kind: TokenKind): GoalChat => async ({ model: requested, messages, schema, maxTokens, signal, temperature = 0.4 }) => {
+    const { base, model, context } = await goalModel(requested, signal);
+    const reply = await streamLocalChat({ base, model, messages, format: schema, signal, options: { num_ctx: context, num_predict: maxTokens, temperature, presence_penalty: 0 } });
+    tokenUse.add(kind, reply.promptTokens, reply.outputTokens);
+    return reply;
+  };
+  const unloadModel = async (model: string) => { await fetch(`${ollamaBaseUrl()}/api/generate`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, keep_alive: 0 }), signal: AbortSignal.timeout(10_000) }); };
+  // Measures the installed models on the jobs a goal is made of; goals then use the best one for each job.
+  const modelLab = new ModelLab({
+    stateFile: join(dataDirectory, "model-lab.json"),
+    models: (signal) => usableLocalModels(ollamaBaseUrl(), signal),
+    chat: localChat("test"),
+    tryPage,
+    unload: unloadModel,
+    onUpdate: (type, detail) => manager.emit(db.event(type, null, detail)),
+  });
+  manager.localScores = () => modelLab.snapshot().scores;
+  const goalWindow = async (requested: string | null, signal: AbortSignal) => {
+    // An outage here is retried by the model call that follows; a small window is always safe.
+    try { return (await goalModel(requested, signal)).context; } catch { signal.throwIfAborted(); return 8_192; }
+  };
+  const keepAwake = process.platform !== "darwin" ? undefined : () => {
+    const child = spawn("/usr/bin/caffeinate", ["-i", "-w", String(process.pid)], { stdio: "ignore" });
+    child.on("error", () => undefined); // the work still runs; the Mac may just sleep
+    return () => { child.kill(); };
+  };
+  const turn = oneAtATime();
+  const goals = new GoalEngine({
+    stateFile: join(dataDirectory, "goals.json"),
+    turn,
+    contextTokens: goalWindow,
+    chat: localChat("goal"),
+    tryPage,
+    pickModel: (role, avoid) => modelLab.best(role, avoid),
+    unload: unloadModel,
+    files: {
+      list: (folder) => {
+        const walk = (path: string): { path: string; size: number; updatedAt: number }[] =>
+          skyDrive.list(path).entries.flatMap((entry) => (entry.kind === "folder" ? walk(entry.path) : [{ path: entry.path, size: entry.size, updatedAt: entry.updatedAt }]));
+        try { return walk(folder); } catch (error) { if (error instanceof SkyDriveError && error.status === 404) return []; throw error; }
+      },
+      read: (path) => {
+        const file = skyDrive.read(path);
+        if (file.encoding !== "utf8") throw new Error("Not a text file.");
+        return file.content;
+      },
+      write: (path, content) => { skyDrive.write(path, { content, encoding: "utf8", actor: "goal" }); },
+    },
+    onUpdate: (type, detail) => manager.emit(db.event(type, null, detail)),
+    keepAwake,
+  });
+  // Three attackers and a defender on a copy of one of the owner's own projects. It takes a project and nothing else.
+  const securityRounds = new SecurityRoundEngine({
+    stateFile: join(dataDirectory, "security-rounds.json"),
+    folder: join(dataDirectory, "security"),
+    project: (id) => { const project = projects.registry.forExecution(id); return { name: project.name, path: project.path }; },
+    chat: localChat("security"), contextTokens: goalWindow, turn, tryPage, attackPages, proveAttack, keepAwake,
+    pickModel: (role, avoid) => modelLab.best(role, avoid),
+    unload: unloadModel,
+    onUpdate: (type, detail) => manager.emit(db.event(type, null, detail)),
+  });
+  const runSecurity = <T>(fn: () => T): T => {
+    try { return fn(); } catch (error) { throw new CodedRefusal("SECURITY_ROUND_REFUSED", error instanceof Error ? error.message : String(error), 409); }
+  };
+  const runGoal = <T>(fn: () => T): T => {
+    try { return fn(); } catch (error) { throw new CodedRefusal("GOAL_REFUSED", error instanceof Error ? error.message : String(error), 409); }
+  };
+  // Bunny SkyDive: multi-altitude deep-dive research & swarm mode.
+  // Fast local-first Ollama path (think:false avoids 60s hidden-reasoning stalls on Qwen3/3.5), falling back to manager.submit.
+  const skyDive = new SkyDiveEngine({
+    stateFile: join(dataDirectory, "skydive.json"),
+    runModel: async ({ prompt, localOnly, model, signal }) => {
+      if (signal.aborted) return { ok: false, output: "", model: null, provider: null, error: "Cancelled" };
+      if (localOnly) {
+        try {
+          const ollamaBase = ollamaBaseUrl();
+          const { model: chosenModel, refusal } = await selectOllamaModel({ base: ollamaBase, requested: model, localOnly, signal });
+          if (refusal) return { ok: false, output: "", model: null, provider: "ollama", error: refusal };
+          if (chosenModel) {
+            const { think, thinks } = await leastThinking(ollamaBase, chosenModel, signal);
+            const chatRes = await fetch(`${ollamaBase}/api/chat`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                model: chosenModel,
+                stream: false,
+                think,
+                options: { num_predict: thinks ? 2_400 : 900, temperature: 0.35 }, // the prompts ask for far less; this only stops a runaway
+                messages: [{ role: "user", content: prompt }],
+              }),
+              signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
+            });
+            if (chatRes.ok) {
+              const data = (await chatRes.json()) as { message?: { content?: string }; model?: string; done_reason?: string; prompt_eval_count?: number; eval_count?: number };
+              tokenUse.add("skydive", data.prompt_eval_count, data.eval_count);
+              const content = (data.message?.content ?? "").trim();
+              if (content) {
+                return { ok: true, output: content, cut: data.done_reason === "length", model: data.model ?? chosenModel, provider: "ollama", error: null };
+              }
+            }
+          }
+        } catch {
+          if (signal.aborted) return { ok: false, output: "", model: null, provider: "ollama", error: "Cancelled" };
+          // Fall through to canonical Host manager.submit below
+        }
+      }
+      return await new Promise((resolveModel) => {
+        if (signal.aborted) {
+          resolveModel({ ok: false, output: "", model: null, provider: null, error: "Cancelled" });
+          return;
+        }
+        let taskId = "";
+        try {
+          const submitted = manager.submit({
+            prompt,
+            mode: "fast",
+            override: localOnly ? "ollama" : "auto",
+            modelOverride: model,
+            constraints: { localOnly },
+            executionScope: { access: "read" },
+          });
+          taskId = submitted.id;
+        } catch (err) {
+          resolveModel({
+            ok: false,
+            output: "",
+            model: null,
+            provider: null,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          return;
+        }
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          off();
+          signal.removeEventListener("abort", onAbort);
+          const rec = (() => {
+            try { return manager.db.get(taskId); } catch { return null; }
+          })();
+          if (!rec) {
+            resolveModel({ ok: false, output: "", model: null, provider: null, error: "Task record unavailable" });
+            return;
+          }
+          resolveModel({
+            ok: rec.state === "completed",
+            output: rec.output || "",
+            model: rec.model ?? null,
+            provider: rec.provider ?? null,
+            error: rec.error ?? (rec.state !== "completed" ? `Task ended in state ${rec.state}` : null),
+          });
+        };
+        const onAbort = () => {
+          try { void manager.stop(taskId); } catch { /* ignore */ }
+          finish();
+        };
+        const off = manager.onTaskOutput(taskId, (ev) => {
+          if ("done" in ev) setImmediate(finish);
+        });
+        signal.addEventListener("abort", onAbort, { once: true });
+        try {
+          const cur = manager.db.get(taskId);
+          if (cur && ["completed", "failed", "stopped"].includes(cur.state)) setImmediate(finish);
+        } catch { /* ignore */ }
+      });
+    },
+    archiveToSkyDrive: (relPath, markdown, actor) => {
+      skyDrive.write(relPath, { content: markdown, encoding: "utf8", actor });
+    },
+    onUpdate: (eventType, detail) => {
+      try { manager.emit(db.event(eventType, null, detail)); } catch { /* ignore if closing */ }
+    },
+  });
   /** Verified Mission facts and user decisions, read in place as inner-petal sources. They are never copied into Lotus. */
   const missionFacts = (slot: SlotId, list: readonly { id: string; projectId: string | null }[]): LotusMemory[] =>
     list.flatMap((mission) =>
@@ -621,12 +936,15 @@ async function openHost(
    * minimum slice a child worker receives — and only when the Agent owns a Mission there.
    */
   const recall = (slot: SlotId, query: string, limit: number, projectId: string | null = null): LotusMemory[] => {
+    // Every Agent also reads the shared memory; a child worker gets its Project's slice and nothing else.
+    const common = projectId ? [] : sharedMemory.now(query, { here: true }, limit);
     const facts = ownFacts(slot);
     if (projectId && !facts.missions.some((mission) => mission.projectId === projectId))
       throw new CommandRefusedError("This Personal Agent has no Mission in that Project, so it cannot read its memory.");
     const scopes: LotusScope[] = projectId ? [`project:${projectId}`] : memoryScopes(slot);
     const inScope = projectId ? facts.missions.filter((mission) => mission.projectId === projectId) : facts.missions;
-    return rank([...lotus.list(scopes), ...missionFacts(slot, inScope)], query, Date.now(), limit);
+    const own = rank([...lotus.list(scopes), ...missionFacts(slot, inScope)], query, Date.now(), limit);
+    return withoutOverruled([...common, ...own]).slice(0, limit);
   };
   /** Session compaction: turns that fall out of retention are folded into the Agent's versioned "Earlier conversation". */
   const compactTurns = (slot: SlotId, dropped: readonly ConversationTurn[], name: string) => {
@@ -787,6 +1105,82 @@ async function openHost(
     const parent = workerStore.byChild(missionId)?.parentMissionId;
     return agents.blockedForMission(parent ?? missionId) || (!!parent && parentReconciling(parent));
   };
+  /** What a Mission asks the shared memory. Null for a phone's Mission, and for team steps and workers: they have their own fixed input. */
+  const missionQuestion = (missionId: string): { text: string; allHere: boolean } | null => {
+    const mission = missions.mission(missionId);
+    const envelope = mission.authorizationId ? missions.store.authorization(mission.authorizationId) : null;
+    return !envelope || isRemoteEnvelope(envelope) || !["workstation", "voice:workstation", "agent:workstation"].includes(mission.origin) || missions.agentic.forMission(missionId) || workerStore.byChild(missionId)
+      ? null
+      : { text: mission.objective, allHere: envelope.providers.localOnly };
+  };
+  /** An answer written with an entry that stays on this computer is not sent on to a hosted model with the rest of the chat. */
+  const historyFor = (here: boolean, history: readonly { role: string; content: string; private: boolean }[]) => history.filter((row) => !row.private || here).map(({ role, content }) => ({ role, content }));
+  /**
+   * Looks for something worth remembering after the answer or the work is there. One at a time, behind every question that
+   * waits for the local model; what cannot be looked at soon is left out.
+   */
+  let looking: Promise<void> = Promise.resolve(), toLookAt = 0;
+  const suggestLater = (about: Omit<Suggestion, "id" | "text" | "createdAt">, find: (model: LocalModel) => Promise<string | null>) => {
+    if (toLookAt >= 10) return;
+    toLookAt++;
+    looking = looking.then(async () => {
+      sortingStops.signal.throwIfAborted();
+      const release = await localInference.acquire(`suggest-${Date.now()}`, "background", sortingStops.signal);
+      try {
+        const text = await find(await sorter(null, sortingStops.signal));
+        if (text && !lotus.list(["shared"]).some((note) => note.value.toLowerCase() === text.toLowerCase()) && suggestions.add({ ...about, text }, Date.now()))
+          manager.emit(db.event("memory.suggested", null, "Bunny suggests something to remember."));
+      } finally { release(); }
+    }).catch(() => undefined).finally(() => { toLookAt--; });
+  };
+  const learnFromChat = (typed: string, localOnly: boolean) => suggestLater({ missionId: null, about: null, localOnly }, (model) => findStatement(typed, model));
+  const learnFromWork = (event: { type: string; missionId?: string | null }) => {
+    if (event.type !== "mission.completed" || !event.missionId) return;
+    const id = event.missionId;
+    suggestLater({ missionId: id, about: missions.mission(id).title, localOnly: missionQuestion(id)?.allHere ?? true }, async (model) => {
+      const question = missionQuestion(id);
+      if (!question) return null;
+      const report = missions.store.steps(id).flatMap((step) => step.result?.artifactIds ?? []).map((artifact) => missions.artifacts.get(artifact)).filter(({ artifact }) => artifact.location.kind === "inline").map(({ body }) => String(body ?? "")).join("\n\n");
+      return findLesson(question.text, report, model);
+    });
+  };
+  manager.bus.on("event", learnFromWork);
+  /** A new piece of work for one Personal Agent. Its character shows it, unless what it shows now is not finished yet. */
+  const giveWork = async (slot: SlotId, work: Record<string, unknown>, actor: string) => {
+    const before = new Set(agents.snapshot().agents.map((agent) => agent.id));
+    // agent.create admits synchronously inside agentCommand; diffing before the await leaves no gap for another create.
+    const admitted = agentCommand(agents, "agent.create", work, actor);
+    const now = agents.snapshot().agents, created = now.find((agent) => !before.has(agent.id) && isUserFacingAgent(agent));
+    const result = await admitted;
+    if (!created) throw new Error("The Agent was admitted but could not be identified for ownership.");
+    recordOwner(created.id, slot, actor);
+    const config = manager.personalAgents, shown = now.find((agent) => agent.id === config.slots.find((row) => row.slot === slot)?.agentId);
+    if (!shown || ["COMPLETED", "FAILED", "STOPPED"].includes(shown.state))
+      manager.configurePersonalAgents(
+        config.slots.map((row) => (row.slot === slot ? { ...row, agentId: created.id, active: true } : row)),
+        config.revision,
+        new Set(now.filter(isUserFacingAgent).map((agent) => agent.id)),
+      );
+    return { result, created };
+  };
+  /** What the owner told this agent alone. Its conversation and its own guesses never go along: the work may run in the cloud. */
+  const ownNotes = (slot: SlotId | null, text: string): LotusMemory[] => {
+    const notes = slot === null ? [] : lotus.list([`agent:${slot}`]).filter((note) => note.trust === "user" && note.provenance.startsWith("user:"));
+    const fitting = rank(notes, text, Date.now(), 8);
+    return [...fitting, ...notes.filter((note) => !fitting.includes(note))].slice(0, 8);
+  };
+  manager.taskMemory = (task, here) => {
+    // A Mission's steps read each other's results, so a private entry needs a Mission that stays here as a whole.
+    const question = task.mission ? missionQuestion(task.mission.missionId) : task.memory ? { text: task.routingPrompt ?? task.prompt, allHere: true } : null;
+    if (!question || task.executionPlan?.complexity === "C1") return "";
+    const category = task.mission ? categories.ofMission(task.mission.missionId) : null;
+    const first = category ? new Set([...categories.notes()].filter(([, id]) => id === category.id).map(([note]) => note)) : undefined;
+    const entries = [...ownNotes(task.mission ? slotForMission(task.mission.missionId) : null, question.text),
+      ...sharedMemory.now(question.text, { here: here && question.allHere && onThisMachine(ollamaBaseUrl()), work: !!task.mission, first })];
+    // The number only: phones see a task's events, never what is remembered.
+    if (entries.length) manager.emit(db.event("memory.used", task.id, `${entries.length} ${entries.length === 1 ? "entry" : "entries"} from the memory went along.`));
+    return memoryBlock(entries);
+  };
   missions.missionPromptFacts = (missionId) => workerStore.byChild(missionId)?.context ?? [];
   // M-A-3 T14: a parent completes only once its workers have reported; only Host-verified workers count as verified.
   missions.missionDelegated = (missionId) => {
@@ -817,7 +1211,7 @@ async function openHost(
     }
     return live;
   };
-  const memoryUsedPercent = () => (1 - freemem() / totalmem()) * 100;
+  const memoryUsedPercent = () => (1 - availableMemoryBytes() / totalmem()) * 100;
   missions.missionAdmissionGate = (missionId) => {
     const slot = slotForMission(missionId);
     if (slot === null) return null;
@@ -935,6 +1329,14 @@ async function openHost(
       uiStudio: uiStudioStore.view(),
       boxes: boxes.view(),
       skydrive: skyDrive.summary(),
+      skydive: skyDive.snapshot(),
+      goals: goals.snapshot(),
+      security: securityRounds.snapshot(),
+      modelLab: modelLab.snapshot(),
+      tokenUse: tokenUse.snapshot(),
+      research: research.snapshot(),
+      sharedMemory: { total: lotus.count("shared"), byMeaning: sharedMemory.byMeaning, entries: (() => { const of = categories.notes(); return lotus.list(["shared"]).slice(0, 200).map((note) => (of.has(note.id) ? { ...note, category: of.get(note.id) } : note)); })(), categories: categories.list(), suggestions: suggestions.open(), work: categories.missions((canonical.missions?.missions ?? []).map((mission) => mission.id)) },
+      noca: noca.snapshot(),
       personalAgentContext: (() => {
         const byId = new Map((canonical.agents?.agents ?? []).map((agent) => [agent.id, agent]));
         return {
@@ -1212,7 +1614,7 @@ async function openHost(
     chat: {
       submit: (prompt, routingPrompt) => {
         // Local, tool-free routing only: a voice turn never reaches a hosted or tool-capable route on its own.
-        const task = manager.submit({ prompt, routingPrompt, mode: "fast", override: "auto", constraints: { localOnly: true, offlineOnly: true } });
+        const task = manager.submit({ prompt, routingPrompt, memory: true, mode: "fast", override: "auto", constraints: { localOnly: true, offlineOnly: true } });
         const remoteModels = manager.live().find((entry) => entry.id === task.provider)?.remoteModels;
         return {
           taskId: task.id,
@@ -1376,8 +1778,18 @@ async function openHost(
     return { ...withVerdicts, voice: voice.snapshot() };
   };
   manager.remoteConfigured = !!process.env.BUNNY_REMOTE_ORIGIN || existsSync(paths.remote);
-  if (existsSync(paths.remote))
-    manager.remoteUrl = JSON.parse(readFileSync(paths.remote, "utf8")).url;
+  if (existsSync(paths.remote)) {
+    // A damaged file leaves the address unknown; it must not stop the whole Host from starting.
+    try {
+      const { url } = JSON.parse(readFileSync(paths.remote, "utf8")) as { url?: unknown };
+      if (typeof url === "string") manager.remoteUrl = url;
+    } catch { console.error("remote.json could not be read; the phone address is unknown until it is written again."); }
+  }
+  else {
+    // The address the owner saved here. A tunnel worker's remote.json, where there is one, stays the authority.
+    const savedRemote = (db.db.prepare("SELECT value FROM settings WHERE key='remote_address'").get() as { value: string } | undefined)?.value;
+    if (savedRemote) { manager.remoteUrl = savedRemote; manager.remoteConfigured = true; }
+  }
   let pairing: { codeHash: string; expiresAt: number } | null = null;
   // Per-client limit stops guessing from one source; the global cap stops header rotation.
   // Pairing codes carry 96 bits of entropy, so both limits are defence in depth.
@@ -1435,7 +1847,12 @@ async function openHost(
       const after = Number(path.searchParams.get("after") ?? 0);
       if (!Number.isSafeInteger(after) || after < 0) throw new CommandRefusedError("Invalid event cursor.");
       if (local && (path.pathname === "/state" || path.pathname === "/events")) workstationClients.seen = Date.now();
-      if (req.method === "GET" && path.pathname === "/state") return json(res, viewFor(after, principal));
+      if (req.method === "GET" && path.pathname === "/state") {
+        const view = viewFor(after, principal);
+        // Workstation only: a paired device always gets its own redacted projection in full.
+        const held = local ? parseSectionTags(req.headers[STATE_SECTIONS_HEADER]) : null;
+        return json(res, held ? stateDelta(view as unknown as Record<string, unknown>, held) : view);
+      }
       if (req.method === "GET" && path.pathname === "/events") {
         if (local) { workstationClients.streams++; res.once("close", () => { workstationClients.streams--; workstationClients.seen = Date.now(); }); }
         if (device && !deviceStreams.admit(device.id))
@@ -1450,8 +1867,8 @@ async function openHost(
         const taskId = path.searchParams.get("task");
         // ?task=<id> streams one task's normalized events (the Host-side streamEvents for that session).
         const read = (from: number) => {
-          const events = taskId ? db.taskEvents(taskId, from) : db.events(from);
-          return device ? events.map((event) => ({ ...event, detail: publicEventDetail(event.type) })) : events;
+          if (device) return db.deviceEvents(taskId, from).map((event) => ({ ...event, detail: publicEventDetail(event.type) }));
+          return taskId ? db.taskEvents(taskId, from) : db.events(from);
         };
         // Device identity, revocation and expiry are checked for every delivery, including an already-open
         // stream; revocation also closes the device's open streams at once (DeviceStreams).
@@ -1461,9 +1878,178 @@ async function openHost(
         if (device) res.once("close", deviceStreams.add(device.id, closeStream));
         return;
       }
+      if (req.method === "POST" && path.pathname === "/chat/stream") {
+        if (!local) return json(res, { error: "Streaming chat requires workstation access." }, 403);
+        const input = await body(req);
+        const rawText = typeof input.input === "string" ? input.input : typeof input.prompt === "string" ? input.prompt : "";
+        if (!rawText.trim()) return json(res, { error: "Message cannot be empty." }, 400);
+        const rawMode = typeof input.mode === "string" ? input.mode.toLowerCase() : "ask";
+        const mode: ComposerMode = rawMode === "plan" || rawMode === "build" || rawMode === "skydive" ? rawMode : "ask";
+        const projects = db.projects().map((p) => ({ id: p.id, name: p.name, path: p.path }));
+        const prepared = prepareComposerPrompt({
+          input: rawText,
+          mode,
+          projectId: typeof input.projectId === "string" ? input.projectId : null,
+          extraRefs: Array.isArray(input.attachments) ? input.attachments.filter((x): x is string => typeof x === "string") : [],
+          acceptanceCriteria: Array.isArray(input.acceptanceCriteria) ? input.acceptanceCriteria.filter((x): x is string => typeof x === "string") : [],
+          verifyCommand: typeof input.verifyCommand === "string" ? input.verifyCommand : null,
+          projects,
+          skyDrive,
+        });
+
+        res.writeHead(200, {
+          "content-type": "application/x-ndjson; charset=utf-8",
+          "cache-control": "no-cache",
+          connection: "keep-alive",
+        });
+        res.flushHeaders();
+        const emitLine = (obj: Record<string, unknown>) => {
+          if (!res.destroyed && !res.writableEnded) res.write(`${JSON.stringify(obj)}\n`);
+        };
+
+        const ollamaBase = ollamaBaseUrl();
+        const requestedModel = typeof input.model === "string" && input.model.trim() && input.model !== "auto" ? input.model.trim() : null;
+        const thinkEnabled = input.think === true;
+        const historyRaw = Array.isArray(input.history) ? input.history : [];
+        const boundedHistory = historyRaw
+          .filter((h): h is { role?: unknown; content?: unknown; private?: unknown } => !!h && typeof h === "object")
+          .slice(-12)
+          .map((h) => ({ role: h.role === "assistant" ? "assistant" : "user", content: typeof h.content === "string" ? h.content : "", private: h.private === true }))
+          .filter((h) => h.content.trim().length > 0);
+
+        const controller = new AbortController();
+        const idle = idleAbort(options.chatIdleMs ?? CHAT_IDLE_MS);
+        res.once("close", () => { idle.clear(); controller.abort(); });
+        const startedAt = Date.now();
+        try {
+          const { model: chosenModel, refusal } = await selectOllamaModel({ base: ollamaBase, requested: requestedModel, localOnly: input.localOnly === true, signal: controller.signal });
+          if (!chosenModel) {
+            emitLine({ type: "fallback", reason: refusal ?? "No local Ollama model available." });
+            res.end();
+            return;
+          }
+          const speakerPersona = typeof input.speakerPersona === "string" ? input.speakerPersona.trim().slice(0, 1200) : "";
+          const finalSystemPrompt = speakerPersona
+            ? `${prepared.systemPrompt}\n\n${speakerPersona}`
+            : prepared.systemPrompt;
+          const here = await runsOnThisMachine(ollamaBase, chosenModel, controller.signal);
+          const remembered = await sharedMemory.find(rawText, { here });
+          const question = withMemory(remembered, prepared.enrichedPrompt);
+          emitLine({
+            type: "meta",
+            memory: remembered.map(({ id, key, localOnly }) => ({ id, key, ...(localOnly ? { localOnly } : {}) })),
+            mode: prepared.mode,
+            slashCommand: prepared.slashCommand,
+            model: chosenModel,
+            provider: "ollama",
+            think: thinkEnabled,
+            attachments: prepared.attachments.map((a) => ({
+              ref: a.ref,
+              kind: a.kind,
+              label: a.label,
+              lines: a.lines,
+              bytes: a.bytes,
+              truncated: a.truncated,
+              ok: a.ok,
+              error: a.error,
+            })),
+          });
+          const context = await localContextTokens(ollamaBase, chosenModel, controller.signal);
+          idle.touch();
+          const chatRes = await fetch(`${ollamaBase}/api/chat`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              model: chosenModel,
+              stream: true,
+              think: thinkEnabled || (await leastThinking(ollamaBase, chosenModel, controller.signal)).think,
+              options: { temperature: prepared.mode === "plan" ? 0.25 : 0.35, ...(context ? { num_ctx: context } : {}) },
+              messages: [
+                { role: "system", content: finalSystemPrompt },
+                ...fitHistory(historyFor(here, boundedHistory), historyRoom(context, finalSystemPrompt.length + question.length)),
+                { role: "user", content: question },
+              ],
+            }),
+            signal: AbortSignal.any([controller.signal, idle.signal]),
+          });
+          if (!chatRes.ok || !chatRes.body) {
+            emitLine({ type: "fallback", reason: `Ollama returned HTTP ${chatRes.status}` });
+            res.end();
+            return;
+          }
+          const reader = chatRes.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = "";
+          let inputTokens = 0;
+          let outputTokens = 0;
+          let finalModel = chosenModel;
+          const consume = (line: string) => {
+            if (!line.trim()) return;
+            try {
+              const part = JSON.parse(line) as {
+                model?: string;
+                message?: { content?: string; thinking?: string };
+                done?: boolean;
+                prompt_eval_count?: number;
+                eval_count?: number;
+                error?: string;
+              };
+              if (part.error) {
+                emitLine({ type: "error", error: part.error });
+                return;
+              }
+              if (part.model) finalModel = part.model;
+              if (part.message?.thinking && thinkEnabled) emitLine({ type: "thinking", delta: part.message.thinking });
+              if (part.message?.content) emitLine({ type: "delta", delta: part.message.content });
+              if (part.done) {
+                inputTokens = part.prompt_eval_count ?? 0;
+                outputTokens = part.eval_count ?? 0;
+                tokenUse.add("chat", inputTokens, outputTokens);
+              }
+            } catch {
+              // Ignore malformed partial frame
+            }
+          };
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              idle.touch();
+              buf += decoder.decode(value, { stream: true });
+              let nl: number;
+              while ((nl = buf.indexOf("\n")) >= 0) {
+                consume(buf.slice(0, nl));
+                buf = buf.slice(nl + 1);
+              }
+            }
+            buf += decoder.decode();
+            consume(buf);
+          } finally {
+            await reader.cancel().catch(() => {});
+          }
+          emitLine({
+            type: "done",
+            model: finalModel,
+            provider: "ollama",
+            durationMs: Date.now() - startedAt,
+            inputTokens,
+            outputTokens,
+          });
+          res.end();
+          learnFromChat(rawText, input.localOnly === true);
+        } catch (err) {
+          if (!controller.signal.aborted) {
+            emitLine({ type: "error", error: err instanceof Error ? err.message : "Streaming chat failed." });
+          }
+          if (!res.writableEnded) res.end();
+        }
+        return;
+      }
       if (req.method !== "POST" || path.pathname !== "/command")
         return json(res, { error: "Not found" }, 404);
-      const input = await body(req);
+      // The workstation may upload a whole SkyDrive file (base64 adds a third); paired devices keep the small limit.
+      const input = await body(req, local ? Math.ceil(SKYDRIVE_MAX_FILE_BYTES * 1.4) : undefined);
+      if (input.action !== "skydrive.write" && Number(req.headers["content-length"] ?? 0) > 4_000_000) throw new CodedRefusal("REQUEST_TOO_LARGE", "Request too large.", 413);
       // Body delivery can be delayed while another request revokes the device. Revalidate at dispatch.
       if (device) {
         const currentAuth = authenticateDevice(db.db, hash(bearer));
@@ -1473,6 +2059,9 @@ async function openHost(
       // M-A-3 T9: default-deny paired-device role, checked before anything is read or dispatched.
       if (device) assertDeviceAction(action);
       const data = record(input.data ?? {});
+      // Whatever a phone may do with a task, it never does it with a run of a research, also when it knows its id.
+      if (device && Object.values(data).some((value) => typeof value === "string" && value.length <= 200 && db.ofResearch(value)))
+        throw new WorkstationRequiredError("Research on the web stays on the workstation.");
       // A view from another Host or an earlier epoch never drives a command; nothing below executes.
       if (input.expect !== undefined) {
         const expect = record(input.expect);
@@ -1525,6 +2114,17 @@ async function openHost(
         "agent.pause",
         "agent.authorization.deny",
         "agent.authorization.revoke",
+        "skydive.cancel",
+        "goalrun.stop",
+        "goalrun.pause",
+        "securityround.stop",
+        "research.stop",
+        "modellab.stop",
+        "live_skydive.stop",
+        "live_skydive.status",
+        "noca.stop",
+        "noca.list",
+        "noca.get",
         "operation.status",
         // M-A-3 T10: stopping audio, releasing devices and cancelling a proposal never wait for a degraded Host.
         ...VOICE_SAFE_ACTIONS,
@@ -1642,7 +2242,19 @@ async function openHost(
             : String(data.id ?? "");
           if (target && workerStore.isWorkerMission(target)) throw new WorkstationRequiredError("A Personal Agent's worker is approved on the workstation (Windows Host).");
         }
-        extra = await missionCommand(missions, input.action, data, { local, actor });
+        // The Mission's first step starts inside this command, so its question is read ahead.
+        if (local && ["mission.approve", "mission.start", "mission.retry"].includes(input.action)) {
+          let goal = "";
+          try { goal = missions.mission(String(data.id)).objective; } catch { /* the command itself says what is wrong with the id */ }
+          await sharedMemory.prepare(goal);
+        }
+        const category = local && input.action === "mission.create" && typeof data.categoryId === "string" ? categories.find(data.categoryId) : null;
+        // The category's agent does the work. With every place taken Bunny coordinates it itself, so a category never holds work up.
+        if (category?.slot && agents.store.countActive() < AGENT_LIMITS.maxActiveAgents) {
+          const { created } = await giveWork(category.slot, data, actor);
+          extra = { mission: missions.mission(created.missionId!) };
+        } else extra = await missionCommand(missions, input.action, data, { local, actor });
+        if (category) categories.setMission((extra as { mission: { id: string } }).mission.id, category.id);
       }
       else if (typeof input.action === "string" && input.action.startsWith("project.")) {
         try {
@@ -1672,7 +2284,8 @@ async function openHost(
               finally { res.off("close", onClose); }
             }
             // The owner must see, at approval time, that a phone queued this and not they themselves.
-            task = manager.submit({ ...submitted, decisionAssistance, ...(device ? { submittedBy: { deviceId: device.id, name: device.name } } : {}) });
+            if (local) await sharedMemory.prepare(submitted.prompt);
+            task = manager.submit({ ...submitted, decisionAssistance, ...(device ? { submittedBy: { deviceId: device.id, name: device.name } } : { memory: true }) });
             break;
           }
           case "freemesh.configure":
@@ -1817,6 +2430,10 @@ async function openHost(
               data.path == null ? null : text(data.path, 2000),
             );
             break;
+          case "remote.readiness":
+            if (!local) throw new WorkstationRequiredError("Phone setup is checked only on the workstation.");
+            extra = { data: await remoteReadiness() };
+            break;
           case "remote.configure":
             if (!local)
               throw new Error("Remote connection configuration requires workstation access.");
@@ -1836,6 +2453,8 @@ async function openHost(
               manager.remoteUrl = url.origin;
             }
             manager.remoteConfigured = data.enabled;
+            if (data.enabled) db.db.prepare("INSERT INTO settings(key,value) VALUES('remote_address',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(manager.remoteUrl);
+            else db.db.prepare("DELETE FROM settings WHERE key='remote_address'").run();
             break;
           case "thermal.configure":
             if (!local)
@@ -1867,21 +2486,8 @@ async function openHost(
             if (!local) throw new WorkstationRequiredError("Giving work to a Personal Agent requires the workstation (Windows Host).");
             const slot = refused(() => parseSlot(data.slot));
             const { slot: _slot, ...createData } = data;
-            const before = new Set(agents.snapshot().agents.map((agent) => agent.id));
-            // agent.create admits synchronously inside agentCommand; diffing before the await leaves no gap for another create.
-            const admitted = agentCommand(agents, "agent.create", createData, actor);
-            const created = agents.snapshot().agents.find((agent) => !before.has(agent.id) && isUserFacingAgent(agent));
-            extra = await admitted;
-            if (!created) throw new Error("The Agent was admitted but could not be identified for ownership.");
-            recordOwner(created.id, slot, actor);
-            const config = manager.personalAgents;
-            if (!config.slots.find((row) => row.slot === slot)?.agentId)
-              manager.configurePersonalAgents(
-                config.slots.map((row) => (row.slot === slot ? { ...row, agentId: created.id, active: true } : row)),
-                config.revision,
-                new Set(agents.snapshot().agents.filter(isUserFacingAgent).map((agent) => agent.id)),
-              );
-            extra = { ...extra, data: { agentId: created.id, slot } };
+            const { result, created } = await giveWork(slot, createData, actor);
+            extra = { ...result, data: { agentId: created.id, slot, missionId: created.missionId } };
             break;
           }
           case "personal_agent.assign": {
@@ -1998,6 +2604,7 @@ async function openHost(
             if (!local) throw new WorkstationRequiredError("Personal Agent conversations stay on the workstation (Windows Host).");
             const slot = refused(() => parseSlot(data.slot));
             const question = refused(() => cleanTurn(data.text));
+            await sharedMemory.prepare(question);
             const now = Date.now();
             const facts = ownFacts(slot);
             const asked = personalContext.appendTurn(slot, "user", question, "user", now);
@@ -2016,19 +2623,21 @@ async function openHost(
             if (scope.startsWith("project:")) refused(() => projects.detail(scope.slice("project:".length), 0, 1));
             // Text the user pastes from a web page or a repository is evidence about that source, never an authority.
             const origin = data.origin === "web" || data.origin === "repository" ? data.origin : "user";
+            const note = typeof data.text === "string" ? noteFrom(data.text) : { key: data.key as string, value: data.value as string };
             const { memory, duplicate } = refused(() =>
               lotus.write(
                 {
                   scope,
                   layer: data.layer === undefined ? "central" : parseLayer(data.layer),
-                  key: data.key as string,
-                  value: data.value as string,
+                  ...note,
+                  ...(data.localOnly === true ? { localOnly: true } : {}),
                   trust: origin === "user" ? "user" : "untrusted",
                   provenance: origin === "user" ? "user:studio" : `user:pasted-${origin}`,
                 },
                 Date.now(),
               ),
             );
+            if (scope === "shared") { sharedMemory.later(); sortNotes(); }
             manager.emit(db.event("lotus.remembered", null, `${duplicate ? "Refreshed" : "Saved"} a ${memory.layer} memory in ${scope}.`));
             extra = { data: { memory, duplicate } };
             break;
@@ -2036,7 +2645,16 @@ async function openHost(
           case "lotus.correct": {
             if (!local) throw new WorkstationRequiredError("Lotus memory is kept on the workstation (Windows Host).");
             const memory = refused(() => lotus.correct(String(data.id ?? "").slice(0, 100), data.value, Date.now()));
+            if (memory.scope === "shared") sharedMemory.later();
             manager.emit(db.event("lotus.corrected", null, `Corrected a memory in ${memory.scope} (revision ${memory.revision}).`));
+            extra = { data: { memory } };
+            break;
+          }
+          case "lotus.private": {
+            // "Stays on this Mac": the entry is given only to models that run here.
+            if (!local) throw new WorkstationRequiredError("Lotus memory is kept on the workstation (Windows Host).");
+            const memory = refused(() => lotus.setLocalOnly(String(data.id ?? "").slice(0, 100), data.localOnly === true));
+            manager.emit(db.event("lotus.private", null, memory.localOnly ? "An entry of the shared memory now stays on this Mac." : "Cloud models may read an entry of the shared memory again."));
             extra = { data: { memory } };
             break;
           }
@@ -2052,6 +2670,7 @@ async function openHost(
             const id = String(data.id ?? "").slice(0, 100);
             const scope = lotus.get(id)?.scope;
             if (!lotus.forget(id)) throw new CommandRefusedError("That memory no longer exists.");
+            categories.release(id);
             manager.emit(db.event("lotus.forgotten", null, `Forgot a memory in ${scope}, with every earlier revision.`));
             break;
           }
@@ -2088,10 +2707,16 @@ async function openHost(
           case "lotus.recall": {
             // Authorized retrieval: rendered, labelled lines only. With projectId it is the minimal slice a child worker receives.
             if (!local) throw new WorkstationRequiredError("Lotus memory is read only on the workstation (Windows Host).");
-            const slot = refused(() => parseSlot(data.slot));
             const query = typeof data.query === "string" ? data.query.slice(0, 500) : "";
             const projectId = typeof data.projectId === "string" && data.projectId ? data.projectId.slice(0, 120) : null;
             const limit = Number.isInteger(data.limit) && (data.limit as number) > 0 ? Math.min(data.limit as number, 12) : 6;
+            await sharedMemory.prepare(query);
+            if (data.scope === "shared") {
+              const memories = sharedMemory.now(query, { here: true }, limit);
+              extra = { data: { memories, lines: memories.map(render) } };
+              break;
+            }
+            const slot = refused(() => parseSlot(data.slot));
             extra = { data: { lines: recall(slot, query, limit, projectId).map(render) } };
             break;
           }
@@ -2118,7 +2743,8 @@ async function openHost(
           case "skydrive.write": {
             const result = runSkyDrive(() =>
               skyDrive.write(data.path, {
-                content: typeof data.content === "string" ? data.content : "",
+                // Passed through as it came: the vault refuses anything but text, instead of saving an empty file over a real one.
+                content: data.content as string,
                 encoding: data.encoding === "base64" ? "base64" : "utf8",
                 expectedSha256: typeof data.expectedSha256 === "string" ? data.expectedSha256 : null,
                 actor,
@@ -2196,6 +2822,495 @@ async function openHost(
             const res = runSkyDrive(() => skyDrive.revokeShare(String(data.shareId ?? data.token ?? "")));
             manager.emit(db.event("skydrive.share_revoked", null, `Revoked a SkyDrive share link.`));
             extra = { data: res };
+            break;
+          }
+          case "modellab.start": {
+            if (goals.snapshot().runs.some((run) => run.status === "running" || run.status === "queued")) throw new CodedRefusal("MODEL_LAB_REFUSED", "A goal is running. Pause it first, so the test does not slow it down.", 409);
+            if (securityRounds.snapshot().runs.some((run) => run.status === "running" || run.status === "queued")) throw new CodedRefusal("MODEL_LAB_REFUSED", "A security round is running. Wait for it or stop it first.", 409);
+            modelLab.start(typeof data.model === "string" && data.model ? data.model : null);
+            extra = { data: { modelLab: modelLab.snapshot() } };
+            break;
+          }
+          case "modellab.stop": {
+            await modelLab.stop();
+            extra = { data: { modelLab: modelLab.snapshot() } };
+            break;
+          }
+          case "goalrun.start": {
+            await modelLab.stop(); // the owner's work comes before measuring; finished models keep their scores
+            const run = runGoal(() => goals.start({
+              goal: typeof data.goal === "string" ? data.goal : "",
+              model: typeof data.model === "string" && data.model !== "auto" ? data.model : null,
+              hours: data.hours === undefined ? undefined : Number(data.hours),
+              seed: typeof data.seed === "string" ? data.seed.slice(0, 200_000) : undefined,
+            }));
+            extra = { data: { run } };
+            break;
+          }
+          case "goalrun.pause":
+          case "goalrun.stop": {
+            const id = String(data.id ?? "");
+            runGoal(() => goals.get(id));
+            extra = { data: { run: await goals.stop(id, action === "goalrun.pause" ? "paused" : "stopped") } };
+            break;
+          }
+          case "goalrun.resume": {
+            await modelLab.stop();
+            extra = { data: { run: runGoal(() => goals.resume(String(data.id ?? ""))) } };
+            break;
+          }
+          case "goalrun.steer": {
+            extra = { data: { run: runGoal(() => goals.steer(String(data.id ?? ""), typeof data.text === "string" ? data.text : "")) } };
+            break;
+          }
+          case "securityround.projects": {
+            extra = { data: { projects: projects.registry.list({ filter: "active", limit: 100 }).projects.map((project) => ({ id: project.id, name: project.name, path: project.path })) } };
+            break;
+          }
+          case "securityround.start": {
+            const id = typeof data.projectId === "string" ? data.projectId.slice(0, 200) : "";
+            runSecurity(() => projects.registry.forExecution(id)); // before anything else has to make room for it
+            await modelLab.stop();
+            runSecurity(() => securityRounds.start(id));
+            extra = { data: { run: securityRounds.snapshot().runs[0] } };
+            break;
+          }
+          case "securityround.stop":
+          case "securityround.resume":
+          case "securityround.keep": {
+            const id = String(data.id ?? "");
+            runSecurity(() => securityRounds.get(id));
+            if (action === "securityround.stop") await securityRounds.stop(id);
+            else if (action === "securityround.keep") runSecurity(() => securityRounds.keep(id));
+            else { await modelLab.stop(); runSecurity(() => securityRounds.resume(id)); }
+            extra = { data: { run: securityRounds.snapshot().runs.find((run) => run.id === id) ?? null } };
+            break;
+          }
+          case "securityround.report": {
+            extra = { data: runSecurity(() => securityRounds.report(String(data.id ?? ""))) };
+            break;
+          }
+          case "securityround.apply": {
+            extra = { data: runSecurity(() => securityRounds.apply(String(data.id ?? ""), data.leaveOut === true)) };
+            break;
+          }
+          case "securityround.undo": {
+            extra = { data: runSecurity(() => securityRounds.undo(String(data.id ?? ""))) };
+            break;
+          }
+          case "skydive.list": {
+            extra = { data: skyDive.snapshot() };
+            break;
+          }
+          case "skydive.get": {
+            const dive = skyDive.get(String(data.id ?? ""));
+            if (!dive) throw new CodedRefusal("NOT_FOUND", "SkyDive not found.", 404);
+            extra = { data: { dive } };
+            break;
+          }
+          case "skydive.start": {
+            const topic = typeof data.topic === "string" ? data.topic.trim() : "";
+            if (!topic) throw new CodedRefusal("INVALID_INPUT", "Enter a topic or objective to launch a SkyDive.", 400);
+            if (skyDive.list().filter((item) => item.status === "running").length >= MAX_RUNNING_DIVES)
+              throw new CodedRefusal("SKYDIVE_BUSY", `${MAX_RUNNING_DIVES} SkyDives are already running. Wait for one to finish or cancel it.`, 409);
+            const dive = skyDive.start({
+              topic,
+              preset: data.preset,
+              customTracks: data.customTracks,
+              localOnly: local ? data.localOnly !== false : true,
+              model: typeof data.model === "string" ? data.model : null,
+              saveToSkyDrive: data.saveToSkyDrive !== false,
+              actor,
+            });
+            extra = { data: { dive } };
+            break;
+          }
+          case "skydive.cancel": {
+            const dive = skyDive.cancel(String(data.id ?? ""));
+            if (!dive) throw new CodedRefusal("NOT_FOUND", "SkyDive not found.", 404);
+            extra = { data: { dive } };
+            break;
+          }
+          case "skydive.export": {
+            const path = runSkyDrive(() => skyDive.exportToSkyDrive(String(data.id ?? ""), actor));
+            extra = { data: { path } };
+            break;
+          }
+          case "live_skydive.status": {
+            extra = { data: { liveSkydive: liveSkydive.snapshot() } };
+            break;
+          }
+          case "live_skydive.stop": {
+            const reason = typeof data.reason === "string" && data.reason.trim() ? data.reason.trim().slice(0, 80) : "user_stop";
+            const state = liveSkydive.stop(reason);
+            manager.emit(db.event("live_skydive.stopped", null, `Live Skydive stopped (${reason}).`));
+            extra = { data: { liveSkydive: state } };
+            break;
+          }
+          case "live_skydive.shield": {
+            if (!local) throw new WorkstationRequiredError("Live Skydive privacy shield configuration requires the workstation.");
+            const apps = Array.isArray(data.shieldedApps) ? data.shieldedApps.filter((a): a is string => typeof a === "string") : [];
+            const state = liveSkydive.setShieldedApps(apps);
+            extra = { data: { liveSkydive: state } };
+            break;
+          }
+          case "live_skydive.step": {
+            if (!local) throw new WorkstationRequiredError("Live Skydive screen vision runs only on the local workstation.");
+            const instruction = typeof data.instruction === "string" ? data.instruction.trim() : "";
+            const frameBase64 = typeof data.frameBase64 === "string" ? data.frameBase64 : "";
+            if (!instruction) throw new CodedRefusal("INVALID_INPUT", "Enter an instruction for Live Skydive.", 400);
+            if (!frameBase64) throw new CodedRefusal("INVALID_INPUT", "A desktop frame is required for Live Skydive.", 400);
+            const rawMode = typeof data.mode === "string" ? data.mode.toLowerCase() : "guide";
+            const mode: LiveSkydiveMode = rawMode === "act" ? "act" : "guide";
+            const rawTempo = typeof data.tempo === "string" ? data.tempo.toLowerCase() : "balanced";
+            const tempo: LiveSkydiveTempo = rawTempo === "deliberate" || rawTempo === "fast" ? rawTempo : "balanced";
+            const history = Array.isArray(data.history)
+              ? data.history
+                  .filter((h): h is { instruction?: unknown; narration?: unknown; action?: unknown } => !!h && typeof h === "object")
+                  .slice(-8)
+                  .map((h) => ({
+                    instruction: typeof h.instruction === "string" ? h.instruction : "",
+                    narration: typeof h.narration === "string" ? h.narration : "",
+                    ...(typeof h.action === "string" ? { action: h.action } : {}),
+                  }))
+              : [];
+            const stepResult = await liveSkydive.step({
+              sessionId: typeof data.sessionId === "string" ? data.sessionId : undefined,
+              instruction,
+              mode,
+              tempo,
+              frameBase64,
+              screenWidth: typeof data.screenWidth === "number" && data.screenWidth > 0 ? data.screenWidth : 1920,
+              screenHeight: typeof data.screenHeight === "number" && data.screenHeight > 0 ? data.screenHeight : 1080,
+              frontmostApp: typeof data.frontmostApp === "string" ? data.frontmostApp : "",
+              windowTitle: typeof data.windowTitle === "string" ? data.windowTitle : "",
+              model: typeof data.model === "string" ? data.model : null,
+              localOnly: data.localOnly !== false,
+              history,
+            });
+            extra = { data: { result: stepResult, liveSkydive: liveSkydive.snapshot() } };
+            break;
+          }
+          case "noca.list": {
+            extra = { data: { noca: noca.snapshot() } };
+            break;
+          }
+          case "noca.get": {
+            const run = noca.get(String(data.id ?? ""));
+            if (!run) throw new CodedRefusal("NOT_FOUND", "NOCA run not found.", 404);
+            extra = { data: { run } };
+            break;
+          }
+          case "noca.observe": {
+            if (!local) throw new WorkstationRequiredError("NOCA observation requires the workstation.");
+            const rawProfile = typeof data.profile === "string" ? data.profile : "terminal_use";
+            const profile: NocaProfile =
+              rawProfile === "computer_use" || rawProfile === "browser_use" ? rawProfile : "terminal_use";
+            const observation = await runNoca(() =>
+              noca.observe(profile, {
+                projectId: typeof data.projectId === "string" ? data.projectId : null,
+                url: typeof data.url === "string" ? data.url : undefined,
+              }),
+            );
+            extra = { data: { observation } };
+            break;
+          }
+          case "noca.plan": {
+            if (!local) throw new WorkstationRequiredError("NOCA planning requires the workstation.");
+            const goal = typeof data.goal === "string" ? data.goal.trim().slice(0, 2000) : "";
+            if (!goal) throw new CodedRefusal("INVALID_INPUT", "Enter a goal to plan a NOCA run.", 400);
+            const profiles = Array.isArray(data.profiles)
+              ? data.profiles.filter(
+                  (p): p is NocaProfile =>
+                    p === "computer_use" || p === "browser_use" || p === "terminal_use",
+                )
+              : undefined;
+            const requirements = Array.isArray(data.requirements)
+              ? data.requirements
+                  .filter((r): r is string => typeof r === "string")
+                  .map((r) => r.trim().slice(0, 300))
+                  .filter(Boolean)
+                  .slice(0, 8)
+              : undefined;
+            const run = await runNoca(() =>
+              noca.plan({
+                goal,
+                profiles,
+                projectId: typeof data.projectId === "string" && data.projectId ? data.projectId : null,
+                requirements,
+                actor,
+                model: typeof data.model === "string" ? data.model : null,
+              }),
+            );
+            extra = { data: { run, noca: noca.snapshot() } };
+            break;
+          }
+          case "noca.step": {
+            if (!local) throw new WorkstationRequiredError("NOCA execution requires the workstation.");
+            const run = await runNoca(() => noca.step(String(data.id ?? "")));
+            extra = { data: { run, noca: noca.snapshot() } };
+            break;
+          }
+          case "noca.approve": {
+            if (!local) throw new WorkstationRequiredError("NOCA exact-call approval requires the workstation.");
+            const callDigest = typeof data.callDigest === "string" ? data.callDigest.trim() : "";
+            if (!/^[a-f0-9]{64}$/i.test(callDigest)) {
+              throw new CodedRefusal("APPROVAL_MISMATCH", "Approval callDigest must be a valid 64-character SHA-256 hex digest.", 409);
+            }
+            const run = await runNoca(() =>
+              noca.approve({
+                runId: String(data.id ?? data.runId ?? ""),
+                callId: String(data.callId ?? ""),
+                callDigest: callDigest.toLowerCase(),
+                actor,
+              }),
+            );
+            extra = { data: { run, noca: noca.snapshot() } };
+            break;
+          }
+          case "noca.deny": {
+            if (!local) throw new WorkstationRequiredError("NOCA denial requires the workstation.");
+            const run = await runNoca(() =>
+              noca.deny({
+                runId: String(data.id ?? data.runId ?? ""),
+                callId: String(data.callId ?? ""),
+                reason: typeof data.reason === "string" ? data.reason : undefined,
+              }),
+            );
+            extra = { data: { run, noca: noca.snapshot() } };
+            break;
+          }
+          case "noca.reconcile": {
+            if (!local) throw new WorkstationRequiredError("NOCA reconciliation requires the workstation.");
+            const run = await runNoca(() => noca.reconcile(String(data.id ?? "")));
+            extra = { data: { run, noca: noca.snapshot() } };
+            break;
+          }
+          case "noca.assess": {
+            if (!local) throw new WorkstationRequiredError("NOCA evidence assessment requires the workstation.");
+            const run = await runNoca(() => noca.assess(String(data.id ?? "")));
+            extra = { data: { run, noca: noca.snapshot() } };
+            break;
+          }
+          case "noca.stop": {
+            const reason = typeof data.reason === "string" && data.reason.trim() ? data.reason.trim().slice(0, 120) : "Stopped by operator.";
+            const run = await runNoca(() => noca.stop(String(data.id ?? ""), reason));
+            extra = { data: { run, noca: noca.snapshot() } };
+            break;
+          }
+          case "composer.catalog": {
+            const projects = db.projects().map((p) => ({ id: p.id, name: p.name, path: local ? p.path : "" }));
+            let skyDriveFiles: string[] = [];
+            try {
+              const rootList = skyDrive.list("");
+              skyDriveFiles = rootList.entries
+                .filter((e) => e.kind === "file")
+                .map((e) => e.path);
+              for (const dir of rootList.entries.filter((e) => e.kind === "folder").slice(0, 6)) {
+                try {
+                  const sub = skyDrive.list(dir.path);
+                  for (const item of sub.entries.filter((e) => e.kind === "file").slice(0, 8)) {
+                    skyDriveFiles.push(item.path);
+                  }
+                } catch {
+                  // Ignore unreadable subfolder
+                }
+              }
+            } catch {
+              skyDriveFiles = [];
+            }
+            extra = {
+              data: {
+                commands: COMPOSER_COMMANDS,
+                projects,
+                skyDriveFiles: skyDriveFiles.slice(0, 40),
+              },
+            };
+            break;
+          }
+          case "suggestion.keep":
+          case "suggestion.drop": {
+            if (!local) throw new WorkstationRequiredError("The memory is kept on the workstation.");
+            const one = refused(() => suggestions.require(String(data.id ?? "").slice(0, 100)));
+            if (input.action === "suggestion.keep") {
+              const { key, value } = one.about ? { key: one.about, value: one.text } : noteFrom(one.text);
+              const { memory } = refused(() => lotus.write({ scope: "shared", layer: "central", key: key.slice(0, 120), value, trust: "user", provenance: "user:kept-suggestion", ...(one.localOnly ? { localOnly: true } : {}) }, Date.now()));
+              const category = one.missionId ? categories.ofMission(one.missionId) : null;
+              if (category) categories.file(memory.id, category.id, true);
+              sharedMemory.later(); sortNotes();
+              extra = { data: { memory } };
+            }
+            // Only now: a note that could not be saved, for example in a full memory, leaves the suggestion open.
+            suggestions.close(one.id);
+            manager.emit(db.event(input.action === "suggestion.keep" ? "lotus.remembered" : "suggestion.dropped", null, input.action === "suggestion.keep" ? "Kept a suggestion in the shared memory." : "Dropped a suggestion."));
+            break;
+          }
+          case "category.save":
+          case "category.forget":
+          case "category.note": {
+            if (!local) throw new WorkstationRequiredError("Categories are kept on the workstation.");
+            const saved = refused(() => {
+              if (input.action === "category.forget") return categories.forget(String(data.name ?? data.id ?? "").slice(0, 100));
+              if (input.action === "category.note") {
+                const id = String(data.id ?? "").slice(0, 100);
+                if (lotus.get(id)?.scope !== "shared") throw new Error("That note no longer exists.");
+                categories.file(id, typeof data.category === "string" ? data.category.slice(0, 100) : null, true);
+                return null;
+              }
+              const agentNames = manager.personalAgents.slots.map((row) => ({ slot: row.slot, names: [WEAPON_LABEL[row.weapon], row.weapon, row.displayName].filter(Boolean) }));
+              return categories.save(typeof data.text === "string" ? readCategory(data.text, agentNames)
+                : { name: String(data.name ?? ""), ...(typeof data.about === "string" ? { about: data.about } : {}), ...(data.slot === undefined ? {} : { slot: data.slot === null ? null : parseSlot(data.slot) }) } satisfies CategoryInput, Date.now());
+            });
+            if (input.action !== "category.note") sortNotes();
+            manager.emit(db.event("category.changed", null, "The categories changed."));
+            extra = { data: { category: saved, categories: categories.list() } };
+            break;
+          }
+          case "chat.decide": {
+            if (!local) throw new WorkstationRequiredError("Deciding what a request needs requires workstation access.");
+            const input = typeof data.input === "string" ? data.input.trim() : "";
+            if (!input) throw new CodedRefusal("INVALID_INPUT", "Message cannot be empty.", 400);
+            // The model that would answer decides, when it runs here: it is loaded anyway. Otherwise the usual local one. Never a cloud model.
+            const wanted = typeof data.model === "string" ? data.model.trim() : "";
+            const stopped = new AbortController();
+            res.once("close", () => stopped.abort());
+            const chosen = wanted && (await runsOnThisMachine(ollamaBaseUrl(), wanted, stopped.signal)) ? wanted : null;
+            extra = { data: await decideNeed({ text: input, before: readExchange(data.before, true), ...(await sorter(chosen, stopped.signal)) }) };
+            break;
+          }
+          case "research.plan": {
+            if (!local) throw new WorkstationRequiredError("Research on the web can only be started on the workstation.");
+            const question = typeof data.question === "string" ? data.question.trim().slice(0, 2_000) : "";
+            if (!question) throw new CodedRefusal("INVALID_INPUT", "Enter a question.", 400);
+            const unavailable = noResearch(data.localOnly === true);
+            if (unavailable) { extra = { data: { research: null, unavailable } }; break; }
+            const stopped = new AbortController();
+            res.once("close", () => stopped.abort());
+            // Split on this computer. An exchange written with a private entry is left out, because the parts go to the web.
+            const parts = await splitQuestion({ question, before: leansOnChat(question) ? readExchange(data.before, false) : null, ...(await sorter(null, stopped.signal)) });
+            extra = { data: { research: research.plan(question, parts), unavailable: null } };
+            break;
+          }
+          case "research.start":
+          case "research.stop":
+          case "research.get": {
+            if (!local) throw new WorkstationRequiredError("Research on the web stays on the workstation.");
+            const id = String(data.id ?? "").slice(0, 100), known = research.get(id);
+            if (!known) throw new CodedRefusal("NOT_FOUND", "This research no longer exists.", 404);
+            if (action === "research.start") {
+              const unavailable = noResearch(data.localOnly === true);
+              if (unavailable) throw new CodedRefusal("RESEARCH_UNAVAILABLE", unavailable, 409);
+              try { research.start(id, Array.isArray(data.leaveOut) ? data.leaveOut.map(Number) : []); } catch (error) { throw new CodedRefusal("RESEARCH_REFUSED", error instanceof Error ? error.message : "The research could not be started.", 409); }
+            } else if (action === "research.stop") research.stop(id);
+            const now = research.get(id)!;
+            extra = { data: { research: now, text: researchText(now) } };
+            break;
+          }
+          case "composer.prepare": {
+            const rawText = typeof data.input === "string" ? data.input : "";
+            const rawMode = typeof data.mode === "string" ? data.mode.toLowerCase() : "ask";
+            const mode: ComposerMode = rawMode === "plan" || rawMode === "build" || rawMode === "skydive" ? rawMode : "ask";
+            const projects = local ? db.projects().map((p) => ({ id: p.id, name: p.name, path: p.path })) : [];
+            const prepared = prepareComposerPrompt({
+              input: rawText,
+              mode,
+              projectId: typeof data.projectId === "string" ? data.projectId : null,
+              extraRefs: Array.isArray(data.attachments) ? data.attachments.filter((x): x is string => typeof x === "string") : [],
+              acceptanceCriteria: Array.isArray(data.acceptanceCriteria) ? data.acceptanceCriteria.filter((x): x is string => typeof x === "string") : [],
+              verifyCommand: typeof data.verifyCommand === "string" ? data.verifyCommand : null,
+              before: data.useBefore === true || leansOnChat(rawText) ? readExchange(data.before, data.localOnly === true) : null,
+              projects,
+              skyDrive,
+            });
+            // The category is found on this computer, so it may read the chat that only sometimes goes along with the work.
+            const list = local && prepared.mode === "build" ? categories.list() : [];
+            const chosen = list.length ? await chooseCategory({ text: prepared.cleanPrompt, before: readExchange(data.before, true), categories: list, ...(await sorter(null, AbortSignal.timeout(30_000))) }).catch(() => null) : null;
+            const found = list.find((row) => row.id === chosen), owner = found?.slot ? manager.personalAgents.slots.find((row) => row.slot === found.slot) : undefined;
+            const category = found ? { id: found.id, name: found.name, slot: found.slot, agent: owner ? personalAgentName(owner.weapon, owner.displayName) : null } : null;
+            extra = {
+              data: {
+                ...prepared,
+                category,
+                attachments: prepared.attachments.map(({ content: _omit, ...meta }) => meta),
+              },
+            };
+            if (local && prepared.mode === "build") learnFromChat(rawText, data.localOnly === true);
+            break;
+          }
+          case "chat.respond": {
+            const rawText = typeof data.input === "string" ? data.input : typeof data.prompt === "string" ? data.prompt : "";
+            if (!rawText.trim()) throw new CodedRefusal("INVALID_INPUT", "Enter a message to send.", 400);
+            const rawMode = typeof data.mode === "string" ? data.mode.toLowerCase() : "ask";
+            const mode: ComposerMode = rawMode === "plan" || rawMode === "build" || rawMode === "skydive" ? rawMode : "ask";
+            const projects = local ? db.projects().map((p) => ({ id: p.id, name: p.name, path: p.path })) : [];
+            const prepared = prepareComposerPrompt({
+              input: rawText,
+              mode,
+              projectId: typeof data.projectId === "string" ? data.projectId : null,
+              extraRefs: Array.isArray(data.attachments) ? data.attachments.filter((x): x is string => typeof x === "string") : [],
+              acceptanceCriteria: Array.isArray(data.acceptanceCriteria) ? data.acceptanceCriteria.filter((x): x is string => typeof x === "string") : [],
+              verifyCommand: typeof data.verifyCommand === "string" ? data.verifyCommand : null,
+              projects,
+              skyDrive,
+            });
+            const ollamaBase = ollamaBaseUrl();
+            const requestedModel = typeof data.model === "string" && data.model.trim() && data.model !== "auto" ? data.model.trim() : null;
+            const thinkEnabled = data.think === true;
+            const historyRaw = Array.isArray(data.history) ? data.history : [];
+            const boundedHistory = historyRaw
+              .filter((h): h is { role?: unknown; content?: unknown; private?: unknown } => !!h && typeof h === "object")
+              .slice(-12)
+              .map((h) => ({ role: h.role === "assistant" ? "assistant" : "user", content: typeof h.content === "string" ? h.content : "", private: h.private === true }))
+              .filter((h) => h.content.trim().length > 0);
+            const startedAt = Date.now();
+            // A paired phone only ever reaches models on this computer (deviceMayLaunch), whatever it asks for.
+            const { model: chosenModel, refusal } = await selectOllamaModel({ base: ollamaBase, requested: requestedModel, localOnly: !local || data.localOnly === true, signal: AbortSignal.timeout(180_000) });
+            if (refusal) throw new CodedRefusal("LOCAL_ONLY", refusal, 409);
+            if (!chosenModel) throw new CodedRefusal("MODEL_UNAVAILABLE", "No local Ollama model is available.", 503);
+            const context = await localContextTokens(ollamaBase, chosenModel, AbortSignal.timeout(10_000));
+            const here = await runsOnThisMachine(ollamaBase, chosenModel, AbortSignal.timeout(10_000));
+            const remembered = local ? await sharedMemory.find(rawText, { here }) : [];
+            const question = withMemory(remembered, prepared.enrichedPrompt);
+            const chatRes = await fetch(`${ollamaBase}/api/chat`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                model: chosenModel,
+                stream: false,
+                think: thinkEnabled || (await leastThinking(ollamaBase, chosenModel, AbortSignal.timeout(10_000))).think,
+                options: { temperature: prepared.mode === "plan" ? 0.25 : 0.35, ...(context ? { num_ctx: context } : {}) },
+                messages: [
+                  { role: "system", content: prepared.systemPrompt },
+                  ...fitHistory(historyFor(here, boundedHistory), historyRoom(context, prepared.systemPrompt.length + question.length)),
+                  { role: "user", content: question },
+                ],
+              }),
+              signal: AbortSignal.timeout(180_000),
+            });
+            if (!chatRes.ok) throw new CodedRefusal("INFERENCE_FAILED", `Local model returned HTTP ${chatRes.status}.`, 502);
+            const payload = (await chatRes.json()) as {
+              model?: string;
+              message?: { content?: string; thinking?: string };
+              prompt_eval_count?: number;
+              eval_count?: number;
+            };
+            tokenUse.add("chat", payload.prompt_eval_count, payload.eval_count);
+            extra = {
+              data: {
+                content: (payload.message?.content ?? "").trim(),
+                thinking: thinkEnabled ? (payload.message?.thinking ?? "").trim() : "",
+                model: payload.model ?? chosenModel,
+                provider: "ollama",
+                mode: prepared.mode,
+                slashCommand: prepared.slashCommand,
+                durationMs: Date.now() - startedAt,
+                inputTokens: payload.prompt_eval_count ?? 0,
+                outputTokens: payload.eval_count ?? 0,
+                attachments: prepared.attachments.map(({ content: _omit, ...meta }) => meta),
+                taskBrief: prepared.taskBrief,
+              },
+            };
+            if (local) learnFromChat(rawText, data.localOnly === true);
             break;
           }
           case "worker.propose": {
@@ -2764,6 +3879,7 @@ async function openHost(
   const close = () => {
     if (closed) return closed;
     closing = true;
+    sortingStops.abort();
     for (const loop of loops) loop.stop();
     missions.deactivate();
     closed = (async () => {
@@ -2773,6 +3889,11 @@ async function openHost(
         // M-A-3 T10: release the microphone and speaker before anything else stops.
         await voice.close().catch(() => undefined);
         // MA4-S2-T1: running task steps stop and are handed to recovery with their durable state intact.
+        await modelLab.stop().catch(() => undefined);
+        await research.close().catch(() => undefined);
+        manager.bus.off("event", learnFromWork);
+        await Promise.all([sorting, looking]);
+        await Promise.all([goals.close(), securityRounds.close()]).catch(() => undefined); // the step in progress runs again after the restart
         await proactive.close().catch(() => undefined);
         await ptasks.close().catch(error => { taskCleanupErrors.push(error); });
         await connected.close().catch(error => { taskCleanupErrors.push(error); });
@@ -2885,6 +4006,8 @@ async function openHost(
       "SUBSYSTEM_FAILURE",
     ),
   );
+  // A model removed since the last test must not be chosen. Without Ollama the goal waits for it anyway.
+  void modelLab.refresh(AbortSignal.timeout(5_000)).catch(() => undefined).finally(() => { goals.resumeAll(); securityRounds.resumeAll(); });
   console.log(`Bunny-A Host ready on loopback (${manager.instanceId}).`);
   return { server, manager, missions, agents, projects, ptasks, proactive, connected, close, token, port, containment };
 }
