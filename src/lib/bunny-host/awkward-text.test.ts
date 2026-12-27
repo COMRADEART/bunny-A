@@ -146,3 +146,25 @@ test("in a JSON file too, entries with a place may repeat a name, and others may
     assert.equal(withoutRepeats(list(names, place), list([...names, "Oak"], place)), list([...names, "Oak"], place));
   }
 });
+
+test("only the fields of an entry itself count, not those in the lists inside it", () => {
+  const recipe = (name: string) => ({ name, serves: 2, steps: [{ use: ["flour", "milk"], time: 5 }, { use: [], time: 9 }], more: { at: [{ x: 1 }], tags: ["a"] } }), names = ["Bread", "Cake", "Pie", "Soup"];
+  const script = (value: object) => JSON.stringify(value).replace(/"(\w+)":/g, "$1: ");
+  const forms: [string, (names: string[]) => string][] = [
+    ["JSON, one line each", (all) => `[\n${all.map((name) => `  ${JSON.stringify(recipe(name))}`).join(",\n")}\n]\n`],
+    ["JSON, spread out", (all) => JSON.stringify(all.map(recipe), null, 2)],
+    ["a script", (all) => `const list = [\n${all.map((name) => `  ${script(recipe(name))},`).join("\n")}\n];\n`],
+  ];
+  for (const [form, list] of forms) {
+    assert.deepEqual(addedTwice(list(names), list([...names, "Soup", "Pie"])), ["Soup", "Pie"], form);
+    assert.deepEqual(lostEntries(list(names), list(["Bread", "Soup"]), "Add more"), ["Cake", "Pie"], form);
+  }
+  assert.equal(withoutRepeats(forms[2]![1](names), forms[2]![1]([...names, "Soup", "Stew"])), forms[2]![1]([...names, "Stew"]));
+  const braces = (all: string[]) => `const list = [\n${all.map((name) => `  { name: "${name}", text: "a { b", hp: 1 },`).join("\n")}\n  { name: "Last", text: "}", hp: 1 },\n];\nconst at = [1, x ? 2 : 3];\n`;
+  assert.deepEqual(addedTwice(braces(names), braces([...names, "Pie"])), ["Pie"], "a bracket in a text is no bracket");
+  const enemies = (all: string[]) => `const list = [\n${all.map((name) => `  { name: "${name}", text: "a } b", hp: 1, x: 4 },`).join("\n")}\n];\n`;
+  assert.deepEqual(addedTwice(enemies(names), enemies([...names, "Pie"])), []);
+  const flat = (all: string[]) => `const list = [\n${all.map((name) => `{ name: "${name}", foes: [\n{ name: "Wolf of ${name}", x: 1 },\n], x: 4 },`).join("\n")}\n];\n`;
+  assert.deepEqual(addedTwice(flat(names), flat([...names, "Pie"])), [], "a place behind the inner list, without indentation");
+  assert.deepEqual(lostEntries('[\n  { name: "Ash" },\n  { name: "Elm" },\n  { name: "Oak", x: 2', '[\n  { name: "Ash" },\n  { name: "Elm" }\n]', "Add more"), [], "an entry that was cut off");
+});

@@ -405,25 +405,25 @@ export function addedTwice(before: string, after: string): string[] {
 }
 /** Names of a list's entries, also behind an id or another short field. Lists inside the entries stand further in and are not counted. */
 const entryNames = (text: string) => listEntries(text).map((entry) => entry.name);
-/** Where each bracket is closed, whatever its kind. */
-const closings = (text: string) => {
-  const open: number[] = [], ends = new Map<number, number>();
-  for (const { 0: sign, index } of text.matchAll(/[{}[\]]/g)) if (sign === "{" || sign === "[") open.push(index); else if (open.length) ends.set(open.pop()!, index);
-  return ends;
+/** What stands in an entry itself, up to its end, without the lists and objects inside it. */
+const itsOwn = (text: string) => {
+  let own = "", depth = 0, from = 0;
+  for (const { 0: sign, index } of text.matchAll(/[{}[\]]/g)) {
+    if (sign === "{" || sign === "[") { if (!depth++) own += `${text.slice(from, index)}0`; }
+    else if (!depth) return own + text.slice(from, index);
+    else if (!--depth) from = index + 1;
+  }
+  return depth ? own : own + text.slice(from);
 };
-/** The brackets behind the last closing one stay open. Made round here, nothing looks for their ends. */
-const onlyClosed = (text: string, open: string, close: string) => { const last = text.lastIndexOf(close) + 1; return text.slice(0, last) + text.slice(last).replaceAll(open, "("); };
 /** The entries themselves, with their fields. Those with a place or a moment, such as the enemies of a level, repeat names on purpose and are left out. */
 const listEntries = (text: string): { name: string; fields: string[] }[] => {
   const found = [...text.matchAll(/^([ \t]*)\{\s*(?:["']?\w+["']?\s*:\s*(?:-?[\d.]+|(["'`])[^"'`\n]{0,40}\2)\s*,\s*){0,3}["']?(?:name|title)["']?\s*:\s*(["'`])(.+?)\3/gm)];
   const outer = Math.min(...found.map((match) => match[1]!.length));
-  const entries = found.filter((match) => match[1]!.length === outer), ends = entries.length ? closings(text) : new Map<number, number>(), start = (match: RegExpExecArray) => match.index + match[1]!.length;
+  const entries = found.filter((match) => match[1]!.length === outer), start = (match: RegExpExecArray) => match.index + match[1]!.length;
   return entries.flatMap((match, i) => {
-    const from = start(match), next = entries[i + 1], end = ends.get(from) ?? text.length;
-    // An entry that runs into the next one has no end, or is written without indentation. Its own fields come first.
-    const inside = text.slice(from + 1, next && start(next) < end ? Math.min(end, from + 1_000) : end).replace(/(?<!\\)(["'`])(?:\\.|(?!\1)[^\\\n])*\1(\s*:)?/g, (whole: string, _: string, colon?: string) => (colon ? whole : "0"));
-    const outside = onlyClosed(onlyClosed(inside, "[", "]"), "{", "}").replace(/\[[^\]]*\]|\{[^}]*\}/g, "0");
-    const fields = [...outside.matchAll(/(?:^|,)\s*["']?(\w+)["']?\s*:/g)].map((field) => field[1]!);
+    // An entry ends before the next one. Without indentation that may be one inside it, so a little more is read: `itsOwn` knows where to stop.
+    const from = start(match), next = entries[i + 1], inside = text.slice(from + 1, next && Math.max(start(next), from + 1_000)).replace(/(?<!\\)(["'`])(?:\\.|(?!\1)[^\\\n])*\1(\s*:)?/g, (whole: string, _: string, colon?: string) => (colon ? whole : "0"));
+    const fields = [...itsOwn(inside).matchAll(/(?:^|,)\s*["']?(\w+)["']?\s*:/g)].map((field) => field[1]!);
     return fields.some((field) => /^(?:x|y|z|row|col|column|lane|pos|position|time|at|start|delay|wave|spawn\w*|tile\w*|frame|beat|note)$/i.test(field)) ? [] : [{ name: match[4]!, fields }];
   });
 };
