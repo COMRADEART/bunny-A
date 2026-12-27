@@ -10,6 +10,7 @@ import { bunnyRoute, eligibility } from "./router.ts";
 import { describeChange, materialSignature, ProviderRegistry } from "./registry.server.ts";
 import { HostDatabase } from "./persistence.server.ts";
 import { TaskManager } from "./manager.server.ts";
+import { codexCompatibilityFresh } from "./routing.server.ts";
 import { validateConstraints } from "./http.server.ts";
 import { hostStatePaths } from "./state-paths.server.ts";
 import type { AdapterHooks } from "./contracts.ts";
@@ -56,7 +57,7 @@ test("T2: an exact explicitly registered stand-in validates read and write with 
   } finally { env.cleanup(); }
 });
 
-for (const version of ["codex-cli 0.999.0", "codex-cli 0.1.0", "codex-cli 0.153.5", "codex-cli 99.0.0"]) test(`T2: ${version} cannot inherit an exact-version entry`, async () => {
+for (const version of ["codex-cli 0.999.0", "codex-cli 0.1.0", "codex-cli 0.153.5", "codex-cli 99.0.0", "codex-cli 0.153.4-beta", "codex-cli 0.180.0-alpha.5.1"]) test(`T2: ${version} cannot inherit an exact-version entry`, async () => {
   const env = await fixture({ version });
   try {
     assert.equal(env.profile.compatibilityClass, "UNVALIDATED");
@@ -65,7 +66,7 @@ for (const version of ["codex-cli 0.999.0", "codex-cli 0.1.0", "codex-cli 0.153.
     assert.equal(existsSync(env.marker), false);
   } finally { env.cleanup(); }
 });
-for (const version of ["", "0.153.4", "codex-cli latest", "codex-cli 0.153.4\nother output", "codex-cli 0.153.4-beta"]) test(`T2: malformed version ${JSON.stringify(version)} fails closed`, async () => {
+for (const version of ["", "0.153.4", "codex-cli latest", "codex-cli 0.153.4\nother output", "codex-cli 0.153.4-", "codex-cli 0.153.4 beta", "codex-cli 0.153.4-a b"]) test(`T2: malformed version ${JSON.stringify(version)} fails closed`, async () => {
   const env = await fixture({ version });
   try { assert.equal(env.profile.compatibilityClass, "UNVALIDATED"); assert.match(env.profile.reason, /version output/); assert.equal(existsSync(env.marker), false); } finally { env.cleanup(); }
 });
@@ -80,6 +81,14 @@ for (const options of [{ helpCode: 2 }, { help: "Unexpected help" }]) test(`T2: 
 for (const flag of ["--ignore-user-config", "--ignore-rules", "workspace-write", "read-only", "-c, --config <key=value>", "--disable <FEATURE>"]) test(`T2: claimed current version with missing ${flag} is unsupported`, async () => {
   const env = await fixture({ help: FIXTURE_HELP.replace(flag, "") });
   try { assert.equal(env.profile.compatibilityClass, "UNSUPPORTED"); assert.match(env.profile.reason, /support unavailable/); assert.equal(existsSync(env.marker), false); } finally { env.cleanup(); }
+});
+test("T2: a preview version without the safety options is recognised as such, so that not even a normal request starts it", async () => {
+  const env = await fixture({ version: "codex-cli 0.180.0-alpha.5.1", help: FIXTURE_HELP.replace("read-only", "") });
+  try {
+    assert.equal(env.profile.compatibilityClass, "UNSUPPORTED"); assert.match(env.profile.reason, /--sandbox read-only support unavailable/);
+    assert.equal(codexCompatibilityFresh({ ...ready(), securityCompatibility: env.profile }, Date.now(), {}).ok, false);
+    assert.equal(existsSync(env.marker), false);
+  } finally { env.cleanup(); }
 });
 for (const options of [{ parserRejects: true }, { acceptsInvalid: true }, { features: FIXTURE_FEATURES.replace("apps\tstable\tfalse", "apps\tstable\ttrue") }]) test(`T2: contradictory Windows setting or extension parser ${JSON.stringify(options)} is incompatible`, async () => {
   const env = await fixture(options);

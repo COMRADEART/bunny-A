@@ -100,7 +100,8 @@ export class CodexCompatibilityGate {
       const version = await this.probe(target, ["--version"], 5000);
       if (version.timedOut || version.code !== 0) return reject(`Codex version probe ${version.timedOut ? "timed out" : "failed"}; Mission execution is refused.`);
       profile.versionRaw = version.stdout.trim();
-      const parsed = /^codex-cli (\d+\.\d+\.\d+)$/.exec(profile.versionRaw);
+      // ChatGPT brings preview versions along (0.180.0-alpha.5.1). They are read too, so that the controls below are checked; only an exact entry validates one.
+      const parsed = /^codex-cli (\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?)$/.exec(profile.versionRaw);
       if (!parsed) return reject("Codex version output is empty or unrecognized.");
       profile.versionParsed = parsed[1];
       const [help, valid, invalid] = await Promise.all([
