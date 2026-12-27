@@ -15,7 +15,8 @@ There are no analytics, advertising, tracking or crash-reporting services in eit
 - Local AI models (through Ollama) run on your PC; prompts sent to them do not leave it.
 - Diagnostics are written locally and redacted. They leave your PC only if you export and send them yourself.
 - Bunny A keeps a list of errors and crashes on your computer so that they can be repaired. It leaves out keys, your
-  requests and the contents of files. An error message of an AI provider is cleaned, but a single name can remain in it.
+  requests and the contents of files. An error message of an AI provider is cleaned, but part of its text, even a
+  whole sentence, can remain when the provider quotes what it was given.
   The list is never sent by Bunny A. A coding agent that you ask to repair the errors reads it.
 
 ## When data leaves your PC — only if you turn it on
