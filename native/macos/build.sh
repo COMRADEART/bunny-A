@@ -23,6 +23,7 @@ swiftc -O \
   -framework Speech \
   -framework QuartzCore \
   -framework CoreImage \
+  -framework UserNotifications \
   "$SRC_DIR/Models.swift" \
   "$SRC_DIR/DesignSystem.swift" \
   "$SRC_DIR/HostClient.swift" \
@@ -35,6 +36,8 @@ swiftc -O \
   "$SRC_DIR/SecurityRound.swift" \
   "$SRC_DIR/Research.swift" \
   "$SRC_DIR/AppUpdate.swift" \
+  "$SRC_DIR/MacNotices.swift" \
+  "$SRC_DIR/Automations.swift" \
   "$SRC_DIR/Screens.swift" \
   "$SRC_DIR/BunnyAApp.swift" \
   -o "$APP_BUNDLE/Contents/MacOS/BunnyA"

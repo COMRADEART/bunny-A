@@ -24,13 +24,19 @@ enum StateSync {
             else { return nil }
         }
         // Sections no screen shows, and answers where only the Host's clock moved, need no redraw.
-        let unseen: Set<String> = ["hostIdentity", "cursor", "instanceId", "samples", "proactive", "presentation"]
+        let unseen: Set<String> = ["hostIdentity", "cursor", "instanceId", "samples", "presentation"]
         let visible = Set(sections.keys) != Set(tags.keys)
-            || changed.contains { !unseen.contains($0.key) && !sameApartFromClock($0.value, snapshot[$0.key]) }
+            || changed.contains { !unseen.contains($0.key) && !sameApartFromClock(shown($0.key, $0.value), shown($0.key, snapshot[$0.key])) }
         return (next, sections, visible)
     }
 
-    private static func sameApartFromClock(_ a: Any, _ b: Any?) -> Bool {
+    /// The part of a section that is on a screen. A monitor that looked at its file again, for example, changes nothing there.
+    private static func shown(_ name: String, _ value: Any?) -> Any? {
+        guard name == "proactive", let all = value as? [String: Any] else { return value }
+        return AutomationWords.shown(all)
+    }
+
+    private static func sameApartFromClock(_ a: Any?, _ b: Any?) -> Bool {
         guard var x = a as? [String: Any], var y = b as? [String: Any] else { return false }
         x["at"] = nil
         y["at"] = nil

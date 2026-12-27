@@ -96,6 +96,14 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
             .sink { [weak self] in self?.notchPanel.reduceMotion = $0 }
             .store(in: &cancellables)
 
+        store.inFront = { [weak self] in NSApp.isActive && self?.mainWindow.isVisible == true }
+        store.noticeCenter = SystemNoticeCenter.make(
+            inFront: { [weak self] in self?.store.inFront() ?? false },
+            open: { [weak self] category in
+                self?.store.openNotice(category)
+                self?.showMainWindow()
+            }
+        )
         store.start()
         liveSkydive.installSafetyMonitors()
 
@@ -105,6 +113,10 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
             self?.redockNotch()
         }
         showMainWindow()
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if store.inFront() { store.sayWaitingReminders() }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

@@ -17,5 +17,5 @@ sed -i '' '/func readCredentials() -> HostCredentials? {/a\
         return nil
 ' HostClient.swift
 sed -i '' 's/private func redockNotch/func redockNotch/; /^@main/,$d; /store.start()/d; /liveSkydive.installSafetyMonitors()/d; /notchPanel.orderFrontRegardless()/d; /        showMainWindow()$/d' BunnyAApp.swift
-swiftc -j 6 -parse-as-library *.swift -o test
+swiftc -j 6 -parse-as-library -module-cache-path "$work/modcache" *.swift -o test
 ./test

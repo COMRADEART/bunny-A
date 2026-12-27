@@ -104,7 +104,7 @@ import SwiftUI
     precondition(s.chatSuggestions.isEmpty)
     // Chats saved by an earlier version have none of the newer fields.
     var old = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(s.chatMessages[1])) as! [String: Any]
-    for key in ["decided", "asked", "usedPrivateNotes"] { old[key] = nil }
+    for key in ["decided", "asked", "usedPrivateNotes", "automation"] { old[key] = nil }
     precondition(try! JSONDecoder().decode(ChatMessage.self, from: JSONSerialization.data(withJSONObject: old)).text == "Lantern.")
     s.chatMessages = []
     s.selectedTab = .tasks
@@ -426,6 +426,8 @@ import SwiftUI
     wait { await s.sendChat(prompt: "/research Which database?") }
     precondition(s.chatMessages.first?.text == "/research Which database?" && !s.chatMessages.contains { $0.isStreaming || $0.linkedResearchId != nil })
     s.chatMessages = chatBefore
+    checkNotices(s, wait: wait, capture: { capture(w.contentView!, $0) })
+    checkAutomations(s, wait: wait, resize: { w.setContentSize($0) }, capture: { capture(w.contentView!, $0) })
     // The measured models: one chosen, one that failed.
     s.snapshot = ["modelLab": ["running": false, "best": ["code": "a:9b", "plan": "a:9b", "review": "a:9b"], "scores": [
       ["model": "a:9b", "code": 85, "plan": 90, "review": 100, "tokensPerSecond": 51.2, "detail": ["x"]], ["model": "b:30b", "error": "does not load"]]]]
@@ -517,5 +519,375 @@ import SwiftUI
         capture(d.notchPanel.contentView!, "notch-\(edge)-\(folded)")
       }
     }
+  }
+}
+
+// MARK: - Mac notifications and automations
+
+@MainActor final class FakeNotices: NoticeCenter {
+  var ownerSays = true, permission = true, asked = 0
+  var shown: [(id: String, title: String, body: String, category: String)] = []
+  func ask() async -> Bool { asked += 1; permission = ownerSays; return ownerSays }
+  func allowed() async -> Bool { permission }
+  func show(id: String, title: String, body: String, category: String) async { shown.append((id, title, body, category)) }
+}
+
+@MainActor final class FakeHost {
+  var sent: [(action: String, data: [String: Any], order: String)] = []
+  var state: [String: Any]? = [:]
+  var answer: (String, [String: Any]) -> CommandResult = { _, _ in ok([:]) }
+  nonisolated static func ok(_ data: [String: Any]) -> CommandResult { CommandResult(ok: true, data: ["data": data], error: nil, uncertain: false, operationId: "") }
+  nonisolated static func no(_ why: String, uncertain: Bool = false) -> CommandResult { CommandResult(ok: false, data: [:], error: why, uncertain: uncertain, operationId: "") }
+  var standIn: HostStandIn {
+    HostStandIn(command: { action, data, order in
+      if action == "composer.catalog" { return FakeHost.ok([:]) }
+      self.sent.append((action, data, order))
+      return self.answer(action, data)
+    }, state: { self.state })
+  }
+  func count(_ action: String) -> Int { sent.filter { $0.action == action }.count }
+}
+
+typealias Waiting = (@escaping @MainActor () async -> Void) -> Void
+
+extension Test {
+  @MainActor static func checkNotices(_ s: AppStore, wait: @escaping Waiting, capture: (String) -> Void) {
+    // A config.json from before this setting keeps everything the owner chose, and one odd value costs only itself.
+    let file = AppConfiguration.configURL, kept = s.config
+    try! FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    func load(_ json: String) -> AppConfiguration { try! Data(json.utf8).write(to: file); return AppConfiguration.load() }
+    let old = load(#"{"notchEdge":"Left","notchOffsetRatio":0.25,"notchCollapsed":true,"reducedMotion":true,"notchTheme":"Dark","pinnedModel":"a:9b"}"#)
+    precondition(old.edge == .left && old.notchOffsetRatio == 0.25 && old.notchCollapsed && old.reducedMotion && old.notchTheme == "Dark" && old.pinnedModel == "a:9b" && !old.macNotices, "an old config.json lost settings")
+    let odd = load(#"{"notchEdge":"Left","notchTheme":7,"macNotices":true,"later":1}"#)
+    precondition(odd.edge == .left && odd.notchTheme == "Orbit" && odd.macNotices)
+    precondition(load("not json").edge == .top)
+    var on = AppConfiguration(); on.macNotices = true; on.save()
+    precondition(AppConfiguration.load().macNotices)
+    kept.save()
+
+    // This test is a bare program: the real center would end it, so it is never made.
+    precondition(SystemNoticeCenter.make(inFront: { true }, open: { _ in }) == nil && s.noticeCenter == nil)
+    let types = noticeTypes.values.flatMap { $0 }
+    precondition(noticeTypes.count == 5 && types.count == 17 && Set(types).count == 17)
+    precondition(MacNotices.category(of: "goal.needs_owner") == "recovery_needed" && MacNotices.category(of: "goal.paused") == nil && MacNotices.category(of: "") == nil)
+
+    let host = FakeHost(), center = FakeNotices(), now = Date()
+    var front = false
+    s.standIn = host.standIn; s.inFront = { front }; s.connected = true
+    let event = { (type: String, minutes: Double) -> [String: Any] in ["sequence": 41, "at": Int((now.timeIntervalSince1970 - minutes * 60) * 1000), "type": type, "detail": "x"] }
+    let hear = { (type: String, minutes: Double) in wait { await s.notice(event(type, minutes), now: now) } }
+    let deliver = { (yes: Bool, why: String) -> CommandResult in
+      FakeHost.ok(["category": "task_completed", "decision": ["deliver": yes, "dedupKey": "task_completed:x:r41", "bannerTitle": "Goal finished", "bannerBody": "A page that plans my week", "suppressedReason": why.isEmpty ? NSNull() : why as Any]])
+    }
+    host.answer = { action, _ in action == "notification.decide" ? deliver(true, "") : FakeHost.ok([:]) }
+
+    // Turning it on: without a center, refused by macOS, the Host away, and then granted.
+    wait { await s.setMacNotices(true) }
+    precondition(!s.config.macNotices && s.noticeProblem == .unavailable)
+    s.noticeCenter = center
+    s.selectedTab = .settings; s.settingsSubTab = .general
+    center.ownerSays = false
+    wait { await s.setMacNotices(true) }
+    precondition(!s.config.macNotices && s.noticeProblem == .refused && host.sent.isEmpty && s.noticeProblem!.text(on: false).contains("System Settings > Notifications > Bunny A"))
+    center.ownerSays = true; center.permission = true
+    host.answer = { _, _ in FakeHost.no("Host is not connected.") }
+    wait { await s.setMacNotices(true) }
+    precondition(!s.config.macNotices && s.noticeProblem == .notSaved("Host is not connected."))
+    host.answer = { action, _ in action == "notification.decide" ? deliver(true, "") : FakeHost.ok([:]) }
+    // While it is off, nothing is asked.
+    hear("task.completed", 0)
+    precondition(host.count("notification.decide") == 0 && center.shown.isEmpty)
+    host.sent = []
+    wait { await s.setMacNotices(true) }
+    precondition(s.config.macNotices && s.noticeProblem == nil && AppConfiguration.load().macNotices && host.sent.map(\.action) == ["notification.prefs"])
+    precondition(jsonDict(host.sent[0].data, "prefs")?["enabled"] as? Bool == true && host.sent[0].data.count == 1)
+
+    // Every listed type is asked about, by its sequence; no other type, and nothing older than 15 minutes.
+    host.sent = []
+    for type in types { hear(type, 1) }
+    precondition(host.sent.count == 17 && host.sent.allSatisfy { $0.action == "notification.decide" && $0.data["sequence"] as? Int == 41 } && center.shown.count == 17)
+    precondition(center.shown[0].id == "task_completed:x:r41" && center.shown[0].title == "Goal finished" && center.shown[0].body == "A page that plans my week" && center.shown[0].category == "task_completed")
+    host.sent = []; center.shown = []
+    for type in ["proactive.changed", "task.running", "goal.paused", "goal.stopped", "mission.step_completed", "agent.completed", ""] { hear(type, 0) }
+    hear("task.completed", 15.1); hear("proactive.notification", 60)
+    wait { await s.notice(["type": "task.completed", "sequence": 3], now: now) }
+    precondition(host.sent.isEmpty && center.shown.isEmpty)
+    hear("task.completed", 14.9)
+    precondition(host.sent.count == 1 && center.shown.count == 1)
+
+    // In front only a reminder shows, and the Host is not asked about the rest: it gives each notice out once.
+    front = true; host.sent = []; center.shown = []
+    for type in types where type != "proactive.notification" { hear(type, 0) }
+    precondition(host.sent.isEmpty && center.shown.isEmpty)
+    hear("proactive.notification", 0)
+    precondition(host.sent.count == 1 && center.shown.count == 1)
+    precondition(MacNotices.shows("schedule_triggered", inFront: true) && !MacNotices.shows("approval_needed", inFront: true) && MacNotices.shows("approval_needed", inFront: false))
+    front = false
+
+    // The Host says no: a doubled notice, quiet hours, or its own switch is off.
+    center.shown = []; s.toastMessage = nil
+    host.answer = { _, _ in deliver(false, "duplicate") }
+    hear("proactive.notification", 0)
+    precondition(center.shown.isEmpty && s.noticeProblem == nil && s.toastMessage == nil && s.waitingReminders.isEmpty)
+    host.answer = { _, _ in FakeHost.ok(["error": "forged_or_unknown_event", "decision": NSNull(), "category": NSNull()]) }
+    hear("goal.completed", 0)
+    precondition(center.shown.isEmpty)
+    host.answer = { _, _ in deliver(false, "disabled_globally") }
+    hear("task.completed", 0)
+    precondition(center.shown.isEmpty && s.noticeProblem == .offAtHost)
+    // macOS took the permission back: the Host is not asked, because its one notice would be lost.
+    host.sent = []; center.permission = false
+    hear("task.completed", 0)
+    precondition(host.sent.isEmpty && s.noticeProblem == .refused)
+    center.permission = true
+    wait { await s.checkNotices() }
+    precondition(s.noticeProblem == nil)
+
+    // Off: a reminder is said inside the app, once, and only when somebody looks. Other news is not.
+    wait { await s.setMacNotices(false) }
+    precondition(!s.config.macNotices && !AppConfiguration.load().macNotices && !host.sent.contains { $0.action == "notification.prefs" }, "off is only for this app")
+    let ms = now.timeIntervalSince1970 * 1000
+    host.state = ["proactive": ["notifications": [
+      ["key": "reminder_due:a", "category": "reminder_due", "title": "Tea", "reason": "Take the tea out", "at": ms - 5_000, "snoozedUntil": NSNull()],
+      ["key": "task_completed:b", "category": "task_completed", "title": "Notes", "reason": "Done", "at": ms - 1_000],
+      ["key": "reminder_due:c", "category": "reminder_due", "title": "Old", "reason": "Yesterday", "at": ms - 86_400_000]]]]
+    host.sent = []; center.shown = []
+    hear("proactive.notification", 0)
+    precondition(s.toastMessage == nil && s.waitingReminders == ["Take the tea out"] && host.sent.isEmpty && center.shown.isEmpty)
+    s.sayWaitingReminders()
+    precondition(s.toastMessage == "Reminder: Take the tea out" && s.waitingReminders.isEmpty)
+    s.toastMessage = nil; front = true
+    hear("proactive.notification", 0)
+    precondition(s.toastMessage == nil, "said twice")
+    s.toldReminders = []
+    hear("proactive.notification", 0)
+    precondition(s.toastMessage == "Reminder: Take the tea out")
+    s.selectedTab = .chat
+    capture("reminder-inside")
+    s.toastMessage = nil
+
+    // A click leads to the right place.
+    for (category, tab) in [("approval_needed", WorkstationTab.approvals), ("schedule_triggered", .tasks), ("task_completed", .chat), ("recovery_needed", .chat), ("", .chat)] {
+      s.selectedTab = .memory; s.tasksSubTab = .agents
+      s.openNotice(category)
+      precondition(s.selectedTab == tab && (tab != .tasks || s.tasksSubTab == .automations), category)
+    }
+    s.selectedTab = .settings
+    capture("notices-off")
+    s.noticeProblem = .refused; center.permission = false
+    capture("notices-refused")
+    s.noticeProblem = nil; s.noticeCenter = nil; s.standIn = nil; s.inFront = { false }; s.snapshot = [:]; s.config = kept; kept.save()
+  }
+
+  @MainActor static func checkAutomations(_ s: AppStore, wait: @escaping Waiting, resize: (NSSize) -> Void, capture: (String) -> Void) {
+    // Which messages are automations, and what the Host reads.
+    let typed: [(String, ComposerMode, String?)] = [
+      ("/every 2 hours from 9 to 17 remind me to stand up", .build, "every 2 hours from 9 to 17 remind me to stand up"), ("/Every weekday at 8:00 mail", .auto, "every weekday at 8:00 mail"),
+      ("/every every day at 8:00 mail", .auto, "every day at 8:00 mail"), ("/every", .auto, ""), ("/every  ", .auto, ""), ("/everything", .auto, nil),
+      ("/remind tomorrow at 18:00 to call Anna", .goal, "remind me tomorrow at 18:00 to call Anna"), ("/remind me at noon to eat", .auto, "remind me at noon to eat"), ("/remind", .ask, ""), ("/remind me", .ask, ""), ("/reminder x", .ask, nil),
+      ("Remind me at noon to eat", .auto, "Remind me at noon to eat"), ("remind me\nat noon to eat", .ask, "remind me\nat noon to eat"), ("remind me", .auto, ""),
+      ("remind me at noon", .build, nil), ("remind me at noon", .plan, nil), ("reminders are useful", .auto, nil), ("remind Anna at noon", .auto, nil), ("every day at 8", .auto, nil),
+    ]
+    for (message, mode, asked) in typed { precondition(AutomationWords.typed(message, mode: mode) == asked, "\(message) in \(mode): \(AutomationWords.typed(message, mode: mode) ?? "nil")") }
+
+    let host = FakeHost(), chat = s.chatMessages, mode = s.composerMode, config = s.config
+    s.standIn = host.standIn; s.connected = true; s.chatMessages = []; s.composerMode = .auto; s.config.macNotices = false; s.selectedTab = .chat
+    let now = Date().timeIntervalSince1970 * 1000, day = 86_400_000.0
+    func draft(_ title: String, once: Bool = false, task: Bool = false, note: String? = nil, problems: [String] = []) -> [String: Any] {
+      let ends = (now + (once ? 2 : 365) * day).rounded()
+      let say: String = task ? "Every weekday at 08:00, summarize notes.md in Notes." : (once ? "Tomorrow at 18:00" : "Every weekday at 08:00") + ", remind you: \(title)."
+      let trigger: [String: Any] = ["type": once ? "once" : "daily"], action: [String: Any] = ["type": task ? "task" : "remind", "text": title]
+      let spec: [String: Any] = ["title": title, "projectId": "personal", "trigger": trigger, "action": action, "expiresAt": ends, "goal": NSNull()]
+      let runs: [Double] = once ? [1] : [1, 2, 3], reads: [String] = task ? ["Folder \"Notes\" (read)"] : []
+      let next: [[String: Any]] = runs.map { run in
+        let words: Any = run == 2 && note != nil ? note! : NSNull()
+        return ["at": now + run * day, "note": words]
+      }
+      let preview: [String: Any] = ["ok": problems.isEmpty, "problems": problems, "next": next, "reads": reads, "approvalUntil": now + 30 * day, "expiresAt": ends]
+      return ["ok": true, "say": say, "spec": spec, "preview": preview]
+    }
+    func row(_ id: String, _ title: String, _ state: String, _ more: [String: Any] = [:]) -> [String: Any] {
+      let next: Any = state == "ACTIVE" ? now + day : NSNull()
+      let base: [String: Any] = ["id": id, "title": title, "projectId": "personal", "state": state, "version": 2, "trigger": "Mon, Tue, Wed, Thu, Fri 08:00 (\(TimeZone.current.identifier))", "action": "remind", "nextAt": next,
+        "lastAttempt": NSNull(), "expiresAt": now, "approvedUntil": NSNull(), "runningTaskId": NSNull(), "updatedAt": now]
+      return base.merging(more) { $1 }
+    }
+    func made(_ id: String, _ message: ChatMessage, _ state: String = "ACTIVE") -> [String: Any] {
+      let spec = message.automation!.specification
+      return row(id, jsonStr(spec, "title"), state, ["expiresAt": spec["expiresAt"]!, "action": jsonStr(jsonDict(spec, "action")!, "type")])
+    }
+    func list(_ rows: [[String: Any]]) { host.state = ["proactive": ["at": now, "schedules": rows]] }
+    func send(_ words: String) { wait { await s.sendChat(prompt: words) } }
+    func start() { let id = s.chatMessages.last!.id; wait { await s.startAutomation(id) } }
+    list([])
+
+    // Only the command: how to write it, and nothing is sent.
+    send("/every")
+    precondition(host.sent.isEmpty && s.chatMessages.count == 2 && s.chatMessages[1].text.contains("/every weekday at 8:00"))
+    send("remind me")
+    precondition(host.sent.isEmpty && s.chatMessages.last!.text.contains("/remind tomorrow at 18:00"))
+
+    // The sentence goes to the Host with the Mac's time zone, the project and a model on this Mac, never a cloud model.
+    s.localOnly = false
+    host.state!["providers"] = [["id": "claude", "models": ["opus"]], ["id": "ollama", "local_or_cloud": "local", "models": ["bge-m3:latest", "far:31b", "big:cloud", "a:9b", "b:9b"], "remoteModels": ["far:31b"]]]
+    s.snapshot = host.state!
+    for (chosen, model) in [("auto", "a:9b"), ("ollama::b:9b", "b:9b"), ("claude::opus", "a:9b"), ("ollama::big:cloud", "a:9b"), ("ollama::far:31b", "a:9b")] { s.selectedModelId = chosen; precondition(s.automationModel == model, chosen) }
+    s.selectedModelId = "auto"; s.composerProjectId = "p1"
+    host.answer = { action, _ in FakeHost.ok(action == "schedule.draft" ? draft("check the mail") : [:]) }
+    send("/every weekday at 8:00 remind me to check the mail")
+    precondition(host.sent.map(\.action) == ["schedule.draft"] && host.sent[0].data["text"] as? String == "every weekday at 8:00 remind me to check the mail" && host.sent[0].data["timeZone"] as? String == TimeZone.current.identifier)
+    precondition(host.sent[0].data["projectId"] as? String == "p1" && host.sent[0].data["model"] as? String == "a:9b")
+    s.composerProjectId = ""; s.localOnly = true; s.snapshot = [:]; host.sent = []
+    let card = s.chatMessages.last!
+    precondition(card.automation!.reminds && !card.automation!.once && card.automation!.next.count == 3 && card.automation!.scheduleId == nil && s.automation(of: card.automation!) == nil)
+
+    // Not understood: the problem and the example, no cloud answer.
+    host.answer = { _, _ in FakeHost.ok(["ok": false, "problem": "3 could be the morning or the afternoon.", "example": "remind me at 15:00 to call Anna"]) }
+    send("remind me at 3 to call Anna")
+    precondition(host.sent.map(\.action) == ["schedule.draft"] && host.sent[0].data["projectId"] == nil && host.sent[0].data["model"] == nil)
+    precondition(s.chatMessages.last!.automation == nil && s.chatMessages.last!.text == "3 could be the morning or the afternoon.\n\nFor example: `remind me at 15:00 to call Anna`\n\nIf this was a question, start it with `/ask`.")
+    capture("automation-problem")
+
+    // Start: one order, and the card then shows how it stands on the Host. A second tap does nothing.
+    s.chatMessages = [ChatMessage(speaker: "You", isUser: true, text: "/every weekday at 8:00 remind me to check the mail", meta: "AUTOMATION"), card]
+    capture("automation-draft")
+    host.sent = []
+    host.answer = { _, _ in list([made("sch-1", card)]); return FakeHost.ok(["id": "sch-1", "state": "ACTIVE"]) }
+    let both = card.id
+    wait { async let one: Void = s.startAutomation(both); async let two: Void = s.startAutomation(both); _ = await (one, two) }
+    start()
+    precondition(host.sent.map(\.action) == ["schedule.create"] && host.sent[0].data["approve"] as? Bool == true && s.chatMessages[1].automation!.scheduleId == "sch-1")
+    precondition(NSDictionary(dictionary: host.sent[0].data["spec"] as! [String: Any]).isEqual(to: draft("check the mail")["spec"] as! [String: Any]), "the spec goes back as it came")
+    precondition(jsonStr(s.automation(of: s.chatMessages[1].automation!)!, "state") == "ACTIVE")
+    capture("automation-running")
+    s.automationToStop = "sch-1"
+    capture("automation-stop")
+    // It survives a restart, and so do chats and cards from before.
+    precondition(s.saveCurrentChat())
+    let saved = ChatArchive.list().first { $0.id == s.currentChatId }!
+    precondition(saved.messages[1].automation == s.chatMessages[1].automation)
+    var plain = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)) as! [String: Any]
+    plain["messages"] = (plain["messages"] as! [[String: Any]]).map { $0.filter { $0.key != "automation" } }
+    precondition(try! JSONDecoder().decode(SavedChat.self, from: JSONSerialization.data(withJSONObject: plain)).messages.count == 2, "an old chat no longer loads")
+
+    // Pause, resume, stop, and a refusal that stays until the automation changes.
+    host.sent = []; s.automationToStop = nil
+    host.answer = { _, _ in FakeHost.ok([:]) }
+    for action in ["schedule.pause", "schedule.resume", "schedule.cancel", "schedule.approve"] { wait { await s.automationCommand(action, row("sch-1", "x", "ACTIVE")) } }
+    precondition(host.sent.map(\.action) == ["schedule.pause", "schedule.resume", "schedule.cancel", "schedule.approve"] && host.sent[0].data.count == 1 && host.sent[3].data["version"] as? Int == 2)
+    host.answer = { _, _ in FakeHost.no("The schedule changed meanwhile.") }
+    wait { await s.automationCommand("schedule.pause", row("sch-1", "x", "ACTIVE")) }
+    precondition(s.automationProblem(of: row("sch-1", "x", "ACTIVE"))!.contains("changed meanwhile") && s.automationProblem(of: row("sch-1", "x", "PAUSED", ["version": 3])) == nil && s.automationProblem(of: row("sch-2", "x", "ACTIVE")) == nil)
+    s.automationProblem = nil
+
+    // An unclear answer: the next tap repeats the same order; when the Host already has it, nothing is sent at all.
+    func fresh(_ title: String, once: Bool = false) -> ChatMessage { ChatMessage(speaker: "Bunny", isUser: false, text: "", meta: "Automation", automation: AutomationDraft(draft(title, once: once))) }
+    let unclear = fresh("call Anna", once: true)
+    // Another one that ends at the same moment was there before, and one with other words comes in between.
+    list([made("sch-old", unclear), made("sch-other", fresh("buy milk", once: true))])
+    s.chatMessages = [unclear]; host.sent = []
+    host.answer = { _, _ in FakeHost.no("The request timed out.", uncertain: true) }
+    start()
+    precondition(s.chatMessages[0].automation!.scheduleId == nil && s.chatMessages[0].automation!.refusal!.contains("not start twice") && s.chatMessages[0].automation!.before == ["sch-old", "sch-other"])
+    capture("automation-unclear")
+    s.cancelAutomationDraft(unclear.id)
+    precondition(!s.chatMessages[0].automation!.cancelled, "it may already run")
+    start()
+    precondition(host.sent.count == 2 && host.sent[0].order == host.sent[1].order && !host.sent[0].order.isEmpty)
+    // The Host carried it out, but only says that this order is a repeated one.
+    host.answer = { _, _ in list([made("sch-old", unclear), made("sch-new", unclear), made("sch-later", fresh("buy bread", once: true))]); return CommandResult(ok: true, data: ["operation": ["state": "applied", "replayed": true]], error: nil, uncertain: false, operationId: "") }
+    s.saveCurrentChat()
+    let marked = ChatArchive.list().first { $0.id == s.currentChatId }!.messages[0]
+    start()
+    precondition(s.chatMessages[0].automation!.scheduleId == "sch-new" && host.sent.count == 3)
+    // The same after a restart of the app: the mark is in the saved chat, so it looks first and sends nothing.
+    let again = AppStore()
+    again.standIn = host.standIn; again.connected = true; again.chatMessages = [marked]; host.sent = []
+    precondition(marked.automation!.before != nil)
+    wait { await again.startAutomation(marked.id) }
+    precondition(host.sent.isEmpty && again.chatMessages[0].automation!.scheduleId == "sch-new")
+    // The Host is away: nothing is sent.
+    s.chatMessages = [fresh("water the plants")]; host.state = nil
+    start()
+    precondition(host.sent.isEmpty && s.chatMessages[0].automation!.refusal!.contains("not connected") && s.chatMessages[0].automation!.before == nil)
+    s.connected = true
+
+    // An old draft: the Host's own refusal, and a later try is a new order.
+    list([]); host.sent = []
+    host.answer = { _, _ in FakeHost.no("Schedule refused: That time has already passed.") }
+    s.chatMessages = [fresh("call Anna", once: true)]
+    start(); start()
+    precondition(s.chatMessages[0].automation!.refusal == "Schedule refused: That time has already passed." && s.chatMessages[0].automation!.before == nil && host.sent.count == 2 && host.sent[0].order != host.sent[1].order)
+    capture("automation-refused")
+    s.cancelAutomationDraft(s.chatMessages[0].id)
+    start()
+    precondition(s.chatMessages[0].automation!.cancelled && host.sent.count == 2)
+    capture("automation-cancelled")
+
+    // Words, in the owner's own date format.
+    let clock = OwnerTime(locale: Locale(identifier: "en_GB"), zone: TimeZone(identifier: "Europe/Berlin")!, now: Date(timeIntervalSince1970: 1_798_300_800)) // Sat 26 Dec 2026, 17:00 in Berlin
+    let monday = 1_798_441_200_000.0 // Mon 28 Dec 2026, 08:00
+    func words(_ state: String, _ more: [String: Any] = [:]) -> String { AutomationWords.state(row("x", "x", state, more), clock) }
+    precondition(words("ACTIVE", ["nextAt": monday]) == "Runs next Mon 08:00" || words("ACTIVE", ["nextAt": monday]) == "Runs next Mon, 08:00", words("ACTIVE", ["nextAt": monday]))
+    precondition(words("ACTIVE", ["nextAt": monday + 30 * day]).hasPrefix("Runs next 27 Jan 2027"), words("ACTIVE", ["nextAt": monday + 30 * day]))
+    precondition(words("ACTIVE", ["nextAt": 1_798_300_000_000.0]) == "Due now" && words("ACTIVE", ["nextAt": NSNull()]) == "On" && words("ACTIVE", ["runningTaskId": "ptask-1"]) == "Running now")
+    precondition(["PAUSED", "AWAITING_APPROVAL", "COMPLETED", "CANCELLED", "EXPIRED", "FAILED"].map { words($0) } == ["Paused", "Waits for your OK", "Finished", "Stopped", "Ended", "Did not work"])
+    let american = OwnerTime(locale: Locale(identifier: "en_US"), zone: clock.zone, now: clock.now)
+    precondition(american.short(monday).contains("8:00") && american.short(monday).contains("AM") && american.day(monday) == "Dec 28, 2026", american.short(monday))
+    precondition(clock.full(monday).contains("Mon") && clock.full(monday).contains("28 Dec") && clock.full(monday).contains("08:00") && !clock.full(monday).contains("2026"), clock.full(monday))
+    let detail = AutomationWords.detail(["trigger": "Daily 08:00 (Europe/Berlin)", "lastAttempt": ["at": monday, "outcome": "missed", "reason": "Missed while Bunny-A was not running."]], clock)
+    precondition(detail.hasPrefix("Daily 08:00 · Last time Mon") && detail.hasSuffix("did not run. Missed while Bunny-A was not running."), detail)
+    precondition(AutomationWords.detail(["trigger": "Daily 08:00 (Asia/Tokyo)", "lastAttempt": NSNull()], clock) == "Daily 08:00 (Asia/Tokyo)")
+
+    // The list: what runs first, then what waits, then what is paused; ended ones apart, the latest first.
+    let rows = [row("done", "Call the bank", "COMPLETED", ["updatedAt": 1]), row("paused", "Water the plants", "PAUSED"), row("late", "Weekly plan", "ACTIVE", ["nextAt": now + 5 * day, "trigger": "Fri 16:00"]), row("waits", "Summarize notes.md", "AWAITING_APPROVAL", ["action": "task"]),
+      row("soon", "Stand up and stretch", "ACTIVE", ["trigger": "Every 2 hours, 09:00 to 17:00", "lastAttempt": ["at": now - 7_200_000, "outcome": "notify", "reason": "Reminder due."]]), row("stopped", "Old check", "CANCELLED", ["updatedAt": 9]),
+      row("works", "Check report.txt", "ACTIVE", ["runningTaskId": "ptask-1", "nextAt": now + 3 * day, "action": "task", "lastAttempt": ["at": now - 60_000, "outcome": "queue", "reason": "Authorized; the task was created."]])]
+    let order = AutomationWords.ordered(rows)
+    precondition(order.open.map { jsonStr($0, "id") } == ["works", "soon", "late", "waits", "paused"] && order.ended.map { jsonStr($0, "id") } == ["stopped", "done"])
+    precondition(AutomationWords.monitors(0).isEmpty && AutomationWords.monitors(1).hasPrefix("1 monitor is") && AutomationWords.monitors(2).hasPrefix("2 monitors are"))
+    let notes: [[String: Any]] = [["key": "k1", "category": "reminder_due", "title": "Stand up and stretch", "reason": "stand up and stretch for five minutes", "at": now - 7_200_000], ["key": "k2", "category": "approval_required", "title": "Summarize notes.md", "reason": "Approve", "at": now],
+      ["key": "k3", "category": "schedule_missed", "title": "Water the plants", "reason": "A run was missed while Bunny-A was not running or the PC was asleep. Nothing ran for it.", "at": now - day]]
+    precondition(AutomationWords.news(notes).map { jsonStr($0, "key") } == ["k1", "k3"])
+    host.state = ["proactive": ["at": now, "schedules": rows, "notifications": notes, "monitors": [["id": "m1", "state": "ACTIVE"], ["id": "m2", "state": "PAUSED"], ["id": "m3", "state": "DISABLED"]]]]
+    s.snapshot = host.state!; s.selectedTab = .tasks; s.tasksSubTab = .automations; s.automationToStop = "late"
+    s.automationProblem = ("paused", 2, "That did not work: The schedule changed meanwhile.")
+    s.finishedAutomationsOpen = false
+    for (width, height) in [(820, 560), (1040, 700), (1440, 900)] { resize(NSSize(width: width, height: height)); capture("automations-\(width)") }
+    s.automationToStop = nil; s.automationProblem = nil; s.finishedAutomationsOpen = true
+    resize(NSSize(width: 1200, height: 1250)); capture("automations-all")
+    s.connected = false; capture("automations-offline"); s.connected = true
+    host.sent = []; host.answer = { _, _ in FakeHost.ok(["dismissed": true]) }
+    wait { await s.dismissAutomationNotice("k1") }
+    precondition(host.sent.map(\.action) == ["proactive.notification.dismiss"] && host.sent[0].data["key"] as? String == "k1")
+    s.finishedAutomationsOpen = false
+
+    // New keeps what was typed.
+    s.chatDraft = ""; s.newAutomation()
+    precondition(s.chatDraft == "/every " && s.selectedTab == .chat)
+    s.newAutomation(); precondition(s.chatDraft == "/every ")
+    s.chatDraft = "half a thought"; s.newAutomation()
+    precondition(s.chatDraft == "/every half a thought")
+    s.chatDraft = ""
+
+    // The cards at every width: a reminder with changed clocks, one that reads files, and one that cannot start.
+    host.state = ["proactive": ["schedules": [row("sch-9", "check the mail", "AWAITING_APPROVAL")]]]; s.snapshot = host.state!
+    func bunny(_ answer: [String: Any]) -> ChatMessage { ChatMessage(speaker: "Bunny", isUser: false, text: "", meta: "Automation", automation: AutomationDraft(answer)) }
+    var waits = bunny(draft("check the mail")); waits.automation!.scheduleId = "sch-9"
+    s.chatMessages = [bunny(draft("check the mail", note: "02:30 does not exist on 2027-03-28 (clocks move forward); it runs at 03:30.")), bunny(draft("notes", task: true)), bunny(draft("notes", task: true, problems: ["Folder \"Notes\" is not registered."])), waits]
+    for (width, height) in [(820, 1100), (1040, 1100), (1440, 1100)] { resize(NSSize(width: width, height: height)); capture("automation-cards-\(width)") }
+    resize(NSSize(width: 1040, height: 700)); s.chatMessages = []; s.chatDraft = "/"; capture("automation-palette"); s.chatDraft = ""
+
+    // The Host's clock and a monitor that looks again redraw nothing; a new state does.
+    func moves(_ section: [String: Any]) -> Bool {
+      let held: [String: Any] = ["at": 1, "schedules": rows, "notifications": notes, "monitors": [["id": "m1", "state": "ACTIVE", "lastCheckAt": 1]], "goals": [], "away": NSNull()]
+      return StateSync.merge(snapshot: ["proactive": held], tags: ["proactive": "1"], reply: ["sections": ["proactive": "2"], "changed": ["proactive": held.merging(section) { $1 }]])!.visible
+    }
+    precondition(!moves(["at": 2]) && !moves(["at": 3, "monitors": [["id": "m1", "state": "ACTIVE", "lastCheckAt": 9]]]) && !moves(["away": ["text": "x"]]))
+    precondition(moves(["schedules": Array(rows.dropLast())]) && moves(["notifications": []]) && moves(["monitors": []]) && moves(["policy": ["enabled": false]]))
+    precondition(moves(["schedules": rows.map { $0.merging(["state": "PAUSED"]) { $1 } }]))
+
+    resize(NSSize(width: 1200, height: 750))
+    s.standIn = nil; s.snapshot = [:]; s.chatMessages = chat; s.composerMode = mode; s.config = config; s.config.save(); s.selectedTab = .chat; s.tasksSubTab = .agents
   }
 }

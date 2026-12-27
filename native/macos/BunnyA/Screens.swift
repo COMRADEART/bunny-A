@@ -26,10 +26,11 @@ struct WorkstationRootView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(AtmosphericWorkspaceBackdrop())
                 if let toast = store.toastMessage {
-                    let isFailure = ["error", "failed", "missing", "refused", "denied", "unavailable", "not connected"]
+                    let reminds = toast.hasPrefix("Reminder: ")
+                    let isFailure = !reminds && ["error", "failed", "missing", "refused", "denied", "unavailable", "not connected"]
                         .contains { toast.localizedCaseInsensitiveContains($0) }
                     HStack(spacing: 8) {
-                        Image(systemName: isFailure ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                        Image(systemName: reminds ? "bell.fill" : isFailure ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(isFailure ? BunnyPalette.negative : BunnyPalette.positive)
                         Text(toast)
@@ -199,6 +200,7 @@ struct TasksHubScreen: View {
             case .noca: NocaScreen(store: store)
             case .projects: ProjectsScreen(store: store)
             case .connected: ConnectedTaskScreen(store: store)
+            case .automations: AutomationsScreen(store: store)
             case .history: HistoryScreen(store: store)
             }
         }
@@ -1981,6 +1983,8 @@ struct SettingsScreen: View {
                         ))
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
+
+                NoticesCard(store: store)
 
                 GlassCard {
                     VStack(alignment: .leading, spacing: 10) {

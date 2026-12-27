@@ -779,6 +779,8 @@ private let SLASH_PALETTE: [SlashCommandItem] = [
     SlashCommandItem(id: "/build", usage: "/build <objective>", desc: "Create structured autonomous Mission", fill: "/build ", mode: .build),
     SlashCommandItem(id: "/research", usage: "/research <question>", desc: "Look it up on the web, with quotes checked on their pages", fill: "/research ", mode: nil),
     SlashCommandItem(id: "/skydive", usage: "/skydive <topic>", desc: "Launch 30k ft → 0 ft multi-altitude SkyDive", fill: "/skydive ", mode: .skydive),
+    SlashCommandItem(id: "/every", usage: "/every <when> <what>", desc: "Do it again and again, for example every weekday at 8:00", fill: "/every ", mode: nil),
+    SlashCommandItem(id: "/remind", usage: "/remind <when> <what>", desc: "Remind you of something, once or again and again", fill: "/remind ", mode: nil),
     SlashCommandItem(id: "/noca", usage: "/noca <goal>", desc: "Plan observation-bound NOCA computer-agent run", fill: "/noca ", mode: nil),
     SlashCommandItem(id: "/review", usage: "/review <@file or code>", desc: "Staff-engineer bug, security & patch audit", fill: "/review ", mode: .ask),
     SlashCommandItem(id: "/fix", usage: "/fix <bug or error>", desc: "Root cause + minimal diff + verify command", fill: "/fix ", mode: .ask),
@@ -1068,6 +1070,7 @@ struct ChatScreen: View {
             if let gid = msg.linkedGoalId {
                 InlineGoalCard(goalId: gid, store: store)
             }
+            if let draft = msg.automation { InlineAutomationCard(messageId: msg.id, draft: draft, store: store) }
         }
         .padding(14)
         .background(

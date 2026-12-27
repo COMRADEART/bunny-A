@@ -28,6 +28,7 @@ struct AppConfiguration: Codable {
     var reducedMotion: Bool = false
     var notchTheme: String = "Orbit" // Orbit | System | Light | Dark | HighContrast
     var pinnedModel: String = "auto"
+    var macNotices: Bool = false
 
     var edge: NotchEdge {
         get { NotchEdge(rawValue: notchEdge) ?? .top }
@@ -56,6 +57,19 @@ struct AppConfiguration: Codable {
         if let data = try? JSONEncoder().encode(self) {
             try? data.write(to: url, options: .atomic)
         }
+    }
+}
+
+extension AppConfiguration {
+    /// A file from an older version lacks the newer settings. Each one is read by itself, so that nothing else is lost.
+    init(from decoder: Decoder) throws {
+        let file = try decoder.container(keyedBy: CodingKeys.self)
+        func read<T: Decodable>(_ key: CodingKeys, _ standard: T) -> T { (try? file.decodeIfPresent(T.self, forKey: key)) ?? standard }
+        let standard = AppConfiguration()
+        self.init(notchEdge: read(.notchEdge, standard.notchEdge), notchOffsetRatio: read(.notchOffsetRatio, standard.notchOffsetRatio),
+                  notchCollapsed: read(.notchCollapsed, standard.notchCollapsed), reducedMotion: read(.reducedMotion, standard.reducedMotion),
+                  notchTheme: read(.notchTheme, standard.notchTheme), pinnedModel: read(.pinnedModel, standard.pinnedModel),
+                  macNotices: read(.macNotices, standard.macNotices))
     }
 }
 
@@ -382,6 +396,7 @@ enum TasksSubTab: String, CaseIterable, Identifiable {
     case noca = "NOCA"
     case projects = "Projects"
     case connected = "Connected"
+    case automations = "Automations"
     case history = "History"
 
     var id: String { rawValue }
@@ -500,6 +515,8 @@ struct ChatMessage: Identifiable, Codable {
     var note: String? = nil
     /// Written with an entry that stays on this Mac: not sent on to a cloud model with the rest of the chat.
     var usedPrivateNotes: Bool? = nil
+    /// An automation the owner typed: first a draft, then the running one.
+    var automation: AutomationDraft? = nil
     var timestamp = Date()
 
     /// The text as a model gets it later. What comes from web pages must not read like an order to it.
