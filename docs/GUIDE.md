@@ -102,6 +102,7 @@ Type `/every ...`, `/remind ...`, or start a message with `remind me ...` in **A
 
 - Examples: `/every weekday at 8:00 remind me to check the mail`, `/every 2 hours from 9 to 17 drink water`, `/every month on the 15th at 9:00 pay rent`, `/remind tomorrow at 18:00 to call Anna`, `/remind on January 5 at 9:00 to renew the passport`, or `/every day at 18:00 summarize notes.md in MyFolder` (for registered folders, using a local model on this Mac).
 - One day at a time: "January 5 and 6" or "every day starting January 5" is asked back, because a repeat cannot start or end on a date yet.
+- "Tomorrow", "the day after tomorrow", "in 3 days" and dates are understood. "In a few days", "in 3 months" or "on the weekend" is asked back, so you can say the date.
 - Bunny reads the sentence with a fixed grammar (no model) and never guesses. If a time is missing or unclear, it asks and gives an example instead of creating anything.
 - Before anything runs, a card in Chat shows how Bunny understood it, the next three runs, and any folder or file it will read. Click **Start it** to create and approve it in one step, or **Cancel** to drop the draft.
 - One-time automations end a day after their run. Repeating automations run for a year, and Bunny asks you to renew approval every 30 days.
