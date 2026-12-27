@@ -73,6 +73,8 @@ export type TaskOutputEvent = { text: string } | { done: true; state: string };
 
 const TERMINAL: TaskState[] = ["completed", "failed", "stopped"];
 const TRANSCRIPT_LIMIT = 20 * 1024 * 1024;
+/** What a local answer may take when its request names no limit: this long without new text, and this long in all. */
+const LOCAL_QUIET_MS = 2 * 60_000, LOCAL_TOTAL_MS = 15 * 60_000;
 /** Hold key for a provider-sessions folder that could not be listed at startup (review round 5). */
 const FOLDER_UNREADABLE = "provider-sessions (folder unreadable)";
 const lastLine = (text: string) => text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).at(-1) ?? "";
@@ -132,6 +134,8 @@ export class TaskManager {
     const run = structuredClone(task);
     const memory = this.taskMemory(run, runsLocally(this.live().find((provider) => provider.id === run.provider), run.model));
     if (memory) run.prompt = `${memory}\n\n${run.prompt}`;
+    // The adapter's own timer starts after the Host's, so with the same length the Host's reason is the one that is kept.
+    if (this.takesItsTime(run)) run.maxRuntimeMs = this.localAnswerLimits.totalMs;
     delete run.connectionRoute; delete run.proposedRoute;
     if (run.executionScope) Object.freeze(run.executionScope);
     if (run.mission) Object.freeze(run.mission);
@@ -224,6 +228,10 @@ export class TaskManager {
   treeTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Deadline timers for live provider sessions. Cleared on task end and on Host shutdown. */
   runtimeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Beside the deadline of a local answer without a limit of its own: runs out when no new text came for a while. */
+  quietTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Fields and not constants, so that a test need not wait for minutes. */
+  localAnswerLimits = { quietMs: LOCAL_QUIET_MS, totalMs: LOCAL_TOTAL_MS };
   shutdownState: "open" | "closing" | "complete" = "open";
   private shutdownGate: Promise<{ stopped: string[]; detached: string[]; timersCleared: number }> | null = null;
   /**
@@ -393,7 +401,7 @@ export class TaskManager {
     if (this.shutdownGate) return;
     this.shutdownState = "closing";
     this.disposed = true;
-    const timersCleared = this.runtimeTimers.size + this.treeTimers.size;
+    const timersCleared = this.runtimeTimers.size + this.quietTimers.size + this.treeTimers.size;
     for (const id of [...this.runtimeTimers.keys()]) this.clearRuntimeLimit(id);
     for (const [id, timer] of [...this.treeTimers]) {
       clearTimeout(timer);
@@ -429,24 +437,44 @@ export class TaskManager {
     this.shutdownState = "complete";
     return { stopped, detached, timersCleared };
   }
+  /**
+   * Whether an attempt may go on while it keeps writing: a task on a model of this computer whose request names no limit.
+   * Asked for each attempt, since a retry may move the task. A hosted tag of the same service, a Mission's step and a
+   * request with a limit keep the one fixed deadline. The stored `maxRuntimeMs` stays the default for every other provider.
+   */
+  private takesItsTime(task: OrchTask): boolean {
+    return task.provider === "ollama" && !task.mission && task.constraints?.maxRuntimeMs === undefined &&
+      runsLocally(this.live().find((provider) => provider.id === task.provider), task.model);
+  }
   /** Arms the per-attempt runtime deadline. `.unref` does not replace this registration. */
-  private armRuntimeLimit(id: string, ms: number) {
+  private armRuntimeLimit(task: OrchTask) {
+    const { id } = task;
     this.clearRuntimeLimit(id);
     if (this.shutdownState !== "open") return;
-    // shortcut: a non-finite budget uses Node's max timeout instead of firing immediately, upgrade if a mission needs an explicit longer cap
-    const delay = Number.isFinite(ms) && ms >= 0 ? ms : 2_147_483_647;
-    const timer = setTimeout(() => {
-      this.runtimeTimers.delete(id);
-      if (this.shutdownState !== "open") return;
-      this.stopInBackground(id, "Runtime limit reached.");
-    }, delay);
-    timer.unref?.();
-    this.runtimeTimers.set(id, timer);
+    const arm = (timers: Map<string, ReturnType<typeof setTimeout>>, ms: number, reason: string) => {
+      // shortcut: a non-finite budget uses Node's max timeout instead of firing immediately, upgrade if a mission needs an explicit longer cap
+      const delay = Number.isFinite(ms) && ms >= 0 ? ms : 2_147_483_647;
+      const timer = setTimeout(() => {
+        // Whichever limit is reached first ends the attempt, so the other one goes with it.
+        this.clearRuntimeLimit(id);
+        if (this.shutdownState !== "open") return;
+        this.stopInBackground(id, reason);
+      }, delay);
+      timer.unref?.();
+      timers.set(id, timer);
+    };
+    // `presentation.ts` reads the beginning of these reasons.
+    if (!this.takesItsTime(task)) return arm(this.runtimeTimers, Math.min(task.maxRuntimeMs ?? 120000, this.missionAttemptRuntimeLimit?.(task) ?? Infinity), "Runtime limit reached.");
+    arm(this.runtimeTimers, this.localAnswerLimits.totalMs, `Runtime limit reached. One answer may take ${LOCAL_TOTAL_MS / 60_000} minutes.`);
+    // Waiting for the local model and loading it count as silence: the first text restarts this one like any other.
+    arm(this.quietTimers, this.localAnswerLimits.quietMs, `Runtime limit reached. No new text for ${LOCAL_QUIET_MS / 60_000} minutes.`);
   }
   private clearRuntimeLimit(id: string) {
-    const timer = this.runtimeTimers.get(id);
-    if (timer) clearTimeout(timer);
-    this.runtimeTimers.delete(id);
+    for (const timers of [this.runtimeTimers, this.quietTimers]) {
+      const timer = timers.get(id);
+      if (timer) clearTimeout(timer);
+      timers.delete(id);
+    }
   }
   /** AUTO_FREE gate for one exact candidate (local models are admitted by the router before this is asked). */
   zeroCost(provider: ProviderId, model: string | null): string | null {
@@ -2254,6 +2282,7 @@ export class TaskManager {
           this.update(current, { model }, "executor.model", `Provider reported model ${model}.`);
       },
       output: (text) => {
+        if (text) this.quietTimers.get(id)?.refresh();
         this.notifyTaskOutput(id, { text });
         pending += text;
         if (pending.length > 2_000_000) pending = pending.slice(-2_000_000);
@@ -2348,10 +2377,7 @@ export class TaskManager {
           options.detail,
         );
         if (options.bumpReroutes) this.bumpReroutes(retried, options.detail);
-        this.armRuntimeLimit(
-          id,
-          Math.min(retried.maxRuntimeMs ?? 120000, this.missionAttemptRuntimeLimit?.(retried) ?? Infinity),
-        );
+        this.armRuntimeLimit(retried);
         const adapterTask = this.forAdapter(retried);
         connectionReservation=null;
         const nextSession = targetAdapter.launch(adapterTask, adapterHooks);
@@ -2409,10 +2435,7 @@ export class TaskManager {
       "executor.starting",
       "Execution active. Progress indeterminate until the provider publishes a plan.",
     );
-    this.armRuntimeLimit(
-      id,
-      Math.min(task.maxRuntimeMs ?? 120000, this.missionAttemptRuntimeLimit?.(task) ?? Infinity),
-    );
+    this.armRuntimeLimit(running);
     this.containment.background({ subsystem: "tasks", taskId: id, ...task.mission }, async () => {
       try {
         // M-A-3 T3 §22/§23/§24: bounded, taxonomy-driven recovery around the SAME state machine.

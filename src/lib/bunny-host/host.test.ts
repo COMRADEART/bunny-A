@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { HostDatabase } from "./persistence.server.ts";
 import { TaskManager } from "./manager.server.ts";
 import { bunnyRoute } from "./router.ts";
-import { providerBase, parseAgentEvent } from "./adapters.server.ts";
+import { OllamaAdapter, providerBase, parseAgentEvent } from "./adapters.server.ts";
+import { ModelCapabilityRegistry } from "./model-capability.server.ts";
+import { taskStatus } from "./presentation.ts";
 import { validateConstraints, validateSubmit, startHost, FailureLimiter } from "./http.server.ts";
 import type { AdapterHooks, AdapterResult, ProviderAdapter } from "./contracts.ts";
 import type { OrchTask, ProviderLive } from "../orch/types.ts";
@@ -123,4 +125,162 @@ test("pairing limiter counts failures only, never extends a lockout and resets o
   assert.equal(limiter.blocked("a",50),true);assert.equal(limiter.blocked("b",50),false);
   assert.equal(limiter.blocked("a",1001),false,"blocked polls must not push the window out");
   limiter.fail("c",2000);limiter.succeed("c");assert.equal(limiter.entries.has("c"),false);
+});
+
+// ── time limits: a local answer may take its time while it keeps writing ─────
+type Session = { task: OrchTask; finish: (result: AdapterResult) => void; hooks: AdapterHooks; stopped: boolean };
+type Submitted = Parameters<TaskManager["submit"]>;
+const QUIET = "Runtime limit reached. No new text for 2 minutes.", TOTAL = "Runtime limit reached. One answer may take 15 minutes.";
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** A Host with one local service: "test" answers here, "proxied" and "big:cloud" are hosted tags of it. Its limits are milliseconds. */
+async function localHost(options: { model?: string; quietMs?: number; totalMs?: number; adapters?: ProviderAdapter[]; facts?: boolean } = {}) {
+  const db = new HostDatabase(":memory:"), launched: Session[] = [];
+  const fake = (live: ProviderLive): ProviderAdapter => ({ id: live.id, detect: async () => live, launch: (task, hooks) => {
+    let finish!: (result: AdapterResult) => void; const done = new Promise<AdapterResult>((resolve) => (finish = resolve));
+    const session: Session = { task, finish, hooks, stopped: false }; launched.push(session);
+    return { done, stop: async () => { session.stopped = true; finish({ ok: false, output: "", stopped: true }); } };
+  } });
+  const local = { ...ready("ollama"), current_model: options.model ?? "test", models: ["test", "proxied", "big:cloud"], remoteModels: ["proxied", "big:cloud"] };
+  // Made-up model facts, or none: the registry's own probes would ask this computer's Ollama.
+  const modelRegistry = new ModelCapabilityRegistry(db, options.facts
+    ? { availableProviders: () => ["ollama", "claude"], ollamaProbe: async () => ({ up: true, models: ["test"], remote: [] }), ollamaShow: async () => ({ capabilities: ["completion"], context_length: 8192 }), ollamaPs: async () => ({ models: [] }) }
+    : { availableProviders: () => [] });
+  const host = new TaskManager(db, process.cwd(), options.adapters ?? [fake(local), fake(ready())], { modelRegistry });
+  await host.discover();
+  Object.assign(host.localAnswerLimits, { quietMs: options.quietMs ?? 200, totalMs: options.totalMs ?? 60_000 });
+  const start = (input: Partial<Submitted[0]> = {}, delegated?: Submitted[1]) => { const task = host.submit({ prompt: "Tell a long story", mode: "balanced", override: "ollama", ...input }, delegated); host.approve(task.id); return task.id; };
+  const ended = async (id: string) => { for (let n = 0; n < 200 && !["completed", "failed", "stopped"].includes(db.get(id).state); n++) await wait(10); return db.get(id); };
+  /** Writes every 20 ms until `ms` have passed or the task has ended. */
+  const write = async (id: string, ms: number) => { for (const end = Date.now() + ms; Date.now() < end && db.get(id).state === "running"; await wait(20)) launched.at(-1)!.hooks.output("word "); };
+  const timers = () => [host.runtimeTimers.size, host.quietTimers.size];
+  return { db, host, launched, start, ended, write, timers };
+}
+test("a local answer may be silent for 2 minutes and take 15 in all, and the adapter is told the 15", async () => {
+  const { db, host, launched, start, timers } = await localHost();
+  try {
+    Object.assign(host.localAnswerLimits, new TaskManager(new HostDatabase(":memory:"), process.cwd(), []).localAnswerLimits);
+    assert.deepEqual(host.localAnswerLimits, { quietMs: 2 * 60_000, totalMs: 15 * 60_000 });
+    const id = start();
+    assert.equal(launched[0].task.maxRuntimeMs, 15 * 60_000, "its own timer never fires before the Host's");
+    assert.deepEqual(timers(), [1, 1]);
+    await host.stop(id);
+  } finally { db.close(); }
+});
+test("a local answer that keeps writing goes on past the quiet limit, and stops once it falls silent", async () => {
+  const { db, launched, start, ended, write, timers } = await localHost();
+  try {
+    const id = start();
+    await write(id, 700);
+    assert.equal(db.get(id).state, "running", "three times the quiet limit, but never silent for long");
+    const task = await ended(id);
+    assert.deepEqual([task.state, task.stopReason, launched[0].stopped], ["stopped", QUIET, true]);
+    assert.match(task.output, /^word word /, "what was written stays");
+    assert.equal(taskStatus(task).label, "Stopped · runtime limit reached");
+    await flush();
+    assert.deepEqual(timers(), [0, 0]);
+  } finally { db.close(); }
+});
+test("a local answer that never begins stops at the quiet limit: queueing and loading count as silence", async () => {
+  const { db, launched, start, ended } = await localHost({ quietMs: 60 });
+  try {
+    const id = start();
+    // What the adapter reports while it waits is no text, and neither is an empty piece of an answer.
+    for (let n = 0; n < 6; n++) { launched[0].hooks.event("agent.started", "Ollama generation requested"); launched[0].hooks.output(""); await wait(20); }
+    assert.equal((await ended(id)).stopReason, QUIET);
+  } finally { db.close(); }
+});
+test("a local answer stops at the total limit even while it is still writing", async () => {
+  const { db, start, ended, write, timers } = await localHost({ quietMs: 5_000, totalMs: 200 });
+  try {
+    const id = start();
+    await write(id, 3_000);
+    assert.equal((await ended(id)).stopReason, TOTAL);
+    await flush();
+    assert.deepEqual(timers(), [0, 0]);
+  } finally { db.close(); }
+});
+test("a limit in the request holds for a local answer as before, however much it writes", async () => {
+  const { db, launched, start, ended, write, timers } = await localHost({ quietMs: 20 });
+  try {
+    const id = start({ constraints: { maxRuntimeMs: 250 } });
+    assert.equal(launched[0].task.maxRuntimeMs, 250);
+    assert.deepEqual(timers(), [1, 0]);
+    await wait(100);
+    assert.equal(db.get(id).state, "running", "silence does not matter here");
+    await write(id, 3_000);
+    assert.equal((await ended(id)).stopReason, "Runtime limit reached.");
+  } finally { db.close(); }
+});
+for (const [who, options, input, delegated] of [
+  ["a hosted tag", { model: "big:cloud" }, {}],
+  ["a hosted model with an ordinary name", { model: "proxied" }, {}],
+  ["another provider", {}, { override: "claude" }],
+  ["a mission's step", {}, {}, { missionId: "m", stepId: "s", executionScope: { access: "read" } }],
+] as [string, Parameters<typeof localHost>[0], Partial<Submitted[0]>, Submitted[1]?][]) test(`${who} keeps the one fixed limit`, async () => {
+  const { db, host, launched, start, timers } = await localHost({ ...options, quietMs: 20, totalMs: 40 });
+  try {
+    host.missionScopeCheck = () => null;
+    // The Host starts no hosted tag today (`connections.ts`: dispatch false). Should it ever, the fixed limit must hold.
+    const evaluate = host.connections.evaluate.bind(host.connections);
+    host.connections.evaluate = (request, own) => evaluate({ ...request, ...(request.provider === "ollama" ? { model: "test" } : {}) }, own);
+    const id = start(input, delegated);
+    assert.equal(launched[0].task.maxRuntimeMs, 120_000);
+    assert.deepEqual(timers(), [1, 0]);
+    await wait(120);
+    assert.equal(db.get(id).state, "running", "neither local limit applies");
+    await host.stop(id);
+  } finally { db.close(); }
+});
+test("no limit is left behind when a local answer ends, is stopped, or the Host closes", async () => {
+  const { db, host, launched, start, timers } = await localHost({ quietMs: 5_000 });
+  try {
+    start(); launched[0].finish({ ok: true, output: "done" }); await flush();
+    assert.deepEqual(timers(), [0, 0], "after its end");
+    await host.stop(start()); await flush();
+    assert.deepEqual(timers(), [0, 0], "after a Stop");
+    const id = start();
+    assert.deepEqual(timers(), [1, 1]);
+    host.dispose();
+    assert.deepEqual(timers(), [0, 0], "on shutdown");
+    launched[2].hooks.output("late");
+    assert.deepEqual(timers(), [0, 0], "late text starts none");
+    await host.shutdown();
+    assert.equal(db.get(id).state, "running", "the next start records the interruption");
+  } finally { db.close(); }
+});
+test("each attempt gets the limits of the model it runs on, and a repeat gets them anew", async () => {
+  const { db, host, launched, start, timers } = await localHost({ quietMs: 5_000, facts: true });
+  try {
+    const id = start({ override: "auto", executionScope: { access: "read" } });
+    const next = async (error: string) => { const n = launched.length; launched[n - 1].finish({ ok: false, output: "", error }); for (let i = 0; i < 100 && launched.length === n; i++) await wait(10); return launched.at(-1)!.task; };
+    assert.deepEqual([launched[0].task.provider, launched[0].task.maxRuntimeMs, ...timers()], ["claude", 120_000, 1, 0]);
+    const moved = await next("HTTP 429 rate limit");
+    assert.deepEqual([launched.length, moved.provider, moved.maxRuntimeMs, ...timers()], [2, "ollama", 60_000, 1, 1], db.get(id).error ?? "");
+    const first = [host.runtimeTimers.get(id), host.quietTimers.get(id)];
+    const again = await next("fetch failed: ECONNRESET");
+    assert.deepEqual([launched.length, again.provider, again.maxRuntimeMs, ...timers()], [3, "ollama", 60_000, 1, 1], db.get(id).error ?? "");
+    assert.ok(host.runtimeTimers.get(id) !== first[0] && host.quietTimers.get(id) !== first[1], "new timers, not what was left of the first");
+    await host.stop(id);
+  } finally { db.close(); }
+});
+test("with the real local adapter the Host's reason wins over the adapter's own timer", async () => {
+  const realFetch = globalThis.fetch;
+  // An Ollama that writes without an end; it stops only when the request is cancelled.
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    if (!String(url).endsWith("/api/generate")) return new Response(JSON.stringify({ version: "1", models: [{ name: "test" }] }));
+    let timer: ReturnType<typeof setInterval>;
+    return new Response(new ReadableStream({
+      start(stream) {
+        timer = setInterval(() => stream.enqueue(new TextEncoder().encode(`${JSON.stringify({ model: "test", response: "word " })}\n`)), 10);
+        init!.signal!.addEventListener("abort", () => { clearInterval(timer); stream.error(new Error("aborted")); });
+      },
+      cancel() { clearInterval(timer); },
+    }));
+  }) as typeof fetch;
+  const { db, start, ended } = await localHost({ adapters: [new OllamaAdapter()], totalMs: 400 });
+  try {
+    const task = await ended(start());
+    assert.deepEqual([task.state, task.stopReason], ["stopped", TOTAL]);
+    assert.match(task.output, /^word word /);
+  } finally { globalThis.fetch = realFetch; db.close(); }
 });
