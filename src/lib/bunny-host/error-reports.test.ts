@@ -12,7 +12,7 @@ import { hostWithModels, type Body } from "./host-with-models.fixture.ts";
 import type { OrchTask } from "../orch/types.ts";
 import type { Mission, MissionStep } from "../bunny-missions/types.ts";
 
-const ROOT = fileURLToPath(new URL("../../..", import.meta.url)).replace(/\/$/, "");
+const ROOT = fileURLToPath(new URL("../../..", import.meta.url)).replace(/[/\\]$/, "");
 /** There every stop is a hard one, and files have no rights like 0600. */
 const windows = process.platform === "win32";
 const wait = (ms = 20) => new Promise<void>((done) => setTimeout(done, ms));
@@ -427,7 +427,7 @@ test("one happening is one report: the events of tasks, missions, research and g
       committed: (one) => !rolledBack.has(one.sequence), task: (id) => (tasks.get(id) as OrchTask) ?? null, mission: (id) => (missions.get(id) as Mission) ?? null,
       steps: (id) => [...steps.values()].filter((step) => step.missionId === id) as MissionStep[], research: () => research, goal: () => goal,
     });
-    const see = async (...events: HostEvent[]) => { const before = new Map(reports.list().reports.map((one) => [one.id, one.count])); for (const one of events) reports.saw(one); await wait(5); return reports.list().reports.filter((one) => one.count !== before.get(one.id)).map((one) => [one.kind, one.what, one.where, one.why]); };
+    const see = async (...events: HostEvent[]) => { const before = new Map(reports.list().reports.map((one) => [one.id, one.count])); for (const one of events) reports.saw(one); await new Promise<void>((done) => setImmediate(() => setImmediate(done))); await wait(20); return reports.list().reports.filter((one) => one.count !== before.get(one.id)).map((one) => [one.kind, one.what, one.where, one.why]); };
 
     tasks.set("t1", { id: "t1", title: "My diary of May", prompt: "My diary of May is long", error: 'No model for "My diary of May"' });
     assert.deepEqual(await see(event("task.failed", { taskId: "t1", detail: "raw My diary of May" })), [["work_failed", "A task", "tasks", 'No model for "[your text]"']]);
