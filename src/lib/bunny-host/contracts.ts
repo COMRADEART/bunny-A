@@ -118,6 +118,8 @@ export type AdapterHooks = {
   event: (type: string, detail: string) => void;
   session: (sessionId: string | null, pid: number | null) => void;
   output: (text: string) => void;
+  /** A part of the answer arrived, with output or without (a local model's thoughts are none). A sign of life and nothing more: called often, never recorded. */
+  alive?: () => void;
   model?: (model: string) => void;
   progress?: (progress: TaskProgress) => void;
   usage?: (usage: TokenUsage) => void;

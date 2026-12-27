@@ -14,6 +14,7 @@ import { FilesystemCapability, NotificationsCapability, TerminalCapability } fro
 import { communicationConnectors } from "../bunny-missions/capabilities/connectors.server.ts";
 import { AGENT_FAILURES, AGENT_LIFECYCLE_EVENTS, mapFailure, type AgentSnapshot } from "./agent-types.ts";
 import { AgentRuntime, agentCommand } from "./agent-runtime.server.ts";
+import { CommandRefusedError } from "./failure.server.ts";
 import { scanCheckpointJson } from "./agent-checkpoint.server.ts";
 import { simulatedCodexProfile } from "./testing/codex.test.ts";
 
@@ -450,6 +451,91 @@ test("A27: the agent runs to COMPLETED with zero UI involvement", async () => {
     }, "agent finished completely unattended", 30_000);
     assert.equal(row.state, "COMPLETED");
     assert.equal(exists(join(env.root, "one.txt")), true);
+  } finally { await env.cleanup(); }
+});
+
+// A start that is refused is no start: the Agent, its runs and its history stay as they were.
+const planned = async (env: Env, seen: Set<string>, name = "Reader") => {
+  env.agents.create({ name, objective: "read the notes", steps: [{ role: "Read", objective: "Read the notes.", access: "read", executor: { kind: "model" } }] }, "workstation");
+  const agent = newAgent(env, seen);
+  await until(() => env.missions.mission(agent.missionId).state === "waiting_for_approval", "mission planned");
+  return agent;
+};
+/** Everything kept about an Agent, without the one value that is a running clock. */
+const history = (env: Env, agent: { id: string; missionId: string }) => JSON.parse(JSON.stringify({ profile: env.agents.store.agent(agent.id), row: env.agents.snapshot().agents.find((row) => row.id === agent.id), runs: env.agents.store.runs(agent.id), mission: env.missions.mission(agent.missionId), events: env.db.events().filter((event) => event.missionId === agent.missionId) }, (key, value) => key === "remainingMs" ? undefined : value)) as unknown;
+test("a start without a free place is refused as often as it is tried, and changes nothing", async () => {
+  const env = await agentSetup("places");
+  try {
+    const seen = new Set<string>();
+    env.missions.configure({ limits: { maxActiveMissions: 1 } }, "test");
+    const first = await planned(env, seen), second = await planned(env, seen);
+    env.agents.start(first.id, "workstation");
+    const before = history(env, second);
+    for (let n = 0; n < 3; n++) {
+      await assert.rejects(agentCommand(env.agents, "agent.start", { id: second.id }, "workstation"), { name: "CommandRefusedError", message: "1 mission is already running, which is the limit. Wait until it is finished, or stop it." });
+      assert.deepEqual(history(env, second), before);
+    }
+    assert.equal(env.agents.store.runs(second.id).length, 0);
+    assert.equal(env.agents.snapshot().agents.find((row) => row.id === second.id)!.state, "CREATED");
+    await env.agents.stop(first.id, "workstation");
+    env.agents.start(second.id, "workstation");
+    await until(() => env.launched.some((run) => run.task.mission?.missionId === second.missionId), "its step");
+    assert.deepEqual(env.agents.store.runs(second.id).map((run) => [run.generation, run.state, run.endedAt]), [[1, "RUNNING", null]]);
+  } finally { await env.cleanup(); }
+});
+test("every other refusal of the approval comes before the Agent changes too", async () => {
+  const env = await agentSetup("refusals");
+  try {
+    const seen = new Set<string>();
+    const refused = async (agent: { id: string; missionId: string }, message: string, revision?: number) => {
+      const before = history(env, agent);
+      await assert.rejects(agentCommand(env.agents, "agent.start", { id: agent.id, revision }, "workstation"), { name: "CommandRefusedError", message });
+      assert.deepEqual(history(env, agent), before);
+    };
+    const scope = await planned(env, seen), mission = env.missions.mission(scope.missionId);
+    env.missions.store.saveMission({ ...mission, requestedScope: { ...mission.requestedScope!, providers: { ...mission.requestedScope!.providers, sessions: undefined } } });
+    await refused(scope, "Provider execution scope changed or is missing; replan and review the new scope before approval.");
+
+    const offered = await planned(env, seen);
+    env.missions.proposeAgentAuthorization(offered.id);
+    const offer = env.missions.agentic.forMission(offered.missionId)!;
+    const change = (patch: Partial<typeof offer>) => env.missions.agentic["put"]({ ...offer, ...patch });
+    change({ plan_reference: "another plan" });
+    await refused(offered, "The offered plan changed; fresh exact scope review required.", offer.revision);
+    change({ current_state: "PAUSED" });
+    await refused(offered, "Agentic user consent is not pending.", offer.revision);
+    // Reading an offer that has run out records that it has; the Agent still stays as it was.
+    change({ expires_at: Date.now() - 1 });
+    assert.throws(() => env.agents.start(offered.id, "workstation", offer.revision), { name: "CommandRefusedError", message: "Agentic user consent is not pending." });
+    assert.deepEqual([env.agents.store.runs(offered.id).length, env.agents.snapshot().agents.find((row) => row.id === offered.id)!.state], [0, "CREATED"]);
+    change({});
+    env.agents.start(offered.id, "workstation", offer.revision);
+    assert.equal(env.missions.mission(offered.missionId).state, "running");
+  } finally { await env.cleanup(); }
+});
+test("an approval that fails after the Agent changed leaves it waiting for approval, not running, and it can start later either way", async () => {
+  const env = await agentSetup("late");
+  try {
+    const seen = new Set<string>(), approve = env.missions.approve;
+    const state = (id: string) => env.agents.snapshot().agents.find((row) => row.id === id)!.state;
+    const agents = [await planned(env, seen), await planned(env, seen)];
+    for (const { id, missionId } of agents) {
+      env.missions.approve = () => { throw new CommandRefusedError("The disk is full."); };
+      // Something has changed by now, so the owner must not read that nothing was done.
+      assert.throws(() => env.agents.start(id, "workstation"), { name: "Error", message: "The disk is full." });
+      env.missions.approve = approve;
+      assert.equal(env.missions.mission(missionId).state, "waiting_for_approval");
+      assert.equal(state(id), "PLANNING", "what an Agent is whose plan waits for approval");
+      const [run, ...more] = env.agents.store.runs(id);
+      assert.deepEqual([more.length, run.state, typeof run.endedAt, run.endReason], [0, "INTERRUPTED", "number", "The approval failed; nothing was started."]);
+    }
+    env.agents.start(agents[0].id, "workstation");
+    // The owner may also approve the Mission itself; the Agent follows it although it has a run that ended.
+    env.missions.approve(agents[1].missionId, "workstation");
+    for (const { id } of agents) {
+      await until(() => state(id) === "RUNNING", "the Agent at work");
+      assert.deepEqual(env.agents.store.runs(id).map((run) => [run.generation, run.endedAt === null]), [[1, false], [2, true]]);
+    }
   } finally { await env.cleanup(); }
 });
 
