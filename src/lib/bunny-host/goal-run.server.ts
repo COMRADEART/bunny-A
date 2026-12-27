@@ -190,6 +190,22 @@ const BLOCK = /^=== (FILE|EDIT|NOTES)(?:: *(?! )(.+?(?<! )|(?<= )))? *===[ \t]*\
 const separate = (text: string) => text.replace(/^[-=]{3,} END (FILE|EDIT|NOTES) (?:[-=]{3,}(?=[ \t]*$)|[-=]{3})/gm, "=== END $1 ===").replace(/^(>>>>>>> REPLACE)[ \t]*(?==== END)/gm, "$1\n").replace(/^(=== END(?: (?:FILE|EDIT|NOTES))? ===)[ \t]*(?==== (?:FILE|EDIT|NOTES)\b)/gm, "$1\n")
   // Where the next block begins, a change is over, also when its end was forgotten. A file may only have been cut off.
   .replace(/^(=== EDIT: .*===[ \t]*\n(?:(?!=== (?:FILE|EDIT|NOTES|END)\b).*\n)*)(?==== (?:FILE|EDIT|NOTES)\b)/gm, "$1=== END EDIT ===\n");
+/** How a change begins, where its middle is, and how it ends. */
+const STYLES = [
+  [/^--- FIND ---[ \t]*\n/gm, /\n--- REPLACE ---[ \t]*\n/g, /\n?(?=^--- (?:FIND|REPLACE|END\b.*) ---|(?![\s\S]))/gm],
+  [/^<<<<<<< FIND[ \t]*\n/gm, /\n=======[ \t]*\n/g, /\n?>>>>>>> REPLACE[ \t]*$/gm],
+] as const;
+/** The changes written in one style. Each mark is looked for from the one before it, and when one is missing no later change can be whole either. */
+function changesIn(text: string, [from, middle, end]: (typeof STYLES)[number]): [find: string, replace: string][] {
+  const found: [string, string][] = [], next = (mark: RegExp, at: number) => { mark.lastIndex = at; const hit = mark.exec(text); return hit && { start: hit.index, end: mark.lastIndex }; };
+  for (let a = next(from, 0); a; ) {
+    const b = next(middle, a.end), c = b && next(end, b.end);
+    if (!b || !c) break;
+    found.push([text.slice(a.end, b.start), text.slice(b.end, c.start)]);
+    a = next(from, c.end);
+  }
+  return found;
+}
 export function parseOutput(reply: string): GoalOutput {
   const text = separate(reply);
   const out: GoalOutput = { files: [], edits: [], notes: "", open: false };
@@ -201,8 +217,8 @@ export function parseOutput(reply: string): GoalOutput {
     // the block and then repeat it for ever. Some still answer that way.
     else if (path !== undefined) {
       const before = out.edits.length, marked = body!.replace(/^[-=]{3,} (FIND|REPLACE) [-=]{3,}[ \t]*$/gm, "--- $1 ---"); // the marks of blocks and of their parts are easily mixed up
-      for (const style of [/^--- FIND ---[ \t]*\n([\s\S]*?)\n--- REPLACE ---[ \t]*\n([\s\S]*?)\n?(?=^--- (?:FIND|REPLACE|END\b.*) ---|(?![\s\S]))/gm, /^<<<<<<< FIND[ \t]*\n([\s\S]*?)\n=======[ \t]*\n([\s\S]*?)\n?>>>>>>> REPLACE[ \t]*$/gm])
-        for (const edit of marked.matchAll(style)) out.edits.push({ path: path.trim(), find: edit[1]!, replace: LOOSE_MARK.test(edit[1]!) || /\.(?:md|markdown|txt|rst|ya?ml)$/i.test(path.trim()) ? edit[2]! : edit[2]!.replace(LOOSE_MARK, "") });
+      for (const style of STYLES)
+        for (const [find, replace] of changesIn(marked, style)) out.edits.push({ path: path.trim(), find, replace: LOOSE_MARK.test(find) || /\.(?:md|markdown|txt|rst|ya?ml)$/i.test(path.trim()) ? replace : replace.replace(LOOSE_MARK, "") });
       if (out.edits.length === before && /^[^\w\r\n\u2028\u2029]*(?:FIND|REPLACE)\b/m.test(body!)) (out.unread ??= []).push(path.trim());
     }
   }
@@ -292,14 +308,13 @@ export function codeClues(files: ReadonlyMap<string, string>): string[] {
   if (!code.trim()) return [];
   const clues: string[] = [];
   const lines = code.split("\n").map((line) => line.trim());
-  const where = (pattern: RegExp) => lines.filter((line) => pattern.test(line)).slice(0, 6).map((line) => `\n    ${clip(line, 160)}`).join("");
-  const word = (name: string) => `(?<![\\w$])${name.replace(/\$/g, "\\$&")}(?![\\w$])`;
+  const where = (part: RegExp, names: ReadonlySet<string>) => lines.filter((line) => [...line.matchAll(part)].some((match) => names.has(match[1]!))).slice(0, 6).map((line) => `\n    ${clip(line, 160)}`).join("");
   if (pages) {
     const ids = new Set([...code.matchAll(/getElementById\(\s*["']([^"']+)["']/g)].map((match) => match[1]!));
     const absent = [...ids].filter((id) => !new RegExp(`\\bid\\s*=\\s*["'\\\\]*${id.replace(/[^\w-]/g, "\\$&")}\\b`).test(pages + code));
     if (absent.length) clues.push(`The code looks up page elements that do not exist: ${listed(absent)}.`);
   }
-  const plain = code.replace(/\.{3}/g, " ").replace(/\/\*[\s\S]*?\*\/|(?<![:"'\\])\/\/[^\n]*/g, " ").replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, (text) => (/^["'][\w$]+["']$/.test(text) ? ` ${text.slice(1, -1)} ` : '""')).replace(/\s+/g, " ");
+  const plain = code.replace(/\.{3}/g, " ").replace(/\/\*[\s\S]*?\*\/|(?<![:"'\\])\/\/[^\n]*/g, " ").replace(/(?<!\\)(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')/g, (text) => (/^["'][\w$]+["']$/.test(text) ? ` ${text.slice(1, -1)} ` : '""')).replace(/\s+/g, " ");
   const reads = new Map<string, string>(), writes = new Set<string>(), bare = new Set<string>(), keys = new Set<string>();
   for (const match of plain.matchAll(/([\w$\])]{1,200})?\s*(\.\s*)?\b([A-Za-z_$][\w$]*)\b(\s*(?:=(?![=>])|\+\+|--|[-+*/%]=|\(|:))?/g)) {
     const [, owner, dot, name, after = ""] = match, next = after.trim();
@@ -307,12 +322,14 @@ export function codeClues(files: ReadonlyMap<string, string>): string[] {
     else if (next === "=") writes.add(name!);
     else if (next !== "(" && !/^[A-Z]/.test(name!)) reads.set(name!, `${owner ?? ""}.${name}`);
   }
-  const unset = [...reads].filter(([name]) => !writes.has(name) && !bare.has(name) && !BUILT_IN.has(name)).map(([, use]) => use);
-  if (unset.length) clues.push(`These properties are read but never set anywhere, so they may be undefined (or belong to the browser or a library): ${listed(unset)}. Is the right name different, such as width instead of w? Lines:${where(new RegExp(unset.map((use) => `\\.${word(use.split(".").pop()!)}`).join("|")))}`);
+  const times = new Map<string, number>(); // how often each word is there
+  for (const [name] of plain.matchAll(/[\w$]+/g)) times.set(name, (times.get(name) ?? 0) + 1);
+  const unset = [...reads].filter(([name]) => !writes.has(name) && !bare.has(name) && !BUILT_IN.has(name))
+  if (unset.length) clues.push(`These properties are read but never set anywhere, so they may be undefined (or belong to the browser or a library): ${listed(unset.map(([, use]) => use))}. Is the right name different, such as width instead of w? Lines:${where(/\.([\w$]+)/g, new Set(unset.map(([name]) => name)))}`);
   const templates = [...plain.matchAll(/`[^`]*`/g)].join(" ");
-  const unread = [...keys].filter((name) => !reads.has(name) && !BUILT_IN.has(name) && !/^[A-Z]/.test(name) && !templates.includes(name) && (plain.match(new RegExp(word(name), "g")) ?? []).length === 1);
-  if (unread.length) clues.push(`These values are stored but never used, so something that should happen may be missing (for example, moving, fading or removing the thing that has it): ${listed(unread)}. Lines:${where(new RegExp(unread.map(word).join("|")))}`);
-  const idle = [...plain.matchAll(/\bfunction\s+([\w$]+)/g)].map((match) => match[1]!).filter((name) => plain.split(new RegExp(word(name))).length === 2);
+  const unread = [...keys].filter((name) => times.get(name) === 1 && !reads.has(name) && !BUILT_IN.has(name) && !/^[A-Z]/.test(name) && !templates.includes(name));
+  if (unread.length) clues.push(`These values are stored but never used, so something that should happen may be missing (for example, moving, fading or removing the thing that has it): ${listed(unread)}. Lines:${where(/([\w$]+)/g, new Set(unread))}`);
+  const idle = [...plain.matchAll(/\bfunction\s+([\w$]+)/g)].map((match) => match[1]!).filter((name) => times.get(name) === 1);
   if (idle.length) clues.push(`These functions are never called: ${listed(idle)}.`);
   return clues;
 }
@@ -376,7 +393,7 @@ export function addedTwice(before: string, after: string): string[] {
     const see = (seen: Set<string>, name: string) => { if (seen.has(name)) twice.add(name); seen.add(name); };
     for (const entry of listEntries(text)) if (belongs(entry)) see(entries, entry.name);
     // Names count within one pair of braces: every entry of a list has a "name" of its own.
-    for (const [token, , name, colon] of text.matchAll(/\/\/.*|\/\*[\s\S]*?\*\/|(["'])((?:\\.|(?!\1)[^\\\n])*)\1(\s*:)?|[{}]/g)) {
+    for (const [token, , name, colon] of text.matchAll(/\/\/.*|\/\*[\s\S]*?\*\/|(?<!\\)(["'])((?:\\.|(?!\1)[^\\\n])*)\1(\s*:)?|[{}]/g)) {
       if (token === "{") open.push(new Set());
       else if (token === "}") open.pop();
       else if (colon && open.length) see(open.at(-1)!, name!);
@@ -388,15 +405,24 @@ export function addedTwice(before: string, after: string): string[] {
 }
 /** Names of a list's entries, also behind an id or another short field. Lists inside the entries stand further in and are not counted. */
 const entryNames = (text: string) => listEntries(text).map((entry) => entry.name);
+/** Where each bracket is closed, whatever its kind. */
+const closings = (text: string) => {
+  const open: number[] = [], ends = new Map<number, number>();
+  for (const { 0: sign, index } of text.matchAll(/[{}[\]]/g)) if (sign === "{" || sign === "[") open.push(index); else if (open.length) ends.set(open.pop()!, index);
+  return ends;
+};
+/** The brackets behind the last closing one stay open. Made round here, nothing looks for their ends. */
+const onlyClosed = (text: string, open: string, close: string) => { const last = text.lastIndexOf(close) + 1; return text.slice(0, last) + text.slice(last).replaceAll(open, "("); };
 /** The entries themselves, with their fields. Those with a place or a moment, such as the enemies of a level, repeat names on purpose and are left out. */
 const listEntries = (text: string): { name: string; fields: string[] }[] => {
   const found = [...text.matchAll(/^([ \t]*)\{\s*(?:["']?\w+["']?\s*:\s*(?:-?[\d.]+|(["'`])[^"'`\n]{0,40}\2)\s*,\s*){0,3}["']?(?:name|title)["']?\s*:\s*(["'`])(.+?)\3/gm)];
   const outer = Math.min(...found.map((match) => match[1]!.length));
-  return found.filter((match) => match[1]!.length === outer).flatMap((match) => {
-    const from = match.index + match[1]!.length;
-    let depth = 0, end = from;
-    for (; end < text.length; end++) { if (text[end] === "{" || text[end] === "[") depth++; else if (text[end] === "}" || text[end] === "]") { depth--; if (!depth) break; } }
-    const outside = text.slice(from + 1, end).replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1(?!\s*:)/g, "0").replace(/\[[^\]]*\]|\{[^}]*\}/g, "0");
+  const entries = found.filter((match) => match[1]!.length === outer), ends = entries.length ? closings(text) : new Map<number, number>(), start = (match: RegExpExecArray) => match.index + match[1]!.length;
+  return entries.flatMap((match, i) => {
+    const from = start(match), next = entries[i + 1], end = ends.get(from) ?? text.length;
+    // An entry that runs into the next one has no end, or is written without indentation. Its own fields come first.
+    const inside = text.slice(from + 1, next && start(next) < end ? Math.min(end, from + 1_000) : end).replace(/(?<!\\)(["'`])(?:\\.|(?!\1)[^\\\n])*\1(\s*:)?/g, (whole: string, _: string, colon?: string) => (colon ? whole : "0"));
+    const outside = onlyClosed(onlyClosed(inside, "[", "]"), "{", "}").replace(/\[[^\]]*\]|\{[^}]*\}/g, "0");
     const fields = [...outside.matchAll(/(?:^|,)\s*["']?(\w+)["']?\s*:/g)].map((field) => field[1]!);
     return fields.some((field) => /^(?:x|y|z|row|col|column|lane|pos|position|time|at|start|delay|wave|spawn\w*|tile\w*|frame|beat|note)$/i.test(field)) ? [] : [{ name: match[4]!, fields }];
   });
@@ -423,7 +449,7 @@ export function lostEntries(before: string, after: string, step: string): string
 }
 /** Takes out entries, one to a line, that a change added although they were there. An answer with some new ones among them is still worth having. */
 export function withoutRepeats(before: string, after: string): string {
-  const belongs = inCatalogue(before), nameOf = (line: string) => { const entry = /\}\s*,?\s*$/.test(line) ? listEntries(line)[0] : undefined; return entry && belongs(entry) ? entry.name : undefined; }, count = (lines: string[]) => { const seen = new Map<string, number>(); for (const line of lines) { const name = nameOf(line); if (name) seen.set(name, (seen.get(name) ?? 0) + 1); } return seen; };
+  const belongs = inCatalogue(before), nameOf = (line: string) => { const entry = /\}\s*,?$/.test(line.trimEnd()) ? listEntries(line)[0] : undefined; return entry && belongs(entry) ? entry.name : undefined; }, count = (lines: string[]) => { const seen = new Map<string, number>(); for (const line of lines) { const name = nameOf(line); if (name) seen.set(name, (seen.get(name) ?? 0) + 1); } return seen; };
   const lines = after.split("\n"), old = before.split("\n"), had = count(old), has = count(lines), there = new Set(old), drop = new Set<number>();
   // First those written anew, then exact copies, from the end: the entry that was there stays.
   for (const copies of [false, true]) for (let i = lines.length - 1; i >= 0; i--) {

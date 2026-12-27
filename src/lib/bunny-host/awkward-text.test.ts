@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { looksSecret } from "./intelligence.ts";
 import { safeError } from "./failure.server.ts";
-import { checkFile, codeClues, copiedEntry, joinReply, missingReferences, parseOutput, readJson } from "./goal-run.server.ts";
+import { addedTwice, checkFile, codeClues, copiedEntry, joinReply, lostEntries, missingReferences, parseOutput, readJson, withoutRepeats } from "./goal-run.server.ts";
 import { redactDiagnosticString } from "./ma4/diagnostics-feedback.ts";
 import { sanitizeNotificationText } from "./ma4/native-notifications.ts";
 import { sanitize } from "./ma4/proactive.ts";
@@ -31,6 +31,7 @@ test("a long stretch of blank space in the work of a model does not freeze Bunny
   await quick("looking for entries that are there twice", () => copiedEntry("", `a${blank}b`));
   for (const end of ["\r", "\u2028"]) {
     await quick("looking for entries between other line ends", () => copiedEntry("", `a${end.repeat(100_000)}b`));
+    await quick("looking for missing files between other line ends", () => missingReferences(new Map([["a.js", `a();${end.repeat(100_000)}b()`]])));
     await quick("reading a change with other line ends", () => parseOutput(`=== EDIT: a.js ===\n${end.repeat(100_000)}x\n=== END ===\n`));
   }
   await quick("looking for an entry with space behind it", () => copiedEntry("", `{${"x".repeat(60)}}${spaces}x`));
@@ -57,6 +58,30 @@ test("a file of numbers or a word without an end does not freeze Bunny", async (
   await quick("planning", () => deterministicPlan(`Table:${" ".repeat(100_000)}x`));
 });
 
+/** 100,000 signs of lines that differ, so that nothing stops the model that writes them. */
+const many = (line: (i: number) => string, size = 100_000) => { let text = ""; for (let i = 0; text.length < size; i++) text += line(i); return text; };
+
+test("changes and lists that never end do not freeze Bunny", async () => {
+  const open = many((i) => `{ name: "n${i}", hp: ${i},\n`);
+  for (const [what, text] of [["entries without an end", open], ["entries inside each other", open + "}".repeat(4_000)], ["brackets without an end", `{ name: "a", b: ${"[".repeat(100_000)}\n`], ["a string without an end", `"${'\\"'.repeat(50_000)}`], ["an entry with a string without an end", `{ name: "a", b: "${'\\"'.repeat(50_000)}`], ["space behind an entry", `{ name: "a", b: 1 }${" ".repeat(100_000)}x`]] as const) {
+    await quick(`looking for repeated names in ${what}`, () => addedTwice(text, text));
+    await quick(`taking out what repeats in ${what}`, () => withoutRepeats(text, `${text}\n${text}`));
+    await quick(`looking for lost entries in ${what}`, () => lostEntries(text, text.slice(0, 50_000), "Add more"));
+    await quick(`reading a script with ${what}`, () => codeClues(new Map([["a.js", text]])));
+  }
+  for (const [what, text] of [["without an end", many((i) => `<<<<<<< FIND\nx${i}\n=======\ny${i}\n`)], ["without a middle", `${many((i) => `<<<<<<< FIND\nx${i}\n`)}>>>>>>> REPLACE\n`], ["of the other kind", many((i) => `--- FIND ---\nx${i}\n`)]] as const)
+    await quick(`reading changes ${what}`, () => parseOutput(`=== EDIT: a.js ===\n${text}=== END ===\n`));
+});
+
+test("a long script with many names is read quickly", () => {
+  for (const line of [(i: number) => `key${i}: ${i},\n`, (i: number) => `a.r${i} + b;\n`, (i: number) => `function f${i}() {}\n`]) {
+    const text = many(line, 300_000), from = performance.now();
+    assert.match(codeClues(new Map([["a.js", text]])).join(), /never/);
+    const took = performance.now() - from;
+    assert.ok(took < 1_000, `${text.slice(0, 12)} took ${Math.round(took)} ms`);
+  }
+});
+
 test("what is found and what is hidden stays the same", async () => {
   for (const text of ["... rest of the file", "  // … (the remaining code)", "/*\n ... existing styles", "<!-- ... same as before", "a\n\n\n# ... other steps"])
     assert.match((await checkFile("a.md", text)).join(), /placeholder/, text);
@@ -66,6 +91,21 @@ test("what is found and what is hidden stays the same", async () => {
   assert.deepEqual(parseOutput("=== EDIT: a.js ===\n\n  ** FIND **\nx\n=== END ===\n").unread, ["a.js"]);
   assert.deepEqual(parseOutput("=== FILE:   my page.html   ===\nhello\n=== END FILE ===\n=== NOTES ===\nDone.\n=== END ===\n"), { files: [{ path: "my page.html", content: "hello\n" }], edits: [], notes: "Done.", open: false });
   assert.deepEqual(parseOutput("=== FILE:   ===\nx\n=== END ===\n=== FILE: \ta.js ===\ny\n=== END ===\n").files, [{ path: "", content: "x\n" }, { path: "a.js", content: "y\n" }]);
+  assert.deepEqual(parseOutput("=== EDIT:   ===\n--- FIND ---\na\n--- REPLACE ---\nb\n--- END ---\n=== END ===\n").edits, [{ path: "", find: "a", replace: "b" }]);
+  const git = "<<<<<<< FIND\none\n=======\n1\n>>>>>>> REPLACE\ntext\n<<<<<<< FIND  \ntwo\n<<<<<<< FIND\n=======\t\n>>>>>>> REPLACE\n<<<<<<< FIND\n=======\nthree\n=======\n3>>>>>>> REPLACE\n<<<<<<< FIND\nin\n=======\n<<<<<<< FIND\nit\n=======\n0\n>>>>>>> REPLACE\n<<<<<<< FIND\nfour\n=======\n4\n";
+  assert.deepEqual(parseOutput(`=== EDIT: a.js ===\n${git}=== END ===\n`).edits.map((edit) => [edit.find, edit.replace]), [["one", "1"], ["two\n<<<<<<< FIND", ""], ["=======\nthree", "3"], ["in", "<<<<<<< FIND\nit\n=======\n0"]]);
+  assert.deepEqual(parseOutput("=== EDIT: a.js ===\n--- FIND ---\none\n--- REPLACE ---\n1\n--- FIND ---\ntwo\n--- REPLACE ---\n--- END ---\n--- FIND ---\nthree\n--- REPLACE ---\n3\n\n=== END ===\n").edits.map((edit) => [edit.find, edit.replace]), [["one", "1"], ["two", ""], ["three", "3\n"]]);
+  assert.deepEqual(missingReferences(new Map([["a.js", '\u2028import "./b.js";']])), ["a.js loads ./b.js, which does not exist."]);
+  const list = (names: string[], more = "") => `const list = [\n${names.map((name) => `  { name: "${name}", hp: 1, tags: ["a", "b"]${more} },`).join("\n")}\n];\n`, names = ["Ash", "Birch", "Cedar", "Oak"];
+  assert.deepEqual(addedTwice(list(names), list([...names, "Oak", "Elm", "Ash"])), ["Oak", "Ash"]);
+  assert.deepEqual(addedTwice(list(names, ", x: 4"), list([...names, "Oak"], ", x: 4")), [], "a place may hold the same thing again");
+  assert.equal(withoutRepeats(list(names), list([...names, "Oak", "Elm"])), list([...names, "Elm"]));
+  assert.equal(withoutRepeats(list(names), list([...names, "Elm"]).replace("];", '  { name: "Oak", hp: 2, tags: [] } , \t\n];')), list([...names, "Elm"]));
+  const world = (trees: string[]) => `const world = {\n  trees: [\n${trees.map((name) => `    { name: "${name}", hp: 1 },`).join("\n")}\n  ],\n  x: 4,\n};\n`;
+  assert.deepEqual(addedTwice(world(names), world([...names, "Oak"])), ["Oak"], "what stands behind the list belongs to no entry");
+  assert.deepEqual(lostEntries(list(names), list(["Ash", "Oak"]), "Add more"), ["Birch", "Cedar"]);
+  assert.match(codeClues(new Map([["a.js", 'const say = "a \\"word\\" here"; let q = { speed: 1 };\nfunction lost() { return q.pace; }\nsay;']])).join("\n"), /: \.pace\.[\s\S]*return q\.pace[\s\S]*: speed\.[\s\S]*let q = \{ speed[\s\S]*never called: lost/);
+  assert.deepEqual(codeClues(new Map([["a.js", "const q = { speed: 1 };\nconst { speed } = q;\nfunction used() { return speed; }\nused();"]])), []);
   assert.equal(joinReply("=== FILE:   ===\nx\n=== END ===\n=== FILE: b.js ===\ncut", "=== FILE: b.js ===\nnew"), "=== FILE:   ===\nx\n=== END ===\n=== FILE: b.js ===\nnew");
   assert.equal(joinReply("=== FILE: a.js ===\nold\n=== END ===\n=== FILE: b.js ===\nkept\n=== END ===\n=== FILE: c.js ===\ncut", "=== FILE:  a.js  ===\nnew\n=== END ===\n"), "=== FILE: b.js ===\nkept\n=== END ===\n=== FILE:  a.js  ===\nnew\n=== END ===\n");
   for (const text of ['{"a":[1]}', ' \n{"a":[1]}\n', '```json\n{"a":[1]}\n```', '\uFEFF```\n\u00A0{"a":[1]}\u00A0\n```\n']) assert.deepEqual(readJson(text), { a: [1] }, JSON.stringify(text));
@@ -94,4 +134,15 @@ test("a model that prints blank space without an end is stopped, also when the l
   assert.equal(repeats(`# Title\n${uneven(3_000)}`), true);
   assert.equal(repeats(`# Title\n${uneven(3_000)}and then it went on`), false);
   assert.equal(repeats(`# Title\n${uneven(200)}`), false, "a little space is nothing");
+});
+
+test("in a JSON file too, entries with a place may repeat a name, and others may not", () => {
+  const list = (names: string[], more = {}) => `[\n${names.map((name) => `  ${JSON.stringify({ name, text: 'a "tall" one: x', ...more, hp: 1 })}`).join(",\n")}\n]\n`, names = ["Ash", "Birch", "Cedar", "Oak"];
+  assert.deepEqual(addedTwice(list(names), list([...names, "Oak", "Ash"])), ["Oak", "Ash"]);
+  assert.deepEqual(lostEntries(list(names), list(["Ash", "Oak"]), "Add more"), ["Birch", "Cedar"]);
+  for (const place of [{ x: 4, y: 2 }, { time: 3 }]) {
+    assert.deepEqual(addedTwice(list(names, place), list([...names, "Oak", "Ash"], place)), []);
+    assert.deepEqual(lostEntries(list(names, place), list(["Ash", "Oak"], place), "Add more"), []);
+    assert.equal(withoutRepeats(list(names, place), list([...names, "Oak"], place)), list([...names, "Oak"], place));
+  }
 });
