@@ -314,7 +314,9 @@ export function codeClues(files: ReadonlyMap<string, string>): string[] {
     const absent = [...ids].filter((id) => !new RegExp(`\\bid\\s*=\\s*["'\\\\]*${id.replace(/[^\w-]/g, "\\$&")}\\b`).test(pages + code));
     if (absent.length) clues.push(`The code looks up page elements that do not exist: ${listed(absent)}.`);
   }
-  const plain = code.replace(/\.{3}/g, " ").replace(/\/\*[\s\S]*?\*\/|(?<![:"'\\])\/\/[^\n]*/g, " ").replace(/(?<!\\)(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')/g, (text) => (/^["'][\w$]+["']$/.test(text) ? ` ${text.slice(1, -1)} ` : '""')).replace(/\s+/g, " ");
+  // Behind the last end of a comment none begins. Its signs are taken apart there, so that nothing looks for an end that is not there.
+  const whole = code.replace(/\.{3}/g, " "), last = whole.lastIndexOf("*/") + 2;
+  const plain = (whole.slice(0, last) + whole.slice(last).replaceAll("/*", "/ *")).replace(/\/\*[\s\S]*?\*\/|(?<![:"'\\])\/\/[^\n]*/g, " ").replace(/(?<!\\)(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')/g, (text) => (/^["'][\w$]+["']$/.test(text) ? ` ${text.slice(1, -1)} ` : '""')).replace(/\s+/g, " ");
   const reads = new Map<string, string>(), writes = new Set<string>(), bare = new Set<string>(), keys = new Set<string>();
   for (const match of plain.matchAll(/([\w$\])]{1,200})?\s*(\.\s*)?\b([A-Za-z_$][\w$]*)\b(\s*(?:=(?![=>])|\+\+|--|[-+*/%]=|\(|:))?/g)) {
     const [, owner, dot, name, after = ""] = match, next = after.trim();
@@ -385,6 +387,11 @@ Always end with what later steps must know (names, functions, decisions), in at 
 const NAMES_SCHEMA = { type: "object", properties: { names: { type: "array", items: { type: "string" }, maxItems: 30 } }, required: ["names"] };
 /** The same as `GOAL_FORMAT` for an answer in JSON, which leaves a model no room to think in circles first. */
 const CHANGES_FORMAT = `Reply as JSON. "changes": each one replaces text in a file. "find" is one to three whole lines copied exactly from the file, that occur in it only once; "replace" is what stands there afterwards, so repeat the found lines when you only add something. Never add an entry, a function or a line that the file already has. For a new file leave "find" empty and put the complete file in "replace". "notes": what later steps must know (names, functions, decisions), in at most 8 short lines.`;
+/** Tells where a comment ends. Without an end it is none. The last answer is kept: in a broken file everything asks for the same one. */
+const commentEnds = (text: string) => {
+  let from = 0, end = -1;
+  return (at: number) => { if (at < from || at > end) { from = at; end = text.indexOf("*/", at); if (end < 0) end = Infinity; } return end < Infinity ? end + 2 : at; };
+};
 /** Entries of a list and names in a table that a change added although they were there: a small model likes to write the whole list once more. */
 export function addedTwice(before: string, after: string): string[] {
   const belongs = inCatalogue(before);
@@ -393,13 +400,13 @@ export function addedTwice(before: string, after: string): string[] {
     const see = (seen: Set<string>, name: string) => { if (seen.has(name)) twice.add(name); seen.add(name); };
     for (const entry of listEntries(text)) if (belongs(entry)) see(entries, entry.name);
     // Names count within one pair of braces: every entry of a list has a "name" of its own.
-    const tokens = /\/\/.*|\/\*|(?<!\\)(["'])((?:\\.|(?!\1)[^\\\n])*)\1(\s*:)?|[{}]/g, lastEnd = text.lastIndexOf("*/");
+    const tokens = /(?<!\\)(?:\/\/.*|\/\*)|(?<!\\)(["'])((?:\\.|(?!\1)[^\\\n])*)\1(\s*:)?|[{}]/g, commentEnd = commentEnds(text);
     for (let hit; (hit = tokens.exec(text)); ) {
       const [token, , name, colon] = hit;
-      if (token === "/*") { if (hit.index + 2 <= lastEnd) tokens.lastIndex = text.indexOf("*/", hit.index + 2) + 2; } // without an end it is no comment, and nothing looks for one
+      if (token === "/*") tokens.lastIndex = commentEnd(tokens.lastIndex);
       else if (token === "{") open.push(new Set());
       else if (token === "}") open.pop();
-      else if (colon && open.length) see(open.at(-1)!, name!);
+      else if (colon && open.length && !/\?\s*$/.test(text.slice(Math.max(0, hit.index - 40), hit.index))) see(open.at(-1)!, name!); // `a ? "x" : "y"` names nothing
     }
     return twice;
   };
@@ -408,16 +415,17 @@ export function addedTwice(before: string, after: string): string[] {
 }
 /** Names of a list's entries, also behind an id or another short field. Lists inside the entries stand further in and are not counted. */
 const entryNames = (text: string) => listEntries(text).map((entry) => entry.name);
-/** Comments, texts (with the colon behind a quoted name) and brackets. */
-const PARTS = /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|(?![\s\S]))|(?<!\\)(["'`])(?:\\.|(?!\1)[^\\\n])*\1(?:\s*:)?|[{}[\]]/g;
+/** Comments, texts (with the colon behind a quoted name) and brackets. Behind a backslash, as in the pattern /:\/\//, nothing of it begins. */
+const PARTS = /(?<!\\)(?:\/\/[^\n]*|\/\*|(["'`])(?:\\.|(?!\1)[^\\\n])*\1(?:\s*:)?)|[{}[\]]/g;
 /** What stands in an entry itself, from behind its first bracket to its end, without the lists and objects inside it. */
-function itsOwn(text: string, from: number, limit: number): { own: string; end: number } {
+function itsOwn(text: string, from: number, limit: number, commentEnd: (at: number) => number): { own: string; end: number } {
   let own = "", depth = 0, at = from;
   PARTS.lastIndex = from;
   for (let hit; (hit = PARTS.exec(text)) && hit.index < limit; at = PARTS.lastIndex) {
     const part = hit[0], closes = part === "}" || part === "]";
     if (!depth) own += text.slice(at, hit.index);
     if (closes && !depth) return { own, end: hit.index };
+    if (part === "/*") PARTS.lastIndex = commentEnd(PARTS.lastIndex);
     if (closes) depth--;
     else if (part === "{" || part === "[") { if (!depth++) own += "-"; }
     else if (!depth) own += part[0] === "/" ? " " : /^["'`]\w+["'`]\s*:$/.test(part) ? part : "-";
@@ -431,8 +439,9 @@ const listEntries = (text: string): { name: string; fields: string[] }[] => {
   const entries = found.filter((match) => match[1]!.length === outer);
   // Entries that never end, or stand inside each other, would each be read to the end of the file. After a million signs only the beginning counts.
   let left = 1_000_000;
+  const commentEnd = commentEnds(text);
   return entries.flatMap((match) => {
-    const from = match.index + match[1]!.length + 1, { own, end } = itsOwn(text, from, Math.min(text.length, from + Math.max(1_000, left)));
+    const from = match.index + match[1]!.length + 1, { own, end } = itsOwn(text, from, Math.min(text.length, from + Math.max(500, left)), commentEnd);
     left -= end - from;
     const fields = [...own.matchAll(/(?:^|,)\s*["']?(\w+)["']?\s*:/g)].map((field) => field[1]!);
     return fields.some((field) => /^(?:x|y|z|row|col|column|lane|pos|position|time|at|start|delay|wave|spawn\w*|tile\w*|frame|beat|note)$/i.test(field)) ? [] : [{ name: match[4]!, fields }];

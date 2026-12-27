@@ -63,7 +63,7 @@ const many = (line: (i: number) => string, size = 100_000) => { let text = ""; f
 
 test("changes and lists that never end do not freeze Bunny", async () => {
   const open = many((i) => `{ name: "n${i}", hp: ${i},\n`);
-  for (const [what, text] of [["entries without an end", open], ["entries inside each other", open + "}".repeat(4_000)], ["brackets without an end", `{ name: "a", b: ${"[".repeat(100_000)}\n`], ["a string without an end", `"${'\\"'.repeat(50_000)}`], ["an entry with a string without an end", `{ name: "a", b: "${'\\"'.repeat(50_000)}`], ["comments without an end in an entry", `{ name: "a", ${"/* ".repeat(33_000)}\n`], ["space behind an entry", `{ name: "a", b: 1 }${" ".repeat(100_000)}x`]] as const) {
+  for (const [what, text] of [["entries without an end", open], ["entries inside each other", open + "}".repeat(4_000)], ["brackets without an end", `{ name: "a", b: ${"[".repeat(100_000)}\n`], ["a string without an end", `"${'\\"'.repeat(50_000)}`], ["an entry with a string without an end", `{ name: "a", b: "${'\\"'.repeat(50_000)}`], ["comments without an end in an entry", `{ name: "a", ${"/* ".repeat(60_000)}\n`], ["entries that each open a comment", many(() => `{name:"a",/*\n`)], ["entries with a word in an open comment", many((i) => `{ name: "n${i}", hp: 1, /* a\n`)], ["space behind an entry", `{ name: "a", b: 1 }${" ".repeat(100_000)}x`]] as const) {
     await quick(`looking for repeated names in ${what}`, () => addedTwice(text, text));
     await quick(`taking out what repeats in ${what}`, () => withoutRepeats(text, `${text}\n${text}`));
     await quick(`looking for lost entries in ${what}`, () => lostEntries(text, text.slice(0, 50_000), "Add more"));
@@ -167,11 +167,13 @@ test("only the fields of an entry itself count, not those in the lists inside it
   const flat = (all: string[]) => `const list = [\n${all.map((name) => `{ name: "${name}", foes: [\n{ name: "Wolf of ${name}", x: 1 },\n], x: 4 },`).join("\n")}\n];\n`;
   assert.deepEqual(addedTwice(flat(names), flat([...names, "Pie"])), [], "a place behind the inner list, without indentation");
   assert.deepEqual(lostEntries('[\n  { name: "Ash" },\n  { name: "Elm" },\n  { name: "Oak", x: 2', '[\n  { name: "Ash" },\n  { name: "Elm" }\n]', "Add more"), [], "an entry that was cut off");
+  assert.deepEqual(lostEntries('[\n  { name: "Ash" },\n  { name: "Elm" },\n  { name: "Oak", foes: [1, x: 2', '[\n  { name: "Ash" },\n  { name: "Elm" }\n]', "Add more"), ["Oak"], "one that was cut off in its inner list");
+  assert.deepEqual(lostEntries(many((i) => `{ name: "n${i}", x: ${i},\n`), '{ name: "a" }\n', "Add more"), [], "each has a place, also far down in a broken file");
 });
 
 test("a bracket in a comment or a condition hides nothing in an entry", () => {
   const names = ["Bread", "Cake", "Pie", "Soup"], list = (all: string[], rest: string) => `const list = [\n${all.map((name) => `  { name: "${name}", ${rest} },`).join("\n")}\n];\n`;
-  for (const odd of ["// see [1\n    hp: 1", "// it's {\n    hp: 1", "/* a } or ] */ hp: 1", "/* one\n [ two */\n    hp: 1", 'hp: big ? "{" : "}"', 'hp: 1, "a, x": 3', 'link: "https://a.example/[1", hp: 1', "/* x: */ hp: 1"]) {
+  for (const odd of ["// see [1\n    hp: 1", "// it's {\n    hp: 1", "/* a } or ] */ hp: 1", "/* one\n [ two */\n    hp: 1", 'hp: big ? "{" : "}"', 'hp: 1, "a, x": 3', 'link: "https://a.example/[1", hp: 1', "/* x: */ hp: 1", "link: /^https?:\\/\\//, hp: 1", "all: /\\/*[a-z]/, hp: 1", "hp: 1 /* open"]) {
     assert.deepEqual(addedTwice(list(names, odd), list([...names, "Pie"], odd)), ["Pie"], odd);
     assert.deepEqual(lostEntries(list(names, odd), list(["Bread", "Pie"], odd), "Add more"), ["Cake", "Soup"], odd);
     for (const place of [`${odd}, x: 4`, `${odd}, // here\n    "time": 4`]) {
@@ -184,4 +186,7 @@ test("a bracket in a comment or a condition hides nothing in an entry", () => {
   assert.deepEqual(addedTwice(areas(names), areas([...names, "Pie"])), [], "a place behind a long inner list, without indentation");
   const config = (more: string) => `{ "a": 1, /* "a": 2, */ "b": "src/**", /*/ "a": 3 */ "c": 1${more} } /* open "c": 1`;
   assert.deepEqual([addedTwice("{}", config("")), addedTwice("{}", config(', "c": 2'))], [[], ["c"]], "names in comments do not count");
+  assert.deepEqual(addedTwice("{}", '{ "a": /\\/*x/, "b": 1, "b": 2 } /* end */'), ["b"], "a pattern begins no comment");
+  const draw = ["red", "white", "blue"].map((ink) => `  fill(hit ? "${ink}" : "black");\n  line(big ?\n    "${ink}" : "gray");`).join("\n");
+  assert.deepEqual(addedTwice("", `function draw() {\n${draw}\n}\n`), [], "a text chosen by a condition is no name");
 });
