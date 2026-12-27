@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test from "node:test";
-import { pageReader, quoteOnPage } from "./quote-check.server.ts";
+import { compareQuotes, pageReader } from "./quote-check.server.ts";
+import { quoteOnPage, quotesOnPage } from "./quote-compare.ts";
 
 const findQuote = (page: string, quote: string) => quoteOnPage(page, quote) !== null;
 
@@ -64,6 +65,51 @@ test("the whole sentence is taken from the page, so that a quote that starts too
   assert.equal(quoteOnPage("It does not, says Dr. Smith,  reduce the risk of death. More.", "reduce the risk of death"), "It does not, says Dr. Smith, reduce the risk of death.");
   const long = quoteOnPage(`${"many words without an end ".repeat(60)}and then the thing itself stands here ${"and it goes on ".repeat(60)}`, "the thing itself stands here")!;
   assert.ok(long.length < 600 && long.startsWith("…") && long.endsWith("…"), long);
+});
+
+test("the sentence is the page's own, with every word and sign it has; only what nobody can see is left out", () => {
+  for (const [page, quote, said = page] of [
+    ["[Update]: The treatment does not reduce the risk of death.", "reduce the risk of death"],
+    ["The drug is <not proven> to reduce the risk of death.", "reduce the risk of death"],
+    ["It is `not` true that **this** treatment, see https://a.example/x, reduces the risk of death.", "reduces the risk of death"],
+    ["It does n\u200Bot re\u00ADduce \u202Ethe risk\u2066 of death at all.\u{E0041}", "reduce the risk of death", "It does not reduce the risk of death at all."],
+  ] as [string, string, string?][]) assert.equal(quoteOnPage(page, quote), said);
+});
+
+test("a quote is one passage: what stands far apart on the page is none", () => {
+  assert.equal(quoteOnPage(`The treatment does ${"* ".repeat(3_000)} reduce the risk of death.`, "The treatment does reduce the risk"), null);
+  assert.equal(quoteOnPage(`The treatment does ${"* ".repeat(3_000)} reduce the risk.\n\nThe treatment does reduce the risk of death.`, "The treatment does reduce the risk"), "The treatment does reduce the risk of death.", "a later place can still be right");
+  assert.ok(quoteOnPage(`${"so ".repeat(200)}the treatment *** does *** reduce the risk ${"so ".repeat(200)}`, "the treatment does reduce the risk")!.length < 2_600);
+});
+
+test("no page holds Bunny up, whatever it is made of", () => {
+  const quotes = Array.from({ length: 32 }, (_, i) => `the treatment does reduce the risk number ${i}`), many = 1_000_000;
+  for (const [what, page, asked = quotes] of [
+    ["raised numbers", `${"\u00B9".repeat(many)}a`], ["raised numbers in one word after the other", `${"\u00B9".repeat(500)}a `.repeat(many / 500)],
+    ["marks on one letter", `a${"\u0301\u0323".repeat(many / 2)}`], ["marks on many letters", `a${"\u0301\u0323".repeat(250)} `.repeat(many / 500)],
+    ["one word", "a".repeat(many)], ["hidden signs", `a${"\u200B".repeat(many)}b`], ["brackets", "[".repeat(many)], ["brackets with gaps", `[1${" ".repeat(1_000)}`.repeat(many / 1_000)],
+    ["blank lines", "\n ".repeat(many / 2)], ["points", ".".repeat(many)], ["numbers", "1.".repeat(many / 2)], ["dashes", "-1".repeat(many / 2)], ["plus signs", "a+".repeat(many / 2)],
+    ["the start of the quote again and again", "so ".repeat(many / 3), Array.from({ length: 32 }, () => `${"so ".repeat(190)}no`)],
+  ] as [string, string, string[]?][]) {
+    const start = performance.now();
+    assert.ok(quotesOnPage(page, asked).every((said) => said === null), what);
+    const took = performance.now() - start;
+    assert.ok(took < 3_000, `${what}: ${Math.round(took)} ms`);
+  }
+});
+
+test("pages are compared beside Bunny: it goes on meanwhile, and a comparison that takes too long is ended", { timeout: 60_000 }, async () => {
+  const signal = AbortSignal.timeout(50_000), page = `${"word after word stands here. ".repeat(120_000)}The treatment does not reduce the risk of death.`;
+  const start = performance.now(); quotesOnPage(page, ["reduce the risk of death", "raise the risk of death"]);
+  const inside = performance.now() - start;
+  let longest = 0, last = performance.now();
+  const beat = setInterval(() => { longest = Math.max(longest, performance.now() - last); last = performance.now(); }, 5);
+  try {
+    assert.deepEqual(await compareQuotes({ page, url: "https://a.example/", quotes: ["reduce the risk of death", "raise the risk of death"] }, signal), ["The treatment does not reduce the risk of death.", null]);
+    assert.ok(longest < inside / 2, `Bunny stood still for ${Math.round(longest)} ms; the comparison itself takes ${Math.round(inside)} ms`);
+  } finally { clearInterval(beat); }
+  await assert.rejects(compareQuotes({ page, url: "", quotes: ["reduce the risk of death"] }, signal, 1), /took too long/);
+  await assert.rejects(compareQuotes({ page, url: "", quotes: ["reduce the risk of death"] }, AbortSignal.abort()), /abort/i);
 });
 
 test("a page that only repeats its own address proves nothing", () => {

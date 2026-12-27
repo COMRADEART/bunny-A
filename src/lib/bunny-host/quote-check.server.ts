@@ -2,81 +2,25 @@ import { execFile } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 import { BrowserCapability } from "../bunny-missions/capabilities/browser.server.ts";
 import { safeUrl } from "../bunny-missions/capabilities/browser-network.server.ts";
+import type { Comparison } from "./quote-compare.ts";
+import "./quote-compare.ts"; // started by its address below; named here, a release brings it along
 
-/**
- * Whether a quote really stands on the page it is said to come from. No model decides this: an agent that invents a source,
- * or changes a number in it, is found out here. See docs/superpowers/specs/2026-12-26-research-with-sources-design.md.
- */
+/** Pages for a research, read in Bunny's isolated browser, and the comparison of quotes with them. */
 
-const RAISED = "\u00B9\u00B2\u00B3\u2070\u2074-\u2079\u207A\u207B", DASH = "-\u2010-\u2015\u2212", UNSEEN = "\u00AD\u200B-\u200D\u2060\uFEFF";
-/** Numbers of footnotes in brackets; then what carries the meaning: words, numbers and the signs that change them. A minus belongs to its number; scripts without spaces are read sign by sign. */
-const PIECES = new RegExp([
-  String.raw`\[\s*(?:\d{1,3}|[a-z]|citation needed)\s*\]`,
-  String.raw`(?=[\p{L}\p{M}])[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Thai}]`,
-  String.raw`(?:(?<![\p{L}\p{N}])[${DASH}](?=\p{Nd}))?[\p{L}\p{M}\p{N}\u2100-\u214F\u3300-\u33FF${RAISED}${UNSEEN}]+(?:[.,]\p{Nd}+)*(?:\^[${DASH}]?\p{Nd}+|[${RAISED}]+)?(?:[+#]{1,2}(?![\p{L}\p{N}]))?`,
-  String.raw`[<>\u2264-\u2267\u2A7D\u2A7E]=?|[%\u2030$€£¥₹=±×~\u223C\u2248\u2243\u2245\u2260]`,
-].join("|"), "giu");
-const ALIKE: Record<string, string> = { "≤": "<=", "≦": "<=", "⩽": "<=", "≥": ">=", "≧": ">=", "⩾": ">=", "∼": "~", "≃": "≈", "≅": "≈" };
-const RAISED_END = new RegExp(`[${RAISED}]+$`, "u"), DASHES = new RegExp(`[${DASH}]`, "gu"), HIDDEN = new RegExp(`[${UNSEEN}]`, "gu");
-
-interface Piece { text: string; from: number; to: number }
-function pieces(text: string): Piece[] {
-  const found: Piece[] = [];
-  for (const match of text.matchAll(PIECES)) {
-    const from = match.index, to = from + match[0].length;
-    if (match[0].startsWith("[")) continue;
-    let word = match[0].replace(HIDDEN, "");
-    const raised = RAISED_END.exec(word)?.[0] ?? "";
-    if (raised) {
-      word = word.slice(0, -raised.length);
-      // Behind a number or a short word it is an exponent (10⁶, m²); behind a longer word or a sign it is a footnote.
-      if (word ? /\p{Nd}$/u.test(word) || word.length <= 3 : !/\p{P}/u.test(text[from - 1] ?? " ")) word += `^${raised}`;
-    }
-    word = (ALIKE[word] ?? word).normalize("NFKC").replace(DASHES, "-").toLowerCase();
-    if (word) found.push({ text: word, from, to });
-  }
-  return found;
-}
-
-/** Shorter than this stands on any page. */
-const FEWEST = 4;
-/** So far around a quote its sentence is looked for. */
-const REACH = 240;
-/** Not behind a short word: "Dr.", "vs." and "Fig." end nothing, and a sentence too many does no harm. */
-const SENTENCE_END = /(?:(?<!(?<!\p{L})\p{L}{1,3})\.|[!?])["')\]”’»]*(?:\[[^\]\n]{1,20}\])*[\u00B9\u00B2\u00B3\u2070\u2074-\u2079]*(?:\s+(?![\s\p{Ll}\p{N}])|$)|[。！？][」』）]*|\n\s*\n|\n(?!\s*\p{Ll})/gu;
-
-/** The whole sentence in the words of the page. A quote that starts too late can leave out a "not"; its sentence cannot. */
-function sentence(page: string, from: number, to: number): string {
-  const first = Math.max(0, from - REACH), last = Math.min(page.length, to + REACH);
-  const before = [...page.slice(first, from + 1).matchAll(SENTENCE_END)].map((end) => first + end.index + end[0].length).filter((end) => end <= from).at(-1);
-  const after = page.slice(to, last + 1).matchAll(SENTENCE_END).next().value;
-  let start = before ?? first, end = after ? to + after.index + after[0].length : last, open = "", more = "";
-  if (before === undefined && first > 0) { open = "…"; start = Math.min(from, first + Math.max(0, page.slice(first, from).search(/\s/))); }
-  if (!after && last < page.length) { more = "…"; const space = page.slice(to, last).search(/\s\S*$/); end = space < 0 ? last : to + space; }
-  return `${open}${page.slice(start, end).replace(/\s+/g, " ").trim()}${more}`;
-}
-
-const letters = (text: string) => ` ${text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
-/** A page for "no results for …" repeats what its address asks for. */
-function inAddress(url: string, quote: string): boolean {
-  let now = url;
-  for (let i = 0; i < 3; i++) { try { now = decodeURIComponent(now); } catch { break; } }
-  return letters(now).includes(letters(quote));
-}
-
-/**
- * The sentence of the page in which the quote stands, or null. The quote is one unbroken passage: "does … reduce" would hide
- * the "not" between them. `url` is the address of the page.
- */
-export function quoteOnPage(page: string, quote: string, url = ""): string | null {
-  const asked = pieces(quote);
-  if (asked.length < FEWEST || asked.map((piece) => piece.text).join(" ").length < 15 || inAddress(url, quote)) return null;
-  const text = pieces(page);
-  for (let at = 0; at <= text.length - asked.length; at++)
-    if (asked.every((piece, i) => text[at + i]!.text === piece.text)) return sentence(page, text[at]!.from, text[at + asked.length - 1]!.to);
-  return null;
+/** The page is read beside the Host, not in it: whatever a page is made of, chat, Stop and every other request go on. */
+export function compareQuotes(asked: Comparison, signal: AbortSignal, ms = 10_000): Promise<(string | null)[]> {
+  return new Promise((done, fail) => {
+    signal.throwIfAborted();
+    const beside = new Worker(new URL("./quote-compare.ts", import.meta.url), { workerData: { comparison: asked }, env: {}, resourceLimits: { maxOldGenerationSizeMb: 768 } });
+    const end = (finish: () => void) => { clearTimeout(late); signal.removeEventListener("abort", stop); void beside.terminate(); finish(); };
+    const stop = () => end(() => fail(signal.reason as Error)), late = setTimeout(() => end(() => fail(new Error("The page took too long to compare."))), ms);
+    signal.addEventListener("abort", stop, { once: true });
+    beside.once("message", (said: (string | null)[]) => end(() => done(said)));
+    beside.once("error", () => end(() => fail(new Error("The page could not be compared."))));
+  });
 }
 
 export interface PageReader { read(url: string, signal: AbortSignal): Promise<{ title: string; text: string }>; close(): Promise<void> }
@@ -144,7 +88,7 @@ export function pageReader(options: { allowLoopback?: boolean } = {}): PageReade
           for (const small of document.querySelectorAll("sup")) if (/^[-+\u2212]?[\d,\s]{1,12}$/.test(small.textContent ?? "")) small.textContent = small.textContent!.replace(/[-+\u2212\d]/g, (sign) => ({ "-": "\u207B", "\u2212": "\u207B", "+": "\u207A" })[sign] ?? "\u2070\u00B9\u00B2\u00B3\u2074\u2075\u2076\u2077\u2078\u2079"[Number(sign)]!);
           return (document.body?.innerText ?? "").slice(0, most);
         }, MOST);
-        return { title: (await page.title()).slice(0, 300), text };
+        return { title: await page.evaluate((most) => document.title.slice(0, most), 300), text };
       } catch (error) { signal.throwIfAborted(); throw error; }
       finally { signal.removeEventListener("abort", stop); await page.close().catch(() => undefined); }
     },

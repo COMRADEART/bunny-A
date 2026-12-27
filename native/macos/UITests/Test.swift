@@ -389,6 +389,18 @@ import SwiftUI
     wait { await s.sendChat(prompt: "/models") }
     precondition(s.chatMessages.count == chatsBefore + 1 && s.chatMessages.last?.showsModels == true)
     s.chatMessages.removeLast()
+    // What a web page wrote is shown as it stands there, and nothing in it can be clicked. The Host's test escapes the same list.
+    let sayings = try! JSONDecoder().decode([[String: String]].self, from: Data(contentsOf: URL(fileURLWithPath: "literal-text.fixture.json")))
+    precondition(sayings.count > 15)
+    func shown(_ text: String) -> AttributedString { try! AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) }
+    for saying in sayings {
+      let line = shown(saying["shown"]!)
+      precondition(String(line.characters).replacingOccurrences(of: "\u{2060}", with: "") == saying["raw"]!, "shown differently: \(saying)")
+      precondition(line.runs.allSatisfy { $0.link == nil && $0.imageURL == nil && $0.inlinePresentationIntent == nil }, "a link or markup: \(saying)")
+      let blocks = MarkdownParser.parse(saying["shown"]!)
+      guard blocks.count == 1, case .paragraph = blocks[0] else { preconditionFailure("not a plain line: \(saying)") }
+    }
+    precondition(shown(sayings[0]["raw"]!).runs.contains { $0.link != nil }, "without the escapes it is a link")
     // A replaced app is noticed once the new file has stopped changing, and only then.
     let files = FileManager.default, program = files.temporaryDirectory.appendingPathComponent("bunny-program-\(UUID().uuidString)").path
     try! Data("old".utf8).write(to: URL(fileURLWithPath: program))
