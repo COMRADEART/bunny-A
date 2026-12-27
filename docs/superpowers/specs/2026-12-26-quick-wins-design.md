@@ -29,6 +29,7 @@ A fixed grammar in the Host, `ma4/schedule-text.ts`: pure, no model, never guess
 - When: `every hour`, `hourly`, `every 2 hours`, `every 45 minutes`, each with `from 9 to 17` and `on weekdays`; `every day`, `daily`, `every weekday`, `weekends`,
   `every monday and thursday`; `every month on the 15th`, `on the 1st of every month`; `today`, `tomorrow`, `on 2027-01-05`, `on January 5` (the next one), `in 20 minutes`, `in 2 hours`, or only `at 18:00` (the next one).
   Times: `8:00`, `20:30`, `8am`, `8.30 pm`, `noon`, `midnight`. A bare 1 to 6 could be morning or afternoon, so Bunny asks. A missing time is asked for, not assumed. `next Friday` and `12/31` are asked back too.
+  A date counts only where it is clearly the time: after `on`, beside a time, or at the end. Several days, a range, an unknown spelling, or a repeat that starts or ends on a date are asked back, never cut down to one day.
   An example never repeats a time that was not understood: copied, it would set the wrong day.
 - What: `remind me to ...`, or any other words, is a reminder with those words. `summarize <file> in <folder>` and `check <file> in <folder>` read files from a folder the owner registered; summaries use the local `model` given.
 - The "when" may stand before or after the "what".

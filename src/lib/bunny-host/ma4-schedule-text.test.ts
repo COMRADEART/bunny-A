@@ -201,6 +201,61 @@ test(`QW-A parser table (${CASES.length} sentences): every accepted form validat
   }
 });
 
+/** Sun 27 Dec 2026 12:00 UTC: 5 January is next year. */
+const WINTER: DraftContext = { ...CTX, now: Date.UTC(2026, 11, 27, 12, 0) };
+
+test("a time that is only half understood is asked back, never set for another day or only once", () => {
+  for (const sentence of [
+    // a repeat with a start or an end is not one single reminder
+    "water the plants every day starting january 5 at 9:00", "water the plants every monday starting january 5 at 9:00", "pay the rent every month starting january 5 at 9:00",
+    "team sync every two weeks starting january 5 at 9:00", "take pills every day through january 5 at 9:00", "team lunch every friday, first on january 8 at 12:00", "water the plants every day beginning january 5 at 9:00",
+    "backup every day effective january 5 at 9:00", "water the plants every day starting tomorrow at 9:00", "water the plants every day starting 2027-01-10 at 9:00", "pay tax once a year on january 5 at 9:00",
+    "remind me every day at 9:00 to water the plants starting january 5", "remind me every day at 9:00 to take pills until january 5",
+    // a verb or a count is not a date
+    "/remind at 7:00 march 9 miles", "remind me at 7:00 march 10 km", "/remind me at 18:00 may 2 people come",
+    // several days
+    "remind me at 9:00 on january 5, 6 and 7 to water the plants", "remind me at 9:00 on january 5 to january 7 to water the plants", "remind me at 9:00 on january 5 through january 9 to water the plants", "remind me at 9:00 january 5 - 7 to water the plants",
+    "water the plants jan 5, jan 6 at 9:00", "water the plants january 5 and 6 at 9:00", "water the plants january 5 through january 9 at 9:00", "january 5 through january 9 at 9:00 water the plants", "remind me on january 5 and 6 at 9:00 to water the plants",
+    // a year or a spelling that is not known
+    "at 9:00 on january 5 28 renew the passport", "at 9:00 on january 5 '28 renew the passport", "at 9:00 on january 5, 2128 renew the passport", "at 9:00 on january 5 1999 renew the passport",
+    "renew the passport on january fifth at 9:00", "renew the passport 5-jan-2027 at 9:00", "renew the passport on jan-5 at 9:00", "go skiing january 5–7 at 9:00", "at 9:00 5-jan-2027 renew the passport", "remind me at 9:00 to renew the passport on january fifth",
+    // the day stands behind the words
+    "remind me at 10 to go next friday", "remind me at 18:00 to go on 1/2", "remind me at 9:00 to renew the passport january 5",
+  ]) {
+    const r = parseSchedule(sentence, WINTER);
+    assert.equal(r.ok, false, `${sentence} was accepted: ${r.ok ? r.say : ""}`);
+    if (r.ok) continue;
+    const again = parseSchedule(r.example, WINTER);
+    assert.ok(again.ok, `${sentence}: ${r.example}`);
+    // Copied, the example may only set what it shows: nothing of the time may be left over in the words.
+    const words = again.ok && again.spec.action.type === "remind" ? again.spec.action.text : "";
+    assert.doesNotMatch(words, /\d|january|friday|\band\b|\bto\b/i, `${sentence}: ${r.example}`);
+  }
+});
+
+test("months, numbers and days inside the owner's words stay words", () => {
+  const today = "2026-12-27T18:00", next = "2026-12-28T07:00";
+  for (const [sentence, at, words] of [
+    ["remind me at 7:00 to march 9 miles", next, "march 9 miles"], ["remind me to march 9 miles at 7:00", next, "march 9 miles"], ["remind me at 18:00 that dec 3 boxes arrive", today, "dec 3 boxes arrive"],
+    ["remind me at 18:00 to prepare the january 5 meeting", today, "prepare the january 5 meeting"], ["remind me to prepare the january 5 meeting at 18:00", today, "prepare the january 5 meeting"],
+    ["remind me at 18:00 about the december 24 party", today, "the december 24 party"], ["remind me at 18:00 to pay the sept 5 invoice", today, "pay the sept 5 invoice"], ["remind me at 18:00 to ask if 2 may come", today, "ask if 2 may come"],
+    ["remind me to finish first at 18:00", today, "finish first"], ["remind me at 18:00 to walk through the park", today, "walk through the park"], ["remind me to buy the 5 to 7 march tickets at 18:00", today, "buy the 5 to 7 march tickets"],
+    ["remind me at 18:00 to call jan 2 times", today, "call jan 2 times"], ["remind me at 18:00 that this sun is hot", today, "this sun is hot"], ["remind me at 18:00 to work on 1/2 of the essay", today, "work on 1/2 of the essay"],
+    ["remind me on january 5 at 9:00 to march 9 miles", "2027-01-05T09:00", "march 9 miles"], ["call Sam january 5 at 9:00", "2027-01-05T09:00", "call Sam"], ["renew the passport on january the 5th at 9:00", "2027-01-05T09:00", "renew the passport"],
+    ["remind me at 9:00 january 5 to renew the passport", "2027-01-05T09:00", "renew the passport"], ["remind me january 5 9 am to renew the passport", "2027-01-05T09:00", "renew the passport"],
+  ] as const) {
+    const r = parseSchedule(sentence, WINTER);
+    assert.ok(r.ok, `${sentence}: ${r.ok ? "" : r.problem}`);
+    if (r.ok) assert.deepEqual([r.spec.trigger, r.spec.action], [{ type: "once", at, timeZone: "UTC" }, { type: "remind", text: words }], sentence);
+  }
+  const file = parseSchedule("summarize march 5 notes.md in Notes at 18:00", WINTER);
+  assert.equal(file.ok && file.file?.path, "march 5 notes.md");
+  for (const sentence of ["remind me that Sam may call", "remind me to buy sun cream", "remind me to march"]) {
+    const r = parseSchedule(sentence, WINTER);
+    assert.match(r.ok ? "" : r.problem, /^When should that happen/, sentence);
+  }
+});
+
 test("an example never carries a time that was not understood: copied, it would set the wrong day", () => {
   for (const sentence of ["remind me next friday at 10 to go", "remind me on 12/31 at 9:00 to celebrate", "remind me 12/31 at 9:00 to celebrate", "remind me to take pills every day at 8 and 20", "remind me sometime in march to renew the passport"]) {
     const r = parseSchedule(sentence, CTX);

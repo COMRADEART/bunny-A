@@ -48,6 +48,11 @@ const ADJECTIVES = new Set(["daily", "hourly", "monthly", "weekly", "biweekly", 
 const PREPOSITIONS = new Set(["until", "till", "from", "to", "between", "before", "after", "by", "for", "since", "than", "around", "about", "of"]);
 /** After a "when", these words would go on with it. */
 const GOES_ON = new Set([...PREPOSITIONS, "and", "or", "&", "except", "but", "starting", "beginning", "at", "on", "in", "every", "each", "next", "last", "this", "then", "not"]);
+/** Between two days, these words make a list or a range of them. */
+const JOINS = new Set(["and", "&", "or", "plus", "to", "until", "till", "through", "thru", "-", "–"]);
+/** Before a "when", these words make it the start or the end of a repeat. */
+const BOUNDS = new Set(["starting", "beginning", "commencing", "effective", "ending", "through", "thru"]);
+const ORDINALS = new Set(["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth", "seventeenth", "eighteenth", "nineteenth", "twentieth", "thirtieth"]);
 /** Before a "when", these words belong to it. */
 const LEADS_IN = new Set(["and", "or", "&", "except", "not", "every", "each", "next", "last", "this", "the", "a", "an"]);
 
@@ -167,27 +172,73 @@ class Sentence {
     if (!on && !monthly) return null;
     return { kind: "monthday", n, monthly, end: j, ask: n < 1 || n > 31 ? ask(`A month has no day ${n}.`, MONTHLY) : undefined };
   }
+  private time(i: number) { return this.w(i) === "at" ? this.clock(i + 1, true) : this.clock(i, false); }
+  /**
+   * Without "on", a day is only meant as the "when" beside a time, or at the end of the sentence. Elsewhere it belongs to the
+   * owner's words: "march 9 miles", "the january 5 meeting", "call jan 2 times".
+   */
+  private atEdge(end: number, afterTime: boolean) { return !!this.time(end) || end >= this.words.length || (afterTime && ["to", "that", "about"].includes(this.w(end))); }
+  private dayNumber(i: number) { const m = /^(\d{1,2})(?:st|nd|rd|th)?$/.exec(this.w(i)); return m ? Number(m[1]) : null; }
   /** "january 5", "5 january", "on the 5th of january", each also with a year. Without one, the next time that day comes. */
-  private namedDate(i: number): Part | null {
-    let j = this.w(i) === "on" ? i + 1 : i;
+  private namedDate(i: number, afterTime: boolean): Part | null {
+    const on = this.w(i) === "on";
+    let j = on ? i + 1 : i;
     if (this.w(j) === "the") j++;
-    const dayAt = (k: number) => { const m = /^(\d{1,2})(?:st|nd|rd|th)?$/.exec(this.w(k)); return m ? Number(m[1]) : null; };
     let month = MONTH_OF.get(this.w(j));
-    const day = dayAt(month ? j + 1 : j);
+    if (month && this.w(j + 1) === "the") j++;
+    const day = this.dayNumber(month ? j + 1 : j);
     if (day === null) return null;
     if (!month) { if (this.w(j + 1) === "of") j++; month = MONTH_OF.get(this.w(j + 1)); }
     if (!month) return null;
     let end = j + 2;
     const text = (year: number) => `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`, today = this.day(0), thisYear = Number(today.slice(0, 4));
-    const said = /^20\d{2}$/.test(this.w(end)) ? Number(this.w(end++)) : null, date = text(said ?? (text(thisYear) < today ? thisYear + 1 : thisYear));
-    return { kind: "date", date, end, ask: realDate(date) ? undefined : ask(`${quote(this.text(i, end))} is not a date.`, this.onDay()) };
+    const said = /^20\d{2}$/.test(this.w(end)) ? Number(this.w(end++)) : null, date = text(said ?? (text(thisYear) < today ? thisYear + 1 : thisYear)), more = this.anotherDay(end);
+    if (!on && !this.atEdge(end, afterTime) && !(afterTime && more)) return null;
+    return { kind: "date", date, end, ask: more ? ask(`I can take one day at a time, and I am not sure what comes after ${quote(this.text(i, end))}.`, this.onDay()) : realDate(date) ? undefined : ask(`${quote(this.text(i, end))} is not a date.`, this.onDay()) };
+  }
+  /** Whether a date goes on: "january 5, 6 and 7", "january 5 to january 7", "january 5 '28". */
+  private anotherDay(end: number) {
+    const j = JOINS.has(this.w(end)) ? end + 1 : end, w = this.w(j);
+    if (/^'?\d{1,4}(st|nd|rd|th)?$/.test(w)) return !this.clock(j, false);
+    return j > end && ((MONTH_OF.has(w) && this.dayNumber(j + 1) !== null) || /^\d{4}-\d/.test(w) || DAY_OF.has(w) || w === "tomorrow");
+  }
+  /**
+   * Where the words up to `to` end with a date that this grammar does not know ("january fifth", "5-jan-2027", "jan 5 and 6"),
+   * the place where it starts; else -1. Only the end counts: inside the words, a date is the owner's.
+   */
+  strayDate(from: number, to: number): number {
+    let month = false, number = false, start = -1;
+    for (let i = to - 1; i >= from; i--) {
+      const bits = this.w(i).split(/[-–/]/).filter(Boolean), m = bits.some(b => MONTH_OF.has(b)), n = bits.some(b => /^'?\d{1,4}(st|nd|rd|th)?$/.test(b) || ORDINALS.has(b));
+      if (!m && !n && bits.length && !JOINS.has(this.w(i)) && !["the", "of"].includes(this.w(i))) break;
+      month ||= m; number ||= n;
+      if (m || n) start = i;
+    }
+    return month && number ? start : -1;
+  }
+  /** "every day", "once a year": words that ask for a repeat. */
+  repeats(from: number, to: number) {
+    for (let i = from; i < to; i++) {
+      if (["every", "each"].includes(this.w(i)) && this.when(i)) return true;
+      if (/^(once|twice|times)$/.test(this.w(i)) && ["a", "an", "per", "each", "every"].includes(this.w(i + 1)) && (UNIT.has(this.w(i + 2)) || PERIODS.has(this.w(i + 2)))) return true;
+    }
+    return false;
+  }
+  /** "... starting january 5", "... until 2027-01-05" at the end of the words. */
+  bounded(from: number, to: number) {
+    for (let i = from; i < to - 1; i++) {
+      const starts = ["starting", "beginning", "commencing"].includes(this.w(i)), w = this.w(i + 1);
+      if (!starts && !["until", "till", "through", "thru", "ending"].includes(this.w(i))) continue;
+      if (this.strayDate(i + 1, to) === i + 1 || (i + 2 === to && (/^\d{4}-\d/.test(w) || (starts && (w === "tomorrow" || DAY_OF.has(w))))) || (starts && i + 3 === to && w === "next")) return true;
+    }
+    return false;
   }
   /** An example with a date that is surely ahead. */
   onDay(day = this.day(7)) { return `remind me on ${day} at 9:00 to call Sam`; }
   private unknown(i: number, end: number, hint: string, example = REPEAT): Part { return { kind: "other", end, ask: ask(`I do not know ${quote(this.text(i, end))}. ${hint}`, example) }; }
 
-  /** The part of a "when" that starts at this word, or null. */
-  private part(i: number): Part | null {
+  /** The part of a "when" that starts at this word, or null. `afterTime`: a time of day stands right before it. */
+  private part(i: number, afterTime: boolean): Part | null {
     const w = this.w(i), next = this.w(i + 1), on = w === "on" ? 1 : 0;
     if (w === "in") {
       const d = this.duration(i + 1);
@@ -200,12 +251,12 @@ class Sentence {
       const date = `${iso[1]}-${iso[2].padStart(2, "0")}-${iso[3].padStart(2, "0")}`;
       return { kind: "date", date, end: i + on + 1, ask: realDate(date) ? undefined : ask(`${date} is not a date.`, this.onDay()) };
     }
-    const named = this.namedDate(i);
+    const named = this.namedDate(i, afterTime);
     if (named) return named;
     // 5/1 is in May for some and in January for others.
-    if (on && /^\d{1,2}\/\d{1,2}(\/\d{2,4})?$/.test(next)) return { kind: "date", end: i + 2, ask: ask(`${quote(next)} can be read in two ways. Write the date as year-month-day, such as ${this.day(7)}.`, this.onDay()) };
-    const weekday = this.w(i + on) === "next" || this.w(i + on) === "this" ? DAY_OF.get(this.w(i + on + 1)) : undefined;
-    if (weekday !== undefined) {
+    if (on && /^\d{1,2}\/\d{1,2}(\/\d{2,4})?$/.test(next) && this.atEdge(i + 2, afterTime)) return { kind: "date", end: i + 2, ask: ask(`${quote(next)} can be read in two ways. Write the date as year-month-day, such as ${this.day(7)}.`, this.onDay()) };
+    const weekday = this.w(i + on) === "next" || this.w(i + on) === "this" ? DAYS.findIndex(d => d.toLowerCase() === this.w(i + on + 1)) : -1;
+    if (weekday >= 0 && this.atEdge(i + on + 2, afterTime)) {
       const away = (weekday - new Date(`${this.day(0)}T00:00Z`).getUTCDay() + 7) % 7 || 7, first = this.day(away), end = i + on + 2, said = quote(this.text(i + on, end));
       return { kind: "date", end, ask: ask(this.w(i + on) === "next" ? `${said} can be ${first} or ${this.day(away + 7)}. Say which date.` : `Say the date for ${said}, such as ${first}.`, this.onDay(first)) };
     }
@@ -245,7 +296,7 @@ class Sentence {
   when(start: number): When | null {
     const parts: When["parts"] = {};
     let end = start;
-    for (let p = this.part(end); p && !parts[p.kind] && fits([...Object.keys(parts), p.kind]); p = this.part(end)) { parts[p.kind] = p; end = p.end; }
+    for (let p = this.part(end, false); p && !parts[p.kind] && fits([...Object.keys(parts), p.kind]); p = this.part(end, !!parts.time)) { parts[p.kind] = p; end = p.end; }
     const kinds = Object.keys(parts);
     return !kinds.length || (kinds.length === 1 && parts.time?.bare) ? null : { parts, start, end };
   }
@@ -265,7 +316,14 @@ class Sentence {
   }
   isTimeWord(i: number) {
     const w = this.w(i);
-    return TIME_WORDS.has(w) || DAY_OF.has(w) || /^\d{1,2}(st|nd|rd|th)$/.test(w) || /^\d{1,2}[:.]\d{2}/.test(w) || /^\d{1,2}([ap]\.?m)$/.test(w) || /^\d{1,4}[-/.]\d{1,2}([-/.]\d{1,4})?$/.test(w);
+    return TIME_WORDS.has(w) || DAY_OF.has(w) || /^\d{1,2}(st|nd|rd|th)$/.test(w) || /^\d{1,2}[:.]\d{2}/.test(w) || /^\d{1,2}([ap]\.?m)$/.test(w) || /^\d{1,4}[-/.]\d{1,2}([-/.]\d{1,4})?$/.test(w)
+      || (/[-–/]/.test(w) && this.strayDate(i, i + 1) === i);
+  }
+  /** Like isTimeWord, but "may", "march" and "sun" only where they stand for a month or a day. */
+  meansTime(i: number) {
+    const w = this.w(i), before = this.w(i - 1);
+    if (MONTH_OF.has(w)) return this.dayNumber(i + 1) !== null || this.dayNumber(i - 1) !== null || ORDINALS.has(this.w(i + 1)) || ["in", "on", "of", "by", "until", "next", "last", "this", "every", "each"].includes(before);
+    return SHORT_DAYS.includes(w) ? ["on", "next", "last", "this", "every", "each"].includes(before) : this.isTimeWord(i) && !this.isThing(i);
   }
   /** "plan the week": a thing to do, not a time. "later in the week" is a time. */
   isThing(i: number) {
@@ -379,7 +437,12 @@ function read(text: string, ctx: DraftContext): Draft {
   const linkAt = (i: number, reminder: boolean) => s.w(i) === "to" || (reminder && ["about", "that", "of"].includes(s.w(i)));
   const skip = (i: number) => { while (i < n && !s.w(i).replace(/[-–—|]/g, "")) i++; return i; };
   /** The owner's own words in an order that is clear. */
-  const clearly = (when: string, words: string) => !reminder && /^(check|summari[sz]e) .+ in /i.test(words) ? `${when} ${words}` : `remind me ${when} to ${words}`;
+  const clearly = (when: string, words: string) => {
+    // What may be a leftover of the time stays out of the example: copied with it, it would set another day than the one that was meant.
+    const x = new Sentence(words, ctx);
+    if (!x.words.length || GOES_ON.has(x.w(0)) || /\d/.test(words) || x.words.some((w, i) => x.isTimeWord(i) || ORDINALS.has(w) || ["now", "later", "soon", "fortnight", "christmas", "easter"].includes(w))) return s.onDay();
+    return !reminder && /^(check|summari[sz]e) .+ in /i.test(words) ? `${when} ${words}` : `remind me ${when} to ${words}`;
+  };
   const both = (a: When, b: When, words: string) => {
     const r = resolve({ ...a.parts, ...b.parts }, s);
     return "trigger" in r || r.missing ? ask("Say the whole time in one place, so I do not mix it up with your words.", clearly(`${s.text(a.start, a.end)} ${s.text(b.start, b.end)}`, words)) : r;
@@ -405,14 +468,16 @@ function read(text: string, ctx: DraftContext): Draft {
     } else {
       const going = j < n && (linked ? /^\d{1,2}([:.]\d{2})?([ap]\.?m)?$/.test(s.w(j)) : GOES_ON.has(s.w(j)) || s.isTimeWord(j));
       if (going) return wrong(s.text(when.start, when.end), s.text(j, Math.min(j + 2, n)));
+      // A time alone means the next one, so a day behind the words must not be lost ("for january fifth" is about the thing itself).
+      const stray = r.trigger.type === "once" && !when.parts.date && !when.parts.relative ? s.strayDate(j, n) : -1;
+      if (stray >= 0 && !PREPOSITIONS.has(s.w(stray - 1))) return wrong(s.text(when.start, when.end), s.text(stray, n));
       from = j;
     }
   }
   if (!when) {
     for (let i = from; i < n && !when; i++) { const x = s.when(i); if (x?.end === n) when = x; }
     if (!when) {
-      // Words that were not understood stay out of the example: with them, it would set another day than the one that was meant.
-      for (let i = from; i < n; i++) if (s.isTimeWord(i) && !s.isThing(i)) return ask(`I do not understand the time in this. Say one time at the start or at the end, with a date such as ${s.day(7)}.`, s.onDay());
+      for (let i = from; i < n; i++) if (s.meansTime(i)) return ask(`I do not understand the time in this. Say one time at the start or at the end, with a date such as ${s.day(7)}.`, s.onDay());
       return ask("When should that happen? Say it at the start or at the end.", clearly("tomorrow at 9:00", s.text(from, n)));
     }
     const before = when.start - 1, r = resolve(when.parts, s);
@@ -420,12 +485,16 @@ function read(text: string, ctx: DraftContext): Draft {
     const other = s.also(when, from, when.start);
     if (other) return both(other, when, [s.text(from, other.start), s.text(other.end, when.start)].filter(Boolean).join(" "));
     if (!("trigger" in r)) return r;
-    if (before >= from && (LEADS_IN.has(s.w(before)) || (PREPOSITIONS.has(s.w(before)) && s.w(when.start) !== "at") || (s.isTimeWord(before) && !s.isThing(before))))
+    if (r.trigger.type === "once" && s.repeats(from, when.start)) return ask("Is that once, or again and again? I cannot start or end a repeat on a date yet.", REPEAT);
+    const stray = s.strayDate(from, when.start);
+    if (stray >= 0) return wrong(s.text(when.start, when.end), s.text(stray, when.start));
+    if (before >= from && (LEADS_IN.has(s.w(before)) || BOUNDS.has(s.w(before)) || (PREPOSITIONS.has(s.w(before)) && s.w(when.start) !== "at") || (s.isTimeWord(before) && !s.isThing(before))))
       return wrong(s.text(when.start, when.end), s.text(Math.max(from, before - 1), when.start));
     end = when.start;
   }
   const r = resolve(when.parts, s);
   if (!("trigger" in r)) return r;
+  if (r.trigger.type !== "once" && s.bounded(from, end)) return ask("I cannot start or end a repeat on a date yet. Leave that out, and stop it when you no longer need it.", REPEAT);
   const what = work(new Sentence(s.text(skip(from), end).replace(/\s[-–—|]$/, ""), ctx), 0, reminder);
   if ("ok" in what) return what;
 
