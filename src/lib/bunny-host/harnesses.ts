@@ -75,6 +75,10 @@ export const GUIDED_INSTALL: Record<HarnessId, GuidedInstall> = {
     note: "xAI publishes no command-line package Bunny can pin. Follow xAI's own documentation.",
   },
   openrouter: { kind: "link", version: null, install: null, uninstall: null, integrity: null, source: "https://openrouter.ai/docs", note: "OpenRouter is an API, not a harness." },
+  groq: { kind: "link", version: null, install: null, uninstall: null, integrity: null, source: "https://console.groq.com/docs/openai", note: "Groq is an API, not a harness." },
+  cloudflare: { kind: "link", version: null, install: null, uninstall: null, integrity: null, source: "https://developers.cloudflare.com/workers-ai/", note: "Workers AI is an API, not a harness." },
+  cohere: { kind: "link", version: null, install: null, uninstall: null, integrity: null, source: "https://docs.cohere.com/docs/compatibility-api", note: "Cohere is an API, not a harness." },
+  localruntime: { kind: "link", version: null, install: null, uninstall: null, integrity: null, source: "https://github.com/ggml-org/llama.cpp/tree/master/tools/server", note: "Bunny never installs or starts a local runtime; run llama-server or OpenVINO Model Server yourself." },
 };
 
 /** The result of running the harness's own `--version`, never a model call. */

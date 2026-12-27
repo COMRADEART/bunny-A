@@ -7,7 +7,8 @@ import type { SlotId } from "./personal-agents.ts";
 
 export const FAIRNESS_SETTING = "personal_agent_fairness";
 /** The owner's routing priority. It reorders eligible candidates only; it never widens eligibility or authority. */
-export const ROUTING_PRIORITIES = ["minimize_cost", "balanced", "prioritize_quality", "local_only", "fastest"] as const;
+/** auto_free (FreeMesh AUTO_FREE) narrows eligibility to verified zero-cost candidates; it never widens it. */
+export const ROUTING_PRIORITIES = ["minimize_cost", "balanced", "prioritize_quality", "local_only", "fastest", "auto_free"] as const;
 export type RoutingPriority = (typeof ROUTING_PRIORITIES)[number];
 export type AgentPriority = "low" | "normal" | "high";
 export type AgentFairness = { maxConcurrent: number; priority: AgentPriority };
