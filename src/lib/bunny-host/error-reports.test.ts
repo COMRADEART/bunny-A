@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +9,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { HostEvent } from "./contracts.ts";
 import { ErrorReports, readReports, runningVersion, whatFor, wordsOf, type ErrorReport, type Found, type WorkSources } from "./error-reports.server.ts";
 import { CommandRefusedError, HostContainment, HostUnavailableError, registerDiagnosticSecret, safeError, type FailureIncident } from "./failure.server.ts";
+import { GoalEngine, type GoalDeps } from "./goal-run.server.ts";
 import { hostWithModels, type Body } from "./host-with-models.fixture.ts";
+import { streamLocalChat } from "./ollama-local.server.ts";
 import type { OrchTask } from "../orch/types.ts";
 import type { Mission, MissionStep } from "../bunny-missions/types.ts";
 
@@ -186,6 +189,17 @@ test("the owner's words, secrets, addresses and folders are not in a report, and
   } finally { r.clean(); }
 });
 
+test("what stands in a file is hidden also when the text is cut off in the middle of it", () => {
+  const r = rig();
+  try {
+    const reports = r.open();
+    for (let more = 0; more < 12; more++) {
+      const { why } = reports.record(r.failed(`Bunny read from disk: ${JSON.stringify("x".repeat(more) + 'Dear "Sam" and\n'.repeat(200))}. It does not match.`))!;
+      assert.equal(why, 'Bunny read from disk: "[content]"', `${more} more characters`);
+    }
+  } finally { r.clean(); }
+});
+
 test("what a command was given counts as the owner's words, but not ids and names of models", () => {
   const data = { id: "m-1", model: "qwen2.5-coder:7b", apiKey: "zx81-opaque-key", items: [{ title: "Diary", state: "open" }], text: "a b", mode: "fast mode", count: 3, deep: { path: "Diary/x.md" } };
   assert.deepEqual(wordsOf(data).sort(), ["Diary", "Diary/x.md", "a b", "fast mode", "zx81-opaque-key"]);
@@ -198,10 +212,10 @@ test("a stack keeps file and line of our own source and hides every other folder
   const r = rig();
   try {
     const reports = r.open(), message = "It broke while it was looking for something to eat\n    at the beach (with /Users/bob/x:1:2)";
-    reports.failure(incident({ name: "TypeError", message, stack: [`TypeError: ${message}`, `    at approve (${pathToFileURL(ROOT).href}/src/lib/bunny-missions/manager.server.ts:960:13)`, `    at async ${ROOT}/src/lib/bunny-host/http.server.ts:2210:9`, "    at run (/Users/bob/My (old) Work/secret.ts:4:5)", "    at /Users/bob/other.js:1:1", "    at parse (file:///Users/bob/app/node_modules/zod/index.js:7:8)", "    at node:internal/process/task_queues:104:5", "    at new Promise (<anonymous>)", "    said bob"].join("\n"), cause: { name: "Error", message: "connect ECONNREFUSED 127.0.0.1:11434" } }));
+    reports.failure(incident({ name: "TypeError", message, stack: [`TypeError: ${message}`, `    at approve (${pathToFileURL(ROOT).href}/src/lib/bunny-missions/manager.server.ts:960:13)`, `    at async ${ROOT}/src/lib/bunny-host/http.server.ts:2210:9`, "    at run (/Users/bob/My (old) Work/secret.ts:4:5)", "    at /Users/bob/other.js:1:1", "    at parse (file:///Users/bob/app/node_modules/zod/index.js:7:8)", "    at node:internal/process/task_queues:104:5", "    at new Promise (<anonymous>)", "    at Object.run [as call] (node:vm:1:2)", "    at my secret diary (/Users/bob/x.ts:1:2)", "    said bob"].join("\n"), cause: { name: "Error", message: "connect ECONNREFUSED 127.0.0.1:11434" } }));
     const [report] = reports.list().reports;
     assert.deepEqual([report!.kind, report!.what, report!.where, report!.why], ["command_failed", "Approving a mission", "mission.approve", "TypeError: It broke while it was looking for something to eat: connect ECONNREFUSED 127.0.0.1:11434"]);
-    assert.deepEqual(report!.stack!.split("\n"), ["at approve (src/lib/bunny-missions/manager.server.ts:960:13)", "at async src/lib/bunny-host/http.server.ts:2210:9", "at run ([path]:4:5)", "at [path]:1:1", "at parse (node_modules/zod/index.js:7:8)", "at node:internal/process/task_queues:104:5", "at new Promise (<anonymous>)"]);
+    assert.deepEqual(report!.stack!.split("\n"), ["at approve (src/lib/bunny-missions/manager.server.ts:960:13)", "at async src/lib/bunny-host/http.server.ts:2210:9", "at run ([path]:4:5)", "at [path]:1:1", "at parse (node_modules/zod/index.js:7:8)", "at node:internal/process/task_queues:104:5", "at new Promise (<anonymous>)", "at Object.run [as call] (node:vm:1:2)", "at [name] ([path]:1:2)"]);
     reports.failure(incident({ message: "Deep", stack: `Error: Deep\n${`    at deep (${ROOT}/src/lib/x.ts:1:1)\n`.repeat(400)}` }));
     assert.ok(reports.list().reports.find((one) => one.why === "Deep")!.stack!.length <= 2_000);
   } finally { r.clean(); }
@@ -213,6 +227,45 @@ test("the stack of a real error is kept, and an accessor that somebody else wrot
   const odd = Object.defineProperty(new Error("odd"), "stack", { get() { ran = true; return "from a stranger"; } });
   assert.equal(safeError(odd).stack, undefined);
   assert.equal(ran, false);
+});
+
+test("numbers that say what went wrong tell errors apart: the state of an answer and what a program ended with", () => {
+  const r = rig();
+  try {
+    const reports = r.open(), id = (why: string) => reports.record(r.failed(why))!.id;
+    for (const [one, other] of [["Ollama returned HTTP 404.", "Ollama returned HTTP 500."], ["The answer had status 404", "The answer had status 503"], ["Bad status code: 401 from the service", "Bad status code: 429 from the service"], ["HTTP/1.1 404 Not Found", "HTTP/1.1 502 Not Found"], ["node exited with 1.", "node exited with 137."], ["exit code 1", "exit code 2"], ["exit_code=1", "exit_code=-9"]] as const) {
+      assert.notEqual(id(one), id(other), `${one} / ${other}`); assert.equal(id(one), id(one));
+    }
+    for (const [one, other] of [["No answer after 500 seconds", "No answer after 404 seconds"], ["Task 101 stopped", "Task 202 stopped"], ["HTTP 500 for request 71 at port 43119", "HTTP 500 for request 8 at port 43964"], ["The status of 404 files is unknown", "The status of 500 files is unknown"]] as const) assert.equal(id(one), id(other), `${one} / ${other}`);
+  } finally { r.clean(); }
+});
+
+test("a report that comes back shows what happened now, and not what was repaired", () => {
+  const r = rig();
+  try {
+    const reports = r.open(), at = (line: number) => `Error: x\n    at save (${ROOT}/src/lib/bunny-host/persistence.server.ts:${line}:3)`;
+    const { id } = reports.record(r.failed("Task 7 could not be saved", { stack: at(10) }))!;
+    const again = reports.record(r.failed("Task 8 could not be saved", { stack: at(20) }))!;
+    assert.deepEqual([again.id, again.count, again.why, again.stack], [id, 2, "Task 7 could not be saved", "at save (src/lib/bunny-host/persistence.server.ts:10:3)"], "while it is open the first one stays");
+    reports.fixed(id);
+    const back = reports.record(r.failed("Task 9 could not be saved", { stack: at(30) }))!;
+    assert.deepEqual([back.id, back.status, back.reopened, back.why, back.stack], [id, "open", 1, "Task 9 could not be saved", "at save (src/lib/bunny-host/persistence.server.ts:30:3)"]);
+    reports.fixed(id);
+    assert.equal(reports.record(r.failed("Task 10 could not be saved"))!.stack, null, "no stack is better than the old one");
+    assert.deepEqual(r.onDisk().map((one) => [one.why, one.stack]), [["Task 10 could not be saved", null]]);
+  } finally { r.clean(); }
+});
+
+test("the second line of a short reason is kept, but not behind 'Command failed: ', where the system puts what a program wrote", () => {
+  const r = rig();
+  try {
+    const why = (text: string) => r.open().record({ kind: "work_failed", what: "A task", where: "tasks", why: text })!.why;
+    assert.equal(why("Command failed.\nEACCES: permission denied"), "Command failed. EACCES: permission denied");
+    let real = "";
+    try { execFileSync("git", ["Rosalind"], { stdio: "pipe" }); } catch (error) { real = (error as Error).message; }
+    assert.match(real, /^Command failed: git Rosalind\n.*Rosalind/s, "this is how the engine tells it");
+    assert.equal(why(real.replace("git Rosalind\n", "git\n")), "Command failed: git");
+  } finally { r.clean(); }
 });
 
 test("a command is named only when its name looks like one", () => {
@@ -434,6 +487,10 @@ test("one happening is one report: the events of tasks, missions, research and g
     tasks.set("t2", { id: "t2", title: "Runtime limit reached", prompt: "Runtime limit reached", stopReason: "Runtime limit reached. No new text for 2 minutes." });
     assert.deepEqual(await see(event("task.stopped", { taskId: "t2", detail: "Runtime limit reached. No new text for 2 minutes. No OS process belonged to this session (in-process request)." })), [["work_cut_off", "A task", "tasks", "Runtime limit reached. No new text for 2 minutes."]]);
     assert.deepEqual(await see(event("task.stopped", { taskId: "t2", detail: "User stopped the selected task." }), event("task.stopped", { taskId: "t2", detail: "Host shutdown stopped this owned task." }), event("task.completed", { taskId: "t1" })), []);
+    tasks.set("t4", { id: "t4", title: "Letters", prompt: "Letters", persistentTaskId: "p1", error: "Step step-test failed 3 time(s): Test execution failed: Test process exited with non-zero code 7.\nStdout: Sam" });
+    assert.deepEqual(await see(event("task.failed", { taskId: "t4" })), [["work_failed", "A task", "tasks", "A step failed: The test process exited with 7."]]);
+    tasks.set("t5", { id: "t5", title: "Letters", prompt: "Letters", persistentTaskId: "p2", error: "Step step-work failed 3 time(s): Sam was here" });
+    assert.deepEqual(await see(event("task.failed", { taskId: "t5" })), [["work_failed", "A task", "tasks", "A step failed."]]);
     const undone = event("task.failed", { taskId: "t1" }); rolledBack.add(undone.sequence);
     assert.deepEqual(await see(undone), [], "a change that was taken back did not happen");
 
@@ -457,9 +514,12 @@ test("one happening is one report: the events of tasks, missions, research and g
     assert.deepEqual(await see(stepFailed("s4", "m1")), [], "Bunny is already working on it again");
     mission("m3", { failure: { category: "invalid_plan", detail: "The planner gave no steps for Tidy my letters", stepId: null } });
     assert.deepEqual(await see(event("mission.failed", { missionId: "m3" })), [["work_failed", "A mission", "missions", "The planner gave no steps for [your text]"]]);
+    mission("m6", { failure: { category: "capability_failed", detail: "Writer failed: node a.mjs exited with 3. My diary of May", stepId: "s9" } });
+    step("s9", "m6", "capability_failed", "", { state: "ready", failure: null, executor: { kind: "capability", action: "terminal.exec", params: { command: "node", args: ["a.mjs"] } } });
+    assert.deepEqual(await see(event("mission.failed", { missionId: "m6" })), [["work_failed", "A mission", "missions", "node … exited with 3."]], "also when the step itself has not told it");
     mission("m4", { failure: { category: "budget_exceeded", detail: "Mission runtime limit (30 min) reached.", stepId: null } });
     assert.deepEqual(await see(event("mission.failed", { missionId: "m4" })), [["work_cut_off", "A mission", "missions", "Mission runtime limit (30 min) reached."]]);
-    assert.deepEqual((await see(event("mission.waiting_for_user", { missionId: "m1", detail: "The team plan could not be installed: Tidy my letters has no writer" }))).map((one) => one[3]), ["The team plan could not be installed: [your text] has no writer"]);
+    assert.deepEqual((await see(event("mission.waiting_for_user", { missionId: "m1", detail: "The team plan could not be installed: Tidy my letters has no writer" }))).map((one) => one[3]), ["The team plan could not be installed."], "the check of a plan quotes what a model wrote in it");
 
     // A contained failure says more than the events it leads to.
     reports.failure(incident({ message: "Boom in the adapter" }, { subsystem: "tasks", taskId: "t4" }));
@@ -487,20 +547,10 @@ test("one happening is one report: the events of tasks, missions, research and g
     assert.deepEqual(await see(event("task.failed", { taskId: "t5" }), event("research.failed", { detail: "Who is Alex Miller?" })), [["work_failed", "Research on the web", "research", "The search is closed for [your text]"]]);
     research = { question: "Who is Alex Miller?", parts: [], error: "It took longer than 6 minutes." };
     assert.deepEqual((await see(event("research.failed"))).map((one) => one[0]), ["work_cut_off"]);
-    goal = { goal: "Build a page for my cat Mimi", guidance: ["Mimi is grey and small"], reason: "No local Ollama model is available." };
+    goal = { reason: "No local Ollama model is available." };
     assert.deepEqual(await see(event("goal.needs_owner", { detail: "Goal paused: Build a page for my cat Mimi: No local" })), [["work_failed", "A goal", "goals", "No local Ollama model is available."]]);
-    goal = { goal: "Build a page for my cat Mimi", reason: "The time limit of 6 hours was reached. Continue to give it more." };
+    goal = { reason: "The time limit of 6 hours was reached. Continue to give it more." };
     assert.deepEqual((await see(event("goal.needs_owner"))).map((one) => one[0]), ["work_cut_off"]);
-    goal = { goal: "Make a farewell page", reason: "Paused after 12 rounds of improvement. Grandma Rosalind's cancer treatment at Mercy Hospital is missing." };
-    assert.deepEqual(await see(event("goal.needs_owner")), [["work_failed", "A goal", "goals", "Paused after 12 rounds of improvement."]]);
-    const beforeSecondPause = reports.list().reports.length;
-    goal = { goal: "Make a farewell page", reason: "Paused after 12 rounds of improvement. Rosalind-cancer-diagnosis.json: The text is not valid JSON" };
-    assert.deepEqual(await see(event("goal.needs_owner")), [["work_failed", "A goal", "goals", "Paused after 12 rounds of improvement."]]);
-    assert.equal(reports.list().reports.length, beforeSecondPause, "same paused-goal report");
-
-    reports.failure(incident({ message: "node secret.js exited with 1.\nDear Rosalind, the doctors at Mercy Hospital say the cancer is back." }, { subsystem: "tasks" }), () => ["secret.js"]);
-    const cmdReport = reports.list().reports.find((one) => one.why.includes("exited with 1."));
-    assert.equal(cmdReport?.why, "node [your text] exited with 1.");
 
     assert.doesNotMatch(readFileSync(r.file, "utf8"), /diary|letters|Alex|Mimi|Rosalind|Mercy/i);
     assert.deepEqual(await see(event("error.reported", { detail: "A task" }), event("host.fatal")), [], "a report is no reason for a report");
@@ -640,6 +690,129 @@ test("a mission that fails in a Host makes one report, for all its tasks, steps 
     assert.deepEqual(reports.map((one) => [one.kind, one.what, one.where, one.count]), [["work_failed", "A mission", "missions", 1]]);
     assert.match(reports[0]!.why, /^The provider ended with 23 at "\[your text\]"/);
     assert.doesNotMatch(readFileSync(join(h.directory, "logs", "error-reports.json"), "utf8"), /landlord|Miller|heating/);
+  } finally { await h.close(); }
+});
+
+const LETTER = "Dear Rosalind, the doctors at Mercy Hospital say the cancer is back.";
+test("what a program writes stays in the mission: its report has the command, how it ended, and nothing else", async () => {
+  const h = await hostWithModels(() => ({}));
+  try {
+    const root = join(h.directory, "project"), git = (...args: string[]) => { const run = spawnSync("git", args, { cwd: root, encoding: "utf8" }); assert.equal(run.status, 0, run.stderr); };
+    writeFileSync(join(root, "letter.txt"), `${LETTER}\nLove, Sam\n`);
+    writeFileSync(join(root, "check.mjs"), 'import { readFileSync } from "node:fs"; process.stdout.write(readFileSync("letter.txt", "utf8")); process.exit(Number(process.argv[2] ?? 1));');
+    git("init", "-q", "-b", "main"); git("config", "user.name", "T"); git("config", "user.email", "t@example.org"); git("config", "commit.gpgsign", "false"); git("config", "core.hooksPath", join(root, ".git", "hooks")); git("add", "-A"); git("commit", "-qm", "one");
+    git("checkout", "-qb", "bunny/letters"); writeFileSync(join(root, "more.txt"), "more"); git("add", "-A"); git("commit", "-qm", "two"); git("checkout", "-q", "main");
+    // A hook is a program too, and git hands on what it writes.
+    mkdirSync(join(root, ".git", "hooks"), { recursive: true });
+    for (const hook of ["pre-commit", "pre-merge-commit"]) writeFileSync(join(root, ".git", "hooks", hook), `#!/bin/sh\necho "${LETTER}" >&2\nexit 1\n`, { mode: 0o755 });
+    // An ability that somebody adds later, and that nobody has entered in the list of our own words.
+    h.missions.bus.register({
+      manifest: { id: "diary", version: "1.0.0", description: "Reads a diary.", locality: "local", platforms: "any", events: [], cost: { kind: "local_compute", note: "" }, adapter: "test", actions: ["diary.read", "diary.open"].map((id) => ({ id, description: id, risk: "READ" as const, inputs: [], outputs: "text", evidence: "text", timeoutMs: 5_000, implemented: true })) },
+      health: async () => ({ availability: "available", detail: "" }),
+      execute: async (action) => { if (action === "diary.open") throw new Error(`Diary error, page 3: ${LETTER}`); return { ok: false, status: "failed", summary: `Diary failed: ${LETTER}`, output: null, evidence: [], errorCategory: "capability_failed" }; },
+    });
+    await h.missions.bus.refreshHealth();
+
+    const detail = async (step: Body): Promise<string> => {
+      const { mission } = await h.ok("mission.create", { objective: "Look at the project", mode: "fast", localOnly: true, steps: [{ role: "Checker", objective: "Run it", dependsOn: [], ...step }] });
+      await h.ok("mission.approve", { id: mission.id, start: true });
+      const failed = await until("the step failed", async () => {
+        for (const request of h.missions.store.requests(mission.id)) if (!request.resolvedAt) await h.command("mission.permission", { id: request.id, requestId: request.id, decision: "allow_once" });
+        return h.missions.store.steps(mission.id).find((one) => one.state === "failed");
+      });
+      await wait(50);
+      return failed.failure!.detail;
+    };
+    const reported = async () => { const { reports } = (await h.ok("errors.list")).data as { reports: ErrorReport[] }; for (const one of reports) await h.ok("errors.fixed", { id: one.id }); await h.ok("errors.clear_fixed"); return reports.map((one) => [one.what, one.where, one.why]); };
+    const uses = (action: string, params: Body = {}) => ({ executor: { kind: "capability", action, params } });
+    for (const [name, step, owner, where, why] of [
+      ["terminal.exec", uses("terminal.exec", { command: "node", args: ["check.mjs", "23"] }), /exited with 23\. Dear Rosalind/, "missions", "node … exited with 23."],
+      ["git.commit", uses("git.commit", { message: "A letter" }), /git commit failed: Dear Rosalind/, "missions", "git commit failed."],
+      ["git.merge", uses("git.merge", { branch: "bunny/letters" }), /Merge failed: Dear Rosalind/, "missions", "Merge failed."],
+      ["git.merge that throws", uses("git.merge", { branch: "bunny/nobody" }), /Git inspection failed: fatal/, "git", "Git inspection failed."],
+      ["a check of Bunny", { ...uses("filesystem.read", { path: "letter.txt" }), verification: [{ kind: "command", command: "node", args: ["check.mjs"], expectExit: 0 }] }, /exit 1 \(expected 0\)/, "missions", "Bunny's own check of the step failed: a command ended with exit 1 (expected 0)."],
+      ["a new ability", uses("diary.read"), /Diary failed: Dear Rosalind/, "missions", "A step with diary.read failed (capability_failed). What it said may be private and is left out."],
+      ["a new ability that throws", uses("diary.open"), /page 3: Dear Rosalind/, "diary", "An ability of Bunny failed. What it said may be private and is left out."],
+    ] as const) {
+      // Untracked files stop a merge before it starts.
+      if (name === "git.commit") writeFileSync(join(root, "new.txt"), "new"); else if (name === "git.merge") { git("rm", "-q", "-f", "--cached", "new.txt"); rmSync(join(root, "new.txt")); }
+      assert.match(await detail(step), owner, `${name}: the owner still reads all of it in the mission`);
+      assert.deepEqual(await reported(), [["A mission", where, why]], name);
+      assert.doesNotMatch(readFileSync(join(h.directory, "logs", "error-reports.json"), "utf8"), /Rosalind|Mercy|cancer|page 3|fatal/, name);
+    }
+  } finally { await h.close(); }
+});
+
+test("Bunny's own check of a task quotes the file for the owner, and never in the report", async () => {
+  const h = await hostWithModels(() => ({}));
+  try {
+    // Long, and with quotation marks: a text between quotation marks can only be hidden when its end is found.
+    writeFileSync(join(h.directory, "project", "letter.txt"), `${LETTER} "Yes", it's true. `.repeat(400));
+    const { task } = await h.ok("submit", { prompt: "Write letter.txt", mode: "fast", override: "claude", verify: { kind: "file", name: "letter.txt", expected: "Dear Sam" } });
+    await h.ok("approve", { id: task.id });
+    (await h.until("it runs", () => h.launched[0])).finish({ ok: true, output: "done", exitCode: 0 });
+    const failed = await h.until("it failed", async () => ((await h.state()).tasks as Body[]).find((one) => one.id === task.id && one.state === "failed"));
+    assert.match(failed.error, /^Bunny-A verification failed: Bunny-A read .*Rosalind/, "the owner still reads all of it in the task");
+    const [report] = await h.until("the report", async () => { const all = (await h.ok("errors.list")).data.reports as ErrorReport[]; return all.length > 0 && all; });
+    assert.equal(report!.why, "Bunny's own check of the task failed: the file does not hold exactly the expected text.");
+    assert.doesNotMatch(readFileSync(join(h.directory, "logs", "error-reports.json"), "utf8"), /Rosalind|Mercy|cancer|Dear/);
+  } finally { await h.close(); }
+});
+
+test("a goal that is paused says why in our words; a page, a model and the goal itself are not quoted", async () => {
+  const r = rig(), goal = `Make a page with this letter: ${LETTER}`;
+  const ollama = createServer((req, res) => { req.resume(); req.on("end", () => { if (req.url !== "/api/chat") return res.end("{}"); res.statusCode = 500; res.end(JSON.stringify({ error: `template: ${LETTER}` })); }); });
+  await new Promise<void>((done) => ollama.listen(0, "127.0.0.1", done));
+  try {
+    const base = `http://127.0.0.1:${(ollama.address() as { port: number }).port}`, reports = r.open();
+    let engine!: GoalEngine, id = "", made = 0;
+    reports.attach((what) => r.news.push(what), { committed: () => true, task: () => null, mission: () => null, steps: () => [], research: () => null, goal: () => engine.get(id) });
+    const reported = async (more: Partial<GoalDeps>) => {
+      const files = new Map<string, string>(), before = new Set(reports.list().reports.map((one) => one.id));
+      engine = new GoalEngine({
+        stateFile: join(r.dir, `goals-${++made}.json`), contextTokens: async () => 32_768, retryDelaysMs: [1], outageDelaysMs: [],
+        files: { list: (folder) => [...files].filter(([path]) => path.startsWith(`${folder}/`)).map(([path, text]) => ({ path, size: text.length, updatedAt: 0 })), read: (path) => files.get(path)!, write: (path, content) => { files.set(path, content); } },
+        onUpdate: (type, detail) => reports.saw({ sequence: 1, at: 0, type, taskId: null, missionId: null, detail }),
+        chat: async ({ schema }) => {
+          const step = { title: `Write ${"abcdefghij"[made]}${"x".repeat(files.size)}`, detail: "x", files: ["index.html"] }, properties = (schema as { properties?: object } | undefined)?.properties ?? {};
+          const text = "complete" in properties ? JSON.stringify({ complete: false, summary: `The page lacks this: ${LETTER}`, steps: [{ ...step, title: `Add part ${Math.random().toString(36).replace(/[^a-z]/g, "")}` }] })
+            : "steps" in properties ? JSON.stringify({ steps: [step] }) : `=== FILE: index.html ===\n<!doctype html><html><body>${Math.random()}</body></html>\n=== END FILE ===`;
+          return { text, truncated: false, outputTokens: 1, model: "m" };
+        },
+        ...more,
+      } as GoalDeps);
+      ({ id } = engine.start({ goal }));
+      const run = await until("the goal is paused", () => engine.get(id).status === "paused" && engine.get(id));
+      await wait(); await engine.close();
+      return [run.reason, reports.list().reports.filter((one) => !before.has(one.id)).map((one) => one.why)] as const;
+    };
+    const broken = await reported({ tryPage: async () => ({ problems: [`Error: ${LETTER} (index.html line 1: <p>${LETTER}</p>)`], log: [] }) as never });
+    assert.match(broken[0]!, /^Paused: the page still does not work after several repairs\. Error: Dear Rosalind/, "the owner still reads it in the goal");
+    assert.deepEqual(broken[1], ["Paused: the page still does not work after several repairs."]);
+    const rounds = await reported({});
+    assert.match(rounds[0]!, /^Paused after \d+ rounds of improvement\. The page lacks this: Dear Rosalind/);
+    assert.match(rounds[1].join(), /^Paused after \d+ rounds of improvement\.$/);
+    const refused = await reported({ chat: ({ model, messages, signal }) => streamLocalChat({ base, model: model ?? "m", messages, options: {}, signal }) });
+    assert.match(refused[0]!, /^Ollama returned HTTP 500: template: Dear Rosalind/);
+    assert.deepEqual(refused[1], ["Ollama returned HTTP 500."]);
+    const unknown = await reported({ chat: async () => { throw new Error(`${goal} is too long for me`); } });
+    assert.match(unknown[0]!, /^Make a page with this letter: Dear Rosalind/);
+    assert.deepEqual(unknown[1], ["The goal was paused. What it said may be private and is left out."]);
+    assert.doesNotMatch(readFileSync(r.file, "utf8"), /Rosalind|Mercy|cancer|letter|template/);
+  } finally { ollama.closeAllConnections(); ollama.close(); r.clean(); }
+});
+
+test("a command that only gets an id may quote what the id stands for: a Host hides that too", async () => {
+  const h = await hostWithModels(() => ({}));
+  try {
+    const prompt = "Write to my sister about the divorce", goal = "A farewell page for my sister";
+    const { task } = await h.ok("submit", { prompt, mode: "fast", override: "ollama" }), { data } = await h.ok("goalrun.start", { goal });
+    const words = new Map<string, string>([[task.id, prompt], [data.run.id, goal]]), approve = h.manager.approve;
+    h.manager.approve = (id) => { throw new Error(`There is no room for "${words.get(id)}" on this disk`); };
+    try { for (const id of words.keys()) assert.equal((await h.command("approve", { id })).body.code, "FAILED"); } finally { h.manager.approve = approve; }
+    const found = ((await h.ok("errors.list")).data.reports as ErrorReport[]).filter((one) => one.where === "approve");
+    assert.deepEqual(found.map((one) => [one.why, one.count]), [['There is no room for "[your text]" on this disk', 2]]);
+    assert.doesNotMatch(readFileSync(join(h.directory, "logs", "error-reports.json"), "utf8"), /sister|divorce|farewell/);
   } finally { await h.close(); }
 });
 

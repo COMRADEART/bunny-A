@@ -12,6 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { types } from "node:util";
 import type { ErrorReports } from "./error-reports.server.ts";
 
 export type FailureClass =
@@ -69,12 +70,49 @@ function own(value: object, key: string): unknown {
     return undefined;
   }
 }
-/** Newer engines keep the stack behind an accessor of their own. That one is safe to call; any other is still never run. */
-const engineStack = Object.getOwnPropertyDescriptor(new Error(), "stack")?.get;
+const getter = (value: object, key: string) => Object.getOwnPropertyDescriptor(value, key)?.get;
+/** Newer engines keep the stack behind an accessor of their own, the same one for every error. Any other is never run. */
+const engineStack = getter(new Error(), "stack");
+/** An error of the engine, such as the end of AbortSignal.timeout, has its texts behind these two. They only read a text that nobody can replace. */
+const engineTexts = { message: getter(DOMException.prototype, "message"), name: getter(DOMException.prototype, "name") };
+/** What turns a stack into text. Whoever replaced it before this file was loaded is trusted, anybody later is not. */
+const engineFormat = own(Error, "prepareStackTrace");
+/** Where the engine itself would find this name: undefined when nowhere, null when a proxy on the way would answer instead. */
+function found(value: object, key: string): PropertyDescriptor | null | undefined {
+  for (let holder: object | null = value; holder; holder = Object.getPrototypeOf(holder) as object | null) {
+    if (types.isProxy(holder)) return null;
+    const property = Object.getOwnPropertyDescriptor(holder, key);
+    if (property) return property;
+  }
+  return undefined;
+}
+/** Whether the engine can read this name without running code of somebody else. */
+function harmless(value: object, key: "message" | "name"): boolean {
+  const property = found(value, key);
+  return property === undefined || (property !== null && (property.get ? property.get === engineTexts[key] : typeof property.value === "string"));
+}
+/**
+ * The engine writes the stack when it is read for the first time. For that it reads `message` and `name`, turns them into
+ * text and calls Error.prepareStackTrace, and each of these can be code of the one who threw it. So the stack is only read
+ * when both are plain texts, or those of the engine, and the formatting is still the one we know. Otherwise there is none.
+ */
 function stackOf(value: object): unknown {
   try {
+    if (types.isProxy(value)) return undefined;
     const property = Object.getOwnPropertyDescriptor(value, "stack");
-    return property?.get && property.get === engineStack ? property.get.call(value) : property?.value;
+    if (!property?.get) return property?.value;
+    const format = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
+    if (property.get !== engineStack || format?.get || format?.value !== engineFormat || !harmless(value, "message") || !harmless(value, "name")) return undefined;
+    return property.get.call(value);
+  } catch {
+    return undefined;
+  }
+}
+/** The text of an error of the engine that keeps it behind an accessor. Every other accessor is left alone. */
+function engineText(value: object, key: "message" | "name"): unknown {
+  try {
+    const read = found(value, key)?.get;
+    return read && read === engineTexts[key] ? read.call(value) : undefined;
   } catch {
     return undefined;
   }
@@ -129,9 +167,9 @@ export function safeError(value: unknown, secrets: readonly string[] = []): Safe
       if (depth > 2 || seen.has(item))
         return { name: "Error", message: "[nested or circular cause omitted]" };
       seen.add(item);
-      const message = own(item, "message"),
+      const message = own(item, "message") ?? engineText(item, "message"),
         stack = stackOf(item),
-        name = own(item, "name") ?? own(Object.getPrototypeOf(item) ?? {}, "name"),
+        name = own(item, "name") ?? own(Object.getPrototypeOf(item) ?? {}, "name") ?? engineText(item, "name"),
         cause = own(item, "cause"),
         errors = own(item, "errors");
       const result: SafeError = {

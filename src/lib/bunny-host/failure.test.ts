@@ -157,6 +157,69 @@ test("T3: serializer handles all rejection shapes, cycles and aggregate causes w
   assert.equal(safeError(error).message.length, 1024);
   assert.ok((safeError(error).stack?.length ?? 0) <= 4096);
 });
+test("T3: a real error is read without running anything of the one who threw it, and an ordinary one keeps its stack", async () => {
+  const ran: string[] = [];
+  const foreign = (name: string) => ({
+    configurable: true,
+    get() {
+      ran.push(name);
+      return "PRIVATE BODY\n    at my secret diary (/x:1:2)";
+    },
+  });
+  class Named extends Error {
+    get name() {
+      ran.push("inherited name");
+      return "PRIVATE";
+    }
+  }
+  const asText = new Error("a");
+  Object.assign(asText, {
+    message: {
+      toString() {
+        ran.push("toString");
+        return "PRIVATE";
+      },
+    },
+  });
+  const proxied = new Error("b");
+  Object.setPrototypeOf(proxied, Object.create(new Proxy(Error.prototype, { get: () => ran.push("proxy"), getOwnPropertyDescriptor: () => void ran.push("proxy") })));
+  const noException = Object.defineProperty(new DOMException("c", "AbortError"), "message", foreign("message of an exception"));
+  for (const [what, error] of Object.entries({
+    message: Object.defineProperty(new Error("d"), "message", foreign("message")),
+    name: Object.defineProperty(new Error("e"), "name", foreign("name")),
+    stack: Object.defineProperty(new Error("f"), "stack", foreign("stack")),
+    inherited: new Named("g"),
+    asText,
+    proxied,
+    noException,
+  })) {
+    const read = safeError(error);
+    assert.equal(read.stack, undefined, what);
+    assert.doesNotMatch(JSON.stringify(read), /PRIVATE|diary/, what);
+  }
+  const own = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
+  const unread = [new Error("h"), new Error("i")];
+  try {
+    Object.defineProperty(Error, "prepareStackTrace", { configurable: true, writable: true, value: () => foreign("prepareStackTrace").get() });
+    assert.equal(safeError(unread[0]).stack, undefined);
+    Object.defineProperty(Error, "prepareStackTrace", foreign("prepareStackTrace getter"));
+    assert.equal(safeError(unread[1]).stack, undefined);
+  } finally {
+    if (own) Object.defineProperty(Error, "prepareStackTrace", own);
+    else delete (Error as { prepareStackTrace?: unknown }).prepareStackTrace;
+  }
+  assert.deepEqual(ran, []);
+
+  class Refused extends TypeError {}
+  for (const error of [new Error("ordinary"), new Refused("of a class"), unread[0]]) assert.match(safeError(error).stack ?? "", /failure\.test\.ts:\d+:\d+/);
+  // The engine keeps the texts of its own exceptions behind accessors too, and those are safe.
+  const late = AbortSignal.timeout(1);
+  await new Promise((done) => setTimeout(done, 30));
+  const { name, message, stack } = safeError(late.reason);
+  assert.deepEqual([name, message], ["TimeoutError", "The operation was aborted due to timeout"]);
+  assert.match(stack ?? "", /^TimeoutError: /);
+  assert.equal(safeError(Object.create(DOMException.prototype)).message, "Object rejection; payload omitted.");
+});
 test("T3: error evidence redacts credentials, headers, cookies, known secrets and environment values", () => {
   const old = process.env.BUNNY_TEST_SECRET;
   process.env.BUNNY_TEST_SECRET = "environment-private-value";
