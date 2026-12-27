@@ -17,16 +17,18 @@ nobody looks. An outside crash service is ruled out by `PRIVACY.md`.
 ## 1. Three faults (EA)
 
 **Missions hold a place only while something runs.** `maxActiveMissions` (4) counts missions that are `ready`, `running` or
-`verifying`, and `waiting_for_user` ones that still have a step in `ready`, `running` or `verifying`. `MISSION_ACTIVE` itself stays
+`verifying`, and `waiting_for_user` ones that still have a step in `running` or `verifying`. A `ready` step does not count there: the
+scheduler starts steps only for a mission that is `running` (found in review; the first version counted it). `MISSION_ACTIVE` itself stays
 as it is: revoking a phone and the budgets of workers use it. Both places that count (approve, `deriveWorkerAuthorization`) use
-one new function. **Try again** needs a free place as well, checked before anything changes; answering a question never does.
+one new function. **Try again** needs a free place as well, checked before anything changes; answering a question never does, so answered missions can bring the number above the limit for a while.
 
 **A refusal says why.** Refusals in `bunny-missions/manager.server.ts` that the owner can meet and that come before anything has
 changed become `CommandRefusedError`. A throw that can follow a change, or that means an internal fault, stays an `Error`. The
 text for the limit: `4 missions are already running, which is the limit. Wait until one is finished, or stop one.`
 
 **Local models may take their time.** Without a limit in the request, a task on a local Ollama model (not a hosted tag) stops after
-2 minutes without new text, or after 15 minutes in all. A limit in the request, missions, goals and every other provider work as before. Stop reasons keep
+2 minutes without a sign of life, or after 15 minutes in all. Every part the model sends counts, its thinking too, which is neither
+stored nor shown. Waiting for the one local model slot counts as quiet. A limit in the request, missions, goals and every other provider work as before. Stop reasons keep
 their beginning, which `presentation.ts` reads: `Runtime limit reached. No new text for 2 minutes.` and
 `Runtime limit reached. One answer may take 15 minutes.` The Mac chat follows an answer until its task has ended (it gave up after 3 minutes).
 

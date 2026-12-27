@@ -216,7 +216,7 @@ A SkyDive reads no sources: the model writes from memory, and the briefing says 
 Open **Tasks & Agents (`⌘3`)** to supervise autonomous work:
 
 - **Agents Sub-Tab:** View all 4 Personal Agents (**Gada**, **Spear**, **Vishnu Chakra**, **Sword**), inspect active Missions/steps, pause/resume/stop tasks, or jump to plan review. A Mission that needs you stands first and says why it stopped. **Try again** runs the failed step once more; when your approval has run out (it holds for half an hour up to two hours) Bunny makes a new plan for the whole Mission instead, which waits for your approval.
-  At most four Missions run at the same time. One that failed or waits for you takes no place while nothing of it runs; **Try again** needs a free one.
+  You can start a Mission while fewer than four are running. One that failed or waits for you does not count while nothing of it runs. **Try again** needs a free place too, but a Mission whose question you answer always goes on, even when four are running.
 - **Projects Sub-Tab:**
   - **Register Workspace Folder:** Add any local repository/folder so Bunny-A can inspect it and attach `@project:` / `@file:` context safely.
   - **Submit Multi-Agent Mission:** Draft a Planner → Worker → Tester execution plan for a project.
@@ -305,7 +305,7 @@ Measured on an Apple M6 with 32 GB. Test your own with `/models`.
 | Long texts | `qwen3:30b-a3b` | about 4.4 tokens a second |
 | Search in your memory | `nomic-embed-text` | never offered for chat |
 
-A local model may take its time: an answer stops only after 2 minutes without new text, or after 15 minutes in all.
+A local model may take its time: an answer stops only after 2 minutes in which the model sends nothing, or after 15 minutes in all. Bunny runs one local answer at a time, and waiting for the one before counts as well: a second question may stop after 2 minutes and has to be sent again.
 
 --- | :--- | :--- |
 | **Daily Chat, Code & Live Skydive Vision** | **`qwen3.5:9b`** (default) | ~0.5–2 s chat · ~3.8 s vision |
