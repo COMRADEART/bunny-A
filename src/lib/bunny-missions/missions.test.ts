@@ -663,11 +663,11 @@ async function forgottenMission(env: Env, steps?: Parameters<typeof planned>[1])
   return { id, runs };
 }
 const noRetries = (env: Env) => env.missions.configure({ limits: { maxRetriesPerStep: 0, maxConcurrentAgents: 6 } }, "test");
-test("places: a mission holds one only while something of it runs or is about to", () => {
+test("places: a mission holds one while it runs, and while it waits only beside a step that really runs", () => {
   for (const state of ["ready", "running", "verifying"] as const) assert.ok(holdsPlace(state, () => assert.fail("its steps do not matter")), state);
   for (const state of ["draft", "planning", "waiting_for_approval", "failed", "completed", "stopped"] as const) assert.ok(!holdsPlace(state, () => [step("a", "running")]), state);
-  for (const state of ["ready", "running", "verifying"] as const) assert.ok(holdsPlace("waiting_for_user", () => [step("a", "failed"), step("b", state)]), `waiting beside a ${state} step`);
-  assert.ok(!holdsPlace("waiting_for_user", () => [step("a", "failed"), step("b", "waiting_for_approval"), step("c", "pending"), step("d", "blocked"), step("e", "completed")]));
+  for (const state of ["running", "verifying"] as const) assert.ok(holdsPlace("waiting_for_user", () => [step("a", "failed"), step("b", state)]), `waiting beside a ${state} step`);
+  assert.ok(!holdsPlace("waiting_for_user", () => [step("a", "failed"), step("b", "waiting_for_approval"), step("c", "pending"), step("d", "blocked"), step("e", "completed"), step("f", "ready")]), "a ready step does not start while its mission waits");
 });
 test("places: four missions that failed and wait for their owner do not keep a fifth from starting", async () => {
   const env = await setup();
@@ -677,6 +677,56 @@ test("places: four missions that failed and wait for their owner do not keep a f
     const fifth = await runningMission(env);
     assert.equal(env.missions.mission(fifth.id).state, "running");
   } finally { await env.cleanup(); }
+});
+const reads = (...roles: string[]) => roles.map((role) => model(role, role, [], { access: "read" }));
+const stepStates = (env: Env, id: string) => env.missions.store.steps(id).map((item) => item.state).join();
+test("places: a step whose turn never came holds none, for nothing starts it while its mission waits", async () => {
+  const env = await setup();
+  try {
+    env.missions.configure({ limits: { maxRetriesPerStep: 0 } }, "test");
+    const left = async (steps: ReturnType<typeof reads>, started: number, error: string, states: string) => {
+      const from = env.launched.length, id = planned(env, steps);
+      env.missions.approve(id, "workstation");
+      await until(() => env.launched.length === from + started, `${started} at work`);
+      const [first, ...others] = env.launched.slice(from);
+      first.finish({ ok: false, output: "", error });
+      await until(() => env.missions.mission(id).state === "waiting_for_user", "the mission waits for its owner");
+      for (const run of others) run.finish({ ok: true, output: "read" });
+      await until(() => stepStates(env, id) === states, states);
+      return id;
+    };
+    // Three steps at a time, so the fourth was still ready when the first one failed.
+    const first = await left(reads("A", "B", "C", "D"), 3, "HTTP 429 rate limit", "failed,completed,completed,ready");
+    await left(reads("A", "B", "C", "D"), 3, "HTTP 429 rate limit", "failed,completed,completed,ready");
+    // One writer at a time in a folder, so the second was still ready.
+    const writes = ["A", "B"].map((role) => model(role, role, [], { access: "write" }));
+    for (let n = 0; n < 2; n++) await left(writes, 1, "provider crashed", "failed,ready");
+    const before = env.launched.length;
+    await runningMission(env);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(env.launched.length, before + 1, "the fifth runs, and none of the ready steps began");
+    await tryAgain(env, first);
+    await until(() => env.launched.length === before + 3, "the failed step and the one that was ready, once the owner tries again");
+  } finally { await env.cleanup(); }
+});
+test("places: missions that a Host restart interrupted hold none, although some of their steps were ready", async () => {
+  const first = await setup(), dir = mkdtempSync(join(tmpdir(), "bunny-places-"));
+  const ids: string[] = [];
+  try {
+    for (let n = 0; n < 4; n++) ids.push(planned(first, reads("A", "B", "C", "D")));
+    ids.push(planned(first));
+    for (const id of ids.slice(0, 4)) first.missions.approve(id, "workstation");
+    await until(() => ids.slice(0, 4).every((id) => stepStates(first, id) === "running,running,running,ready"), "three steps of each at work");
+    first.db.db.exec(`VACUUM INTO '${join(dir, "host.sqlite").replaceAll("'", "''")}'`);
+  } catch (error) { await first.cleanup(); rmSync(dir, { recursive: true, force: true }); throw error; }
+  const second = await setup({ dir, root: first.root });
+  try {
+    for (const id of ids.slice(0, 4)) assert.deepEqual([second.missions.mission(id).state, stepStates(second, id)], ["waiting_for_user", "failed,failed,failed,ready"]);
+    second.missions.approve(ids[4], "workstation");
+    await until(() => second.launched.length === 1, "the fifth at work");
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(second.launched.map((run) => run.task.mission?.missionId), [ids[4]], "nothing else began");
+  } finally { await second.cleanup(); await first.cleanup(); }
 });
 test("places: four missions that really run refuse a fifth in plain words, and nothing about it changes", async () => {
   const env = await setup();
