@@ -55,9 +55,13 @@ type ErrorReport = {
 - **Collects:** every contained failure and fatal error of the Host (`HostContainment`, before its one-per-minute filter); failed
   tasks, missions, research and goals; work stopped by a time limit; an end of the service without a goodbye, unless the Mac was restarted
   in between; and what the Mac app reports about its own crashes. Intended refusals and stops by the owner are not errors.
-- **Same error:** same kind, place and reason, with numbers, ids and paths taken out of the comparison. It raises `count` and `lastAt`.
+- **Same error:** same kind, place and reason, with numbers, ids and paths taken out of the comparison, except HTTP states and exit codes. It raises `count` and `lastAt`.
   For `app_crash` the first three lines of the stack count as well: most crashes of a Swift app have the same reason.
-- **Fixed** is set by the owner. The same error afterwards opens the report again (`reopened` + 1).
+- **Fixed** is set by the owner. The same error afterwards opens the report again (`reopened` + 1), with the reason and the stack of the new one.
+- **Only our own words:** the reasons of mission steps, goals, team plans and Bunny's own checks can hold the output of a program, the text of a page or the
+  answer of a model, so they are never copied. They are compared with the list in `error-own-words.ts`, and our text from there goes into
+  the report. A reason that is not in the list gives a general sentence (`What it said may be private and is left out.`). Found in review: the
+  first version cleaned these reasons, and file contents got through. Reasons that come from a provider are still cleaned as described next.
 - **Private:** `safeError`, then `redactDiagnosticString`; the owner's own words (title, prompt, objective, question of the work) are replaced by
   `[your text]`. No file contents, no model output.
 - **Bounded:** 200 reports, the oldest fixed ones go first. A failing disk or a damaged file never stops the Host and never makes a report about itself.
