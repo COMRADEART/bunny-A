@@ -47,6 +47,8 @@ export type GoalDeps = {
   files: GoalFiles;
   /** Opens the page and uses it: the errors found, and what each action showed. Null when that is not possible here. */
   tryPage?: (files: ReadonlyMap<string, string>, signal: AbortSignal) => Promise<{ problems: string[]; log: string[] } | null>;
+  /** What the owner told Bunny to remember and fits the goal, as a finished block for the model that will read it. Empty when nothing fits. */
+  memory?: (about: string, model: string | null, signal: AbortSignal) => Promise<string>;
   /** The best measured model for a job, leaving out ones that just failed at it. Only asked when the owner chose none. */
   pickModel?: (role: GoalRole, avoid: readonly string[]) => string | null;
   onUpdate?: (type: string, detail: string) => void;
@@ -56,11 +58,13 @@ export type GoalDeps = {
   turn?: (signal: AbortSignal) => Promise<() => void>;
   /** Gives a model's memory back. Other agents pause themselves while memory is low. */
   unload?: (model: string) => Promise<void>;
-  retryDelaysMs?: readonly number[]; /** Further waits when the trouble will pass by itself. */ outageDelaysMs?: number[];
+  retryDelaysMs?: readonly number[]; /** Further waits when the trouble will pass by itself. */ outageDelaysMs?: number[]; /** How long a look into the memory may take. */ memoryMs?: number;
 };
 
 const SEED = "from-chat.md";
 const USAGE = "how the page behaves"; // counted with the browser errors
+/** The owner's notes take at most this many characters, and at most this part of the room. */
+const MEMORY_CHARS = 1_500, MEMORY_SHARE = 0.15, MEMORY_MS = 3_000;
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
 /** A queue for work that would only fight over the same graphics memory: goals and security rounds. */
@@ -85,6 +89,20 @@ export function fitText(text: string, max: number): string {
   const marker = "\n[… middle left out to fit …]\n";
   const room = Math.max(0, max - marker.length), head = Math.floor(room * 0.3);
   return text.slice(0, head) + marker + (room > head ? text.slice(text.length - (room - head)) : "");
+}
+/** The notes of a memory block that fit, the closest first and each whole: half a note can say the opposite. Every note is one line. */
+export function fitMemory(block: string, max: number): string {
+  if (block.length <= max) return block;
+  const lines = block.split("\n"), first = lines.findIndex((line) => line.startsWith("- "));
+  if (first < 0) return "";
+  const head = lines.slice(0, first), end = lines.at(-1)!;
+  let left = max - [...head, end].join("\n").length;
+  const kept = lines.slice(first, -1).filter((note) => {
+    const fits = note.length < left;
+    if (fits) left -= note.length + 1;
+    return fits;
+  });
+  return kept.length ? [...head, ...kept, end].join("\n") : "";
 }
 /**
  * A file too long to show, cut around the lines a step names. Shown only its start and end, a model asked for the missing
@@ -674,7 +692,11 @@ export class GoalEngine {
       release?.();
       this.active = null;
       if (this.closing) { this.save(); return; }
-      if (!controller.signal.aborted) this.update(run, `goal.${run.status}`, `Goal ${run.status}: ${clip(run.reason ?? run.goal, 120)}`);
+      // It ended by itself. Unlike a pause the owner asked for, that is news.
+      if (!controller.signal.aborted) {
+        if (run.status === "completed") this.update(run, "goal.completed", `Goal completed: ${clip(run.goal, 120)}`);
+        else this.update(run, "goal.needs_owner", `Goal ${run.status}: ${clip(run.goal, 60)}: ${clip(run.reason ?? "", 120)}`);
+      }
       this.pump();
       if (this.active) return; // the next goal probably needs the same model
       for (const model of this.loaded) void this.deps.unload?.(model).catch(() => undefined);
@@ -712,6 +734,23 @@ export class GoalEngine {
     const reply = Math.min(12_000, Math.floor(tokens * 0.4));
     const name = model ?? "", room = tokens - reply - 300 - this.gauge.count(name, GOAL_SYSTEM);
     return { reply, fit: (build: (chars: number) => string) => this.gauge.fit(name, room, build) };
+  }
+  /** The owner's notes for one model. They are only handed on, never saved with the run, and a goal never waits long for them. */
+  private async recall(run: GoalRun, model: string | null, signal: AbortSignal): Promise<string> {
+    if (!this.deps.memory) return "";
+    const limit = AbortSignal.any([signal, AbortSignal.timeout(this.deps.memoryMs ?? MEMORY_MS)]);
+    // The search reads the first 1,000 characters: a long goal must not hide what the owner added later.
+    const about = run.guidance.length ? [clip(run.goal, 600), ...run.guidance].join("\n") : run.goal;
+    try {
+      return await Promise.race([this.deps.memory(about, model, limit), new Promise<never>((_, reject) => { limit.addEventListener("abort", () => reject(limit.reason as Error), { once: true }); })]);
+    } catch { signal.throwIfAborted(); return ""; }
+  }
+  /** A prompt with less room. The owner's notes behind the goal stay whole or go. */
+  private shorter(run: GoalRun, prompt: string, max: number): string {
+    const top = `GOAL:\n${run.goal}`, cut = fitText(prompt, max), mark = "\n</memory>";
+    if (!prompt.startsWith(`${top}\n\n<memory>\n`)) return cut;
+    const end = prompt.indexOf(mark, top.length) + mark.length;
+    return cut.startsWith(prompt.slice(0, end)) ? cut : fitText(top + prompt.slice(end), max);
   }
   /** One model call, retried through outages. A cut-off reply is continued and joined. */
   private async ask(run: GoalRun, model: string | null, prompt: string, signal: AbortSignal, maxTokens: number, schema?: object, temperature?: number, whole = true): Promise<string> {
@@ -762,7 +801,7 @@ export class GoalEngine {
     // Ended by the model itself, yet not closed: asking more than twice for the rest brings nothing new.
     for (let i = 0, ended = !first.truncated; cut && !schema && i < (ended ? 2 : GOAL_LIMITS.continuations); i++) {
       // Only the end of the partial reply goes back, so a long file never has to fit the window.
-      const more = await call([{ role: "system", content: GOAL_SYSTEM }, { role: "user", content: `${this.gauge.fit(model ?? "", Math.floor(maxTokens * 0.8), (chars) => fitText(prompt, chars))}\n\nYour reply was cut off. It has ${text.length} characters so far and ends with:\n${text.slice(-3000)}\n\nContinue from exactly the next character. Do not repeat anything, do not start over, and close every block.` }]);
+      const more = await call([{ role: "system", content: GOAL_SYSTEM }, { role: "user", content: `${this.gauge.fit(model ?? "", Math.floor(maxTokens * 0.8), (chars) => this.shorter(run, prompt, chars))}\n\nYour reply was cut off. It has ${text.length} characters so far and ends with:\n${text.slice(-3000)}\n\nContinue from exactly the next character. Do not repeat anything, do not start over, and close every block.` }]);
       text = joinReply(text, more.text);
       ended = !more.truncated;
       cut = !more.looped && (more.truncated || parseOutput(text).open);
@@ -816,14 +855,14 @@ export class GoalEngine {
       }
       empty = chosen.length === before ? empty + 1 : 0;
     }
-    const added: string[] = [];
+    const added: string[] = [], memory = chosen.length ? await this.recall(run, model, signal) : "";
     const parts = Array.from({ length: Math.ceil(chosen.length / 10) }, (_, i) => chosen.slice(i * 10, i * 10 + 10)), again = new Set<string[]>();
     for (let part = parts.shift(), failed = 0; part && failed < 3; part = parts.shift()) {
       const { reply, fit } = await this.window(model, signal), before = this.ownFiles(run);
       run.activity = `${step.title} (${added.length} of ${chosen.length} added)`;
       this.update(run, "goal.step", run.activity);
       const ask = `${task}\nFiles: ${list.name}\n\nDo only a part of it now: add an entry for each of these ${part.length} and nothing else: ${part.join(", ")}.\n\n${CHANGES_FORMAT}`;
-      const output = await this.askChanges(run, model, fit((chars) => `${this.brief(run, chars - ask.length, [list.name])}\n\n${ask}`), signal, reply).catch((error: unknown) => { if (error instanceof NoAnswer) return null; throw error; });
+      const output = await this.askChanges(run, model, fit((chars) => `${this.brief(run, memory, chars - ask.length, [list.name])}\n\n${ask}`), signal, reply).catch((error: unknown) => { if (error instanceof NoAnswer) return null; throw error; });
       signal.throwIfAborted();
       const problems = output ? (await this.apply(run, output, false, true, text)).problems : ["no answer"];
       const broken = output && !problems.length && (await this.pageProblems(this.ownFiles(run), signal))?.length && !(await this.pageProblems(before, signal))?.length;
@@ -844,18 +883,19 @@ export class GoalEngine {
     }
     return out;
   }
-  /** Goal, plan, notes and as many file contents as the window allows, the ones this step names first. */
-  private brief(run: GoalRun, room: number, first: readonly string[], withSeed = false, about = "", drafts: ReadonlyMap<string, string> = new Map()): string {
+  /** Goal, the owner's notes, plan, notes and as many file contents as the window allows, the ones this step names first. */
+  private brief(run: GoalRun, memory: string, room: number, first: readonly string[], withSeed = false, about = "", drafts: ReadonlyMap<string, string> = new Map()): string {
     const files = new Map([...this.contents(run), ...drafts]);
     const steps = run.steps.slice(-24).map((step) => `[${step.state}] ${step.title}`).join("\n");
-    const head = [
-      `GOAL:\n${run.goal}`,
+    const top = `GOAL:\n${run.goal}`, rest = [
       run.guidance.length ? `THE OWNER ADDED:\n${run.guidance.map((note) => `- ${note}`).join("\n")}` : "",
       steps ? `PLAN:\n${steps}` : "",
       run.notes ? `NOTES FROM EARLIER STEPS:\n${run.notes}` : "",
       files.size ? `FILES:\n${[...files].map(([name, text]) => `${name} (${text.length} characters)`).join("\n")}` : "FILES: none yet",
     ].filter(Boolean).join("\n\n");
-    let text = fitText(head, Math.floor(room * 0.6)), left = room - text.length;
+    // Notes stand only where the goal fits whole and the plan keeps its place. Without any, nothing here changes.
+    const limit = Math.floor(room * 0.6), notes = fitMemory(memory, Math.min(MEMORY_CHARS, Math.floor(room * MEMORY_SHARE), limit - top.length - 4 - Math.min(rest.length, Math.floor(limit * 0.3))));
+    let text = notes ? `${top}\n\n${notes}\n\n${fitText(rest, limit - top.length - notes.length - 4)}` : fitText(`${top}\n\n${rest}`, limit), left = room - text.length;
     const names = [...new Set([...first.filter((name) => files.has(name)), ...files.keys()])].filter((name) => name !== SEED || withSeed || first.includes(SEED));
     for (const name of names) {
       const body = files.get(name)!;
@@ -879,9 +919,9 @@ export class GoalEngine {
     run.activity = "Planning";
     this.update(run, "goal.planning", `Planning: ${clip(run.goal, 80)}`);
     const model = this.modelFor(run, "plan");
-    const { reply, fit } = await this.window(model, signal);
+    const { reply, fit } = await this.window(model, signal), memory = await this.recall(run, model, signal);
     const task = `Plan the work as 3 to ${GOAL_LIMITS.stepsPerPlan} steps that each produce something complete. The first steps make a small version that works; later steps extend it. Split the work into several files of at most about 300 lines each, because one step can only see and write a limited amount. Name the files each step creates or changes.`;
-    const answer = await this.askJson<{ steps?: unknown }>(run, model, fit((chars) => `${this.brief(run, chars - task.length, [], true)}\n\nTASK:\n${task}`), signal, Math.min(reply, 4000), PLAN_SCHEMA, (value) => this.toSteps(value.steps).length > 0);
+    const answer = await this.askJson<{ steps?: unknown }>(run, model, fit((chars) => `${this.brief(run, memory, chars - task.length, [], true)}\n\nTASK:\n${task}`), signal, Math.min(reply, 4000), PLAN_SCHEMA, (value) => this.toSteps(value.steps).length > 0);
     const steps = this.toSteps(answer.steps);
     run.steps = [...steps, ...run.steps];
     this.update(run, "goal.planned", `${steps.length} steps planned for: ${clip(run.goal, 80)}`);
@@ -903,14 +943,18 @@ export class GoalEngine {
       }
       const before = this.ownFiles(run), worked = (await this.pageProblems(before, signal))?.length === 0;
       const first = this.modelFor(run, "code");
+      let memory = "", asked: string | null | undefined;
       for (let attempt = 0; attempt <= GOAL_LIMITS.repairs; attempt++) {
         // A model that failed twice rarely sees its own mistake; the next best one may.
         const model = (attempt < 2 && !circles) || !first ? first : this.modelFor(run, "code", [first]) ?? first;
         const { reply, fit } = await this.window(model, signal);
+        // What stays on this Mac depends on who reads it, so another model is asked for anew.
+        if (model !== asked) memory = await this.recall(run, model, signal);
+        asked = model;
         let sent = "";
         const prompt = (format: string) => {
           const task = `THIS STEP: ${step.title}\n${step.detail}${step.files.length ? `\nFiles: ${step.files.join(", ")}` : ""}${feedback}\n\n${format}`;
-          return sent = fit((chars) => `${this.brief(run, chars - task.length, step.files, false, `${step.title}\n${step.detail}${feedback}`, drafts)}\n\n${task}`);
+          return sent = fit((chars) => `${this.brief(run, memory, chars - task.length, step.files, false, `${step.title}\n${step.detail}${feedback}`, drafts)}\n\n${task}`);
         };
         let output: GoalOutput | undefined;
         try {
@@ -1068,9 +1112,9 @@ export class GoalEngine {
     const certain = missingReferences(files);
     for (const [name, content] of files) certain.push(...(await checkFile(name, content)));
     const model = this.modelFor(run, "review");
-    const { reply, fit } = await this.window(model, signal);
+    const { reply, fit } = await this.window(model, signal), memory = await this.recall(run, model, signal);
     const task = `TASK:\nCheck the files above strictly against the goal, as the owner would. ${certain.length ? `These problems are certain:\n${certain.slice(0, 12).map((item) => `- ${item}`).join("\n")}\n` : ""}Set complete to true only if everything asked for is there, works together and is finished well. Otherwise list 1 to 6 steps that fix the most important gaps, naming the files. In summary, say in at most 3 sentences what exists now and what is missing.`;
-    const answer = await this.askJson<{ complete?: unknown; summary?: unknown; steps?: unknown }>(run, model, fit((chars) => `${this.brief(run, chars - task.length, [])}\n\n${task}`), signal, Math.min(reply, 3000), REVIEW_SCHEMA, (value) => typeof value.complete === "boolean");
+    const answer = await this.askJson<{ complete?: unknown; summary?: unknown; steps?: unknown }>(run, model, fit((chars) => `${this.brief(run, memory, chars - task.length, [])}\n\n${task}`), signal, Math.min(reply, 3000), REVIEW_SCHEMA, (value) => typeof value.complete === "boolean");
     const summary = clip(typeof answer.summary === "string" ? answer.summary.trim() : "", 800);
     // Work already done twice under the same name is not worth a third time, nor a fourth time in other words ("every hero" is never reached), and looking again is what this review does.
     const proposed = this.toSteps(answer.steps).slice(0, 6);

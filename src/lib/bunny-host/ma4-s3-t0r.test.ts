@@ -13,6 +13,7 @@ import { FilesystemCapability, NotificationsCapability } from "../bunny-missions
 import { LocalBetaFeedbackStore } from "./ma4/diagnostics-feedback.ts";
 import {
   decideStoredNotification,
+  readNotificationPrefs,
   readOnboarding,
   saveNotificationPrefs,
   saveOnboarding,
@@ -70,6 +71,56 @@ test("T0R notification decisions use the Host journal, redact, and ignore forged
   const forged = decideStoredNotification(db.db, { sequence: 999_999, audience: "workstation", localHour: 10 });
   assert.equal(forged.error, "forged_or_unknown_event");
   assert.equal(forged.decision, null);
+  db.close();
+});
+
+test("switching notices on includes reminders and keeps the quiet hours and choices from before", () => {
+  const db = new HostDatabase(":memory:");
+  const on = saveNotificationPrefs(db.db, { enabled: true });
+  assert.equal(on.categories.schedule_triggered, true);
+  saveNotificationPrefs(db.db, { quietHours: { enabled: true, startHour: 21, endHour: 6 }, categories: { task_completed: false } });
+  saveNotificationPrefs(db.db, { enabled: false });
+  const again = saveNotificationPrefs(db.db, { enabled: true });
+  assert.deepEqual(again, readNotificationPrefs(db.db));
+  assert.deepEqual([again.enabled, again.quietHours, again.categories.task_completed, again.categories.task_failed], [true, { enabled: true, startHour: 21, endHour: 6 }, false, true]);
+  assert.deepEqual(saveNotificationPrefs(db.db, {}), again, "asking with nothing changes nothing");
+  assert.equal(saveNotificationPrefs(db.db, { categories: { schedule_triggered: false } }).categories.schedule_triggered, false);
+  assert.equal(readNotificationPrefs(db.db).categories.schedule_triggered, false, "a choice of the owner stays");
+  // Written by an earlier Bunny, where "off" was only the default.
+  db.db.prepare("UPDATE settings SET value=? WHERE key='native_notification_prefs_v1'").run(JSON.stringify({ enabled: true, categories: { schedule_triggered: false, task_failed: false }, quietHours: { enabled: true, startHour: 23, endHour: 5 } }));
+  const old = readNotificationPrefs(db.db);
+  assert.deepEqual([old.enabled, old.categories.schedule_triggered, old.categories.task_failed, old.quietHours.startHour], [true, true, false, 23]);
+  db.close();
+});
+
+test("what a Mission, a research or an automation reports itself gets no second banner from its parts", () => {
+  const db = new HostDatabase(":memory:");
+  saveNotificationPrefs(db.db, { enabled: true });
+  const decide = (sequence: number) => decideStoredNotification(db.db, { sequence, audience: "workstation", localHour: 10 });
+  const shown = (sequence: number) => { const { error, decision } = decide(sequence); assert.ok(error === null || error === "told_elsewhere"); return decision?.deliver === true; };
+  const task = (id: string, more: object = {}) => db.db.prepare("INSERT OR REPLACE INTO tasks(id,record) VALUES(?,?)").run(id, JSON.stringify({ id, state: "waiting_for_approval", ...more }));
+  for (const type of ["approval.required", "task.completed", "task.failed"]) assert.equal(shown(db.event(type, "step", "x", "mission-1").sequence), false, `${type} of a Mission's step`);
+  assert.equal(shown(db.event("mission.completed", null, 'Mission "Lighthouse": done', "mission-1").sequence), true);
+  assert.equal(shown(db.event("mission.permission_required", null, "Mission 1 request 2: Builder needs permission for a.b (WRITE): It saves.", "mission-1").sequence), true);
+  assert.equal(shown(db.event("mission.waiting_for_user", null, "Mission 1 is waiting for 1 permission decision(s).", "mission-1").sequence), false, "the permission was announced already");
+  assert.equal(shown(db.event("mission.waiting_for_user", null, "Mission 1: Builder needs you — two files differ.", "mission-1").sequence), true);
+  task("search", { tools: "web" });
+  for (const type of ["approval.required", "task.completed", "task.failed"]) assert.equal(shown(db.event(type, "search", "x").sequence), false, `${type} of a research's run`);
+  task("mine");
+  assert.equal(shown(db.event("approval.required", "mine", "Provider is ready.").sequence), true);
+  const asked = db.event("approval.required", "mine", "Provider is ready.");
+  task("mine", { state: "running" });
+  assert.equal(shown(asked.sequence), false, "it was approved at once");
+  assert.equal(shown(db.event("task.completed", "mine", "x").sequence), true);
+  // Before the first automation or task of Bunny there are no tables for them.
+  assert.equal(shown(db.event("ptask.notification", "own", "completed: Check: completed").sequence), true);
+  db.db.exec("CREATE TABLE ma4_tasks(id TEXT PRIMARY KEY,state TEXT NOT NULL); CREATE TABLE ma4_occurrences(key TEXT PRIMARY KEY,task_id TEXT);");
+  db.db.exec("INSERT INTO ma4_tasks VALUES('own','AWAITING_APPROVAL'),('given','RUNNING'),('daily','AWAITING_APPROVAL'); INSERT INTO ma4_occurrences VALUES('k','daily');");
+  const own = (id: string, detail: string) => shown(db.event("ptask.notification", id, detail).sequence);
+  assert.equal(own("own", "approval_required: Check: needs your approval"), true);
+  assert.equal(own("given", "approval_required: Check: needs your approval"), false);
+  for (const detail of ["completed: Check: completed", "failed: Check: stopped", "approval_required: Check: waiting for permission: save a file"]) assert.equal(own("daily", detail), false, detail);
+  assert.equal(own("daily", "approval_required: Check: its approval expired; approve again to continue"), true, "the automation does not say this");
   db.close();
 });
 
