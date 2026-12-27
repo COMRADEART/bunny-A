@@ -347,8 +347,8 @@ struct MissionWhy: View {
         if !why.isEmpty {
             Text(why).font(.system(size: 12)).foregroundColor(BunnyPalette.text).fixedSize(horizontal: false, vertical: true)
         }
-        if let problem = store.missionProblem, problem.id == jsonStr(mission, "id") {
-            Label(problem.text, systemImage: "exclamationmark.triangle.fill")
+        if let problem = store.missionProblem(of: mission) {
+            Label(problem, systemImage: "exclamationmark.triangle.fill")
                 .font(.system(size: 12, weight: .semibold)).foregroundColor(BunnyPalette.warning)
                 .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
         }

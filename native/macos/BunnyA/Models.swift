@@ -302,16 +302,17 @@ enum MissionWords {
     }
     private static func halted(_ mission: [String: Any]) -> Bool { ["waiting_for_user", "failed"].contains(jsonStr(mission, "state")) }
     private static func asks(_ mission: [String: Any]) -> Bool { jsonArray(mission, "requests").contains { jsonDouble($0, "resolvedAt") == 0 } }
-    /// The step may already have taken effect, so nothing runs it again before the owner looked.
+    /// The step may already have taken effect, so it is not run again.
     private static func unsure(_ step: [String: Any]) -> Bool { jsonBool(jsonDict(step, "reconciliation") ?? [:], "required") }
     /// Why a mission waits or failed; empty for every other one.
     static func why(_ mission: [String: Any]) -> String {
         guard halted(mission) else { return "" }
         if asks(mission) { return "Bunny needs your permission. You find the question under Approvals." }
         let failed = jsonArray(mission, "steps").filter { jsonStr($0, "state") == "failed" }
-        guard let step = failed.first(where: unsure) ?? failed.first else { return "" }
-        let role = jsonStr(step, "role", default: "A step")
-        if unsure(step) { return "\(role) may already have done something. Check that first; Bunny does not run it again by itself." }
+        // Planning itself can fail; then the mission says why, not a step.
+        guard let step = failed.first(where: unsure) ?? failed.first ?? (jsonDict(mission, "failure") == nil ? nil : mission) else { return "" }
+        let role = jsonStr(step, "role", default: "It")
+        if unsure(step) { return "\(role) may already have done something, so Bunny does not repeat it. Look at the result; for what is missing, start a new mission." }
         return "\(role) could not finish" + (reasons[jsonStr(jsonDict(step, "failure") ?? [:], "category")].map { ": " + $0 } ?? "") + "."
     }
     /// A team is planned again through its coordinator, not here.

@@ -77,7 +77,11 @@ export async function missionCommand(missions: MissionManager, action: string, d
         // "Try again" in the app: an approval runs out after a while. Then a new plan is made, which runs nothing before it is approved.
         if (data.orPlan !== true || !(error instanceof NewPlanNeeded)) throw error;
         teamRoute(missions, data.id);
-        return { mission: await missions.replan(id(data.id), access.actor) };
+        const mission = missions.mission(id(data.id));
+        // A plan made here knows neither the limits an agent works under nor what is still being asked; it would replace both.
+        if (missions.agentic.exists(mission.id) || mission.origin.startsWith("personal-agent:")) throw new CommandRefusedError("This work belongs to an agent and can no longer go on under its approval. Give the agent the work again.");
+        if (missions.store.requests(mission.id).some((request) => !request.resolvedAt)) throw new CommandRefusedError("Bunny still asks for your permission in this mission. Answer that under Approvals first.");
+        return { mission: await missions.replan(mission.id, access.actor) };
       }
     // M-A-3 T13.3 N-C: never in REMOTE; only the workstation reconciles an uncertain outcome.
     case "mission.reconcile": return { mission: await missions.reconcile(id(data.id), id(data.stepId), data.resolution, access.actor) };

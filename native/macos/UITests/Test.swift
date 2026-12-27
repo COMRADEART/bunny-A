@@ -128,7 +128,10 @@ import SwiftUI
       precondition(!MissionWords.canTryAgain(mission("running")) && !MissionWords.canTryAgain(mission("waiting_for_user", ["state": "completed"])))
       // Something that may already have happened, an open question and a team are not simply run again.
       let unsure = mission("waiting_for_user", ["reconciliation": ["required": true]])
-      precondition(!MissionWords.canTryAgain(unsure) && MissionWords.why(unsure) == "Research may already have done something. Check that first; Bunny does not run it again by itself.")
+      precondition(!MissionWords.canTryAgain(unsure) && MissionWords.why(unsure) == "Research may already have done something, so Bunny does not repeat it. Look at the result; for what is missing, start a new mission.")
+      // Planning itself failed: no step says why, the mission does.
+      precondition(MissionWords.why(["state": "failed", "steps": [], "failure": ["category": "invalid_plan"]]) == "It could not finish: the plan cannot be carried out.")
+      precondition(MissionWords.why(["state": "waiting_for_user", "steps": []]).isEmpty)
       let asks = mission("waiting_for_user", [:], ["requests": [["id": "r1", "resolvedAt": NSNull()]]])
       precondition(!MissionWords.canTryAgain(asks) && MissionWords.why(asks) == "Bunny needs your permission. You find the question under Approvals.")
       precondition(MissionWords.canTryAgain(mission("waiting_for_user", [:], ["requests": [["id": "r1", "resolvedAt": 5]]])))
@@ -139,7 +142,9 @@ import SwiftUI
       s.snapshot = ["missions": ["missions": many]]
       precondition(MissionWords.current(s.missions).map { jsonStr($0, "id") } == "test-wait")
       precondition(MissionWords.current(s.missions + [["id": "now", "state": "running"]]).map { jsonStr($0, "id") } == "now")
-      s.missionProblem = ("test-wait", "Not started: This mission already got as many new plans as allowed (2). Stop it and start it anew.")
+      s.missionProblem = (waiting, "Not started: This mission already got as many new plans as allowed (2). Start it anew as a new mission.")
+      // What went wrong with a press is over as soon as the mission goes on.
+      precondition(s.missionProblem(of: waiting) != nil && s.missionProblem(of: mission("running")) == nil && s.missionProblem(of: many[0]) == nil)
       capture(w.contentView!, "mission-needs-you")
       s.selectedTab = .chat
       s.chatMessages = [ChatMessage(speaker: "Agent Coordinator", isUser: false, text: "I prepared this as work: **Tidy the notes**.", linkedMissionId: "test-wait")]

@@ -4980,7 +4980,7 @@ export class MissionManager {
     if (uncertain.length)
       throw new CommandRefusedError(`OUTCOME_UNCERTAIN: ${uncertain.map((step) => step.role).join(", ")} may already have taken effect. Reconcile it (mission.reconcile) before replanning.`);
     if (mission.planning.replans >= this.cached.limits.maxReplans)
-      throw new CommandRefusedError(`This mission already got as many new plans as allowed (${this.cached.limits.maxReplans}). Stop it and start it anew.`);
+      throw new CommandRefusedError(`This mission already got as many new plans as allowed (${this.cached.limits.maxReplans}). Start it anew as a new mission.`);
     // M-A-3 T11: a team Mission is replanned only by its Planner Agent, and only before any execution step completed.
     if (mission.team) {
       if (explicit !== undefined) throw new CommandRefusedError("A team Mission is planned by its Planner Agent; explicit steps are refused.");

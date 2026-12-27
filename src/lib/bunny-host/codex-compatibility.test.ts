@@ -116,6 +116,17 @@ for (const line of ["apps\ttrue", "apps  stable  true  (required)", "  apps\tsta
   } finally { env.cleanup(); }
 });
 
+test("T2: thousands of blank lines around the feature list are read at once", async () => {
+  // Only the reading is measured, not the start of the stand-in.
+  let answered = 0;
+  const env = await fixture({ features: "\n".repeat(30_000) + FIXTURE_FEATURES.replace("apps\tstable\tfalse\n", "") }, async (...asked) => { const answer = await probe(...asked); answered = performance.now(); return answer; });
+  try {
+    await env.gate.inspect(env.launch, env.ctx, true);
+    const took = performance.now() - answered;
+    assert.equal(env.profile.compatibilityClass, "UNVALIDATED"); assert.match(env.profile.reason, /did not report all/);
+    assert.ok(took < 1000, `reading took ${Math.round(took)} ms`);
+  } finally { env.cleanup(); }
+});
 test("T2: same version and different binary cannot inherit the first stand-in fingerprint", async () => {
   const env = await fixture();
   try {
