@@ -53,6 +53,7 @@ type ErrorReport = {
   tasks, missions, research and goals; work stopped by a time limit; an end of the service without a goodbye, unless the Mac was restarted
   in between; and what the Mac app reports about its own crashes. Intended refusals and stops by the owner are not errors.
 - **Same error:** same kind, place and reason, with numbers, ids and paths taken out of the comparison. It raises `count` and `lastAt`.
+  For `app_crash` the first three lines of the stack count as well: most crashes of a Swift app have the same reason.
 - **Fixed** is set by the owner. The same error afterwards opens the report again (`reopened` + 1).
 - **Private:** `safeError`, then `redactDiagnosticString`; the owner's own words (title, prompt, objective, question of the work) are replaced by
   `[your text]`. No file contents, no model output.
@@ -60,6 +61,7 @@ type ErrorReport = {
 - **Commands**, workstation only, also while the Host is degraded: `errors.list {}` -> `{ data: { open, reports } }` (open first, newest first);
   `errors.fixed { id }`, `errors.reopen { id }` -> `{ data: { report } }`; `errors.clear_fixed {}` -> `{ data: { cleared } }`;
   `errors.report { kind: "app_crash", why, stack, at, version }` -> `{ data: { report } }`, where the same `at` again changes nothing.
+  Text that is too long is cut, not refused: the app tells crashes in order, and one that is always refused would hold back the next ones.
 - **Event** `error.reported` for a new or reopened report only. Its detail is `what` and nothing else.
 - **For coding agents:** `npm run errors` prints the open reports of this computer (reads the file, changes nothing). `AGENTS.md` says how to work on them.
 
