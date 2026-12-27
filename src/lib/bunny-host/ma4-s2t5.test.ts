@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   DEFAULT_NATIVE_NOTIFICATION_PREFS,
   evaluateLocalModelReadiness,
@@ -263,4 +266,18 @@ test("notices: a path does not give away the owner's name, also with spaces or a
     sanitizeNotificationText(text);
     assert.ok(performance.now() - from < 1_000, `${text.slice(0, 12)} took ${Math.round(performance.now() - from)} ms`);
   }
+});
+
+test("notices: MacNotices.swift noticeTypes matches Host NOTICE_EVENT_TYPES", () => {
+  const swiftPath = resolve(fileURLToPath(import.meta.url), "../../../../native/macos/BunnyA/MacNotices.swift");
+  const source = readFileSync(swiftPath, "utf8");
+  const blockMatch = /let\s+noticeTypes\s*:\s*\[String:\s*\[String\]\]\s*=\s*\[([\s\S]*?)\n\]/.exec(source);
+  assert.ok(blockMatch, "MacNotices.swift must declare noticeTypes as a plain [String: [String]] literal");
+  const parsed: Record<string, string[]> = {};
+  for (const entry of blockMatch[1]!.matchAll(/"([^"]+)"\s*:\s*\[([^\]]*)\]/g)) {
+    const key = entry[1]!;
+    const values = Array.from(entry[2]!.matchAll(/"([^"]+)"/g), (m) => m[1]!);
+    parsed[key] = values;
+  }
+  assert.deepEqual(parsed, NOTICE_EVENT_TYPES);
 });
