@@ -376,6 +376,8 @@ export class ProactiveEngine {
     const parsed = ScheduleSpecSchema.safeParse(raw), now = this.now();
     if (!parsed.success) return { ok: false as const, problems: this.issues(parsed.error, "schedule") };
     const spec = parsed.data, problems = this.validateSchedule(spec, now), next: { at: number; note: string | null }[] = [];
+    if (spec.action.type === "research" && !this.deps.runResearch) problems.push("Scheduled research is not available on this Host.");
+    if (spec.action.type === "goal" && !this.deps.runGoal) problems.push("Scheduled goals are not available on this Host.");
     for (let t = nextSlot(spec.trigger, Math.max(now, spec.startsAt ?? 0)); t !== null && next.length < 3 && t <= spec.expiresAt; t = nextSlot(spec.trigger, t)) next.push({ at: t, note: slotNote(spec.trigger, t) });
     const facts = this.deps.runtime.executorFacts(), task = spec.action.type === "task" ? spec.action : null;
     const steps = task?.spec.steps ?? [], gpu = steps.filter(x => facts.get(x.kind)?.gpu), consequential = steps.filter(x => facts.get(x.kind)?.consequential);
@@ -900,9 +902,9 @@ export class ProactiveEngine {
       action: s.spec.action.type === "remind"
         ? { type: "remind" as const, text: sanitize(s.spec.action.text, 200) }
         : s.spec.action.type === "research"
-          ? { type: "research" as const, question: sanitize(s.spec.action.question, 200) }
+          ? { type: "research" as const, question: sanitize(s.spec.action.question, 500) }
           : s.spec.action.type === "goal"
-            ? { type: "goal" as const, goal: sanitize(s.spec.action.goal, 200), hours: s.spec.action.hours ?? 1, model: s.spec.action.model ?? null }
+            ? { type: "goal" as const, goal: sanitize(s.spec.action.goal, 1000), hours: s.spec.action.hours ?? 1, model: s.spec.action.model ?? null }
             : { type: "task" as const },
       maxRunsPerDay: s.spec.maxRunsPerDay,
       missedPolicy: s.spec.missedPolicy,

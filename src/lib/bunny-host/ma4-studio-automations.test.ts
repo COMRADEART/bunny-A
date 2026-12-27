@@ -419,6 +419,7 @@ test("SA-7 specSummary and recentRuns projections are sanitized, path-safe, and 
 test("SA-8 schedule.draft supports research and goal, refuses secrets, and schedule.run_now handles runner failure cleanly", async () => {
   const rig = await studioRig({
     runResearch: async () => ({ ok: false, reason: "Searching the web needs Claude. Claude is not installed." }),
+    runGoal: async () => ({ ok: true, id: "goal-draft-1" }),
   });
   try {
     // schedule.draft parses research and goal cleanly and produces valid previews.
@@ -465,4 +466,51 @@ test("SA-8 schedule.draft supports research and goal, refuses secrets, and sched
     assert.equal(ran.schedule.recentRuns[0].manual, true);
     assert.equal(ran.schedule.recentRuns[0].outcome, "fail_safe");
   } finally { await rig.close(); }
+});
+
+test("SA-9 specSummary preserves full research (500) and goal (1000) prompts on edit and previewSchedule warns when runners are unavailable", async () => {
+  const longQuestion = "Compare local quantization accuracy across ".padEnd(360, "q");
+  const longGoal = "Audit every module and write regression tests ".padEnd(620, "g");
+  const rig = await studioRig();
+  try {
+    const r = await proactiveCommand(rig.engine, "schedule.create", {
+      spec: {
+        title: "Long research", projectId: "personal",
+        trigger: { type: "daily", time: "08:00", timeZone: "UTC" },
+        action: { type: "research", question: longQuestion },
+        expiresAt: T0 + 30 * DAY,
+      },
+      approve: true,
+    }, WS) as { specSummary: { action: { question: string } } };
+    assert.equal(r.specSummary.action.question.length, 360);
+    assert.equal(r.specSummary.action.question, longQuestion);
+
+    const g = await proactiveCommand(rig.engine, "schedule.create", {
+      spec: {
+        title: "Long goal", projectId: "personal",
+        trigger: { type: "daily", time: "17:00", timeZone: "UTC" },
+        action: { type: "goal", goal: longGoal, hours: 2, model: MODEL },
+        expiresAt: T0 + 30 * DAY,
+      },
+      approve: true,
+    }, WS) as { specSummary: { action: { goal: string; model: string | null } } };
+    assert.equal(g.specSummary.action.goal.length, 620);
+    assert.equal(g.specSummary.action.goal, longGoal);
+    assert.equal(g.specSummary.action.model, MODEL);
+  } finally { await rig.close(); }
+
+  // Without runResearch / runGoal deps wired, previewSchedule reports a clear problem.
+  const bare = await prig();
+  try {
+    const rPreview = await proactiveCommand(bare.engine, "schedule.preview", {
+      spec: {
+        title: "No runner research", projectId: "personal",
+        trigger: { type: "daily", time: "08:00", timeZone: "UTC" },
+        action: { type: "research", question: "AI news" },
+        expiresAt: T0 + 30 * DAY,
+      },
+    }, WS) as { ok: boolean; problems: string[] };
+    assert.equal(rPreview.ok, false);
+    assert.ok(rPreview.problems.some(p => /research is not available/i.test(p)));
+  } finally { await bare.close(); }
 });

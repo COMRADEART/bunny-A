@@ -106,6 +106,7 @@ struct AutomationStudioForm: Equatable {
     var actionKind: AutomationActionKind = .remind
     var prompt: String = ""
     var goalHours: Double = 1.0
+    var goalModel: String? = nil
     var triggerKind: AutomationTriggerKind = .daily
     var time: String = "08:00"
     var weekdays: Set<Int> = [1, 2, 3, 4, 5]
@@ -209,7 +210,7 @@ enum AutomationStudioPresets {
         AutomationPreset(
             id: "hourly-stand-up",
             title: "Hourly stand-up",
-            scheduleSummary: "Weekdays · every 2 hrs (9-17)",
+            scheduleSummary: "Weekdays · every 2h (9-17)",
             description: "Stand up, stretch, and drink water.",
             template: AutomationStudioForm(
                 title: "Hourly stand-up",
@@ -478,6 +479,8 @@ enum AutomationSpecBuilder {
             result.prompt = jsonStr(action, "goal")
             let hours = jsonDouble(action, "hours", default: 1.0)
             result.goalHours = hours > 0 ? hours : 1.0
+            let model = jsonStr(action, "model").trimmingCharacters(in: .whitespacesAndNewlines)
+            result.goalModel = model.isEmpty ? nil : model
         default:
             return nil
         }

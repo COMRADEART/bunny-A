@@ -374,7 +374,7 @@ extension AppStore {
     func saveAutomationStudio() async {
         guard automationsBusy.insert("studio-save").inserted else { return }
         defer { automationsBusy.remove("studio-save") }
-        let model = automationStudioForm.actionKind == .goal ? automationModel : nil
+        let model = automationStudioForm.actionKind == .goal ? (automationStudioForm.goalModel ?? automationModel) : nil
         switch AutomationSpecBuilder.buildSpec(from: automationStudioForm, model: model) {
         case .failure(let error):
             automationStudioError = error.message
@@ -415,9 +415,16 @@ extension AppStore {
         automationToStop = nil
         let res = await sendCommand("schedule.run_now", data: ["id": id])
         if res.ok {
-            automationProblem = nil
+            let payload = jsonDict(res.data, "data") ?? res.data
+            let outcome = jsonStr(payload, "outcome")
+            let reason = jsonStr(payload, "reason")
             await refreshState()
-            showToast("Ran \(title.isEmpty ? "automation" : title)")
+            if outcome == "fail_safe" || outcome == "defer" {
+                automationProblem = (id, version, reason.isEmpty ? "Could not run now." : reason)
+            } else {
+                automationProblem = nil
+                showToast("Ran \(title.isEmpty ? "automation" : title)")
+            }
         } else {
             automationProblem = (id, version, "Could not run now: \(res.error ?? "Bunny did not say why.")")
             await refreshState()

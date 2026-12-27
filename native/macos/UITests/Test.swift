@@ -961,7 +961,7 @@ extension Test {
       "trigger": "Fri 17:00 (UTC)", "action": "goal", "nextAt": now.timeIntervalSince1970 * 1000 + 86_400_000,
       "specSummary": [
         "trigger": ["type": "daily", "time": "17:00", "timeZone": "UTC", "days": [5]],
-        "action": ["type": "goal", "goal": "Audit open project TODOs", "hours": 2.0],
+        "action": ["type": "goal", "goal": "Audit open project TODOs", "hours": 2.0, "model": "qwen3.5:9b"],
         "maxRunsPerDay": 4, "missedPolicy": "skip",
       ],
       "recentRuns": [],
@@ -975,7 +975,7 @@ extension Test {
     let hydratedResearch = AutomationSpecBuilder.form(fromScheduleRow: researchRow)
     precondition(hydratedResearch?.actionKind == .research && hydratedResearch?.prompt == "Latest local AI model releases" && hydratedResearch?.time == "08:30")
     let hydratedGoal = AutomationSpecBuilder.form(fromScheduleRow: goalRow)
-    precondition(hydratedGoal?.actionKind == .goal && hydratedGoal?.goalHours == 2.0)
+    precondition(hydratedGoal?.actionKind == .goal && hydratedGoal?.goalHours == 2.0 && hydratedGoal?.goalModel == "qwen3.5:9b")
     precondition(AutomationSpecBuilder.form(fromScheduleRow: taskRow) == nil, "file task row must not hydrate studio editor")
 
     // 4. Studio Host commands via FakeHost: preview, create+approve, edit+approve, run_now
@@ -988,7 +988,7 @@ extension Test {
 
     host.answer = { action, _ in
       switch action {
-      case "schedule.preview": return FakeHost.ok(["ok": true, "problems": [], "willDo": "Runs a web research briefing.", "reads": ["Web search (checked sources)"], "next": [["at": now.timeIntervalSince1970 * 1000 + 3_600_000, "note": NSNull()]], "approvalUntil": now.timeIntervalSince1970 * 1000 + 30 * 86_400_000, "expiresAt": now.timeIntervalSince1970 * 1000 + 365 * 86_400_000])
+      case "schedule.preview": return FakeHost.ok(["ok": true, "problems": [], "willDo": ["Runs a web research briefing."], "reads": ["Web search (checked sources)"], "next": [["at": now.timeIntervalSince1970 * 1000 + 3_600_000, "note": NSNull()]], "approvalUntil": now.timeIntervalSince1970 * 1000 + 30 * 86_400_000, "expiresAt": now.timeIntervalSince1970 * 1000 + 365 * 86_400_000])
       case "schedule.create": return FakeHost.ok(["id": "sch-new", "state": "ACTIVE"])
       case "schedule.update": return FakeHost.ok(["id": "sch-res", "state": "ACTIVE"])
       case "schedule.run_now": return FakeHost.ok(["outcome": "execute", "reason": "Research started.", "runId": "research:r9"])
@@ -1014,6 +1014,13 @@ extension Test {
 
     wait { await s.runAutomationNow(researchRow) }
     precondition(host.sent.last?.action == "schedule.run_now" && host.sent.last?.data["id"] as? String == "sch-res")
+
+    // When schedule.run_now returns defer/fail_safe, show inline problem instead of green "Ran" toast.
+    s.toastMessage = nil; s.automationProblem = nil
+    host.answer = { _, _ in FakeHost.ok(["outcome": "defer", "reason": "The schedule reached its runs for today.", "runId": NSNull()]) }
+    wait { await s.runAutomationNow(researchRow) }
+    precondition(s.toastMessage == nil && s.automationProblem?.text == "The schedule reached its runs for today.", "defer must surface inline problem, not green toast")
+    s.automationProblem = nil
 
     // 5. Visual snapshots across 820, 1040, 1440 for Sidebar+Chat, Collapsed+Inspector, and Automations Studio with History open
     s.config.sidebarCollapsed = false; s.config.inspectorOpen = false; s.selectedTab = .chat
