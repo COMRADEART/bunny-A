@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Hourly/interval and monthly automations:** Added `interval` (every 30 minutes to 12 hours, optional daily `from HH:MM to HH:MM` window and days, restarting daily on wall time within the 48 runs/day limit) and `monthly` (day 1-31, clamping to the last day of shorter months) schedule triggers with DST-safe slot handling and matching options in the browser schedule form.
+- **Typed automations and Mac `Tasks > Automations`:** Added a deterministic Host schedule grammar (`schedule.draft`) and one-step `schedule.create` approval. In Mac Chat, `/every ...`, `/remind ...`, or starting a message with `remind me ...` (Auto/Ask mode) previews the next three runs and read scope before starting on **Start it**; **Tasks > Automations** lists schedules with approve/pause/resume/stop controls and dismissible reminders/results.
+- **Native macOS notifications:** Added opt-in **Settings > General > Mac notifications** backed by the Host's `notification.decide` rules (quiet hours, redaction, deduplication, 15-minute freshness window, foreground suppression except reminders, plain-English titles, and `goal.needs_owner` when a Goal stops by itself). Clicking a banner opens Approvals, Tasks > Automations, or Chat.
+- **Shared memory in Goals:** Goals now query shared memory before planning, steps, and review (capped at 1,500 characters and 15% of prompt budget, whole notes only). Notes marked "Stays on this Mac" are only passed to models confirmed running locally and are never persisted to `goals.json` or emitted in events.
+
 ## 28.0.0-beta.1 (Windows) / 2.3 (Android) — unreleased
 
 First public beta.

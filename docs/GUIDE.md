@@ -51,6 +51,8 @@ Type `/` in the input box to see them.
 | `/build` | Drafts a Mission for a project; also `/task`, `/do`, `/mission` |
 | `/research <question>` | Looks a question up on the web and checks every quote (see [Research](#research-answers-with-checked-sources)) |
 | `/skydive` | Starts a research dive; also `/dive` |
+| `/every <when> <what>` | Drafts a repeating automation (see [Automations](#automations)) |
+| `/remind <when> <what>` | Drafts a one-time or repeating reminder (see [Automations](#automations)) |
 | `/noca` | Plans a computer-agent run |
 | `/review` | Looks for bugs and security problems in a file or code |
 | `/fix` | Finds the cause of an error, with a small change and a check |
@@ -84,6 +86,30 @@ page in a locked-down browser and uses it: it fills in forms, clicks buttons and
 - When Ollama is down or the memory is full, it waits and tries again by itself.
 - Pause, stop, or add a remark at any time. The finished files are in SkyDrive; **Open result** shows the page.
 - Different models do different parts: one plans, another writes and reviews. `/models` shows which ones, and why.
+- **Shared memory:** Goals read saved notes that fit the goal and your remarks before planning, before each step, and before reviewing. Notes take at most 1,500 characters and 15% of the prompt budget, and only whole notes are included. Notes marked **Stays on this Mac** are only passed to models confirmed to run locally on this machine (if Bunny cannot tell, they are held back). Retrieved notes are never saved to `goals.json` or sent in events, and if lookup fails or takes too long, the goal continues without them.
+
+## Automations
+
+Schedule reminders or file checks and summaries in the browser form or by typing in Mac Chat.
+
+### Repeating schedules
+- **Every few hours or minutes (interval):** runs every 30 minutes up to every 12 hours, with an optional daily window (`from HH:MM to HH:MM`, defaulting to `00:00` to `23:59`) and optional days of the week. Slots restart each day on local wall time, and clock changes never run the same instant twice. The 30-minute minimum keeps schedules within the 48 runs per day limit.
+- **Every month (monthly):** runs on a chosen day from 1 to 31 (or the last day of the month). In shorter months it runs on the last day of that month, and the preview notes when that happens.
+- Both options are also available under **When** in the browser's **New schedule** form (**Every few hours or minutes** and **Every month**).
+
+### Typing automations in Chat (Mac)
+Type `/every ...`, `/remind ...`, or start a message with `remind me ...` in **Auto** or **Ask** mode:
+
+- Examples: `/every weekday at 8:00 remind me to check the mail`, `/every 2 hours from 9 to 17 drink water`, `/every month on the 15th at 9:00 pay rent`, `/remind tomorrow at 18:00 to call Anna`, or `/every day at 18:00 summarize notes.md in MyFolder` (for registered folders, using a local model on this Mac).
+- Bunny reads the sentence with a fixed grammar (no model) and never guesses. If a time is missing or unclear, it asks and gives an example instead of creating anything.
+- Before anything runs, a card in Chat shows how Bunny understood it, the next three runs, and any folder or file it will read. Click **Start it** to create and approve it in one step, or **Cancel** to drop the draft.
+- One-time automations end a day after their run. Repeating automations run for a year, and Bunny asks you to renew approval every 30 days.
+
+### Managing automations on Mac (`Tasks → Automations`)
+Open **Tasks (`⌘2`) → Automations** to see all running, awaiting-approval, paused, and finished automations with their status and next run time.
+
+- Use **Approve**, **Pause**, **Resume**, or **Stop** directly on any item, or click **New** to draft one in Chat.
+- Review **Latest reminders and results** and click **Dismiss** when you are done with them. Monitors are still managed on the browser page.
 
 ## Security rounds
 
@@ -165,6 +191,7 @@ Open **Tasks (`⌘2`)** to supervise autonomous work:
   - **Submit Multi-Agent Mission:** Draft a Planner → Worker → Tester execution plan for a project.
   - **New Agent Team:** Define an objective + testable requirements (`html_id`, `markdown_heading`, etc.) to build deliverables in a dedicated output folder.
 - **Connected Sub-Tab:** Create a local-only **Persistent Task** with explicit read-only folder grants, pinned local model, and step-by-step review before creation.
+- **Automations Sub-Tab:** View active, awaiting-approval, paused, and finished automations, approve/pause/resume/stop them, and dismiss recent reminders and results (see [Automations](#automations)).
 - **History Sub-Tab:** Audit finished tasks, missions, and canonical Host receipt chains.
 
 ---
@@ -194,7 +221,7 @@ Your private local-first file vault stored at **`~/BunnySkyDrive/`** (synced acr
 
 ## Memory (`⌘5`)
 
-One shared memory for the chat, every task, every Mission and all four agents. What you tell Bunny once, they all know.
+One shared memory for the chat, every task, every Mission, Goals, and all four agents. What you tell Bunny once, they all know.
 
 - **Add something:** type `/remember Export: always GLB` in the chat, or fill in a name and a text under Memory. Passwords and keys are refused.
 - **How it is used:** before a request starts, Bunny looks for entries that fit its meaning and adds at most six of them. It prefers one note too many to a missed one. A Mission gets the eight closest, because a rule can matter for work that hardly mentions it. The chat shows them as `Memory: …`. A request that needs none stays as you typed it.
@@ -210,7 +237,7 @@ One shared memory for the chat, every task, every Mission and all four agents. W
 - **Find, forget:** *Find* shows what an agent would be given for a question. *Forget* deletes an entry for good.
 - **Search by meaning** needs the small model `nomic-embed-text` (`ollama pull nomic-embed-text`). Without it Bunny only finds entries that share words with the request.
 
-Phones cannot see or use the memory. Team Missions, workers and Goals do not read it yet.
+Phones cannot see or use the memory. Team Missions and workers do not read it yet.
 
 ---
 
@@ -226,7 +253,8 @@ Available inline in **Chat** (bottom voice bar), inside **Live Skydive (`⌘D`)*
 ## Glass Notch and Settings (`⌘6`)
 
 - **Glass Notch (`⌘G`):** Stays docked along any screen edge (drag to snap to Top / Right / Bottom / Left; auto-hides during fullscreen video/apps). Shows animated Personal Agent status chips, approval alerts, and live voice meter.
-- **Settings → General & Notch:** Change Notch edge, theme (`System`, `Light`, `Dark`, `HighContrast`), reduced motion, and check local macOS AI ecosystem status (Ollama, MLX, ComfyUI, Blender, CLI).
+- **Settings → General & Notch:** Change Notch edge, theme (`System`, `Light`, `Dark`, `HighContrast`), reduced motion, turn on **Mac notifications**, and check local macOS AI ecosystem status (Ollama, MLX, ComfyUI, Blender, CLI).
+- **Mac notifications (`Settings → General → Mac notifications`):** Off by default until you switch it on; macOS asks for permission only then. Banners use the Host's own notification rules, quiet hours, redaction (file paths, tokens, and email addresses are hidden), and deduplication, and skip events older than 15 minutes. While Bunny is in front, only reminders show as banners (and if Mac notifications are off, due reminders appear as an in-app notice inside Bunny). Clicking a banner opens **Approvals** (when approval is needed), **Tasks → Automations** (for reminders and schedules), or **Chat** (for finished, failed, or needs-your-input work).
 - **Settings → Models:** Inspect discovered local/cloud providers, configure routing policy, or refresh Ollama discovery.
 - **Settings → Connections:** Add keys and accounts for cloud models. Bunny can check a Google key but does not run work on Gemini.
 - **Settings → Pairing:** Generate a one-time pairing code to connect the **iOS** or **Android** companion app (paired devices can chat locally, browse SkyDrive, monitor/cancel SkyDives, and supervise/emergency-stop Live Skydive while workstation-only controls stay locked to your Mac/PC).
