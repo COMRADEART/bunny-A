@@ -27,8 +27,9 @@ A fixed grammar in the Host, `ma4/schedule-text.ts`: pure, no model, never guess
   `{ ok: true, spec, say, preview }` (`preview` is what `schedule.preview` returns) or `{ ok: false, problem, example }`.
 - `schedule.create { spec, approve: true }` creates and approves in one go, so no "please approve" notice appears for something the owner just started. Workstation only, as both parts are today.
 - When: `every hour`, `hourly`, `every 2 hours`, `every 45 minutes`, each with `from 9 to 17` and `on weekdays`; `every day`, `daily`, `every weekday`, `weekends`,
-  `every monday and thursday`; `every month on the 15th`, `on the 1st of every month`; `today`, `tomorrow`, `on 2027-01-05`, `in 20 minutes`, `in 2 hours`, or only `at 18:00` (the next one).
-  Times: `8:00`, `20:30`, `8am`, `8.30 pm`, `noon`, `midnight`. A bare 1 to 6 could be morning or afternoon, so Bunny asks. A missing time is asked for, not assumed.
+  `every monday and thursday`; `every month on the 15th`, `on the 1st of every month`; `today`, `tomorrow`, `on 2027-01-05`, `on January 5` (the next one), `in 20 minutes`, `in 2 hours`, or only `at 18:00` (the next one).
+  Times: `8:00`, `20:30`, `8am`, `8.30 pm`, `noon`, `midnight`. A bare 1 to 6 could be morning or afternoon, so Bunny asks. A missing time is asked for, not assumed. `next Friday` and `12/31` are asked back too.
+  An example never repeats a time that was not understood: copied, it would set the wrong day.
 - What: `remind me to ...`, or any other words, is a reminder with those words. `summarize <file> in <folder>` and `check <file> in <folder>` read files from a folder the owner registered; summaries use the local `model` given.
 - The "when" may stand before or after the "what".
 - A one-time automation ends a day after its run. A repeating one lasts a year, and Bunny asks again when the approval ends after 30 days, as today.

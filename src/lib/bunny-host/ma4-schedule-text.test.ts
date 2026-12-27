@@ -77,6 +77,11 @@ const CASES: readonly Case[] = [
   ["remind me to check the kettle in 20 minutes", { ok: true, trigger: { type: "once", at: "2026-10-24T12:20", timeZone: "UTC" }, remind: "check the kettle", missedPolicy: "run_once" }],
   ["at 18:00 shut down the test rig", { ok: true, trigger: { type: "once", at: "2026-10-24T18:00", timeZone: "UTC" }, remind: "shut down the test rig", missedPolicy: "run_once" }],
   ["at 09:00 check the oven", { ok: true, trigger: { type: "once", at: "2026-10-25T09:00", timeZone: "UTC" }, remind: "check the oven", missedPolicy: "run_once" }],
+  ["remind me on january 5 at 9:00 to renew the passport", { ok: true, trigger: { type: "once", at: "2027-01-05T09:00", timeZone: "UTC" }, remind: "renew the passport", sayMatch: /Tuesday 5 January 2027/ }],
+  ["remind me Dec 24th at 18:00 to wrap gifts", { ok: true, trigger: { type: "once", at: "2026-12-24T18:00", timeZone: "UTC" }, remind: "wrap gifts" }],
+  ["renew the passport on the 5th of January 2027 at 9:00", { ok: true, trigger: { type: "once", at: "2027-01-05T09:00", timeZone: "UTC" }, remind: "renew the passport" }],
+  ["remind me on 24 October at 18:00 to call Sam", { ok: true, trigger: { type: "once", at: "2026-10-24T18:00", timeZone: "UTC" }, remind: "call Sam" }],
+  ["remind me tomorrow at 9:00 to prepare the January 5 meeting", { ok: true, trigger: { type: "once", at: "2026-10-25T09:00", timeZone: "UTC" }, remind: "prepare the January 5 meeting" }],
   ["remind me at midnight to lock the door", { ok: true, trigger: { type: "once", at: "2026-10-25T00:00", timeZone: "UTC" }, remind: "lock the door", missedPolicy: "run_once" }],
 
   // ── time zones, capitals, extra spaces, "a.m." / "p.m.", owner's exact words ──
@@ -136,6 +141,13 @@ const CASES: readonly Case[] = [
   ["remind me tonight to call Sam", { ok: false, problemMatch: /do not know/i }],
   ["every day at 18:00 check STATUS.md in SecretFolder", { ok: false, problemMatch: /know no folder.*Atlas Docs, Notes/, noPaths: true }],
   ["every day at 18:00 summarize STATUS.md in Atlas Docs", { ok: false, problemMatch: /Choose a local model first/i, ctx: { model: undefined } }],
+  ["remind me next friday at 10 to go", { ok: false, problemMatch: /2026-10-30 or 2026-11-06/ }],
+  ["remind me this friday at 10 to go", { ok: false, problemMatch: /2026-10-30/ }],
+  ["remind me on 12/31 at 9:00 to celebrate", { ok: false, problemMatch: /year-month-day/ }],
+  ["remind me on february 30 at 9:00 to call Sam", { ok: false, problemMatch: /not a date/ }],
+  ["remind me on january 5 to renew the passport", { ok: false, problemMatch: /At what time/ }],
+  ["remind me to take pills every day at 8 and 20", { ok: false, problemMatch: /do not understand the time/i }],
+  ["remind me 10 min before 5pm to leave", { ok: false, problemMatch: /do not understand the time/i }],
   ["remind me tomorrow at 9:00", { ok: false, problemMatch: /What should I remind you of/i }],
   ["call Sam", { ok: false, problemMatch: /When should that happen/i }],
   ["remind me tomorrow to call Sam at 9:00", { ok: false, problemMatch: /whole time in one place/i }],
@@ -186,6 +198,16 @@ test(`QW-A parser table (${CASES.length} sentences): every accepted form validat
         assert.equal(ex.ok, true, `example for ${JSON.stringify(sentence)} failed to parse: ${JSON.stringify(result.example)} -> ${!ex.ok ? ex.problem : ""}`);
       }
     }
+  }
+});
+
+test("an example never carries a time that was not understood: copied, it would set the wrong day", () => {
+  for (const sentence of ["remind me next friday at 10 to go", "remind me on 12/31 at 9:00 to celebrate", "remind me 12/31 at 9:00 to celebrate", "remind me to take pills every day at 8 and 20", "remind me sometime in march to renew the passport"]) {
+    const r = parseSchedule(sentence, CTX);
+    assert.equal(r.ok, false, sentence);
+    const again = parseSchedule(r.ok ? "" : r.example, CTX);
+    assert.ok(again.ok && again.spec.action.type === "remind", sentence);
+    if (again.ok && again.spec.action.type === "remind") assert.equal(again.spec.action.text, "call Sam", sentence);
   }
 });
 

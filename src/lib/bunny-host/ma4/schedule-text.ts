@@ -35,6 +35,7 @@ export const everyText = (minutes: number) => minutes === 60 ? "hour" : minutes 
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const MONTH_OF = new Map<string, number>([...MONTHS.flatMap((m, i) => [[m.toLowerCase(), i + 1], [m.slice(0, 3).toLowerCase(), i + 1]] as [string, number][]), ["sept", 9]]);
 const SHORT_DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const DAY_OF = new Map<string, number>([...DAYS.flatMap((d, i) => [[d.toLowerCase(), i], [`${d.toLowerCase()}s`, i]] as [string, number][]), ...SHORT_DAYS.map((d, i) => [d, i] as [string, number]), ["tues", 2], ["thur", 4], ["thurs", 4]]);
 const NUMBER = new Map(["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"].map((w, i) => [w, i + 1]).concat([["a", 1], ["an", 1], ["fifteen", 15], ["twenty", 20], ["thirty", 30], ["forty-five", 45], ["ninety", 90]]) as [string, number][]);
@@ -166,6 +167,23 @@ class Sentence {
     if (!on && !monthly) return null;
     return { kind: "monthday", n, monthly, end: j, ask: n < 1 || n > 31 ? ask(`A month has no day ${n}.`, MONTHLY) : undefined };
   }
+  /** "january 5", "5 january", "on the 5th of january", each also with a year. Without one, the next time that day comes. */
+  private namedDate(i: number): Part | null {
+    let j = this.w(i) === "on" ? i + 1 : i;
+    if (this.w(j) === "the") j++;
+    const dayAt = (k: number) => { const m = /^(\d{1,2})(?:st|nd|rd|th)?$/.exec(this.w(k)); return m ? Number(m[1]) : null; };
+    let month = MONTH_OF.get(this.w(j));
+    const day = dayAt(month ? j + 1 : j);
+    if (day === null) return null;
+    if (!month) { if (this.w(j + 1) === "of") j++; month = MONTH_OF.get(this.w(j + 1)); }
+    if (!month) return null;
+    let end = j + 2;
+    const text = (year: number) => `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`, today = this.day(0), thisYear = Number(today.slice(0, 4));
+    const said = /^20\d{2}$/.test(this.w(end)) ? Number(this.w(end++)) : null, date = text(said ?? (text(thisYear) < today ? thisYear + 1 : thisYear));
+    return { kind: "date", date, end, ask: realDate(date) ? undefined : ask(`${quote(this.text(i, end))} is not a date.`, this.onDay()) };
+  }
+  /** An example with a date that is surely ahead. */
+  onDay(day = this.day(7)) { return `remind me on ${day} at 9:00 to call Sam`; }
   private unknown(i: number, end: number, hint: string, example = REPEAT): Part { return { kind: "other", end, ask: ask(`I do not know ${quote(this.text(i, end))}. ${hint}`, example) }; }
 
   /** The part of a "when" that starts at this word, or null. */
@@ -180,7 +198,16 @@ class Sentence {
     const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(this.w(i + on));
     if (iso) {
       const date = `${iso[1]}-${iso[2].padStart(2, "0")}-${iso[3].padStart(2, "0")}`;
-      return { kind: "date", date, end: i + on + 1, ask: realDate(date) ? undefined : ask(`${date} is not a date.`, `remind me on ${this.day(7)} at 9:00 to call Sam`) };
+      return { kind: "date", date, end: i + on + 1, ask: realDate(date) ? undefined : ask(`${date} is not a date.`, this.onDay()) };
+    }
+    const named = this.namedDate(i);
+    if (named) return named;
+    // 5/1 is in May for some and in January for others.
+    if (on && /^\d{1,2}\/\d{1,2}(\/\d{2,4})?$/.test(next)) return { kind: "date", end: i + 2, ask: ask(`${quote(next)} can be read in two ways. Write the date as year-month-day, such as ${this.day(7)}.`, this.onDay()) };
+    const weekday = this.w(i + on) === "next" || this.w(i + on) === "this" ? DAY_OF.get(this.w(i + on + 1)) : undefined;
+    if (weekday !== undefined) {
+      const away = (weekday - new Date(`${this.day(0)}T00:00Z`).getUTCDay() + 7) % 7 || 7, first = this.day(away), end = i + on + 2, said = quote(this.text(i + on, end));
+      return { kind: "date", end, ask: ask(this.w(i + on) === "next" ? `${said} can be ${first} or ${this.day(away + 7)}. Say which date.` : `Say the date for ${said}, such as ${first}.`, this.onDay(first)) };
     }
     if (w === "daily" || w === "everyday") return { kind: "daily", end: i + 1 };
     if (w === "hourly") return { kind: "interval", n: 60, end: i + 1 };
@@ -383,7 +410,11 @@ function read(text: string, ctx: DraftContext): Draft {
   }
   if (!when) {
     for (let i = from; i < n && !when; i++) { const x = s.when(i); if (x?.end === n) when = x; }
-    if (!when) return ask("When should that happen? Say it at the start or at the end.", clearly("tomorrow at 9:00", s.text(from, n)));
+    if (!when) {
+      // Words that were not understood stay out of the example: with them, it would set another day than the one that was meant.
+      for (let i = from; i < n; i++) if (s.isTimeWord(i) && !s.isThing(i)) return ask(`I do not understand the time in this. Say one time at the start or at the end, with a date such as ${s.day(7)}.`, s.onDay());
+      return ask("When should that happen? Say it at the start or at the end.", clearly("tomorrow at 9:00", s.text(from, n)));
+    }
     const before = when.start - 1, r = resolve(when.parts, s);
     if (!("trigger" in r) && !r.missing) return r;
     const other = s.also(when, from, when.start);
