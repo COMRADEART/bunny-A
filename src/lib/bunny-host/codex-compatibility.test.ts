@@ -19,14 +19,14 @@ import { FIXTURE_FEATURES, FIXTURE_HELP, FIXTURE_INVALID, fixtureProbe, fixtureS
 
 const hooks: AdapterHooks = { output: () => {}, event: () => {}, session: () => {} };
 const ready = () => ({ ...providerBase("codex"), installed: true, authenticated: true, availability: "ready" as const, capabilities: ["text", "filesystem", "terminal"], current_model: "fixture", models: ["fixture"], securityCompatibility: simulatedCodexProfile() });
-function standIn(script: string, options: { version?: string; help?: string; versionCode?: number; helpCode?: number; timeout?: boolean; parserRejects?: boolean; acceptsInvalid?: boolean; features?: string; marker?: string } = {}) {
+function standIn(script: string, options: { version?: string; help?: string; versionCode?: number; helpCode?: number; timeout?: boolean; parserRejects?: boolean; acceptsInvalid?: boolean; features?: string; invalid?: string; marker?: string } = {}) {
   writeFileSync(script, `import {appendFileSync} from 'node:fs';
 const args=process.argv.slice(2);
 if(args.includes('--version')) { ${options.timeout ? "setTimeout(()=>{},10000);" : `console.log(${JSON.stringify(options.version ?? "codex-cli 0.153.4")}); process.exitCode=${options.versionCode ?? 0};`} }
 else if(args.includes('--help')) { console.log(${JSON.stringify(options.help ?? FIXTURE_HELP)}); process.exitCode=${options.helpCode ?? 0}; }
 else if(args.includes('features')) {
   const invalid=args.some(arg=>arg.includes('bunny_t2_invalid'));
-  if(${!!options.parserRejects} || (invalid && !${!!options.acceptsInvalid})) { console.error(${JSON.stringify(FIXTURE_INVALID)}); process.exitCode=1; }
+  if(${!!options.parserRejects} || (invalid && !${!!options.acceptsInvalid})) { console.error(${JSON.stringify(options.invalid ?? FIXTURE_INVALID)}); process.exitCode=1; }
   else console.log(${JSON.stringify(options.features ?? FIXTURE_FEATURES)});
 } else {
   ${options.marker ? `appendFileSync(${JSON.stringify(options.marker)},'model session started\\n');` : ""}
@@ -57,7 +57,7 @@ test("T2: an exact explicitly registered stand-in validates read and write with 
   } finally { env.cleanup(); }
 });
 
-for (const version of ["codex-cli 0.999.0", "codex-cli 0.1.0", "codex-cli 0.153.5", "codex-cli 99.0.0", "codex-cli 0.153.4-beta", "codex-cli 0.180.0-alpha.5.1"]) test(`T2: ${version} cannot inherit an exact-version entry`, async () => {
+for (const version of ["codex-cli 0.999.0", "codex-cli 0.1.0", "codex-cli 0.153.5", "codex-cli 99.0.0", "codex-cli 0.153.4-beta", "codex-cli 0.180.0-alpha.5.1", "codex-cli 0.180.0-alpha-5", "codex-cli 0.153.4+build.7"]) test(`T2: ${version} cannot inherit an exact-version entry`, async () => {
   const env = await fixture({ version });
   try {
     assert.equal(env.profile.compatibilityClass, "UNVALIDATED");
@@ -87,6 +87,19 @@ test("T2: a preview version without the safety options is recognised as such, so
   try {
     assert.equal(env.profile.compatibilityClass, "UNSUPPORTED"); assert.match(env.profile.reason, /--sandbox read-only support unavailable/);
     assert.equal(codexCompatibilityFresh({ ...ready(), securityCompatibility: env.profile }, Date.now(), {}).ok, false);
+    assert.equal(existsSync(env.marker), false);
+  } finally { env.cleanup(); }
+});
+const NEWER_ANSWER = "unknown variant `bunny_t2_invalid`, expected one of `elevated`, `unelevated`, `mxc`\n in `windows.sandbox`";
+test("T2: a newer Codex that knows one more Windows sandbox, or a feature under development, passes the same checks", async () => {
+  const env = await fixture({ invalid: NEWER_ANSWER, features: FIXTURE_FEATURES.replace("apps\tstable", "apps\tunder development") });
+  try { assert.equal(env.profile.compatibilityClass, "VALIDATED", env.profile.reason); } finally { env.cleanup(); }
+});
+for (const options of [{ invalid: "something else went wrong" }, { features: FIXTURE_FEATURES.replace("apps\tstable\tfalse\n", "") }]) test(`T2: an unclear answer ${JSON.stringify(options).slice(0, 40)} proves nothing: no Mission, but a normal request may start`, async () => {
+  const env = await fixture(options);
+  try {
+    assert.equal(env.profile.compatibilityClass, "UNVALIDATED"); assert.throws(() => env.adapter.launch(env.task, hooks), /excluded/);
+    assert.equal(codexCompatibilityFresh({ ...ready(), securityCompatibility: env.profile }, Date.now(), {}).ok, true);
     assert.equal(existsSync(env.marker), false);
   } finally { env.cleanup(); }
 });
