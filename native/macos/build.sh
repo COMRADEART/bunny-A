@@ -38,6 +38,8 @@ swiftc -O \
   "$SRC_DIR/AppUpdate.swift" \
   "$SRC_DIR/MacNotices.swift" \
   "$SRC_DIR/Automations.swift" \
+  "$SRC_DIR/AutomationsStudio.swift" \
+  "$SRC_DIR/WorkspaceSidebar.swift" \
   "$SRC_DIR/Screens.swift" \
   "$SRC_DIR/BunnyAApp.swift" \
   -o "$APP_BUNDLE/Contents/MacOS/BunnyA"

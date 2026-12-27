@@ -18,7 +18,11 @@ after you add a key for it and allow it.
 | **`Enter`** (in Chat) | Send message / run command |
 | **`Shift + Enter`** (in Chat) | Insert new line in composer |
 | **`↑` / `↓`** (empty composer) | Recall previous / next prompt |
-| **`⌘1` – `⌘6`** | Switch tabs: Chat (`⌘1`), Tasks (`⌘2`), SkyDrive (`⌘3`), Approvals (`⌘4`), Memory (`⌘5`), Settings (`⌘6`) |
+| **`⌘1` to `⌘7`** | Switch sections: Chat (`⌘1`), Automations (`⌘2`), Tasks & Agents (`⌘3`), SkyDrive (`⌘4`), Approvals (`⌘5`), Memory (`⌘6`), Settings (`⌘7`) |
+| **`⌘,`** | Open **Settings** |
+| **`⌘N`** | Start a **New chat** |
+| **`⌘\`** | Show or hide the left sidebar |
+| **`⌥⌘I`** | Show or hide the **Activity** inspector in Chat |
 | **`⌘G`** | Toggle the floating **Glass Notch** |
 | **`⌘R`** | Refresh live Host state |
 
@@ -26,9 +30,18 @@ When a newer Mac app was installed while Bunny is open, a line at the top says s
 
 ---
 
-## Chat
+## Chat and Workspace Sidebar
 
 Open **Chat (`⌘1`)** to talk with **Bunny (Main)** or any of the 4 Personal Agents (**Gada**, **Spear**, **Vishnu Chakra**, **Sword**).
+
+### Collapsible Left Sidebar (Mac)
+Toggle the left sidebar anytime with the sidebar button or **`⌘\`**.
+- **New chat (`⌘N`):** Starts a fresh conversation while keeping previous chats saved.
+- **Search chats:** Filters saved chats live by title and message text.
+- **Top-level navigation:** Jump directly to **Chat (`⌘1`)**, **Automations (`⌘2`)** (with an active count badge), **Tasks & Agents (`⌘3`)**, **SkyDrive (`⌘4`)**, **Approvals (`⌘5`)** (with a pending count badge), **Memory (`⌘6`)**, and **Settings (`⌘,` or `⌘7`)**.
+- **Projects:** Click any registered project to jump straight into Chat with that project selected.
+- **Recent chats:** Grouped into **Today**, **Yesterday**, and **Earlier**, with inline delete confirmation.
+- **Activity inspector (`⌥⌘I`):** Chat stays centered and uncluttered by default. Toggle **Activity** in the top bar (or press **`⌥⌘I`**) whenever you want the right-hand activity panel open.
 
 ### Execution Modes (Pills above the input box)
 - **`Auto`** (default) — Just type. Bunny answers a question, offers to look it up on the web when it needs sources (see [Research](#research-answers-with-checked-sources)), or prepares work as a **Mission**; work never runs before you approve it. A model on this Mac decides, never a cloud model. A button under the newest message goes the other way: **Make it a Mission** or **Just answer**. A follow-up such as "make it blue" takes your last question and its answer along, and the card says so.
@@ -90,27 +103,42 @@ page in a locked-down browser and uses it: it fills in forms, clicks buttons and
 
 ## Automations
 
-Schedule reminders or file checks and summaries in the browser form or by typing in Mac Chat.
+Schedule reminders, research briefings, autonomous goal runs, or file checks and summaries in the Visual Automations Studio on Mac, in the browser form, or by typing in Mac Chat.
+
+### Visual Automations Studio (`Automations`, `⌘2`)
+Open **Automations (`⌘2`)** from the left sidebar (also available under **Tasks & Agents → Automations**) to build and manage schedules visually:
+
+- **One-click presets:** Start from 5 ready-made templates and adjust the title, prompt, or time before starting:
+  - **Morning brief:** Daily at 08:00, Reminder.
+  - **Research digest:** Weekdays at 08:30, Research briefing.
+  - **Hourly stand-up:** Weekdays, every 2 hours from 09:00 to 17:00, Reminder.
+  - **Weekly goal sprint:** Fridays at 17:00, 1 hr Goal run.
+  - **Monthly check-in:** Monthly on day 1 at 09:00, Reminder.
+- **Visual Create / Edit builder:** Click **New automation**, pick a preset, or click **Edit** on any reminder, research, or goal automation to set the action type (`Reminder`, `Research briefing`, or `Goal run`), schedule cadence (`Daily`, `Every few hours`, `Monthly`, or `Once`), days, and times. Click **Preview runs** to check the next 3 runs and what Bunny will read, then click **Start automation** (or **Save changes** when editing) to save and approve in one step. File-task schedules continue to be managed via Chat or the browser page.
+- **Run now:** On any active automation, click **Run now** to run it immediately (`schedule.run_now`) without shifting its next scheduled slot.
+- **Run history:** Click **History (N)** on an automation row to expand its recent run log (`recentRuns`, up to 8 entries) with timestamp, outcome badge, a `Manual` tag for Run now triggers, and a short status note.
+- **Controls & alerts:** Use **Approve**, **Pause**, **Resume**, or **Stop** directly on any item, click **Type in chat** to draft a `/every` command in Chat, and click **Dismiss** on entries under **Latest reminders and results**. Monitors are still managed on the browser page.
 
 ### Repeating schedules
 - **Every few hours or minutes (interval):** runs every 30 minutes up to every 12 hours, with an optional daily window (`from HH:MM to HH:MM`, defaulting to `00:00` to `23:59`) and optional days of the week. Slots restart each day on local wall time, and clock changes never run the same instant twice. The 30-minute minimum keeps schedules within the 48 runs per day limit.
 - **Every month (monthly):** runs on a chosen day from 1 to 31 (or the last day of the month). In shorter months it runs on the last day of that month, and the preview notes when that happens.
-- Both options are also available under **When** in the browser's **New schedule** form (**Every few hours or minutes** and **Every month**).
+- Both options are available in the Visual Automations Studio and under **When** in the browser's **New schedule** form (**Every few hours or minutes** and **Every month**).
+
+### Scheduled Research briefings and Goal runs
+In addition to reminders and local file tasks, schedules can run:
+- **Research briefings (`research <question>`):** Runs a web research briefing with checked sources on your chosen schedule.
+- **Goal runs (`run goal <text>` or `goal <text>`):** Starts a local autonomous Goal on your chosen schedule (defaulting to 1 hour in Chat, or selectable from 30 min to 8 hrs in the Visual Studio).
+
+Both action types go through the same Host secret checks, approval hashes, daily run limits, and unattended-run rules as file tasks.
 
 ### Typing automations in Chat (Mac)
 Type `/every ...`, `/remind ...`, or start a message with `remind me ...` in **Auto** or **Ask** mode:
 
-- Examples: `/every weekday at 8:00 remind me to check the mail`, `/every 2 hours from 9 to 17 drink water`, `/every month on the 15th at 9:00 pay rent`, `/remind tomorrow at 18:00 to call Anna`, `/remind on January 5 at 9:00 to renew the passport`, or `/every day at 18:00 summarize notes.md in MyFolder` (for registered folders, using a local model on this Mac).
+- Examples: `/every weekday at 8:00 remind me to check the mail`, `/every weekday at 8:30 research local AI news`, `/every friday at 17:00 run goal polish the landing page`, `/every 2 hours from 9 to 17 drink water`, `/every month on the 15th at 9:00 pay rent`, `/remind tomorrow at 18:00 to call Anna`, `/remind on January 5 at 9:00 to renew the passport`, or `/every day at 18:00 summarize notes.md in MyFolder` (for registered folders, using a local model on this Mac).
 - One day at a time: "January 5 and 6" or "every day starting January 5" is asked back, because a repeat cannot start or end on a date yet.
 - Bunny reads the sentence with a fixed grammar (no model) and never guesses. If a time is missing or unclear, it asks and gives an example instead of creating anything.
 - Before anything runs, a card in Chat shows how Bunny understood it, the next three runs, and any folder or file it will read. Click **Start it** to create and approve it in one step, or **Cancel** to drop the draft.
 - One-time automations end a day after their run. Repeating automations run for a year, and Bunny asks you to renew approval every 30 days.
-
-### Managing automations on Mac (`Tasks → Automations`)
-Open **Tasks (`⌘2`) → Automations** to see all running, awaiting-approval, paused, and finished automations with their status and next run time.
-
-- Use **Approve**, **Pause**, **Resume**, or **Stop** directly on any item, or click **New** to draft one in Chat.
-- Review **Latest reminders and results** and click **Dismiss** when you are done with them. Monitors are still managed on the browser page.
 
 ## Security rounds
 
@@ -165,7 +193,7 @@ A checked quote stands on its page. That does not mean that the page is right, s
 
 ## SkyDive: research in four stages
 
-Open **Tasks (`⌘2`) → SkyDive** (or type `/skydive <topic>` in Chat).
+Open **Tasks & Agents (`⌘3`) → SkyDive** (or type `/skydive <topic>` in Chat).
 
 1. Enter any topic, architecture question, or audit target.
 2. Pick a preset:
@@ -184,7 +212,7 @@ A SkyDive reads no sources: the model writes from memory, and the briefing says 
 
 ## Agents, Missions, teams and connected tasks
 
-Open **Tasks (`⌘2`)** to supervise autonomous work:
+Open **Tasks & Agents (`⌘3`)** to supervise autonomous work:
 
 - **Agents Sub-Tab:** View all 4 Personal Agents (**Gada**, **Spear**, **Vishnu Chakra**, **Sword**), inspect active Missions/steps, pause/resume/stop tasks, or jump to plan review. A Mission that needs you stands first and says why it stopped. **Try again** runs the failed step once more; when your approval has run out (it holds for half an hour up to two hours) Bunny makes a new plan for the whole Mission instead, which waits for your approval.
 - **Projects Sub-Tab:**
@@ -192,14 +220,14 @@ Open **Tasks (`⌘2`)** to supervise autonomous work:
   - **Submit Multi-Agent Mission:** Draft a Planner → Worker → Tester execution plan for a project.
   - **New Agent Team:** Define an objective + testable requirements (`html_id`, `markdown_heading`, etc.) to build deliverables in a dedicated output folder.
 - **Connected Sub-Tab:** Create a local-only **Persistent Task** with explicit read-only folder grants, pinned local model, and step-by-step review before creation.
-- **Automations Sub-Tab:** View active, awaiting-approval, paused, and finished automations, approve/pause/resume/stop them, and dismiss recent reminders and results (see [Automations](#automations)).
+- **Automations Sub-Tab:** Opens the same Visual Automations Studio as the top-level **Automations (`⌘2`)** tab, with presets, the Create/Edit builder, **Run now**, **Run history**, status controls, and dismissible reminders/results (see [Automations](#automations)).
 - **History Sub-Tab:** Audit finished tasks, missions, and canonical Host receipt chains.
 
 ---
 
-## Approvals (`⌘4`)
+## Approvals (`⌘5`)
 
-Consequential actions (launching a Mission plan, writing/promoting files, running external tools, or cloud model calls) **never run silently** — they pause in **Approvals (`⌘4`)**.
+Consequential actions (launching a Mission plan, writing/promoting files, running external tools, or cloud model calls) **never run silently** — they pause in **Approvals (`⌘5`)**.
 
 1. Select a pending item to inspect its exact scope, target digest/SHA-256, and diff.
 2. For persistent-task actions, click **Inspect** first to load the Host's exact grant details.
@@ -207,7 +235,7 @@ Consequential actions (launching a Mission plan, writing/promoting files, runnin
 
 ---
 
-## SkyDrive: your files (`⌘3`)
+## SkyDrive: your files (`⌘4`)
 
 Your private local-first file vault stored at **`~/BunnySkyDrive/`** (synced across macOS, Windows, iOS, and Android companions through the Host):
 
@@ -220,7 +248,7 @@ Your private local-first file vault stored at **`~/BunnySkyDrive/`** (synced acr
 
 ---
 
-## Memory (`⌘5`)
+## Memory (`⌘6`)
 
 One shared memory for the chat, every task, every Mission, Goals, and all four agents. What you tell Bunny once, they all know.
 
@@ -244,18 +272,18 @@ Phones cannot see or use the memory. Team Missions and workers do not read it ye
 
 ## Voice
 
-Available inline in **Chat** (bottom voice bar), inside **Live Skydive (`⌘D`)**, and in **Settings (`⌘6`) → Voice**:
+Available inline in **Chat** (bottom voice bar), inside **Live Skydive (`⌘D`)**, and in **Settings (`⌘,` / `⌘7`) → Voice**:
 
 - **Local Pipeline:** Hardware echo-cancelled `AVAudioEngine` + on-device `SFSpeechRecognizer` + local `mlx_whisper` (`whisper-large-v3-turbo`) + local `Kokoro-82M (MLX)` TTS.
 - **Controls:** Tap **Voice** / **Listen** to speak, **Stop Mic** to send, **Mute** to pause mic, or **Barge-In** (or simply say *"stop"* / *"wait"* in **Hands-Free** duplex mode) to immediately cut off playback and redirect Bunny.
 
 ---
 
-## Glass Notch and Settings (`⌘6`)
+## Glass Notch and Settings (`⌘,` / `⌘7`)
 
 - **Glass Notch (`⌘G`):** Stays docked along any screen edge (drag to snap to Top / Right / Bottom / Left; auto-hides during fullscreen video/apps). Shows animated Personal Agent status chips, approval alerts, and live voice meter.
 - **Settings → General & Notch:** Change Notch edge, theme (`System`, `Light`, `Dark`, `HighContrast`), reduced motion, turn on **Mac notifications**, and check local macOS AI ecosystem status (Ollama, MLX, ComfyUI, Blender, CLI).
-- **Mac notifications (`Settings → General → Mac notifications`):** Off by default until you switch it on; macOS asks for permission only then. Banners use the Host's own notification rules, quiet hours, redaction (file paths, tokens, and email addresses are hidden), and deduplication, and skip events older than 15 minutes. While Bunny is in front, only reminders show as banners (and if Mac notifications are off, due reminders appear as an in-app notice inside Bunny). Clicking a banner opens **Approvals** (when approval is needed), **Tasks → Automations** (for reminders and schedules), or **Chat** (for finished, failed, or needs-your-input work).
+- **Mac notifications (`Settings → General → Mac notifications`):** Off by default until you switch it on; macOS asks for permission only then. Banners use the Host's own notification rules, quiet hours, redaction (file paths, tokens, and email addresses are hidden), and deduplication, and skip events older than 15 minutes. While Bunny is in front, only reminders show as banners (and if Mac notifications are off, due reminders appear as an in-app notice inside Bunny). Clicking a banner opens **Approvals** (when approval is needed), **Automations** (for reminders and schedules), or **Chat** (for finished, failed, or needs-your-input work).
 - **Settings → Models:** Inspect discovered local/cloud providers, configure routing policy, or refresh Ollama discovery.
 - **Settings → Connections:** Add keys and accounts for cloud models. Bunny can check a Google key but does not run work on Gemini.
 - **Settings → Pairing:** Generate a one-time pairing code to connect the **iOS** or **Android** companion app (paired devices can chat locally, browse SkyDrive, monitor/cancel SkyDives, and supervise/emergency-stop Live Skydive while workstation-only controls stay locked to your Mac/PC).
@@ -284,7 +312,7 @@ Measured on an Apple M6 with 32 GB. Test your own with `/models`.
 
 ## NOCA: an agent that uses the computer
 
-Open **Tasks (`⌘2`) → NOCA** (or type **`/noca <goal>`** in Chat) to run structured multi-profile computer tasks with all five NOCA security controls enforced *outside* the LLM:
+Open **Tasks & Agents (`⌘3`) → NOCA** (or type **`/noca <goal>`** in Chat) to run structured multi-profile computer tasks with all five NOCA security controls enforced *outside* the LLM:
 
 1. **Three Decoupled Target Profiles:**
    - **`computer_use`:** Window/app observation (`System Events` / UIA, Privacy Shield enforced) + allowlisted focus/open actions.

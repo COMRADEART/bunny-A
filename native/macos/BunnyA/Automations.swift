@@ -131,15 +131,26 @@ enum AutomationWords {
     /// When it runs, and how the last time went. The time zone is only named when it is not the Mac's own.
     static func detail(_ row: [String: Any], _ time: OwnerTime = OwnerTime()) -> String {
         let trigger = jsonStr(row, "trigger").replacingOccurrences(of: " (\(time.zone.identifier))", with: "")
-        guard let last = jsonDict(row, "lastAttempt") else { return trigger }
+        let action = jsonStr(row, "action")
+        let actionLabel: String = {
+            switch action {
+            case "research": return "Research briefing"
+            case "goal": return "Goal run"
+            default: return ""
+            }
+        }()
+        guard let last = jsonDict(row, "lastAttempt") else {
+            return [actionLabel, trigger].filter { !$0.isEmpty }.joined(separator: " · ")
+        }
         let reason = jsonStr(last, "reason"), how: String
         switch jsonStr(last, "outcome") {
         case "notify": how = "reminder shown"
-        case "execute", "queue": how = "started"
+        case "execute", "queue":
+            how = action == "research" ? "briefing started" : action == "goal" ? "goal started" : "started"
         case "record_no_change": how = "nothing new"
         default: how = "did not run" + (reason.isEmpty ? "" : ". " + reason)
         }
-        return [trigger, "Last time \(time.short(jsonDouble(last, "at"))): \(how)"].filter { !$0.isEmpty }.joined(separator: " · ")
+        return [actionLabel, trigger, "Last time \(time.short(jsonDouble(last, "at"))): \(how)"].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     /// Those that run first, the next one on top; then those that wait for the owner, then the paused ones.
@@ -297,6 +308,141 @@ extension AppStore {
         if !res.ok { showToast("Not dismissed: \(res.error ?? "the request failed")") }
         await refreshState()
     }
+
+    // MARK: Visual Automations Studio
+
+    func openAutomationStudio(preset: AutomationPreset? = nil) {
+        let defaultProject = composerProjectId.isEmpty ? "personal" : composerProjectId
+        automationEditingId = nil
+        automationEditingVersion = nil
+        automationStudioError = nil
+        automationStudioPreview = nil
+        if let preset {
+            automationStudioForm = preset.form(projectId: defaultProject, timeZone: TimeZone.current.identifier)
+        } else {
+            var fresh = AutomationStudioForm()
+            fresh.projectId = defaultProject
+            fresh.timeZone = TimeZone.current.identifier
+            automationStudioForm = fresh
+        }
+        automationStudioOpen = true
+    }
+
+    func openAutomationEditor(for row: [String: Any]) {
+        guard let hydrated = AutomationSpecBuilder.form(fromScheduleRow: row) else {
+            showToast("File-task schedules are edited via chat or the browser page.")
+            return
+        }
+        automationEditingId = jsonStr(row, "id")
+        automationEditingVersion = jsonInt(row, "version")
+        automationStudioForm = hydrated
+        automationStudioError = nil
+        automationStudioPreview = nil
+        automationStudioOpen = true
+    }
+
+    func closeAutomationStudio() {
+        automationStudioOpen = false
+        automationEditingId = nil
+        automationEditingVersion = nil
+        automationStudioPreview = nil
+        automationStudioError = nil
+    }
+
+    func previewAutomationStudio() async {
+        guard !automationStudioPreviewBusy else { return }
+        let model = automationStudioForm.actionKind == .goal ? automationModel : nil
+        switch AutomationSpecBuilder.buildSpec(from: automationStudioForm, model: model) {
+        case .failure(let error):
+            automationStudioError = error.message
+            automationStudioPreview = nil
+            return
+        case .success(let spec):
+            automationStudioError = nil
+            automationStudioPreviewBusy = true
+            defer { automationStudioPreviewBusy = false }
+            let res = await sendCommand("schedule.preview", data: ["spec": spec])
+            if res.ok {
+                automationStudioPreview = jsonDict(res.data, "data") ?? res.data
+            } else {
+                automationStudioPreview = nil
+                automationStudioError = res.error ?? "Could not preview this schedule."
+            }
+        }
+    }
+
+    func saveAutomationStudio() async {
+        guard automationsBusy.insert("studio-save").inserted else { return }
+        defer { automationsBusy.remove("studio-save") }
+        let model = automationStudioForm.actionKind == .goal ? (automationStudioForm.goalModel ?? automationModel) : nil
+        switch AutomationSpecBuilder.buildSpec(from: automationStudioForm, model: model) {
+        case .failure(let error):
+            automationStudioError = error.message
+            return
+        case .success(let spec):
+            automationStudioError = nil
+            let title = automationStudioForm.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let editId = automationEditingId, !editId.isEmpty {
+                var payload: [String: Any] = ["id": editId, "spec": spec, "approve": true]
+                if let version = automationEditingVersion, version > 0 {
+                    payload["version"] = version
+                }
+                let res = await sendCommand("schedule.update", data: payload)
+                if res.ok {
+                    await refreshState()
+                    closeAutomationStudio()
+                    showToast("Saved \(title.isEmpty ? "automation" : title)")
+                } else {
+                    automationStudioError = res.error ?? "Could not save changes."
+                }
+            } else {
+                let res = await sendCommand("schedule.create", data: ["spec": spec, "approve": true])
+                if res.ok {
+                    await refreshState()
+                    closeAutomationStudio()
+                    showToast("Started \(title.isEmpty ? "automation" : title)")
+                } else {
+                    automationStudioError = res.error ?? "Could not start automation."
+                }
+            }
+        }
+    }
+
+    func runAutomationNow(_ row: [String: Any]) async {
+        let id = jsonStr(row, "id"), version = jsonInt(row, "version"), title = jsonStr(row, "title")
+        guard !id.isEmpty, automationRunBusy.insert(id).inserted else { return }
+        defer { automationRunBusy.remove(id) }
+        automationToStop = nil
+        let res = await sendCommand("schedule.run_now", data: ["id": id])
+        if res.ok {
+            let payload = jsonDict(res.data, "data") ?? res.data
+            let outcome = jsonStr(payload, "outcome")
+            let reason = jsonStr(payload, "reason")
+            await refreshState()
+            if outcome == "fail_safe" || outcome == "defer" {
+                let latestVersion = jsonInt(
+                    jsonDict(payload, "schedule") ?? [:],
+                    "version",
+                    default: automations.first { jsonStr($0, "id") == id }.map { jsonInt($0, "version") } ?? version
+                )
+                automationProblem = (id, latestVersion, reason.isEmpty ? "Could not run now." : reason)
+            } else {
+                automationProblem = nil
+                showToast("Ran \(title.isEmpty ? "automation" : title)")
+            }
+        } else {
+            automationProblem = (id, version, "Could not run now: \(res.error ?? "Bunny did not say why.")")
+            await refreshState()
+        }
+    }
+
+    func toggleAutomationHistory(_ id: String) {
+        if automationHistoryOpen.contains(id) {
+            automationHistoryOpen.remove(id)
+        } else {
+            automationHistoryOpen.insert(id)
+        }
+    }
 }
 
 // MARK: - Views
@@ -425,21 +571,52 @@ struct InlineAutomationCard: View {
     private func warning(_ text: String) -> some View { Text(text).font(.system(size: 11.5)).foregroundColor(BunnyPalette.warning).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) }
 }
 
-/// Tasks > Automations.
+/// Visual Automations Studio (sidebar tab and Tasks > Automations).
 struct AutomationsScreen: View {
     @ObservedObject var store: AppStore
+
+    private func summarySubtitle(_ open: [[String: Any]]) -> String {
+        let active = open.filter { jsonStr($0, "state") == "ACTIVE" }.count
+        let waiting = open.filter { jsonStr($0, "state") == "AWAITING_APPROVAL" }.count
+        let paused = open.filter { jsonStr($0, "state") == "PAUSED" }.count
+        var parts: [String] = []
+        if active > 0 { parts.append("\(active) active") }
+        if waiting > 0 { parts.append("\(waiting) waiting for OK") }
+        if paused > 0 { parts.append("\(paused) paused") }
+        return parts.isEmpty ? "Scheduled reminders, research briefings, and goals" : parts.joined(separator: " · ")
+    }
 
     var body: some View {
         let section = store.proactive, rows = AutomationWords.ordered(store.automations), news = AutomationWords.news(store.automationNotices)
         let monitors = AutomationWords.monitors(AutomationWords.monitorCount(section)), unreadable = AutomationWords.unreadable(section)
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                SectionHeadingBar(title: "Automations") {
-                    Button { store.newAutomation() } label: { Label("New", systemImage: "plus") }.buttonStyle(GlassPrimaryButtonStyle()).accessibilityLabel("New automation")
+                SectionHeadingBar(title: "Automations", subtitle: summarySubtitle(rows.open)) {
+                    HStack(spacing: 8) {
+                        Button {
+                            store.newAutomation()
+                        } label: {
+                            Label("Type in chat", systemImage: "bubble.left")
+                        }
+                        .buttonStyle(GlassSecondaryButtonStyle())
+                        .accessibilityLabel("Type automation in chat")
+
+                        Button {
+                            store.openAutomationStudio()
+                        } label: {
+                            Label("New automation", systemImage: "plus")
+                        }
+                        .buttonStyle(GlassPrimaryButtonStyle())
+                        .accessibilityLabel("New automation")
+                    }
                 }
                 if !store.connected { hint("Bunny is not connected. This is how it was the last time.") }
                 if AutomationWords.switchedOff(section) { hint("Automations are switched off in the Host's settings. Nothing runs until they are on again.") }
                 if unreadable > 0 { hint(unreadable == 1 ? "1 automation could not be read and does not run." : "\(unreadable) automations could not be read and do not run.") }
+                if store.automationStudioOpen {
+                    AutomationStudioPanel(store: store)
+                }
+                AutomationPresetGallery(store: store)
                 if rows.open.isEmpty { empty(ended: !rows.ended.isEmpty) } else { GlassCard { list(rows.open) } }
                 if !news.isEmpty { newsCard(news) }
                 if !rows.ended.isEmpty { endedCard(rows.ended) }
@@ -458,9 +635,9 @@ struct AutomationsScreen: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 8) {
                 Text(ended ? "Nothing is running" : "No automations yet").font(.headline)
-                Text("Write in the chat what Bunny should do and when. It shows you the next runs, and nothing starts before you say so.")
+                Text("Pick a preset above, click New automation to build one visually, or type a schedule in chat. Nothing starts before you approve it.")
                     .font(.system(size: 12.5)).foregroundColor(BunnyPalette.text)
-                ForEach(["/every weekday at 8:00 remind me to check the mail", "/every 2 hours from 9 to 17 remind me to stand up", "/remind tomorrow at 18:00 to call Anna"], id: \.self) {
+                ForEach(["/every weekday at 8:00 remind me to check the mail", "/every weekday at 8:30 research local AI news", "/every friday at 17:00 run goal tidy project notes"], id: \.self) {
                     Text($0).font(.system(size: 12, design: .monospaced)).foregroundColor(BunnyPalette.glow).textSelection(.enabled)
                 }
             }
@@ -472,23 +649,122 @@ struct AutomationsScreen: View {
     private func list(_ rows: [[String: Any]]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(rows.map { (id: jsonStr($0, "id"), row: $0) }, id: \.id) { item in
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(jsonStr(item.row, "title")).font(.system(size: 13, weight: .semibold)).foregroundColor(BunnyPalette.text)
-                            Text(AutomationWords.state(item.row)).font(.system(size: 12, weight: .medium)).foregroundColor(AutomationWords.color(item.row))
-                            Text(AutomationWords.detail(item.row)).font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted)
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 8)
-                        AutomationButtons(row: item.row, store: store)
-                    }
-                    AutomationQuestion(row: item.row, store: store)
-                }
-                .padding(10).background(BunnyPalette.field).cornerRadius(8)
+                automationRow(item.id, item.row)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func automationRow(_ id: String, _ row: [String: Any]) -> some View {
+        let title = jsonStr(row, "title")
+        let state = jsonStr(row, "state")
+        let actionType = jsonStr(row, "action")
+        let badge = AutomationSpecBuilder.actionBadge(for: row)
+        let editable = AutomationSpecBuilder.form(fromScheduleRow: row) != nil
+        let recentRuns = jsonArray(row, "recentRuns")
+        let historyOpen = store.automationHistoryOpen.contains(id)
+        let runningNow = store.automationRunBusy.contains(id)
+        let rowBusy = store.automationsBusy.contains(id) || runningNow
+
+        return VStack(alignment: .leading, spacing: 8) {
+            AdaptiveToolbar(spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 7) {
+                        Image(systemName: badge.icon)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(badge.color)
+                            .accessibilityHidden(true)
+                        StatusBadgePill(text: badge.label, color: badge.color)
+                        Text(title)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(BunnyPalette.text)
+                            .lineLimit(2)
+                    }
+                    Text(AutomationWords.state(row))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(AutomationWords.color(row))
+                    Text(AutomationWords.detail(row))
+                        .font(.system(size: 11.5))
+                        .foregroundColor(BunnyPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } trailing: {
+                if !AutomationWords.ended.contains(state) && store.automationToStop != id {
+                    HStack(spacing: 6) {
+                        if state == "ACTIVE" {
+                            Button {
+                                Task { await store.runAutomationNow(row) }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    if runningNow {
+                                        ProgressView().controlSize(.mini)
+                                    } else {
+                                        Image(systemName: "play.fill")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                    }
+                                    Text("Run now")
+                                }
+                            }
+                            .buttonStyle(GlassSecondaryButtonStyle(tint: BunnyPalette.positive))
+                            .controlSize(.small)
+                            .disabled(rowBusy || !store.connected)
+                            .accessibilityLabel("Run \(title) now")
+                        }
+
+                        if editable {
+                            Button("Edit") {
+                                store.openAutomationEditor(for: row)
+                            }
+                            .buttonStyle(GlassSecondaryButtonStyle())
+                            .controlSize(.small)
+                            .disabled(rowBusy)
+                            .accessibilityLabel("Edit \(title)")
+                        }
+
+                        AutomationButtons(row: row, store: store)
+                    }
+                    .fixedSize()
+                }
+            }
+
+            if actionType == "task" && !AutomationWords.ended.contains(state) {
+                Text("File-task schedules are managed via chat or on the browser page.")
+                    .font(.system(size: 11))
+                    .foregroundColor(BunnyPalette.subtle)
+            }
+
+            AutomationQuestion(row: row, store: store)
+
+            if !recentRuns.isEmpty {
+                Button {
+                    store.toggleAutomationHistory(id)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: historyOpen ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .accessibilityHidden(true)
+                        Text("History (\(recentRuns.count))")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .foregroundColor(BunnyPalette.muted)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Run history for \(title), \(recentRuns.count) entries")
+                .accessibilityValue(historyOpen ? "Shown" : "Hidden")
+
+                if historyOpen {
+                    AutomationRunHistoryView(runs: recentRuns)
+                }
+            }
+        }
+        .padding(11)
+        .background(BunnyPalette.field)
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(BunnyPalette.border, lineWidth: 1)
+        )
     }
 
     private func newsCard(_ news: [[String: Any]]) -> some View {

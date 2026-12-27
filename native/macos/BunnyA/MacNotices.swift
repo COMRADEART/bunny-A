@@ -26,7 +26,7 @@ enum MacNotices {
     static func place(for category: String) -> (tab: WorkstationTab, tasks: TasksSubTab?) {
         switch category {
         case "approval_needed": return (.approvals, nil)
-        case reminder: return (.tasks, .automations)
+        case reminder: return (.automations, nil)
         default: return (.chat, nil)
         }
     }
@@ -176,7 +176,7 @@ extension AppStore {
         guard let newest = waitingReminders.first else { return }
         let more = waitingReminders.count - 1
         waitingReminders = []
-        showToast("Reminder: \(newest)" + (more > 0 ? " (\(more) more under Tasks > Automations)" : ""), seconds: 12)
+        showToast("Reminder: \(newest)" + (more > 0 ? " (\(more) more under Automations)" : ""), seconds: 12)
     }
 
     func openNotice(_ category: String) {
