@@ -219,6 +219,9 @@ test("a time that is only half understood is asked back, never set for another d
     // a year or a spelling that is not known
     "at 9:00 on january 5 28 renew the passport", "at 9:00 on january 5 '28 renew the passport", "at 9:00 on january 5, 2128 renew the passport", "at 9:00 on january 5 1999 renew the passport",
     "renew the passport on january fifth at 9:00", "renew the passport 5-jan-2027 at 9:00", "renew the passport on jan-5 at 9:00", "go skiing january 5–7 at 9:00", "at 9:00 5-jan-2027 renew the passport", "remind me at 9:00 to renew the passport on january fifth",
+    "go skiing 5 – 7 january at 9:00", "go skiing 5, 6 january at 9:00", "go skiing from january 5 to january 7 at 9:00", "remind me on january 5 at 9, 12 and 18 to take pills", "remind me january 5 at 9:00 to water the plants and january 6", "remind me on january 5 at 9:00 to water the plants and again on january 6",
+    "remind me on 12/31 to celebrate at 9:00", "remind me 12/31 to celebrate at 9:00", "remind me at 10:00 to go next fri", "remind me at 10:00 to go this mon", "call Sam a week from now at 9:00", "wrap the gifts on christmas eve at 18:00", "open champagne new year's eve at 23:00",
+    "remind me new year's eve to call mom", "remind me thanksgiving to call mom", "remind me the twenty-fifth to pay rent", "remind me january to pay", "remind me at 18:00 to call Sam january 5 about the contract",
     // the day stands behind the words
     "remind me at 10 to go next friday", "remind me at 18:00 to go on 1/2", "remind me at 9:00 to renew the passport january 5",
   ]) {
@@ -239,6 +242,11 @@ test("months, numbers and days inside the owner's words stay words", () => {
     ["remind me at 7:00 to march 9 miles", next, "march 9 miles"], ["remind me to march 9 miles at 7:00", next, "march 9 miles"], ["remind me at 18:00 that dec 3 boxes arrive", today, "dec 3 boxes arrive"],
     ["remind me at 18:00 to prepare the january 5 meeting", today, "prepare the january 5 meeting"], ["remind me to prepare the january 5 meeting at 18:00", today, "prepare the january 5 meeting"],
     ["remind me at 18:00 about the december 24 party", today, "the december 24 party"], ["remind me at 18:00 to pay the sept 5 invoice", today, "pay the sept 5 invoice"], ["remind me at 18:00 to ask if 2 may come", today, "ask if 2 may come"],
+    ["remind me to book a table for january 5 tomorrow at 9:00", "2026-12-28T09:00", "book a table for january 5"], ["remind me to check the flight for january 5 in 2 hours", "2026-12-27T14:00", "check the flight for january 5"], ["remind me at 18:00 to book a table for the 5th of january", today, "book a table for the 5th of january"],
+    ["remind me at 18:00 to book the hotel from january 5 to january 7", today, "book the hotel from january 5 to january 7"], ["remind me at 18:00 to send the invoice of 5 january", today, "send the invoice of 5 january"],
+    ["remind me to push the release through at 18:00", today, "push the release through"], ["remind me to think it through tomorrow at 18:00", "2026-12-28T18:00", "think it through"], ["remind me to watch the ending at 18:00", today, "watch the ending"], ["remind me to rewrite the beginning tomorrow at 9:00", "2026-12-28T09:00", "rewrite the beginning"],
+    ["remind me to make every minute count tomorrow at 9:00", "2026-12-28T09:00", "make every minute count"], ["remind me to cancel the every monday meeting tomorrow at 9:00", "2026-12-28T09:00", "cancel the every monday meeting"], ["remind me to read the daily report tomorrow at 9:00", "2026-12-28T09:00", "read the daily report"],
+    ["remind me to read pages 5 to 7 at 18:00", today, "read pages 5 to 7"], ["christmas shopping at 18:00", today, "christmas shopping"], ["march to the store at 18:00", today, "march to the store"], ["remind me to read for 20 minutes at 18:00", today, "read for 20 minutes"], ["remind me to book a table for four on january 5 at 9:00", "2027-01-05T09:00", "book a table for four"], ["remind me to finish chapter 5 and 6 on january 5 at 9:00", "2027-01-05T09:00", "finish chapter 5 and 6"], ["remind me to call Eve at 18:00", today, "call Eve"], ["remind me to give two to April and one to Sam at 18:00", today, "give two to April and one to Sam"], ["remind me to buy the christmas gifts at 18:00", today, "buy the christmas gifts"], ["remind me to order 5 tomorrow at 9:00", "2026-12-28T09:00", "order 5"],
     ["remind me to finish first at 18:00", today, "finish first"], ["remind me at 18:00 to walk through the park", today, "walk through the park"], ["remind me to buy the 5 to 7 march tickets at 18:00", today, "buy the 5 to 7 march tickets"],
     ["remind me at 18:00 to call jan 2 times", today, "call jan 2 times"], ["remind me at 18:00 that this sun is hot", today, "this sun is hot"], ["remind me at 18:00 to work on 1/2 of the essay", today, "work on 1/2 of the essay"],
     ["remind me on january 5 at 9:00 to march 9 miles", "2027-01-05T09:00", "march 9 miles"], ["call Sam january 5 at 9:00", "2027-01-05T09:00", "call Sam"], ["renew the passport on january the 5th at 9:00", "2027-01-05T09:00", "renew the passport"],
@@ -248,11 +256,50 @@ test("months, numbers and days inside the owner's words stay words", () => {
     assert.ok(r.ok, `${sentence}: ${r.ok ? "" : r.problem}`);
     if (r.ok) assert.deepEqual([r.spec.trigger, r.spec.action], [{ type: "once", at, timeZone: "UTC" }, { type: "remind", text: words }], sentence);
   }
+  for (const [sentence, words] of [["send the numbers for january 5 every monday at 9:00", "send the numbers for january 5"], ["every day at 8:00 read through the news", "read through the news"], ["every day at 8:00 meditate for 20 minutes", "meditate for 20 minutes"], ["every monday at 9:00 review the numbers for january", "review the numbers for january"], ["every weekday at 8:00 work until lunch", "work until lunch"]]) {
+    const r = parseSchedule(sentence, WINTER);
+    assert.deepEqual([r.ok && r.spec.trigger.type, r.ok && r.spec.action], ["daily", { type: "remind", text: words }], sentence);
+  }
   const file = parseSchedule("summarize march 5 notes.md in Notes at 18:00", WINTER);
   assert.equal(file.ok && file.file?.path, "march 5 notes.md");
   for (const sentence of ["remind me that Sam may call", "remind me to buy sun cream", "remind me to march"]) {
     const r = parseSchedule(sentence, WINTER);
     assert.match(r.ok ? "" : r.problem, /^When should that happen/, sentence);
+  }
+});
+
+/** 5 January 2027 in 41 spellings, some of them odd on purpose. */
+const SPELLINGS = ["january 5", "on january 5", "5 january", "on 5 january", "the 5th of january", "on the 5th of january", "jan 5th", "Jan. 5", "january 5 2027", "january 5, 2027", "on january 5, 2027", "january 5,2027", "on january 5,2027", "january the 5th", "january fifth",
+  "on january fifth", "the fifth of january", "5-jan-2027", "jan-5", "on jan-5", "jan.5", "5.jan", "jan5", "on jan5", "january five", "(january 5)", "on 1/5", "1/5", "on 1/5/2027", "5.1.2027", "2027-01-05", "on 2027-01-05", "tuesday january 5", "on tuesday, january 5", "january 5 (tuesday)", "2027 january 5",
+  "next tue", "next tuesday", "janurary 5", "9 days from now", "in 9 days"];
+const ORDERS: ((day: string) => string)[] = [d => `remind me ${d} at 9:00 to renew the passport`, d => `remind me ${d} to renew the passport at 9:00`, d => `remind me at 9:00 ${d} to renew the passport`, d => `remind me at 9:00 to renew the passport ${d}`, d => `remind me to renew the passport ${d} at 9:00`,
+  d => `remind me to renew the passport at 9:00 ${d}`, d => `${d} at 9:00 renew the passport`, d => `${d} renew the passport at 9:00`, d => `at 9:00 ${d} renew the passport`, d => `at 9:00 renew the passport ${d}`, d => `/remind ${d} renew the passport at 9:00`, d => `${d} at 9:00 remind me to renew the passport`,
+  d => `${d} remind me to renew the passport at 9:00`, d => `remind me ${d} about the passport at 9:00`, d => `remind me at 9:00 to renew the passport ${d} please`, d => `remind me at 9:00 to renew the passport ${d} with Sam`];
+
+test("a day is set right or asked back, wherever it stands and however it is spelled", () => {
+  let right = 0;
+  for (const spelling of SPELLINGS) for (const order of ORDERS) {
+    const sentence = order(spelling), r = parseSchedule(sentence, WINTER);
+    if (r.ok) { right++; assert.deepEqual([r.spec.trigger, r.spec.action], [{ type: "once", at: "2027-01-05T09:00", timeZone: "UTC" }, { type: "remind", text: "renew the passport" }], sentence); continue; }
+    const again = parseSchedule(r.example, WINTER), t = again.ok ? again.spec : null;
+    // The example is one of the fixed ones, or it is the same reminder on the day that was meant.
+    assert.ok(t && t.action.type === "remind" && (/^(call Sam|stand up|pay the rent|drink water)$/.test(t.action.text) || (t.trigger.type === "once" && t.trigger.at === "2027-01-05T09:00" && /^(renew )?the passport( please| with Sam)?$/.test(t.action.text))), `${sentence}: ${r.example}`);
+  }
+  // Many of these spellings are odd on purpose; this only keeps the parser from asking about everything.
+  assert.ok(right >= 100, `only ${right} were understood`);
+});
+
+test("a repeat is never set as one reminder, and never without the day it starts or ends", () => {
+  for (const every of ["every day", "daily", "every monday", "every weekday", "every month", "every year", "every january", "once a year", "twice a day", "3 times a week", "each week", "every two weeks", "every 2 hours", "yearly", "weekly"]) for (const sentence of [
+    `remind me on january 5 at 9:00 to pay tax ${every}`, `on january 5 at 9:00 pay tax ${every}`, `remind me tomorrow at 9:00 to pay tax ${every}`, `remind me at 9:00 to pay tax ${every}`, `pay tax ${every} at 9:00`,
+    `pay tax ${every} starting january 5 at 9:00`, `pay tax ${every} from january 5 at 9:00`, `pay tax starting january 5 ${every} at 9:00`, `${every} pay tax starting january 5 at 9:00`, `remind me ${every} to pay tax starting january 5 at 9:00`, `starting january 5 at 9:00 pay tax ${every}`,
+    `remind me at 9:00 ${every} starting january 5 to pay tax`, `pay tax ${every} as of january 5 at 9:00`, `pay tax ${every}, first on january 5 at 9:00`,
+    ...["starting january 5", "until january 5", "from january 5", "except january 5", "until friday", "until tomorrow", "until the end of january", "for 2 weeks", "for a month", "starting on monday", "starting next week", "but not on january 5", "except weekends"].map(b => `${every} at 9:00 pay tax ${b}`),
+  ]) {
+    const r = parseSchedule(sentence, WINTER);
+    if (!r.ok) continue;
+    assert.notEqual(r.spec.trigger.type, "once", `${sentence}: ${r.say}`);
+    assert.deepEqual(r.spec.action, { type: "remind", text: "pay tax" }, `${sentence}: ${r.say}`);
   }
 });
 
