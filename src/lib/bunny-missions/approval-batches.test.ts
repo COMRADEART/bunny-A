@@ -788,7 +788,7 @@ test("T9 rule changes before approval: standing ask-every-time prevents granting
     await until(() => env.missions.store.requests(view.id).length === 1, "ask");
     const request = unresolved(env, view.id);
     env.missions.store.setGrant("computer.open_app", "global", "ask_every_time", "workstation");
-    await assert.rejects(env.missions.respond(request.id, "allow_batch", "workstation"), /standing ask every time/);
+    await assert.rejects(env.missions.respond(request.id, "allow_batch", "workstation"), { name: "CommandRefusedError", message: "A standing ask every time rule prevents batching." });
     assert.equal(env.missions.store.request(request.id).resolvedAt, null);
     assert.equal(env.missions.store.batches(view.id).length, 0);
   } finally { await env.cleanup(); }
