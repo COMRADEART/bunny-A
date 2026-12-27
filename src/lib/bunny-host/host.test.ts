@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HostDatabase } from "./persistence.server.ts";
@@ -133,7 +133,7 @@ type Submitted = Parameters<TaskManager["submit"]>;
 const QUIET = "Runtime limit reached. No new text for 2 minutes.", TOTAL = "Runtime limit reached. One answer may take 15 minutes.";
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** A Host with one local service: "test" answers here, "proxied" and "big:cloud" are hosted tags of it. Its limits are milliseconds. */
-async function localHost(options: { model?: string; quietMs?: number; totalMs?: number; adapters?: ProviderAdapter[]; facts?: boolean } = {}) {
+async function localHost(options: { model?: string; quietMs?: number; totalMs?: number; adapters?: ProviderAdapter[]; facts?: boolean; sessionDirectory?: string } = {}) {
   const db = new HostDatabase(":memory:"), launched: Session[] = [];
   const fake = (live: ProviderLive): ProviderAdapter => ({ id: live.id, detect: async () => live, launch: (task, hooks) => {
     let finish!: (result: AdapterResult) => void; const done = new Promise<AdapterResult>((resolve) => (finish = resolve));
@@ -145,7 +145,7 @@ async function localHost(options: { model?: string; quietMs?: number; totalMs?: 
   const modelRegistry = new ModelCapabilityRegistry(db, options.facts
     ? { availableProviders: () => ["ollama", "claude"], ollamaProbe: async () => ({ up: true, models: ["test"], remote: [] }), ollamaShow: async () => ({ capabilities: ["completion"], context_length: 8192 }), ollamaPs: async () => ({ models: [] }) }
     : { availableProviders: () => [] });
-  const host = new TaskManager(db, process.cwd(), options.adapters ?? [fake(local), fake(ready())], { modelRegistry });
+  const host = new TaskManager(db, process.cwd(), options.adapters ?? [fake(local), fake(ready())], { modelRegistry, sessionDirectory: options.sessionDirectory });
   await host.discover();
   Object.assign(host.localAnswerLimits, { quietMs: options.quietMs ?? 200, totalMs: options.totalMs ?? 60_000 });
   const start = (input: Partial<Submitted[0]> = {}, delegated?: Submitted[1]) => { const task = host.submit({ prompt: "Tell a long story", mode: "balanced", override: "ollama", ...input }, delegated); host.approve(task.id); return task.id; };
@@ -263,24 +263,59 @@ test("each attempt gets the limits of the model it runs on, and a repeat gets th
     await host.stop(id);
   } finally { db.close(); }
 });
-test("with the real local adapter the Host's reason wins over the adapter's own timer", async () => {
+/** Stands in for this computer's Ollama: every 10 ms it sends what `next` gives, and nothing for null. It never ends by itself. */
+async function withOllama(next: () => { response?: string; thinking?: string } | null, run: () => Promise<void>) {
   const realFetch = globalThis.fetch;
-  // An Ollama that writes without an end; it stops only when the request is cancelled.
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
     if (!String(url).endsWith("/api/generate")) return new Response(JSON.stringify({ version: "1", models: [{ name: "test" }] }));
     let timer: ReturnType<typeof setInterval>;
     return new Response(new ReadableStream({
       start(stream) {
-        timer = setInterval(() => stream.enqueue(new TextEncoder().encode(`${JSON.stringify({ model: "test", response: "word " })}\n`)), 10);
+        timer = setInterval(() => { const part = next(); if (part) stream.enqueue(new TextEncoder().encode(`${JSON.stringify({ model: "test", response: "", ...part, done: false })}\n`)); }, 10);
         init!.signal!.addEventListener("abort", () => { clearInterval(timer); stream.error(new Error("aborted")); });
       },
       cancel() { clearInterval(timer); },
     }));
   }) as typeof fetch;
+  try { await run(); } finally { globalThis.fetch = realFetch; }
+}
+test("with the real local adapter the Host's reason wins over the adapter's own timer", () => withOllama(() => ({ response: "word " }), async () => {
   const { db, start, ended } = await localHost({ adapters: [new OllamaAdapter()], totalMs: 400 });
   try {
     const task = await ended(start());
     assert.deepEqual([task.state, task.stopReason], ["stopped", TOTAL]);
     assert.match(task.output, /^word word /);
-  } finally { globalThis.fetch = realFetch; db.close(); }
+  } finally { db.close(); }
+}));
+test("a local model that thinks is not silent, and its thoughts are kept nowhere", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "bunny-thinking-"));
+  let phase: "thinks" | "answers" | "silent" = "thinks", thoughts = 0;
+  const next = () => { if (phase === "thinks") { thoughts++; return { thinking: "SECRET-THOUGHT " }; } if (phase === "silent") return null; phase = "silent"; return { response: "word " }; };
+  await withOllama(next, async () => {
+    const { db, host, start, ended } = await localHost({ adapters: [new OllamaAdapter()], sessionDirectory: folder });
+    try {
+      const id = start(), shown: unknown[] = [];
+      host.onTaskOutput(id, (event) => shown.push(event));
+      while (thoughts < 4) await wait(5);
+      const rows = db.taskEvents(id).length;
+      await wait(700);
+      assert.equal(db.get(id).state, "running", "three times the quiet limit with nothing but thoughts");
+      assert.ok(thoughts > 20 && db.taskEvents(id).length === rows, "no event is written for a thought");
+      assert.deepEqual([shown, db.get(id).output], [[], ""]);
+      phase = "answers";
+      const task = await ended(id);
+      assert.deepEqual([task.state, task.stopReason, task.output], ["stopped", QUIET, "word "]);
+      const tables = db.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[];
+      const kept = [JSON.stringify(shown), ...tables.map(({ name }) => JSON.stringify(db.db.prepare(`SELECT * FROM "${name}"`).all())), ...readdirSync(folder).map((name) => readFileSync(join(folder, name), "utf8"))];
+      assert.ok(kept.some((text) => text.includes("word ")) && !kept.some((text) => text.includes("SECRET-THOUGHT")));
+    } finally { db.close(); }
+  });
+  rmSync(folder, { recursive: true, force: true });
 });
+test("a local model that only thinks still stops at the total limit", () => withOllama(() => ({ thinking: "round and round " }), async () => {
+  const { db, start, ended } = await localHost({ adapters: [new OllamaAdapter()], totalMs: 500 });
+  try {
+    const task = await ended(start());
+    assert.deepEqual([task.state, task.stopReason, task.output], ["stopped", TOTAL, ""]);
+  } finally { db.close(); }
+}));

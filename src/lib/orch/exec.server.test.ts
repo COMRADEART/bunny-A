@@ -110,3 +110,12 @@ test("V16 T10: a local-only task (every voice turn) is refused at launch when th
   const ordinary = await execute({ ...request, taskId: "ordinary-hosted", model: "became-hosted" });
   assert.equal(ordinary.ok, true);
 });
+test("every part of a local answer is a sign of life; a thought is only that and never becomes text", async () => {
+  const parts = [{ thinking: "SECRET-THOUGHT" }, { thinking: "SECRET-THOUGHT" }, { response: "4", thinking: "" }, { response: "", done: true }];
+  globalThis.fetch = async (_url, options) => !options?.method ? tags() : new Response(parts.map((part) => `${JSON.stringify({ model: "test-model", response: "", ...part })}\n`).join(""));
+  const heard: string[] = [];
+  const result = await execute({ ...request, taskId: "thinking" }, { stream: (text) => heard.push(text), alive: () => heard.push("·") });
+  assert.deepEqual(heard, ["·", "·", "·", "4", "·"]);
+  assert.deepEqual([result.ok, result.output], [true, "4"]);
+  assert.ok(!JSON.stringify(result).includes("SECRET-THOUGHT"));
+});

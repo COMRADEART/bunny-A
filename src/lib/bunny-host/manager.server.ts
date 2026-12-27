@@ -73,7 +73,7 @@ export type TaskOutputEvent = { text: string } | { done: true; state: string };
 
 const TERMINAL: TaskState[] = ["completed", "failed", "stopped"];
 const TRANSCRIPT_LIMIT = 20 * 1024 * 1024;
-/** What a local answer may take when its request names no limit: this long without new text, and this long in all. */
+/** What a local answer may take when its request names no limit: this long without a word from the model, and this long in all. */
 const LOCAL_QUIET_MS = 2 * 60_000, LOCAL_TOTAL_MS = 15 * 60_000;
 /** Hold key for a provider-sessions folder that could not be listed at startup (review round 5). */
 const FOLDER_UNREADABLE = "provider-sessions (folder unreadable)";
@@ -228,7 +228,7 @@ export class TaskManager {
   treeTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Deadline timers for live provider sessions. Cleared on task end and on Host shutdown. */
   runtimeTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  /** Beside the deadline of a local answer without a limit of its own: runs out when no new text came for a while. */
+  /** Beside the deadline of a local answer without a limit of its own: runs out when the model sent nothing for a while. */
   quietTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Fields and not constants, so that a test need not wait for minutes. */
   localAnswerLimits = { quietMs: LOCAL_QUIET_MS, totalMs: LOCAL_TOTAL_MS };
@@ -466,7 +466,7 @@ export class TaskManager {
     // `presentation.ts` reads the beginning of these reasons.
     if (!this.takesItsTime(task)) return arm(this.runtimeTimers, Math.min(task.maxRuntimeMs ?? 120000, this.missionAttemptRuntimeLimit?.(task) ?? Infinity), "Runtime limit reached.");
     arm(this.runtimeTimers, this.localAnswerLimits.totalMs, `Runtime limit reached. One answer may take ${LOCAL_TOTAL_MS / 60_000} minutes.`);
-    // Waiting for the local model and loading it count as silence: the first text restarts this one like any other.
+    // Waiting for the local model and loading it count as silence. Its thoughts do not, although nobody is shown them.
     arm(this.quietTimers, this.localAnswerLimits.quietMs, `Runtime limit reached. No new text for ${LOCAL_QUIET_MS / 60_000} minutes.`);
   }
   private clearRuntimeLimit(id: string) {
@@ -2281,6 +2281,7 @@ export class TaskManager {
         if (current.model !== model)
           this.update(current, { model }, "executor.model", `Provider reported model ${model}.`);
       },
+      alive: () => { this.quietTimers.get(id)?.refresh(); },
       output: (text) => {
         if (text) this.quietTimers.get(id)?.refresh();
         this.notifyTaskOutput(id, { text });
