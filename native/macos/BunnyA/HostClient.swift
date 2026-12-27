@@ -50,8 +50,8 @@ final class AppStore: ObservableObject {
     private var chatSaveTask: Task<Void, Never>? = nil
     @Published var chatSending: Bool = false
     @Published var activeChatTaskId: String? = nil
-    /// The one the owner stopped with Stop, as opposed to a chat they left while the work goes on.
-    private var stoppedChatTaskId: String? = nil
+    /// The one the owner pressed Stop for, until the Host has answered.
+    private var stoppingChatTaskId: String? = nil
     @Published var selectedSpeakerSlot: Int = 0 // 0 = Bunny, 1..4 = Personal Agents
     @Published var selectedModelId: String = "auto"
     @Published var localOnly: Bool = true
@@ -1295,6 +1295,7 @@ final class AppStore: ObservableObject {
         chatMessages = chat.messages.map { message in
             var restored = message
             if restored.isStreaming { restored.isStreaming = false; restored.meta = "Interrupted" }
+            if !restored.isUser && Self.noTextYet.contains(restored.text) { restored.text = Self.seeTasks }
             return restored
         }
         selectedTab = .chat
@@ -1970,7 +1971,6 @@ final class AppStore: ObservableObject {
         let model = jsonStr(taskObj, "model")
         let state = jsonStr(taskObj, "state")
         activeChatTaskId = taskId
-        stoppedChatTaskId = nil
 
         let isLocalLaunch = (provider == "ollama" && !model.contains(":cloud") && !model.contains("-cloud"))
         var waitsForOwner = state == "waiting_for_approval"
@@ -1994,45 +1994,37 @@ final class AppStore: ObservableObject {
 
     private static let thinking = "Thinking…"
     private static let waitsForApproval = "Waiting in Approval Center…"
+    private static let noTextYet = [thinking, waitsForApproval]
+    private static let seeTasks = "No answer arrived here yet. See **Tasks** for this request."
 
-    /// Shows the answer of a task until the task has ended, however long that takes. Stop and leaving the chat end the wait
-    /// too, and so does a Host that has been away, or has not known the task, for two minutes.
+    private func listedTask(_ id: String) -> [String: Any]? { tasks.first { jsonStr($0, "id") == id } }
+    private func hasEnded(_ id: String) -> Bool { listedTask(id).map { AnswerEnd.states.contains(jsonStr($0, "state")) } ?? false }
+
+    /// Shows the answer of a task until the task has ended, however long that takes. Only the Host says how it ended, also
+    /// after Stop. Leaving the chat ends the wait too, and so does a Host that has been away, or has not known the task,
+    /// for two minutes.
     private func followAnswer(of taskId: String, in message: ChatMessage, waitsForOwner: Bool) async {
         func change(_ edit: (inout ChatMessage) -> Void) {
             if let at = chatMessages.firstIndex(where: { $0.id == message.id }) { edit(&chatMessages[at]) }
         }
         /// `instead` is for an answer without any text, `under` for one that has some.
-        func finish(instead: String, under: String? = nil) {
+        func finish(_ meta: String, instead: String, under: String?) {
             change {
                 $0.isStreaming = false
-                if [Self.thinking, Self.waitsForApproval].contains($0.text) { $0.text = instead }
+                $0.meta = meta
+                if Self.noTextYet.contains($0.text) { $0.text = instead }
                 else if let under { $0.note = [$0.note, under].compactMap { $0 }.joined(separator: " ") }
             }
         }
-        let since = clock()
-        var missingSince: Date? = nil, looks = 0
-        while activeChatTaskId == taskId {
-            try? await Task.sleep(nanoseconds: chatPause)
-            looks += 1
-            // A long answer is looked at less often: each look costs the Host some of the time it needs for the model.
-            if clock().timeIntervalSince(since) > 180 && looks % 4 != 0 { continue }
-            let reached = await refreshState()
-            guard reached, let live = tasks.first(where: { jsonStr($0, "id") == taskId }) else {
-                let now = clock()
-                if now.timeIntervalSince(missingSince ?? now) >= 120 {
-                    let why = reached ? "Bunny's service no longer lists this request." : "Bunny's service does not answer. When it is back, you find this request under Tasks."
-                    return finish(instead: why, under: why)
-                }
-                missingSince = missingSince ?? now
-                continue
-            }
-            missingSince = nil
+        /// Shows how the task stands; true when it has ended, and the message with it.
+        func show(_ live: [String: Any]) -> Bool {
             let state = jsonStr(live, "state"), output = jsonStr(live, "output")
             let waiting = waitsForOwner && state == "waiting_for_approval" ? Self.waitsForApproval : Self.thinking
             change {
-                if !output.isEmpty { $0.text = output } else if [Self.thinking, Self.waitsForApproval].contains($0.text) { $0.text = waiting }
+                if !output.isEmpty { $0.text = output } else if Self.noTextYet.contains($0.text) { $0.text = waiting }
+                $0.meta = stoppingChatTaskId == taskId ? "\(message.meta) · stopping…" : message.meta
             }
-            guard AnswerEnd.states.contains(state) else { continue }
+            guard AnswerEnd.states.contains(state) else { return false }
             var meta = jsonStr(live, "provider").isEmpty ? [message.meta] : ["\(jsonStr(live, "provider")) · \(jsonStr(live, "model"))"]
             if let used = jsonDict(live, "usage") {
                 let read = jsonInt(used, "inputTokens"), written = jsonInt(used, "outputTokens")
@@ -2040,16 +2032,38 @@ final class AppStore: ObservableObject {
             }
             if let digest = jsonDict(live, "servedModel").map({ jsonStr($0, "digest") }), !digest.isEmpty { meta.append("digest \(digest.prefix(12))") }
             if state == "stopped" { meta.append("stopped") }
-            change {
-                $0.meta = meta.joined(separator: " · ")
-                if $0.mode == .plan && state == "completed" && !output.isEmpty { $0.canPromoteToMission = true }
-            }
+            change { if $0.mode == .plan && state == "completed" && !output.isEmpty { $0.canPromoteToMission = true } }
             let end = AnswerEnd.words(live)
-            return finish(instead: end.instead, under: end.under)
+            finish(meta.joined(separator: " · "), instead: end.instead, under: end.under)
+            return true
         }
-        let stopped = stoppedChatTaskId == taskId
-        if stopped { change { $0.meta += " · stopped" } }
-        finish(instead: stopped ? "Stopped." : "No answer arrived here yet. See **Tasks** for this request.")
+        let since = clock()
+        var missingSince: Date? = nil, looks = 0
+        while activeChatTaskId == taskId {
+            try? await Task.sleep(nanoseconds: chatPause)
+            looks += 1
+            // Stop, an event or the timer may have brought the end already.
+            if hasEnded(taskId), let live = listedTask(taskId), show(live) { return }
+            // A long answer is looked at less often: each look costs the Host some of the time it needs for the model.
+            if clock().timeIntervalSince(since) > 180 && looks % 4 != 0 { continue }
+            let reached = await refreshState()
+            guard reached, let live = listedTask(taskId) else {
+                let now = clock()
+                if now.timeIntervalSince(missingSince ?? now) >= 120 {
+                    let why = reached ? "Bunny's service no longer lists this request." : "Bunny's service does not answer. When it is back, you find this request under Tasks."
+                    return finish(message.meta, instead: why, under: why)
+                }
+                missingSince = missingSince ?? now
+                continue
+            }
+            missingSince = nil
+            if show(live) { return }
+        }
+        // The owner left this chat. What the app has heard since the last look still belongs to it.
+        if let live = listedTask(taskId), show(live) { return }
+        finish(message.meta, instead: Self.seeTasks, under: stoppingChatTaskId == taskId
+            ? "Stop was pressed before this answer was finished. How it ended is under Tasks."
+            : "This answer was not finished yet. It goes on under Tasks.")
     }
 
     func stopActive() async {
@@ -2059,13 +2073,14 @@ final class AppStore: ObservableObject {
             return // The answer being written is what Stop is for; an unrelated mission keeps running.
         }
         if let id = activeChatTaskId {
-            stoppedChatTaskId = id
-            activeChatTaskId = nil
+            // The chat goes on following the task: how it ended, and with which text, only the Host knows.
+            guard stoppingChatTaskId != id else { return }
+            stoppingChatTaskId = id
             let res = await sendCommand("stop", data: ["id": id, "reason": "user_stop"])
             await refreshState()
+            if stoppingChatTaskId == id { stoppingChatTaskId = nil }
             // It may have ended by itself in the same moment; then there is nothing to say.
-            let ended = tasks.contains { jsonStr($0, "id") == id && AnswerEnd.states.contains(jsonStr($0, "state")) }
-            if !res.ok && !ended { showToast("It could not be stopped: \(res.error ?? "Bunny did not say why.")") }
+            if !res.ok && !hasEnded(id) { showToast("It could not be stopped: \(res.error ?? "Bunny did not say why.")") }
             return
         }
         guard let item = activeStoppableItem else {
