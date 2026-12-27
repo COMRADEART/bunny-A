@@ -20,7 +20,8 @@ nobody looks. An outside crash service is ruled out by `PRIVACY.md`.
 `verifying`, and `waiting_for_user` ones that still have a step in `running` or `verifying`. A `ready` step does not count there: the
 scheduler starts steps only for a mission that is `running` (found in review; the first version counted it). `MISSION_ACTIVE` itself stays
 as it is: revoking a phone and the budgets of workers use it. Both places that count (approve, `deriveWorkerAuthorization`) use
-one new function. **Try again** needs a free place as well, checked before anything changes; answering a question never does, so answered missions can bring the number above the limit for a while.
+one new function. **Try again** needs a free place as well, checked before anything changes; answering a question never does, and neither does work that goes on
+after a restart (Agent recovery, a renewed authorization), so the number can be above the limit for a while.
 
 **A refusal says why.** Refusals in `bunny-missions/manager.server.ts` that the owner can meet and that come before anything has
 changed become `CommandRefusedError`. A throw that can follow a change, or that means an internal fault, stays an `Error`. The
