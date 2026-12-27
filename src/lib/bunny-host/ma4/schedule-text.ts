@@ -14,7 +14,8 @@ export type DraftContext = {
   folders: readonly { id: string; label: string }[];
 };
 export type DraftSpec = {
-  title: string; projectId: string; trigger: Trigger; action: { type: "remind"; text: string } | ReturnType<typeof fileAction>;
+  title: string; projectId: string; trigger: Trigger;
+  action: { type: "remind"; text: string } | { type: "research"; question: string } | { type: "goal"; goal: string; hours: number; model: string | null } | ReturnType<typeof fileAction>;
   missedPolicy: "skip" | "run_once"; maxRunsPerDay: number; expiresAt: number;
 };
 export type Draft = { ok: true; spec: DraftSpec; say: string; file: { root: string; path: string } | null } | Ask;
@@ -536,13 +537,22 @@ function resolve(parts: When["parts"], s: Sentence): { trigger: Trigger } | (Ask
 
 const plainName = (s: string) => s.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
 const unquote = (s: string) => /^["'“‘](.+)["'”’]$/.exec(s)?.[1].trim() ?? s;
-type Work = { file: { task: "check" | "summarize"; root: string; label: string; path: string } } | { remind: string } | Ask;
+type Work = { file: { task: "check" | "summarize"; root: string; label: string; path: string } } | { research: string } | { goal: string } | { remind: string } | Ask;
 
-/** "check <file> in <folder>" and "summarize <file> in <folder>" read a registered folder; all other words are a reminder. */
+/** "check <file> in <folder>", "summarize <file> in <folder>", "research <question>", and "run goal / goal <text>"; all other words are a reminder. */
 function work(s: Sentence, from: number, reminder: boolean): Work {
   const n = s.words.length, verb = s.w(from), task = verb === "check" ? "check" as const : verb === "summarize" || verb === "summarise" ? "summarize" as const : null;
   const text = s.text(from, n), rest = s.text(from + 1, n);
   if (!text) return ask("What should I remind you of?");
+  if (!reminder && verb === "research") {
+    if (!rest) return ask("What should I research?", "every weekday at 8:00 research AI chip news");
+    return rest.length > 500 ? ask("A research question has at most 500 characters.", "every weekday at 8:00 research AI chip news") : { research: rest };
+  }
+  if (!reminder && ((verb === "run" && s.w(from + 1) === "goal") || verb === "goal")) {
+    const goalText = verb === "run" ? s.text(from + 2, n) : rest;
+    if (!goalText) return ask("What should the goal work on?", "every friday at 18:00 run goal polish the landing page");
+    return goalText.length > 1000 ? ask("A goal has at most 1000 characters.", "every friday at 18:00 run goal polish the landing page") : { goal: goalText };
+  }
   if (!reminder && task) {
     const splits = s.words.flatMap((w, k) => w === "in" && k > from + 1 && k < n - 1 ? [k] : []), folders = s.ctx.folders;
     const listed = folders.length ? `I may read: ${folders.map(f => f.label).join(", ")}.` : "You have not added a folder yet.";
@@ -596,7 +606,7 @@ function read(text: string, ctx: DraftContext): Draft {
     // What may be a leftover of the time stays out of the example: copied with it, it would set another day than the one that was meant.
     const x = new Sentence(words, ctx);
     if (!x.words.length || GOES_ON.has(x.w(0)) || /\d/.test(words) || x.words.some((w, i) => x.isTimeWord(i) || ORDINALS.has(w) || HOLIDAYS.has(w) || MISSPELLED.has(w) || ["now", "later", "soon", "fortnight"].includes(w))) return s.onDay();
-    return !reminder && /^(check|summari[sz]e) .+ in /i.test(words) ? `${when} ${words}` : `remind me ${when} to ${words}`;
+    return !reminder && /^(check|summari[sz]e) .+ in /i.test(words) ? `${when} ${words}` : !reminder && /^(research|run goal|goal:?)\s+/i.test(words) ? `${when} ${words}` : `remind me ${when} to ${words}`;
   };
   const both = (a: When, b: When, words: string) => {
     const r = resolve({ ...a.parts, ...b.parts }, s);
@@ -670,12 +680,31 @@ function read(text: string, ctx: DraftContext): Draft {
   const [y, m, d, h, mi] = trigger.type === "once" ? trigger.at.split(/[-T:]/).map(Number) : [];
   const at = trigger.type === "once" ? localToUtc(trigger.timeZone, { y, m, d, h, mi }).utc : null;
   const expiresAt = at === null ? ctx.now + 365 * DAY : at + DAY;
-  const file = "file" in what ? what.file : null, words = file ? `${file.task === "check" ? "Check" : "Summarize"} ${file.path}` : (what as { remind: string }).remind;
+  const file = "file" in what ? what.file : null;
+  const research = "research" in what ? what.research : null;
+  const goal = "goal" in what ? what.goal : null;
+  const words = file
+    ? `${file.task === "check" ? "Check" : "Summarize"} ${file.path}`
+    : research !== null
+      ? `Research: ${research}`
+      : goal !== null
+        ? `Goal: ${goal}`
+        : (what as { remind: string }).remind;
   const title = words.length > 120 ? `${cut(words, 119)}…` : words;
   const action = file
     ? fileAction({ task: file.task, root: file.root, files: [file.path], model: ctx.model ?? "", review: true, title, projectId, background: false, maxModelCalls: file.task === "check" ? 0 : 4, maxMinutes: 30, expiresAt: expiresAt + DAY })
-    : { type: "remind" as const, text: words };
-  const doing = file ? `${words.replace(/^./, c => c.toLowerCase())} in ${quote(file.label)}${file.task === "summarize" ? ` with ${ctx.model}` : ""}` : `remind you "${words}"`;
+    : research !== null
+      ? { type: "research" as const, question: research }
+      : goal !== null
+        ? { type: "goal" as const, goal, hours: 1, model: ctx.model ?? null }
+        : { type: "remind" as const, text: words };
+  const doing = file
+    ? `${words.replace(/^./, c => c.toLowerCase())} in ${quote(file.label)}${file.task === "summarize" ? ` with ${ctx.model}` : ""}`
+    : research !== null
+      ? `research "${research}"`
+      : goal !== null
+        ? `run goal "${goal}"`
+        : `remind you "${words}"`;
   return {
     ok: true, file: file && { root: file.root, path: file.path },
     spec: { title, projectId, trigger, action, expiresAt, maxRunsPerDay: Math.max(4, slotsPerDay(trigger)),

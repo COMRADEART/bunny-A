@@ -90,6 +90,8 @@ export const ScheduleSpecSchema = z.object({
   action: z.discriminatedUnion("type", [
     z.object({ type: z.literal("remind"), text: text(200) }).strict(),
     z.object({ type: z.literal("task"), spec: TemplateSchema, envelope: EnvelopeSchema }).strict(),
+    z.object({ type: z.literal("research"), question: text(500) }).strict(),
+    z.object({ type: z.literal("goal"), goal: text(1000), hours: z.number().min(0.25).max(24).default(1), model: z.string().trim().min(1).max(120).nullable().default(null) }).strict(),
   ]),
   /** After a long shutdown: "skip" records the missed runs; "run_once" runs only the latest one. Never all of them. */
   missedPolicy: z.enum(["skip", "run_once"]).default("skip"),
@@ -320,7 +322,7 @@ export type DecisionFacts = {
   goal: { state: GoalState; tasksUsed: number; maxTasks: number } | null;
   /** Condition triggers: what the monitor saw. Time triggers pass "meaningful". */
   change: ChangeClass;
-  action: "remind" | "task";
+  action: "remind" | "task" | "research" | "goal";
   /** The previous occurrence's task has not finished (or is UNCERTAIN). */
   overlapping: boolean;
   runsToday: number; maxRunsPerDay: number;
@@ -360,7 +362,10 @@ export function decide(f: DecisionFacts): Decision {
   if (f.activeTasks >= f.maxConcurrentTasks) return { outcome: "defer", reason: "Another proactive task is running.", transient: true };
   if (f.modelSteps > 0 && !f.modelsAvailable) return { outcome: "defer", reason: "The pinned local model is not available.", transient: true };
   if (!f.mayRunUnattended) return { outcome: "defer", reason: "Bunny-A's windows are closed and background work is off.", transient: true };
-  return { outcome: f.modelSteps > 0 ? "queue" : "execute", reason: "Authorized; the task was created." };
+  return {
+    outcome: f.modelSteps > 0 ? "queue" : "execute",
+    reason: f.action === "research" ? "Authorized; web research started." : f.action === "goal" ? "Authorized; goal run started." : "Authorized; the task was created.",
+  };
 }
 
 export const specHash = (spec: unknown) => sha256(canonical(spec));

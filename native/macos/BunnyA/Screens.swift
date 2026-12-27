@@ -14,54 +14,69 @@ struct WorkstationRootView: View {
     let onReopen: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            navigation
-            Rectangle().fill(BunnyPalette.border).frame(height: 1)
-            if store.newVersionWaiting {
-                ReopenNotice(store: store, onReopen: onReopen)
-                Rectangle().fill(BunnyPalette.border).frame(height: 1)
+        HStack(spacing: 0) {
+            if !store.config.sidebarCollapsed {
+                WorkspaceSidebar(
+                    store: store,
+                    onToggleNotch: onToggleNotch,
+                    onToggleLiveSkydive: onToggleLiveSkydive,
+                    onQuit: onQuit
+                )
+                Rectangle().fill(BunnyPalette.border).frame(width: 1)
             }
-            ZStack(alignment: .bottomTrailing) {
-                contentView
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(AtmosphericWorkspaceBackdrop())
-                if let toast = store.toastMessage {
-                    let reminds = toast.hasPrefix("Reminder: ")
-                    let isFailure = !reminds && ["error", "failed", "missing", "refused", "denied", "unavailable", "not connected"]
-                        .contains { toast.localizedCaseInsensitiveContains($0) }
-                    HStack(spacing: 8) {
-                        Image(systemName: reminds ? "bell.fill" : isFailure ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(isFailure ? BunnyPalette.negative : BunnyPalette.positive)
-                        Text(toast)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(BunnyPalette.text)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(
-                        ZStack {
-                            VisualEffectSurface(material: .popover, blendingMode: .withinWindow)
-                            BunnyPalette.elevated.opacity(0.92)
+
+            VStack(spacing: 0) {
+                if store.config.sidebarCollapsed && store.selectedTab != .chat {
+                    collapsedTopStrip
+                    Rectangle().fill(BunnyPalette.border).frame(height: 1)
+                }
+                if store.newVersionWaiting {
+                    ReopenNotice(store: store, onReopen: onReopen)
+                    Rectangle().fill(BunnyPalette.border).frame(height: 1)
+                }
+                ZStack(alignment: .bottomTrailing) {
+                    contentView
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(AtmosphericWorkspaceBackdrop())
+                    if let toast = store.toastMessage {
+                        let reminds = toast.hasPrefix("Reminder: ")
+                        let isFailure = !reminds && ["error", "failed", "missing", "refused", "denied", "unavailable", "not connected"]
+                            .contains { toast.localizedCaseInsensitiveContains($0) }
+                        HStack(spacing: 8) {
+                            Image(systemName: reminds ? "bell.fill" : isFailure ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(isFailure ? BunnyPalette.negative : BunnyPalette.positive)
+                            Text(toast)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundColor(BunnyPalette.text)
                         }
-                    )
-                    .clipShape(Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [Color.white.opacity(0.22), BunnyPalette.glow.opacity(0.35), Color.white.opacity(0.06)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                lineWidth: 1
-                            )
-                    )
-                    .beautifulShadow(.lg)
-                    .allowsHitTesting(false)
-                    .padding(18)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(
+                            ZStack {
+                                VisualEffectSurface(material: .popover, blendingMode: .withinWindow)
+                                BunnyPalette.elevated.opacity(0.92)
+                            }
+                        )
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(
+                                    LinearGradient(
+                                        colors: [Color.white.opacity(0.22), BunnyPalette.glow.opacity(0.35), Color.white.opacity(0.06)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    ),
+                                    lineWidth: 1
+                                )
+                        )
+                        .beautifulShadow(.lg)
+                        .allowsHitTesting(false)
+                        .padding(18)
+                    }
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .preferredColorScheme(.dark)
         .tint(BunnyPalette.action)
@@ -69,68 +84,91 @@ struct WorkstationRootView: View {
         .frame(minWidth: 820, minHeight: 560)
     }
 
-    private var navigation: some View {
-        HStack(spacing: 12) {
-            if let image = CharacterArt.image(named: "bunny.hero") {
-                Image(nsImage: image).resizable().scaledToFit().frame(width: 32, height: 32)
-            }
-            Text("Bunny A").font(.system(size: 19, weight: .bold)).tracking(-0.6)
-            Spacer(minLength: 0)
-            ViewThatFits(in: .horizontal) {
-                destinations(showIcons: true).fixedSize()
-                destinations(showIcons: false).fixedSize()
-            }
-            Spacer(minLength: 0)
-            Button(action: onToggleLiveSkydive) {
-                Label("HUD", systemImage: "macwindow")
-            }
-            .buttonStyle(.plain)
-            .help("Live Skydive · Control Space")
-            Menu {
-                Button(store.notchVisible ? "Hide Glass Notch" : "Show Glass Notch", action: onToggleNotch)
-                Button("Refresh Host State") { Task { await store.refreshState() } }
-                Divider()
-                Button("Quit Bunny A", action: onQuit)
-            } label: { Image(systemName: "ellipsis.circle") }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .accessibilityLabel("Workstation actions")
+    private var destinationTitle: String {
+        switch store.selectedTab {
+        case .chat: return "Chat"
+        case .automations: return "Automations"
+        case .tasks: return "Tasks & Agents"
+        case .skydrive: return "SkyDrive"
+        case .approvals: return "Approvals"
+        case .memory: return "Memory"
+        case .settings: return "Settings"
         }
-        .padding(.horizontal, 22)
-        .frame(height: 60)
-        .background(BunnyPalette.sidebar)
     }
 
-    private func destinations(showIcons: Bool) -> some View {
-        HStack(spacing: 4) {
-            ForEach(WorkstationTab.allCases) { tab in
-                let selected = store.selectedTab == tab
-                Button { store.selectedTab = tab } label: {
-                    HStack(spacing: 7) {
-                        if showIcons { Image(systemName: tab.icon) }
-                        Text(tab.label)
-                        if tab == .approvals && !store.pendingApprovals.isEmpty {
-                            Text(String(store.pendingApprovals.count)).foregroundColor(BunnyPalette.warning)
-                        }
-                    }
-                    .font(.system(size: 13, weight: selected ? .semibold : .medium))
-                    .foregroundColor(selected ? BunnyPalette.glow : BunnyPalette.text)
-                    .padding(.horizontal, showIcons ? 13 : 9)
-                    .padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 9).fill(BunnyPalette.action.opacity(selected ? 0.17 : 0)))
+    private var collapsedTopStrip: some View {
+        HStack(spacing: 10) {
+            Button {
+                store.toggleSidebar()
+            } label: {
+                Image(systemName: "sidebar.leading")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundColor(BunnyPalette.text)
+                    .frame(width: 28, height: 28)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color.white.opacity(0.06))
+                    )
                     .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(tab.label + "  ⌘" + (tab.shortcutDigit ?? ""))
-                .accessibilityAddTraits(selected ? .isSelected : [])
             }
+            .buttonStyle(.plain)
+            .help("Show sidebar ⌘\\")
+            .accessibilityLabel("Show sidebar")
+
+            Button {
+                Task {
+                    await store.startNewChat()
+                    store.savedChats = ChatArchive.list()
+                    store.selectedTab = .chat
+                }
+            } label: {
+                Label("New chat", systemImage: "plus.message")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .buttonStyle(GlassSecondaryButtonStyle())
+            .help("New chat ⌘N")
+
+            Text(destinationTitle)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundColor(BunnyPalette.text)
+                .padding(.leading, 4)
+
+            Spacer(minLength: 0)
+
+            Button(action: onToggleLiveSkydive) {
+                Label("HUD", systemImage: "macwindow")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .buttonStyle(GlassSecondaryButtonStyle())
+            .help("Live Skydive HUD · Control Space")
+
+            Button {
+                Task { await store.refreshState() }
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(BunnyPalette.muted)
+                    .frame(width: 28, height: 28)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color.white.opacity(0.05))
+                    )
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Refresh Host state ⌘R")
+            .accessibilityLabel("Refresh Host state")
         }
+        .padding(.horizontal, 16)
+        .frame(height: 44)
+        .background(BunnyPalette.sidebar.opacity(0.92))
     }
 
     @ViewBuilder
     private var contentView: some View {
         switch store.selectedTab {
         case .chat: ChatScreen(store: store)
+        case .automations: AutomationsScreen(store: store)
         case .tasks: TasksHubScreen(store: store, onToggleLiveSkydive: onToggleLiveSkydive)
         case .skydrive: SkyDriveScreen(store: store)
         case .approvals:
