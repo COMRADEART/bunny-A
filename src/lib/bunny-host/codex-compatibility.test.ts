@@ -108,6 +108,14 @@ for (const options of [{ parserRejects: true }, { acceptsInvalid: true }, { feat
   try { assert.equal(env.profile.compatibilityClass, "INCOMPATIBLE"); assert.equal(existsSync(env.marker), false); } finally { env.cleanup(); }
 });
 
+for (const line of ["apps\ttrue", "apps  stable  true  (required)", "  apps\tstable\ttrue", "apps\tstable\tenabled", "apps\tstable\tTRUE", "apps\tunder development\ttrue"]) test(`T2: a feature reported as on, however it is written (${JSON.stringify(line)}), is refused for everyone`, async () => {
+  const env = await fixture({ features: FIXTURE_FEATURES.replace("apps\tstable\tfalse", line) });
+  try {
+    assert.equal(env.profile.compatibilityClass, "INCOMPATIBLE"); assert.equal(existsSync(env.marker), false);
+    assert.equal(codexCompatibilityFresh({ ...ready(), securityCompatibility: env.profile }, Date.now(), {}).ok, false);
+  } finally { env.cleanup(); }
+});
+
 test("T2: same version and different binary cannot inherit the first stand-in fingerprint", async () => {
   const env = await fixture();
   try {
