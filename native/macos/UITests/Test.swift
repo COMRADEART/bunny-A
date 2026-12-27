@@ -428,6 +428,7 @@ import SwiftUI
     s.chatMessages = chatBefore
     checkNotices(s, wait: wait, capture: { capture(w.contentView!, $0) })
     checkAutomations(s, wait: wait, resize: { w.setContentSize($0) }, capture: { capture(w.contentView!, $0) })
+    checkSidebarAndStudio(s, wait: wait, resize: { w.setContentSize($0) }, capture: { capture(w.contentView!, $0) })
     // The measured models: one chosen, one that failed.
     s.snapshot = ["modelLab": ["running": false, "best": ["code": "a:9b", "plan": "a:9b", "review": "a:9b"], "scores": [
       ["model": "a:9b", "code": 85, "plan": 90, "review": 100, "tokensPerSecond": 51.2, "detail": ["x"]], ["model": "b:30b", "error": "does not load"]]]]
@@ -557,7 +558,7 @@ extension Test {
     try! FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
     func load(_ json: String) -> AppConfiguration { try! Data(json.utf8).write(to: file); return AppConfiguration.load() }
     let old = load(#"{"notchEdge":"Left","notchOffsetRatio":0.25,"notchCollapsed":true,"reducedMotion":true,"notchTheme":"Dark","pinnedModel":"a:9b"}"#)
-    precondition(old.edge == .left && old.notchOffsetRatio == 0.25 && old.notchCollapsed && old.reducedMotion && old.notchTheme == "Dark" && old.pinnedModel == "a:9b" && !old.macNotices, "an old config.json lost settings")
+    precondition(old.edge == .left && old.notchOffsetRatio == 0.25 && old.notchCollapsed && old.reducedMotion && old.notchTheme == "Dark" && old.pinnedModel == "a:9b" && !old.macNotices && !old.sidebarCollapsed && !old.inspectorOpen, "an old config.json lost settings")
     let odd = load(#"{"notchEdge":"Left","notchTheme":7,"macNotices":true,"later":1}"#)
     precondition(odd.edge == .left && odd.notchTheme == "Orbit" && odd.macNotices)
     precondition(load("not json").edge == .top)
@@ -671,10 +672,10 @@ extension Test {
     s.toastMessage = nil
 
     // A click leads to the right place.
-    for (category, tab) in [("approval_needed", WorkstationTab.approvals), ("schedule_triggered", .tasks), ("task_completed", .chat), ("recovery_needed", .chat), ("", .chat)] {
+    for (category, tab) in [("approval_needed", WorkstationTab.approvals), ("schedule_triggered", .automations), ("task_completed", .chat), ("recovery_needed", .chat), ("", .chat)] {
       s.selectedTab = .memory; s.tasksSubTab = .agents
       s.openNotice(category)
-      precondition(s.selectedTab == tab && (tab != .tasks || s.tasksSubTab == .automations), category)
+      precondition(s.selectedTab == tab, category)
     }
     s.selectedTab = .settings
     capture("notices-off")
@@ -893,5 +894,145 @@ extension Test {
 
     resize(NSSize(width: 1200, height: 750))
     s.standIn = nil; s.snapshot = [:]; s.chatMessages = chat; s.composerMode = mode; s.config = config; s.config.save(); s.selectedTab = .chat; s.tasksSubTab = .agents
+  }
+
+  @MainActor static func checkSidebarAndStudio(_ s: AppStore, wait: @escaping Waiting, resize: (NSSize) -> Void, capture: (String) -> Void) {
+    let keptConfig = s.config, keptChats = s.savedChats, keptMessages = s.chatMessages, keptSnapshot = s.snapshot
+    let now = Date()
+    let cal = Calendar.current
+    let yesterday = cal.date(byAdding: .day, value: -1, to: now)!
+    let earlier = cal.date(byAdding: .day, value: -5, to: now)!
+
+    // 1. SidebarHelper: filterChats, groupChats, activeAutomationCount
+    let c1 = SavedChat(id: UUID(), messages: [ChatMessage(speaker: "You", isUser: true, text: "Release checklist", timestamp: now), ChatMessage(speaker: "Bunny", isUser: false, text: "Check Swift 6 build", timestamp: now)])
+    let c2 = SavedChat(id: UUID(), messages: [ChatMessage(speaker: "You", isUser: true, text: "AI chip briefing", timestamp: yesterday), ChatMessage(speaker: "Bunny", isUser: false, text: "Summary of NVIDIA Rubin", timestamp: yesterday)])
+    let c3 = SavedChat(id: UUID(), messages: [ChatMessage(speaker: "You", isUser: true, text: "Weekend trip", timestamp: earlier), ChatMessage(speaker: "You", isUser: true, text: "Pack raincoat", timestamp: earlier)])
+    let sampleChats = [c1, c2, c3]
+    precondition(SidebarHelper.filterChats(sampleChats, query: "").count == 3)
+    precondition(SidebarHelper.filterChats(sampleChats, query: "rubin").map(\.id) == [c2.id], "message text search failed")
+    precondition(SidebarHelper.filterChats(sampleChats, query: "RELEASE").map(\.id) == [c1.id], "case-insensitive title search failed")
+    precondition(SidebarHelper.filterChats(sampleChats, query: "nonexistent").isEmpty)
+    let grouped = SidebarHelper.groupChats(sampleChats, now: now)
+    precondition(grouped.map { $0.section } == ["Today", "Yesterday", "Earlier"], "chat grouping mismatch: \(grouped.map { $0.section })")
+    precondition(SidebarHelper.groupChats([c1], now: now).map { $0.section } == ["Today"], "empty groups must be omitted")
+    let sampleProactive: [String: Any] = ["schedules": [
+      ["id": "s1", "state": "ACTIVE"], ["id": "s2", "state": "AWAITING_APPROVAL"],
+      ["id": "s3", "state": "PAUSED"], ["id": "s4", "state": "COMPLETED"],
+    ]]
+    precondition(SidebarHelper.activeAutomationCount(in: sampleProactive) == 2)
+
+    // 2. Sidebar & Inspector persistence + project jump
+    s.config.sidebarCollapsed = false; s.config.inspectorOpen = false; s.config.save()
+    s.toggleSidebar(); precondition(s.config.sidebarCollapsed && AppConfiguration.load().sidebarCollapsed)
+    s.toggleSidebar(); precondition(!s.config.sidebarCollapsed && !AppConfiguration.load().sidebarCollapsed)
+    s.toggleInspector(); precondition(s.config.inspectorOpen && AppConfiguration.load().inspectorOpen)
+    s.toggleInspector(); precondition(!s.config.inspectorOpen && !AppConfiguration.load().inspectorOpen)
+    s.selectedTab = .automations
+    s.openProjectInChat("proj-alpha")
+    precondition(s.selectedTab == .chat && s.composerProjectId == "proj-alpha")
+
+    // 3. AutomationStudioPresets & AutomationSpecBuilder pure contract checks
+    precondition(AutomationStudioPresets.all.count == 5, "expected 5 presets")
+    for preset in AutomationStudioPresets.all {
+      let built = AutomationSpecBuilder.buildSpec(from: preset.form(), now: now)
+      if case .failure(let err) = built { preconditionFailure("preset \(preset.title) failed: \(err.message)") }
+    }
+    var badForm = AutomationStudioForm(); badForm.title = ""; badForm.prompt = "hi"
+    if case .success = AutomationSpecBuilder.buildSpec(from: badForm, now: now) { preconditionFailure("empty title must fail") }
+    var badTime = AutomationStudioForm(); badTime.title = "T"; badTime.prompt = "P"; badTime.triggerKind = .interval; badTime.startTime = "18:00"; badTime.endTime = "09:00"
+    if case .success = AutomationSpecBuilder.buildSpec(from: badTime, now: now) { preconditionFailure("start > end must fail") }
+
+    // Round-trip form(fromScheduleRow:) for remind, research, goal, and nil for task
+    let researchRow: [String: Any] = [
+      "id": "sch-res", "title": "AI digest", "projectId": "personal", "state": "ACTIVE", "version": 2,
+      "trigger": "Mon, Tue, Wed, Thu, Fri 08:30 (UTC)", "action": "research", "nextAt": now.timeIntervalSince1970 * 1000 + 3_600_000,
+      "specSummary": [
+        "trigger": ["type": "daily", "time": "08:30", "timeZone": "UTC", "days": [1, 2, 3, 4, 5]],
+        "action": ["type": "research", "question": "Latest local AI model releases"],
+        "maxRunsPerDay": 4, "missedPolicy": "skip",
+      ],
+      "recentRuns": [
+        ["key": "sch-res:manual:1", "at": now.timeIntervalSince1970 * 1000 - 1_800_000, "slot": now.timeIntervalSince1970 * 1000 - 1_800_000, "outcome": "execute", "reason": "Research started.", "taskId": "research:r1", "manual": true],
+        ["key": "sch-res:2", "at": now.timeIntervalSince1970 * 1000 - 86_400_000, "slot": now.timeIntervalSince1970 * 1000 - 86_400_000, "outcome": "execute", "reason": "Research started.", "taskId": "research:r0", "manual": false],
+      ],
+    ]
+    let goalRow: [String: Any] = [
+      "id": "sch-goal", "title": "Weekly goal sprint", "projectId": "personal", "state": "ACTIVE", "version": 1,
+      "trigger": "Fri 17:00 (UTC)", "action": "goal", "nextAt": now.timeIntervalSince1970 * 1000 + 86_400_000,
+      "specSummary": [
+        "trigger": ["type": "daily", "time": "17:00", "timeZone": "UTC", "days": [5]],
+        "action": ["type": "goal", "goal": "Audit open project TODOs", "hours": 2.0],
+        "maxRunsPerDay": 4, "missedPolicy": "skip",
+      ],
+      "recentRuns": [],
+    ]
+    let taskRow: [String: Any] = [
+      "id": "sch-task", "title": "Summarize notes", "projectId": "personal", "state": "PAUSED", "version": 1,
+      "trigger": "Daily 09:00 (UTC)", "action": "task",
+      "specSummary": ["trigger": ["type": "daily", "time": "09:00", "timeZone": "UTC"], "action": ["type": "task"], "maxRunsPerDay": 4, "missedPolicy": "skip"],
+      "recentRuns": [],
+    ]
+    let hydratedResearch = AutomationSpecBuilder.form(fromScheduleRow: researchRow)
+    precondition(hydratedResearch?.actionKind == .research && hydratedResearch?.prompt == "Latest local AI model releases" && hydratedResearch?.time == "08:30")
+    let hydratedGoal = AutomationSpecBuilder.form(fromScheduleRow: goalRow)
+    precondition(hydratedGoal?.actionKind == .goal && hydratedGoal?.goalHours == 2.0)
+    precondition(AutomationSpecBuilder.form(fromScheduleRow: taskRow) == nil, "file task row must not hydrate studio editor")
+
+    // 4. Studio Host commands via FakeHost: preview, create+approve, edit+approve, run_now
+    let host = FakeHost()
+    host.state = [
+      "projects": [["id": "proj-alpha", "name": "Bunny Core"], ["id": "proj-web", "name": "Marketing Site"]],
+      "proactive": ["at": now.timeIntervalSince1970 * 1000, "schedules": [researchRow, goalRow, taskRow], "notifications": [], "monitors": []],
+    ]
+    s.standIn = host.standIn; s.connected = true; s.snapshot = host.state!; s.savedChats = sampleChats; s.chatMessages = c1.messages
+
+    host.answer = { action, _ in
+      switch action {
+      case "schedule.preview": return FakeHost.ok(["ok": true, "problems": [], "willDo": "Runs a web research briefing.", "reads": ["Web search (checked sources)"], "next": [["at": now.timeIntervalSince1970 * 1000 + 3_600_000, "note": NSNull()]], "approvalUntil": now.timeIntervalSince1970 * 1000 + 30 * 86_400_000, "expiresAt": now.timeIntervalSince1970 * 1000 + 365 * 86_400_000])
+      case "schedule.create": return FakeHost.ok(["id": "sch-new", "state": "ACTIVE"])
+      case "schedule.update": return FakeHost.ok(["id": "sch-res", "state": "ACTIVE"])
+      case "schedule.run_now": return FakeHost.ok(["outcome": "execute", "reason": "Research started.", "runId": "research:r9"])
+      default: return FakeHost.ok([:])
+      }
+    }
+    s.openAutomationStudio(preset: AutomationStudioPresets.all[1])
+    precondition(s.automationStudioOpen && s.automationStudioForm.actionKind == .research)
+    wait { await s.previewAutomationStudio() }
+    precondition(host.sent.last?.action == "schedule.preview" && s.automationStudioPreview != nil)
+
+    // Render visual builder open before saving!
+    s.selectedTab = .automations
+    resize(NSSize(width: 1200, height: 920)); capture("studio-automations-builder-1200")
+
+    wait { await s.saveAutomationStudio() }
+    precondition(host.sent.last?.action == "schedule.create" && host.sent.last?.data["approve"] as? Bool == true && !s.automationStudioOpen)
+
+    s.openAutomationEditor(for: researchRow)
+    precondition(s.automationEditingId == "sch-res" && s.automationEditingVersion == 2)
+    wait { await s.saveAutomationStudio() }
+    precondition(host.sent.last?.action == "schedule.update" && host.sent.last?.data["id"] as? String == "sch-res" && host.sent.last?.data["approve"] as? Bool == true && !s.automationStudioOpen)
+
+    wait { await s.runAutomationNow(researchRow) }
+    precondition(host.sent.last?.action == "schedule.run_now" && host.sent.last?.data["id"] as? String == "sch-res")
+
+    // 5. Visual snapshots across 820, 1040, 1440 for Sidebar+Chat, Collapsed+Inspector, and Automations Studio with History open
+    s.config.sidebarCollapsed = false; s.config.inspectorOpen = false; s.selectedTab = .chat
+    for (width, height) in [(820, 560), (1040, 700), (1440, 900)] {
+      resize(NSSize(width: width, height: height)); capture("studio-sidebar-chat-\(width)")
+    }
+    s.config.sidebarCollapsed = true; s.config.inspectorOpen = true
+    resize(NSSize(width: 1200, height: 750)); capture("studio-sidebar-collapsed-1200")
+
+    s.config.sidebarCollapsed = false; s.config.inspectorOpen = false; s.selectedTab = .automations
+    s.automationHistoryOpen = ["sch-res"]
+    for (width, height) in [(820, 620), (1040, 780), (1440, 920)] {
+      resize(NSSize(width: width, height: height)); capture("studio-automations-\(width)")
+    }
+
+    // Restore clean state
+    s.automationHistoryOpen = []; s.closeAutomationStudio(); s.chatSearchQuery = ""
+    s.standIn = nil; s.snapshot = keptSnapshot; s.savedChats = keptChats; s.chatMessages = keptMessages
+    s.config = keptConfig; s.config.save(); s.selectedTab = .chat
+    resize(NSSize(width: 1200, height: 750))
   }
 }

@@ -209,7 +209,7 @@ enum AutomationStudioPresets {
         AutomationPreset(
             id: "hourly-stand-up",
             title: "Hourly stand-up",
-            scheduleSummary: "Every 2 hrs, 09:00 to 17:00, weekdays",
+            scheduleSummary: "Weekdays · every 2 hrs (9-17)",
             description: "Stand up, stretch, and drink water.",
             template: AutomationStudioForm(
                 title: "Hourly stand-up",
@@ -602,8 +602,9 @@ struct AutomationPresetGallery: View {
                                     .foregroundColor(BunnyPalette.muted)
                                     .lineLimit(2)
                                     .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 0)
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                             .padding(11)
                             .background(BunnyPalette.field.opacity(0.92))
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
