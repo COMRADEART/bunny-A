@@ -329,6 +329,76 @@ test("a repeat is never set as one reminder, and never without the day it starts
   }
 });
 
+/** Days in the words of every day that the grammar cannot count out. A number: it can, and this many days from today is right. */
+const LOOSE_DAYS: readonly (string | [string, number])[] = [["tomorrow", 1], ["in 3 days", 3], ["in two weeks", 14], ["the day after tomorrow", 2], ["day after tomorrow", 2], "in a month", "in 3 months", "in a year", "in a few days", "in a couple of days", "in the next few days", "in january", "in march", "on the weekend", "at the weekend", "over the weekend",
+  "after the weekend", "during the week", "at the end of the month", "at the end of january", "the end of the month", "the day before christmas", "two days before christmas", "after christmas", "on christmas day", "a week from tomorrow", "a week from friday", "one week from today", "exactly one week from now", "a fortnight from now",
+  "next month", "next week", "early next week", "later this week", "the following friday", "the 15th", "on the 15th", "friday", "on friday", "first thing monday", "a day later", "two weeks later", "the week after next", "mid january", "early in january", "in the new year", "on new year's day", "boxing day", "the last day of january", "on the last friday of january",
+  "in 5 to 7 days", "in 2-3 weeks", "in 3 weeks' time", "3 days before january 5", "after january 5", "the day before the exam", "sometime in january", "in the summer"];
+const LOOSE_ORDERS: ((day: string) => string)[] = [d => `remind me ${d} to call Sam at 9:00`, d => `remind me ${d} at 9:00 to call Sam`, d => `remind me to call Sam ${d} at 9:00`, d => `remind me at 9:00 to call Sam ${d}`, d => `remind me at 9:00 ${d} to call Sam`, d => `call Sam ${d} at 9:00`, d => `${d} call Sam at 9:00`, d => `${d} at 9:00 call Sam`,
+  d => `at 9:00 call Sam ${d}`, d => `at 9:00 ${d} call Sam`, d => `/remind ${d} call Sam at 9:00`, d => `${d} remind me to call Sam at 9:00`, d => `remind me ${d} about Sam at 9:00`, d => `remind me at 9:00 to call Sam ${d} please`];
+
+test("a day in words of every day is set right or asked back, also when it stands apart from the time", () => {
+  for (const entry of LOOSE_DAYS) for (const order of LOOSE_ORDERS) {
+    const [day, away] = typeof entry === "string" ? [entry, null] : entry, sentence = order(day), r = parseSchedule(sentence, WINTER);
+    if (r.ok) {
+      assert.notEqual(away, null, `${sentence} was accepted: ${r.say}`);
+      const at = `${new Date(WINTER.now + away! * DAY).toISOString().slice(0, 10)}T09:00`;
+      assert.ok(r.spec.trigger.type === "once" && r.spec.trigger.at === at && r.spec.action.type === "remind" && /^(call )?Sam$/.test(r.spec.action.text), `${sentence}: ${r.say}`);
+      continue;
+    }
+    const again = parseSchedule(r.example, WINTER);
+    assert.ok(again.ok && again.spec.action.type === "remind" && /^((call )?Sam( please)?|stand up|pay the rent|drink water|plan the week)$/.test(again.spec.action.text), `${sentence}: ${r.example}`);
+  }
+});
+
+test("a repeat with an end, an exception or a second time is asked back; the same words about a thing stay words", () => {
+  for (const rest of ["for the next 2 weeks", "for the next ten days", "for the next week", "for the next few days", "for the rest of the week", "for the rest of the month", "for a few days", "for a couple of weeks", "for several weeks", "over the next 2 weeks", "until the 15th", "until the end of the month", "till next friday", "starting the 15th", "starting on the 15th", "from the 1st to the 15th",
+    "starting in january", "starting in 2 weeks", "in july", "during july", "only in july", "this week", "this month", "up to january 5", "up to the 15th", "up until january 5", "before january 5", "before christmas", "by january 5", "excluding sundays", "except on sundays", "but not on sundays", "apart from sunday", "only on weekdays", "on weekdays",
+    "and at 20:00", "and 20:00", "and again at 20:00", "and at 8pm", ", last time january 5", "from february on", "from next week on", "from tomorrow", "from now on until friday", "as of february"])
+    for (const sentence of [`every day at 8:00 take pills ${rest}`, `remind me every day at 8:00 to take pills ${rest}`, `take pills ${rest} every day at 8:00`]) {
+      const r = parseSchedule(sentence, WINTER);
+      assert.equal(r.ok, false, `${sentence} was accepted: ${r.ok ? r.say : ""}`);
+      assert.ok(!r.ok && parseSchedule(r.example, WINTER).ok, sentence);
+    }
+  for (const [when, words] of [
+    ["every monday at 9:00", "review the tasks from last week"], ["every month on the 1st at 9:00", "pay the bills from last month"], ["every friday at 16:00", "clean up the emails from the week"], ["every friday at 16:00", "send the report for the week"], ["every sunday at 18:00", "plan meals for the week"],
+    ["every sunday at 18:00", "cook for the next 3 days"], ["every friday at 16:00", "plan for the next week"], ["every weekday at 17:00", "plan the next day"], ["every weekday at 17:00", "prepare for the next day"], ["every weekday at 8:00", "write what is due today"], ["every day at 8:00", "check the weather for tomorrow"], ["every friday at 16:00", "list what is open this week"],
+    ["every friday at 15:00", "book the room for monday"], ["every friday at 16:00", "finish the report by monday"], ["every weekday at 9:00", "post the plan of the day"], ["every day at 7:00", "run for an hour"], ["every day at 9:00", "meditate for ten minutes"], ["every monday at 9:00", "review the numbers for january"], ["every day at 8:00", "review the plan for the end of the month"], ["every day at 8:00", "read the first of the two reports"],
+  ] as const) for (const sentence of [`${when} ${words}`, `remind me ${when} to ${words}`]) {
+    const r = parseSchedule(sentence, WINTER);
+    assert.ok(r.ok && r.spec.trigger.type !== "once", `${sentence}: ${r.ok ? r.say : r.problem}`);
+    assert.deepEqual(r.ok && r.spec.action, { type: "remind", text: words }, sentence);
+  }
+  for (const sentence of ["remind me tomorrow at 9:00 to exercise on mondays", "remind me tomorrow at 9:00 to exercise on mondays and thursdays", "remind me at 9:00 to exercise on weekends", "remind me tomorrow at 9:00 to take pills, then every 8 hours", "remind me tomorrow at 9:00 to take pills every morning", "remind me tomorrow at 9:00 to pay the rent monthly from now on",
+    "remind me at 8:00 to take pills and at 20:00", "remind me tomorrow at 8:00 to take pills and at 20:00", "remind me tomorrow at 9:00 to take pills and repeat it every day"]) {
+    const r = parseSchedule(sentence, WINTER);
+    assert.equal(r.ok, false, `${sentence} was accepted: ${r.ok ? r.say : ""}`);
+  }
+});
+
+test("a part of the day that does not fit the time is asked back", () => {
+  for (const sentence of ["remind me in the evening to call Sam at 9:00", "remind me at 9:00 to call Sam in the evening", "in the evening call Sam at 9:00", "remind me in the morning to call Sam at 20:00", "remind me at 10:00 to lock the door at night", "remind me later to call Sam at 9:00", "remind me sometime to call Sam at 9:00"]) {
+    const r = parseSchedule(sentence, WINTER);
+    assert.equal(r.ok, false, `${sentence} was accepted: ${r.ok ? r.say : ""}`);
+    assert.ok(!r.ok && parseSchedule(r.example, WINTER).ok, sentence);
+  }
+});
+
+test("a day inside the owner's words is not a question when the day of the reminder is clear, or when it is about a thing", () => {
+  for (const [sentence, at, words] of [
+    ["remind me tomorrow at 9:00 to book a table for the day after tomorrow", "2026-12-28T09:00", "book a table for the day after tomorrow"], ["remind me tomorrow at 9:00 to review what we sold in january", "2026-12-28T09:00", "review what we sold in january"], ["remind me on january 5 at 9:00 to plan the trip in march", "2027-01-05T09:00", "plan the trip in march"],
+    ["remind me at 18:00 to review notes from last week", "2026-12-27T18:00", "review notes from last week"], ["remind me at 18:00 to book flights for christmas", "2026-12-27T18:00", "book flights for christmas"], ["remind me at 18:00 to plan meals for the week", "2026-12-27T18:00", "plan meals for the week"], ["remind me at 18:00 to finish the report before the weekend", "2026-12-27T18:00", "finish the report before the weekend"],
+    ["remind me at 18:00 to pay the bill by the end of the month", "2026-12-27T18:00", "pay the bill by the end of the month"], ["remind me at 18:00 to send the january report to Sam", "2026-12-27T18:00", "send the january report to Sam"], ["at 18:00 send the january report to Sam", "2026-12-27T18:00", "send the january report to Sam"], ["remind me at 18:00 send the report to Sam", "2026-12-27T18:00", "send the report to Sam"],
+    ["remind me at 18:00 to call April", "2026-12-27T18:00", "call April"], ["remind me at 18:00 to look into the day shift", "2026-12-27T18:00", "look into the day shift"], ["end of month report at 18:00", "2026-12-27T18:00", "end of month report"], ["remind me at 18:00 to read the end of the book", "2026-12-27T18:00", "read the end of the book"], ["remind me in 2 hours to ask about the day after tomorrow", "2026-12-27T14:00", "ask about the day after tomorrow"],
+    ["remind me at 18:00 to go for a walk in the evening", "2026-12-27T18:00", "go for a walk in the evening"], ["remind me in the evening to call Sam at 20:00", "2026-12-27T20:00", "in the evening to call Sam"], ["remind me at 18:00 to sit in the sun", "2026-12-27T18:00", "sit in the sun"], ["remind me at 18:00 to write down what I did during the day", "2026-12-27T18:00", "write down what I did during the day"],
+    ["remind me at 18:00 to buy milk and eggs", "2026-12-27T18:00", "buy milk and eggs"], ["remind me at 18:00 to meet on the 2nd floor", "2026-12-27T18:00", "meet on the 2nd floor"], ["remind me at 18:00 to turn to the 5th page", "2026-12-27T18:00", "turn to the 5th page"],
+  ] as const) {
+    const r = parseSchedule(sentence, WINTER);
+    assert.ok(r.ok, `${sentence}: ${r.ok ? "" : r.problem}`);
+    if (r.ok) assert.deepEqual([r.spec.trigger, r.spec.action], [{ type: "once", at, timeZone: "UTC" }, { type: "remind", text: words }], sentence);
+  }
+});
+
 test("an example never carries a time that was not understood: copied, it would set the wrong day", () => {
   for (const sentence of ["remind me next friday at 10 to go", "remind me on 12/31 at 9:00 to celebrate", "remind me 12/31 at 9:00 to celebrate", "remind me to take pills every day at 8 and 20", "remind me sometime in march to renew the passport"]) {
     const r = parseSchedule(sentence, CTX);
