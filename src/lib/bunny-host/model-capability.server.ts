@@ -110,9 +110,9 @@ export type ModelCapabilityOptions = {
 };
 const DEFAULT_INTERVAL_MS = 30 * 60_000;
 
-/** Fields whose change is a real model fact change. Timestamps and evidence text are not. */
+/** Fields whose change is a real model fact change. Timestamps, evidence text and whether it is in memory just now are not. */
 function recordSignature(record: ModelCapabilityRecord): string {
-  return JSON.stringify([record.model, record.local, record.toolCalling ?? null, record.vision ?? null, record.embedding ?? null, record.contextWindow ?? null, record.loaded ?? null, record.isDefault ?? null]);
+  return JSON.stringify([record.model, record.local, record.toolCalling ?? null, record.vision ?? null, record.embedding ?? null, record.contextWindow ?? null, record.isDefault ?? null]);
 }
 
 /**
@@ -275,7 +275,7 @@ export class ModelCapabilityRegistry {
     for (const [model, after] of nowFacts) {
       const was = wasFacts.get(model);
       if (!was) continue;
-      const diffs = (["contextWindow", "toolCalling", "vision", "embedding", "loaded", "isDefault"] as const).map((field) => {
+      const diffs = (["contextWindow", "toolCalling", "vision", "embedding", "isDefault"] as const).map((field) => {
         const a = was[field] ?? null; const b = after[field] ?? null;
         return a === b ? null : `${field.replace(/[A-Z]/g, (c) => ` ${c.toLowerCase()}`)} ${JSON.stringify(a)}→${JSON.stringify(b)}`;
       }).filter(Boolean);
@@ -294,8 +294,8 @@ export class ModelCapabilityRegistry {
     try {
       const rows = JSON.parse(signature) as string[];
       return rows.map((row) => {
-        const [model, local, toolCalling, vision, embedding, contextWindow, loaded, isDefault] = JSON.parse(row) as (string | number | boolean | null)[];
-        return { provider: id, model: model as string, local: local as boolean, toolCalling: toolCalling as boolean | null, vision: vision as boolean | null, embedding: embedding as boolean | null, contextWindow: contextWindow as number | null, loaded: loaded as boolean | null, isDefault: isDefault as boolean | null, source: "previous facts", probedAt: 0, evidence: [] } satisfies ModelCapabilityRecord;
+        const [model, local, toolCalling, vision, embedding, contextWindow, isDefault] = JSON.parse(row) as (string | number | boolean | null)[];
+        return { provider: id, model: model as string, local: local as boolean, toolCalling: toolCalling as boolean | null, vision: vision as boolean | null, embedding: embedding as boolean | null, contextWindow: contextWindow as number | null, loaded: null, isDefault: isDefault as boolean | null, source: "previous facts", probedAt: 0, evidence: [] } satisfies ModelCapabilityRecord;
       });
     } catch { return []; }
   }

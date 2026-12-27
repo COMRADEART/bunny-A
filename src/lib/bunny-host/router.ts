@@ -16,8 +16,10 @@ const STATUS: Record<string,string>={not_installed:"is not installed",authentica
 export function runsLocally(provider: Pick<ProviderLive,"local_or_cloud"|"remoteModels"> | undefined, model: string | null | undefined): boolean {
   return !!provider && provider.local_or_cloud === "local" && !!model && !(provider.remoteModels ?? []).includes(model) && !/(:|-)cloud$/i.test(model);
 }
-/** Embedding-only models have no text generation; Ollama lists them beside chat models. */
-export const isEmbeddingModel = (model: string) => /embed/i.test(model);
+/** Embedding-only models have no text generation; Ollama lists them beside chat models. The Mac app has the same rule (`ModelOption.comparesOnly`). */
+export const isEmbeddingModel = (model: string) => /embed|(?:^|[/_-])(?:bge|gte|e5|minilm|paraphrase-multilingual)(?=$|[:_-])/i.test(model);
+/** A model that runs on this computer and can write an answer. */
+const answersHere = (provider: ProviderLive, model: string | null | undefined): model is string => !!model && runsLocally(provider, model) && !isEmbeddingModel(model);
 /** The local chat model Bunny prefers when nothing was chosen: the same preference order Chat uses, never an embedding model. */
 export function defaultLocalChatModel(models: readonly string[]): string | null {
   const chat = models.filter((model) => !isEmbeddingModel(model));
@@ -25,8 +27,8 @@ export function defaultLocalChatModel(models: readonly string[]): string | null 
 }
 /** The model a local-only task should use. A listed local preference wins. Otherwise the current local model, otherwise the first local model. */
 export function localModel(provider: ProviderLive, preference?: string | null): string | null {
-  if (preference && (provider.models ?? []).includes(preference) && runsLocally(provider, preference)) return preference;
-  return runsLocally(provider, provider.current_model) ? provider.current_model : (provider.models ?? []).find((model) => runsLocally(provider, model)) ?? null;
+  if (answersHere(provider, preference) && (provider.models ?? []).includes(preference)) return preference;
+  return answersHere(provider, provider.current_model) ? provider.current_model : (provider.models ?? []).find((model) => answersHere(provider, model)) ?? null;
 }
 /** Hard eligibility. A provider failing any rule is excluded outright; scores never override it. */
 export function eligibility(provider: ProviderLive, constraints: TaskConstraints): string | null {
@@ -38,7 +40,7 @@ export function eligibility(provider: ProviderLive, constraints: TaskConstraints
     if (compatibility) return compatibility;
   }
   if ((constraints.localOnly || constraints.offlineOnly) && provider.local_or_cloud !== "local") return "Requires local execution; this provider runs in the cloud.";
-  if ((constraints.localOnly || constraints.offlineOnly) && !localModel(provider)) return "Requires local execution; every installed model of this provider is cloud-hosted.";
+  if ((constraints.localOnly || constraints.offlineOnly) && !localModel(provider)) return (provider.models ?? []).some((model) => runsLocally(provider, model)) ? "Requires local execution; the models on this computer only compare texts and cannot answer. Install a chat model in Models." : "Requires local execution; every installed model of this provider is cloud-hosted.";
   if (constraints.providerAllowlist && !constraints.providerAllowlist.includes(provider.id)) return "Outside provider allowlist.";
   if (constraints.providerDenylist?.includes(provider.id)) return "Provider denied.";
   if (constraints.requiresFilesystem && !provider.capabilities?.includes("filesystem")) return constraints.workingDirectory ? "Cannot work inside a specific folder (text generation only)." : "Filesystem capability unavailable.";
@@ -62,7 +64,7 @@ function usageNote(provider: ProviderLive): string | null {
 }
 function authorizedLocalModels(pool: readonly ProviderLive[]): string[] {
   const ids = new Set<string>();
-  for (const provider of pool) for (const model of provider.models ?? []) if (runsLocally(provider, model)) ids.add(model);
+  for (const provider of pool) for (const model of provider.models ?? []) if (answersHere(provider, model)) ids.add(model);
   return [...ids].sort();
 }
 

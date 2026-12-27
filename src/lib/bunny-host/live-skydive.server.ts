@@ -1,5 +1,6 @@
 import { isRemoteOllamaTag } from "../orch/exec.server.ts";
 import { ollamaBaseUrl, selectOllamaModel } from "./ollama-local.server.ts";
+import { isEmbeddingModel } from "./router.ts";
 import { createHash, randomUUID } from "node:crypto";
 
 /**
@@ -181,8 +182,6 @@ const SENSITIVE_ACTION_PATTERNS: readonly RegExp[] = [
   /\bconfirm\s+order\b/i,
   /\bpublish\w*/i,
 ];
-
-const EMBEDDING_MODEL_RE = /(?:^|[:/_-])(embed|embedding|nomic-embed|mxbai-embed|bge|e5|snowflake-arctic-embed)/i;
 
 const PREFERRED_VISION_MODEL_PREFIXES: readonly string[] = [
   "qwen3.5",
@@ -478,10 +477,6 @@ export function parseLiveSkydiveModelResponse(
   };
 }
 
-function isEmbeddingModelName(name: string): boolean {
-  return EMBEDDING_MODEL_RE.test(name);
-}
-
 async function resolveOllamaVisionModel(
   baseUrl: string,
   requestedModel: string | null,
@@ -489,7 +484,7 @@ async function resolveOllamaVisionModel(
   signal: AbortSignal,
 ): Promise<{ model: string | null; error: string | null }> {
   const trimmedReq = typeof requestedModel === "string" ? requestedModel.trim() : "";
-  const named = !!trimmedReq && trimmedReq.toLowerCase() !== "auto" && !isEmbeddingModelName(trimmedReq);
+  const named = !!trimmedReq && trimmedReq.toLowerCase() !== "auto" && !isEmbeddingModel(trimmedReq);
   // A screen frame leaves this computer only when local-only is off and the owner named the hosted model.
   if (named || localOnly) {
     const choice = await selectOllamaModel({ base: baseUrl, requested: trimmedReq || null, localOnly, signal });
@@ -514,7 +509,7 @@ async function resolveOllamaVisionModel(
   const candidates = (Array.isArray(tagsJson.models) ? tagsJson.models : [])
     .filter((m) => !isRemoteOllamaTag({ ...m, name: m.name ?? m.model }))
     .map((m) => (m.name ?? m.model ?? "").trim())
-    .filter((name) => Boolean(name) && !isEmbeddingModelName(name));
+    .filter((name) => Boolean(name) && !isEmbeddingModel(name));
 
   if (candidates.length === 0) {
     return {

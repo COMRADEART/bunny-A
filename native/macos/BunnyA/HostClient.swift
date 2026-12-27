@@ -56,6 +56,9 @@ final class AppStore: ObservableObject {
     @Published var approvalReceipts: [String] = []
     /// The last answer that did not go through, shown on its own request until the next try.
     @Published var approvalProblem: (key: String, text: String)?
+    /// Why the last Stop or Try again of a mission did not work.
+    @Published var missionProblem: (mission: [String: Any], text: String)?
+    @Published var missionBusy: String?
     @Published var inspectedAction: [String: Any]? = nil
     @Published var inspectedActionKey: String? = nil
 
@@ -895,8 +898,7 @@ final class AppStore: ObservableObject {
             let isLocalProv = (pid == "ollama" || jsonStr(p, "local_or_cloud") == "local")
             let models = (p["models"] as? [String]) ?? []
             for m in models {
-                let lowerM = m.lowercased()
-                if lowerM.contains("embed") || lowerM.hasPrefix("bge-") || lowerM.hasPrefix("all-minilm") { continue }
+                if ModelOption.comparesOnly(m) { continue }
                 let cloudTagged = m.contains(":cloud") || m.contains("-cloud")
                 let local = isLocalProv && !cloudTagged
                 if localOnly && !local { continue }
@@ -2036,6 +2038,27 @@ final class AppStore: ObservableObject {
         approvalReceipts.insert(receipt, at: 0)
         if approvalReceipts.count > 20 { approvalReceipts = Array(approvalReceipts.prefix(20)) }
         await refreshState()
+    }
+
+    /// Runs the failed step again. When the approval has run out the Host makes a new plan instead, which waits under Approvals.
+    func tryAgain(mission id: String) async {
+        if await changeMission(id, "mission.retry", ["id": id, "orPlan": true], problem: "Not started"), missions.contains(where: { jsonStr($0, "id") == id && jsonStr($0, "state") == "waiting_for_approval" }) {
+            showToast("It needs a new plan. Bunny made one for the whole mission; it runs once you approve it.")
+        }
+    }
+    func stopMission(_ id: String) async { _ = await changeMission(id, "mission.stop", ["id": id], problem: "Not stopped") }
+    /// It is over as soon as the mission is in another state than when the button was pressed.
+    func missionProblem(of mission: [String: Any]) -> String? {
+        missionProblem.flatMap { jsonStr($0.mission, "id") == jsonStr(mission, "id") && jsonStr($0.mission, "state") == jsonStr(mission, "state") ? $0.text : nil }
+    }
+    private func changeMission(_ id: String, _ action: String, _ data: [String: Any], problem: String) async -> Bool {
+        guard missionBusy == nil, let mission = missions.first(where: { jsonStr($0, "id") == id }) else { return false }
+        missionBusy = id
+        defer { missionBusy = nil }
+        let res = await sendCommand(action, data: data)
+        missionProblem = res.ok ? nil : (mission, "\(problem): \(res.error ?? "Bunny did not say why.")")
+        await refreshState()
+        return res.ok
     }
 
     func loadConnectorRoots() async {

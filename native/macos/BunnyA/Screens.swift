@@ -987,7 +987,7 @@ struct AgentsScreen: View {
                             Text("No active missions or tasks yet. Create one in Projects & Tasks or Chat.")
                                 .foregroundColor(BunnyPalette.muted)
                         } else {
-                            ForEach(Array(store.missions.prefix(15).enumerated()), id: \.offset) { _, m in
+                            ForEach(Array(MissionWords.ordered(store.missions).prefix(15).enumerated()), id: \.offset) { _, m in
                                 let mid = jsonStr(m, "id")
                                 let title = jsonStr(m, "title", default: jsonStr(m, "objective", default: mid))
                                 let state = jsonStr(m, "state")
@@ -1000,7 +1000,7 @@ struct AgentsScreen: View {
                                         } label: {
                                             VStack(alignment: .leading, spacing: 2) {
                                                 Text(title).font(.system(size: 13, weight: .semibold)).foregroundColor(BunnyPalette.text)
-                                                Text("ID \(mid.prefix(8)) · State: \(state) · Steps: \(steps.count)")
+                                                Text("ID \(mid.prefix(8)) · State: \(MissionWords.state(m)) · Steps: \(steps.count)")
                                                     .font(.system(size: 11, design: .monospaced))
                                                     .foregroundColor(BunnyPalette.muted)
                                             }
@@ -1009,13 +1009,9 @@ struct AgentsScreen: View {
                                         if state == "waiting_for_approval" {
                                             Button("Approve") { store.selectedTab = .approvals }.buttonStyle(GlassPrimaryButtonStyle())
                                         }
-                                        if ["running", "planning", "waiting_for_approval"].contains(state) {
-                                            Button("Stop") {
-                                                Task { _ = await store.sendCommand("mission.stop", data: ["id": mid]); await store.refreshState() }
-                                            }
-                                            .tint(BunnyPalette.negative)
-                                        }
+                                        MissionButtons(mission: m, store: store)
                                     }
+                                    MissionWhy(mission: m, store: store)
                                     if isSelected && !steps.isEmpty {
                                         Divider().background(BunnyPalette.border)
                                         ForEach(Array(steps.enumerated()), id: \.offset) { sIdx, st in

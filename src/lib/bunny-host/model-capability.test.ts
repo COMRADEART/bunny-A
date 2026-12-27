@@ -183,12 +183,16 @@ test("interval gating: identical facts within the interval produce no re-probe a
     tNow += 31 * 60_000;
     const later = await registry.refresh();
     assert.ok(later.length === 0, "identical facts past the interval still announce nothing");
+    const was = registry.get("ollama", "llama3.2:3b")?.loaded;
+    fixture.ps = was ? { models: [] } : { models: [{ name: "llama3.2:3b" }] };
+    assert.deepEqual(await registry.refresh({ force: true }), [], "a model that comes into memory or leaves it is no news");
+    assert.equal(registry.get("ollama", "llama3.2:3b")?.loaded, !was, "but it is known");
     fixture.tags = () => ({ up: true, models: ["llama3.2:3b", "qwen3:8b"], remote: [] });
     delete fixture.shows["qwen3:8b:cloud"];
     fixture.shows["qwen3:8b"] = { capabilities: ["completion", "tools"], context_length: 65536 };
     const changed = await registry.refresh({ force: true });
     assert.ok(changed.some((change) => /1 model no longer listed: qwen3:8b:cloud/.test(change)), changed.join(" | "));
-    assert.ok(changed.some((change) => /qwen3:8b \(context window 32768→65536/.test(change)), changed.join(" | "));
+    assert.deepEqual(changed, ["Ollama: 1 model no longer listed: qwen3:8b:cloud; capability facts changed: qwen3:8b (context window 32768→65536; vision true→false)"], "exactly what changed, nothing else");
   } finally { db.close(); }
 });
 

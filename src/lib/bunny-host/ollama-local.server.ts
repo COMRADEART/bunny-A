@@ -115,6 +115,7 @@ const CIRCLES = 10_000;
 export function repeats(text: string): boolean {
   if (text.length < STUCK) return false;
   const end = text.slice(-STUCK);
+  if (!end.trim()) return true; // blank lines, also uneven ones
   for (let period = 1; period <= 60; period++) if (end.startsWith(end.slice(period))) return true;
   // Whole blocks: longer, so that a few equal rows of a map or table are not taken for it.
   for (let period = 61; period <= 1_500; period++) {

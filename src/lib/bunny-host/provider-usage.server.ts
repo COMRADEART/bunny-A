@@ -234,7 +234,9 @@ const windowDiff = (before: ProviderUsageWindow, after: ProviderUsageWindow, now
   const parts: string[] = [];
   const shown = (value: number | null | undefined) => (value == null ? null : Math.round(value));
   if (shown(before.percentUsed) !== shown(after.percentUsed)) parts.push(`${before.percentUsed == null ? "unknown" : `${Math.round(before.percentUsed)}%`} → ${after.percentUsed == null ? "unknown" : `${Math.round(after.percentUsed)}%`} used`);
-  if ((before.resetAt == null) !== (after.resetAt == null) || Math.abs((before.resetAt ?? 0) - (after.resetAt ?? 0)) > SAME_RESET_MS) parts.push(`reset ${relative((before.resetAt ?? 0) - now)} → ${relative((after.resetAt ?? 0) - now)}`);
+  // A window nobody has used starts with the next use: until then its reset only moves along with the clock.
+  const unused = shown(before.percentUsed) === 0 && shown(after.percentUsed) === 0;
+  if (!unused && ((before.resetAt == null) !== (after.resetAt == null) || Math.abs((before.resetAt ?? 0) - (after.resetAt ?? 0)) > SAME_RESET_MS)) parts.push(`reset ${relative((before.resetAt ?? 0) - now)} → ${relative((after.resetAt ?? 0) - now)}`);
   if ((before.usedValue ?? null) !== (after.usedValue ?? null) || (before.remainingValue ?? null) !== (after.remainingValue ?? null)) parts.push("provider-reported values changed");
   return parts.length ? `${after.label}: ${parts.join(", ")}` : null;
 };
@@ -248,6 +250,7 @@ export function usageEventDiff(providerId: ProviderId, before: ProviderUsageSnap
   const name = after.name ?? display(providerId);
   const windows = after.windows;
   const empty = (type: string, detail: string) => [{ type, providerId, detail }];
+  if (after.status === "current" && !windows.length && !before?.windows.length) return []; // no limit, nothing to tell
   if (!before) {
     if (after.status === "unknown") return [];
     if (after.status === "stale") return empty("provider.usage_stale", `${name} usage restored from before the restart: ${windows.length} window(s) last observed ${relative(now - (after.observedAt ?? 0))} ago; marked stale until a new verified observation.`);
