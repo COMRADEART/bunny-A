@@ -215,6 +215,7 @@ A SkyDive reads no sources: the model writes from memory, and the briefing says 
 Open **Tasks & Agents (`⌘3`)** to supervise autonomous work:
 
 - **Agents Sub-Tab:** View all 4 Personal Agents (**Gada**, **Spear**, **Vishnu Chakra**, **Sword**), inspect active Missions/steps, pause/resume/stop tasks, or jump to plan review. A Mission that needs you stands first and says why it stopped. **Try again** runs the failed step once more; when your approval has run out (it holds for half an hour up to two hours) Bunny makes a new plan for the whole Mission instead, which waits for your approval.
+  At most four Missions run at the same time. One that failed or waits for you takes no place while nothing of it runs; **Try again** needs a free one.
 - **Projects Sub-Tab:**
   - **Register Workspace Folder:** Add any local repository/folder so Bunny-A can inspect it and attach `@project:` / `@file:` context safely.
   - **Submit Multi-Agent Mission:** Draft a Planner → Worker → Tester execution plan for a project.
@@ -287,6 +288,7 @@ Available inline in **Chat** (bottom voice bar), inside **Live Skydive (`⌘D`)*
 - **Settings → Models:** Inspect discovered local/cloud providers, configure routing policy, or refresh Ollama discovery.
 - **Settings → Connections:** Add keys and accounts for cloud models. Bunny can check a Google key but does not run work on Gemini.
 - **Settings → Pairing:** Generate a one-time pairing code to connect the **iOS** or **Android** companion app (paired devices can chat locally, browse SkyDrive, monitor/cancel SkyDives, and supervise/emergency-stop Live Skydive while workstation-only controls stay locked to your Mac/PC).
+- **Settings → Errors:** What did not work, noted by Bunny itself: failed actions and work, work that ran out of time, and crashes of Bunny's service or the Mac app. Each entry says what, why, when, how often and in which version. A short message tells you about a new one. **Mark as fixed** closes an entry; when the same error happens again, it comes back. The list stays on this computer, without keys, your requests or the contents of files. To have the errors repaired, open Claude Code in Bunny's folder and say **fix the errors**; `npm run errors` prints the same list.
 
 ---
 
@@ -301,6 +303,8 @@ Measured on an Apple M6 with 32 GB. Test your own with `/models`.
 | Planning, in Goals | `nemotron-3.5-bolt:e4b` | best at planning in the same test |
 | Long texts | `qwen3:30b-a3b` | about 4.4 tokens a second |
 | Search in your memory | `nomic-embed-text` | never offered for chat |
+
+A local model may take its time: an answer stops only after 2 minutes without new text, or after 15 minutes in all.
 
 --- | :--- | :--- |
 | **Daily Chat, Code & Live Skydive Vision** | **`qwen3.5:9b`** (default) | ~0.5–2 s chat · ~3.8 s vision |
