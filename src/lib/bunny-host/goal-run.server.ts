@@ -393,8 +393,11 @@ export function addedTwice(before: string, after: string): string[] {
     const see = (seen: Set<string>, name: string) => { if (seen.has(name)) twice.add(name); seen.add(name); };
     for (const entry of listEntries(text)) if (belongs(entry)) see(entries, entry.name);
     // Names count within one pair of braces: every entry of a list has a "name" of its own.
-    for (const [token, , name, colon] of text.matchAll(/\/\/.*|\/\*[\s\S]*?\*\/|(?<!\\)(["'])((?:\\.|(?!\1)[^\\\n])*)\1(\s*:)?|[{}]/g)) {
-      if (token === "{") open.push(new Set());
+    const tokens = /\/\/.*|\/\*|(?<!\\)(["'])((?:\\.|(?!\1)[^\\\n])*)\1(\s*:)?|[{}]/g, lastEnd = text.lastIndexOf("*/");
+    for (let hit; (hit = tokens.exec(text)); ) {
+      const [token, , name, colon] = hit;
+      if (token === "/*") { if (hit.index + 2 <= lastEnd) tokens.lastIndex = text.indexOf("*/", hit.index + 2) + 2; } // without an end it is no comment, and nothing looks for one
+      else if (token === "{") open.push(new Set());
       else if (token === "}") open.pop();
       else if (colon && open.length) see(open.at(-1)!, name!);
     }
@@ -405,25 +408,33 @@ export function addedTwice(before: string, after: string): string[] {
 }
 /** Names of a list's entries, also behind an id or another short field. Lists inside the entries stand further in and are not counted. */
 const entryNames = (text: string) => listEntries(text).map((entry) => entry.name);
-/** What stands in an entry itself, up to its end, without the lists and objects inside it. */
-const itsOwn = (text: string) => {
-  let own = "", depth = 0, from = 0;
-  for (const { 0: sign, index } of text.matchAll(/[{}[\]]/g)) {
-    if (sign === "{" || sign === "[") { if (!depth++) own += `${text.slice(from, index)}0`; }
-    else if (!depth) return own + text.slice(from, index);
-    else if (!--depth) from = index + 1;
+/** Comments, texts (with the colon behind a quoted name) and brackets. */
+const PARTS = /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|(?![\s\S]))|(?<!\\)(["'`])(?:\\.|(?!\1)[^\\\n])*\1(?:\s*:)?|[{}[\]]/g;
+/** What stands in an entry itself, from behind its first bracket to its end, without the lists and objects inside it. */
+function itsOwn(text: string, from: number, limit: number): { own: string; end: number } {
+  let own = "", depth = 0, at = from;
+  PARTS.lastIndex = from;
+  for (let hit; (hit = PARTS.exec(text)) && hit.index < limit; at = PARTS.lastIndex) {
+    const part = hit[0], closes = part === "}" || part === "]";
+    if (!depth) own += text.slice(at, hit.index);
+    if (closes && !depth) return { own, end: hit.index };
+    if (closes) depth--;
+    else if (part === "{" || part === "[") { if (!depth++) own += "-"; }
+    else if (!depth) own += part[0] === "/" ? " " : /^["'`]\w+["'`]\s*:$/.test(part) ? part : "-";
   }
-  return depth ? own : own + text.slice(from);
-};
+  return { own: depth ? own : own + text.slice(at, limit), end: limit };
+}
 /** The entries themselves, with their fields. Those with a place or a moment, such as the enemies of a level, repeat names on purpose and are left out. */
 const listEntries = (text: string): { name: string; fields: string[] }[] => {
   const found = [...text.matchAll(/^([ \t]*)\{\s*(?:["']?\w+["']?\s*:\s*(?:-?[\d.]+|(["'`])[^"'`\n]{0,40}\2)\s*,\s*){0,3}["']?(?:name|title)["']?\s*:\s*(["'`])(.+?)\3/gm)];
   const outer = Math.min(...found.map((match) => match[1]!.length));
-  const entries = found.filter((match) => match[1]!.length === outer), start = (match: RegExpExecArray) => match.index + match[1]!.length;
-  return entries.flatMap((match, i) => {
-    // An entry ends before the next one. Without indentation that may be one inside it, so a little more is read: `itsOwn` knows where to stop.
-    const from = start(match), next = entries[i + 1], inside = text.slice(from + 1, next && Math.max(start(next), from + 1_000)).replace(/(?<!\\)(["'`])(?:\\.|(?!\1)[^\\\n])*\1(\s*:)?/g, (whole: string, _: string, colon?: string) => (colon ? whole : "0"));
-    const fields = [...itsOwn(inside).matchAll(/(?:^|,)\s*["']?(\w+)["']?\s*:/g)].map((field) => field[1]!);
+  const entries = found.filter((match) => match[1]!.length === outer);
+  // Entries that never end, or stand inside each other, would each be read to the end of the file. After a million signs only the beginning counts.
+  let left = 1_000_000;
+  return entries.flatMap((match) => {
+    const from = match.index + match[1]!.length + 1, { own, end } = itsOwn(text, from, Math.min(text.length, from + Math.max(1_000, left)));
+    left -= end - from;
+    const fields = [...own.matchAll(/(?:^|,)\s*["']?(\w+)["']?\s*:/g)].map((field) => field[1]!);
     return fields.some((field) => /^(?:x|y|z|row|col|column|lane|pos|position|time|at|start|delay|wave|spawn\w*|tile\w*|frame|beat|note)$/i.test(field)) ? [] : [{ name: match[4]!, fields }];
   });
 };
