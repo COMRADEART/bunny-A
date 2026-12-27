@@ -89,7 +89,8 @@ export function interruptTask(taskId: string) {
   return { interrupted: true };
 }
 
-export async function execute(request: ExecRequest, options: { stream?: (text: string) => void; signal?: AbortSignal; timeoutMs?: number } = {}): Promise<ExecResult> {
+/** `alive` hears of every part of a streamed answer, also of one that holds only the model's thoughts. It is told nothing about them. */
+export async function execute(request: ExecRequest, options: { stream?: (text: string) => void; alive?: () => void; signal?: AbortSignal; timeoutMs?: number } = {}): Promise<ExecResult> {
   if (request.provider !== "ollama") {
     return { ok: false, error: NOT_CONFIGURED[request.provider] ?? "Provider adapter is not installed.", log: "Launch refused." };
   }
@@ -132,7 +133,7 @@ export async function execute(request: ExecRequest, options: { stream?: (text: s
     if (options.stream && response.body) {
       const reader=response.body.getReader();const decoder=new TextDecoder();let buffer="",output="";
       let firstTokenAt:number|null=null;let done:DonePart|null=null;
-      const consume=(line:string)=>{if(!line.trim()) return;const part=JSON.parse(line) as {response?:string;error?:string}&DonePart;if(part.error) throw new Error("Local model reported a generation error.");if(part.model !== model) throw new Error("Local model response does not match the requested model.");if(done) throw new Error("Local model sent data after its completion receipt.");if(part.response) {firstTokenAt??=Date.now();output+=part.response;options.stream!(part.response);if(output.length>2_000_000) throw new Error("Model output exceeds the log limit.");}if(part.done===true) done=part;};
+      const consume=(line:string)=>{if(!line.trim()) return;const part=JSON.parse(line) as {response?:string;error?:string}&DonePart;if(part.error) throw new Error("Local model reported a generation error.");if(part.model !== model) throw new Error("Local model response does not match the requested model.");if(done) throw new Error("Local model sent data after its completion receipt.");options.alive?.();if(part.response) {firstTokenAt??=Date.now();output+=part.response;options.stream!(part.response);if(output.length>2_000_000) throw new Error("Model output exceeds the log limit.");}if(part.done===true) done=part;};
       try {while(true) {const chunk=await reader.read();if(chunk.done) break;buffer+=decoder.decode(chunk.value,{stream:true});let index:number;while((index=buffer.indexOf("\n"))>=0) {consume(buffer.slice(0,index));buffer=buffer.slice(index+1);}}buffer+=decoder.decode();consume(buffer);}
       finally {await reader.cancel().catch(()=>{});}
       validateCompletion(done, model, output, request.format);

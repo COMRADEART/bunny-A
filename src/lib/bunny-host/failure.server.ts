@@ -12,6 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import type { ErrorReports } from "./error-reports.server.ts";
 
 export type FailureClass =
   "OPERATION_FAILURE" | "SUBSYSTEM_FAILURE" | "HOST_DEGRADED" | "HOST_FATAL";
@@ -25,6 +26,8 @@ export type FailureOwner = {
   capabilityRunId?: string;
   providerSessionId?: string;
   requestId?: string;
+  /** The command that failed, for subsystem "http-command". */
+  action?: string;
 };
 export type SafeError = {
   name: string;
@@ -62,6 +65,16 @@ export function registerDiagnosticSecret(secret: string) {
 function own(value: object, key: string): unknown {
   try {
     return Object.getOwnPropertyDescriptor(value, key)?.value;
+  } catch {
+    return undefined;
+  }
+}
+/** Newer engines keep the stack behind an accessor of their own. That one is safe to call; any other is still never run. */
+const engineStack = Object.getOwnPropertyDescriptor(new Error(), "stack")?.get;
+function stackOf(value: object): unknown {
+  try {
+    const property = Object.getOwnPropertyDescriptor(value, "stack");
+    return property?.get && property.get === engineStack ? property.get.call(value) : property?.value;
   } catch {
     return undefined;
   }
@@ -117,7 +130,7 @@ export function safeError(value: unknown, secrets: readonly string[] = []): Safe
         return { name: "Error", message: "[nested or circular cause omitted]" };
       seen.add(item);
       const message = own(item, "message"),
-        stack = own(item, "stack"),
+        stack = stackOf(item),
         name = own(item, "name") ?? own(Object.getPrototypeOf(item) ?? {}, "name"),
         cause = own(item, "cause"),
         errors = own(item, "errors");
@@ -179,6 +192,8 @@ type Boundary = {
   owner: FailureOwner;
   failureClass?: FailureClass;
   fail?: (error: SafeError) => void | Promise<void>;
+  /** The owner's own words in this operation, so that a report can leave them out. Asked only when it failed; never stored. */
+  words?: () => readonly string[];
 };
 type ContainmentOptions = {
   instanceId?: string;
@@ -189,6 +204,8 @@ type ContainmentOptions = {
   shutdown?: () => Promise<void>;
   exit?: (code: number) => void;
   shutdownMs?: number;
+  /** The list of errors for the owner. It sees every failure, also those that record() leaves out as repetitions. */
+  reports?: Pick<ErrorReports, "failure" | "crash">;
 };
 
 /** Installed Host policy. Unknown global failures always drain and exit; no fatal retry in this process. */
@@ -291,6 +308,8 @@ export class HostContainment {
         this.fatal(error, boundary.owner, source);
         return incident;
       }
+      // First of all: fail() may write the event of the same happening, and that is then known already.
+      this.report(error, incident, boundary);
       if (policy.action === "DEGRADE")
         this.degrade(
           boundary.owner.subsystem,
@@ -309,6 +328,15 @@ export class HostContainment {
       this.fatal(containmentError, { ...boundary.owner, subsystem: "persistence-or-containment" });
     }
     return incident;
+  }
+  /** An intended refusal is no error, and what breaks while the Host ends has its reason in the fatal one. */
+  private report(error: unknown, incident: FailureIncident, boundary: Boundary) {
+    if (error instanceof CommandRefusedError || error instanceof HostUnavailableError || this.fatalExit) return;
+    try {
+      this.options.reports?.failure(incident, boundary.words);
+    } catch {
+      /* A report must never become a failure of its own. */
+    }
   }
   degrade(subsystem: string, reason: string) {
     if (["draining", "fatal"].includes(this.health.operationalState)) return;
@@ -454,6 +482,12 @@ export class HostContainment {
     this.record("host.fatal", incident);
     this.health.operationalState = "draining"; // Persistence failure cannot reopen a fatal Host.
     this.writeMarker(incident);
+    // Synchronous on purpose: the process may be gone before anything else gets its turn.
+    try {
+      this.options.reports?.crash(incident);
+    } catch {
+      /* The Host ends either way. */
+    }
     Promise.resolve()
       .then(() => this.options.shutdown?.())
       .catch(() => {

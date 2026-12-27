@@ -13,7 +13,7 @@ import type { AdapterHooks, AdapterResult, ProviderAdapter } from "../bunny-host
 import type { OrchTask, ProviderId, ProviderLive } from "../orch/types.ts";
 import { MissionManager } from "./manager.server.ts";
 import { MissionStore } from "./store.server.ts";
-import { blockedBy, canMissionTransition, canStepTransition, assertMissionTransition, missionProgress, readySteps, retryVerdict, validateGraph, classifyTaskFailure } from "./machine.ts";
+import { blockedBy, canMissionTransition, canStepTransition, assertMissionTransition, holdsPlace, missionProgress, readySteps, retryVerdict, validateGraph, classifyTaskFailure } from "./machine.ts";
 import { decide, envelopeFrom, scopeFor, scopeViolation, taskViolation } from "./authorization.server.ts";
 import { deterministicPlan, explicitPlan, planMission } from "./planner.server.ts";
 import { DEFAULT_CONFIG, redact } from "./store.server.ts";
@@ -643,6 +643,280 @@ test("try again: a refusal says why instead of 'Host command failed', and a phon
     await assert.rejects(tryAgain(env, id), { name: "CommandRefusedError", message: /Only failed or waiting/ });
   } finally { await env.cleanup(); }
 });
+// ── places (maxActiveMissions) ───────────────────────────────────────────────
+type Env = Awaited<ReturnType<typeof setup>>;
+const PLACES_FULL = { name: "CommandRefusedError", message: "4 missions are already running, which is the limit. Wait until one is finished, or stop one." };
+const everything = (env: Env, id: string) => JSON.stringify([env.missions.mission(id), env.missions.store.steps(id), env.missions.store.requests(id), env.db.missionEvents(id, []).length]);
+const planned = (env: Env, steps = [model("A", "a", [], { access: "read" })]) => env.missions.create({ objective: "Read the notes", mode: "balanced", origin: "workstation", steps }).id;
+async function runningMission(env: Env, steps?: Parameters<typeof planned>[1]) {
+  const id = planned(env, steps);
+  env.missions.approve(id, "workstation");
+  await until(() => env.launched.filter((run) => run.task.mission?.missionId === id).length === (steps?.length ?? 1), "the mission's work");
+  return { id, runs: env.launched.filter((run) => run.task.mission?.missionId === id) };
+}
+/** The real case of 2026-12-27: the step failed days ago, nothing runs, and the mission waits for its owner. */
+async function forgottenMission(env: Env, steps?: Parameters<typeof planned>[1]) {
+  const { id, runs } = await runningMission(env, steps);
+  runs[0].finish({ ok: false, output: "", error: "HTTP 429 rate limit" });
+  await until(() => env.missions.mission(id).state === "waiting_for_user", "the mission waits for its owner");
+  assert.equal(env.missions.store.steps(id)[0].state, "failed");
+  return { id, runs };
+}
+const noRetries = (env: Env) => env.missions.configure({ limits: { maxRetriesPerStep: 0, maxConcurrentAgents: 6 } }, "test");
+test("places: a mission holds one while it runs, and while it waits only beside a step that really runs", () => {
+  for (const state of ["ready", "running", "verifying"] as const) assert.ok(holdsPlace(state, () => assert.fail("its steps do not matter")), state);
+  for (const state of ["draft", "planning", "waiting_for_approval", "failed", "completed", "stopped"] as const) assert.ok(!holdsPlace(state, () => [step("a", "running")]), state);
+  for (const state of ["running", "verifying"] as const) assert.ok(holdsPlace("waiting_for_user", () => [step("a", "failed"), step("b", state)]), `waiting beside a ${state} step`);
+  assert.ok(!holdsPlace("waiting_for_user", () => [step("a", "failed"), step("b", "waiting_for_approval"), step("c", "pending"), step("d", "blocked"), step("e", "completed"), step("f", "ready")]), "a ready step does not start while its mission waits");
+});
+test("places: four missions that failed and wait for their owner do not keep a fifth from starting", async () => {
+  const env = await setup();
+  try {
+    noRetries(env);
+    for (let n = 0; n < 4; n++) await forgottenMission(env);
+    const fifth = await runningMission(env);
+    assert.equal(env.missions.mission(fifth.id).state, "running");
+  } finally { await env.cleanup(); }
+});
+const reads = (...roles: string[]) => roles.map((role) => model(role, role, [], { access: "read" }));
+const stepStates = (env: Env, id: string) => env.missions.store.steps(id).map((item) => item.state).join();
+test("places: a step whose turn never came holds none, for nothing starts it while its mission waits", async () => {
+  const env = await setup();
+  try {
+    env.missions.configure({ limits: { maxRetriesPerStep: 0 } }, "test");
+    const left = async (steps: ReturnType<typeof reads>, started: number, error: string, states: string) => {
+      const from = env.launched.length, id = planned(env, steps);
+      env.missions.approve(id, "workstation");
+      await until(() => env.launched.length === from + started, `${started} at work`);
+      const [first, ...others] = env.launched.slice(from);
+      first.finish({ ok: false, output: "", error });
+      await until(() => env.missions.mission(id).state === "waiting_for_user", "the mission waits for its owner");
+      for (const run of others) run.finish({ ok: true, output: "read" });
+      await until(() => stepStates(env, id) === states, states);
+      return id;
+    };
+    // Three steps at a time, so the fourth was still ready when the first one failed.
+    const first = await left(reads("A", "B", "C", "D"), 3, "HTTP 429 rate limit", "failed,completed,completed,ready");
+    await left(reads("A", "B", "C", "D"), 3, "HTTP 429 rate limit", "failed,completed,completed,ready");
+    // One writer at a time in a folder, so the second was still ready.
+    const writes = ["A", "B"].map((role) => model(role, role, [], { access: "write" }));
+    for (let n = 0; n < 2; n++) await left(writes, 1, "provider crashed", "failed,ready");
+    const before = env.launched.length;
+    await runningMission(env);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(env.launched.length, before + 1, "the fifth runs, and none of the ready steps began");
+    await tryAgain(env, first);
+    await until(() => env.launched.length === before + 3, "the failed step and the one that was ready, once the owner tries again");
+  } finally { await env.cleanup(); }
+});
+test("places: missions that a Host restart interrupted hold none, although some of their steps were ready", async () => {
+  const first = await setup(), dir = mkdtempSync(join(tmpdir(), "bunny-places-"));
+  const ids: string[] = [];
+  try {
+    for (let n = 0; n < 4; n++) ids.push(planned(first, reads("A", "B", "C", "D")));
+    ids.push(planned(first));
+    for (const id of ids.slice(0, 4)) first.missions.approve(id, "workstation");
+    await until(() => ids.slice(0, 4).every((id) => stepStates(first, id) === "running,running,running,ready"), "three steps of each at work");
+    first.db.db.exec(`VACUUM INTO '${join(dir, "host.sqlite").replaceAll("'", "''")}'`);
+  } catch (error) { await first.cleanup(); rmSync(dir, { recursive: true, force: true }); throw error; }
+  const second = await setup({ dir, root: first.root });
+  try {
+    for (const id of ids.slice(0, 4)) assert.deepEqual([second.missions.mission(id).state, stepStates(second, id)], ["waiting_for_user", "failed,failed,failed,ready"]);
+    second.missions.approve(ids[4], "workstation");
+    await until(() => second.launched.length === 1, "the fifth at work");
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(second.launched.map((run) => run.task.mission?.missionId), [ids[4]], "nothing else began");
+  } finally { await second.cleanup(); await first.cleanup(); }
+});
+test("places: four missions that really run refuse a fifth in plain words, and nothing about it changes", async () => {
+  const env = await setup();
+  try {
+    noRetries(env);
+    const running: Awaited<ReturnType<typeof runningMission>>[] = [];
+    for (let n = 0; n < 4; n++) running.push(await runningMission(env));
+    const fifth = planned(env), before = everything(env, fifth);
+    await assert.rejects(missionCommand(env.missions, "mission.approve", { id: fifth }, { local: true, actor: "workstation" }), PLACES_FULL);
+    assert.equal(everything(env, fifth), before);
+    running[0].runs[0].finish({ ok: true, output: "read" });
+    await until(() => env.missions.mission(running[0].id).state === "completed", "a free place");
+    assert.equal(env.missions.approve(fifth, "workstation").state, "running");
+  } finally { await env.cleanup(); }
+});
+test("places: a mission that waits for its owner while another of its steps still runs holds its place", async () => {
+  const env = await setup();
+  try {
+    noRetries(env);
+    for (let n = 0; n < 3; n++) await runningMission(env);
+    const half = await forgottenMission(env, [model("A", "a", [], { access: "read" }), model("B", "b", [], { access: "read" })]);
+    const fifth = planned(env);
+    assert.throws(() => env.missions.approve(fifth, "workstation"), PLACES_FULL);
+    // It has its own place, so trying its failed step again needs no second one.
+    env.missions.retry(half.id, "workstation");
+    assert.equal(env.missions.mission(half.id).state, "running");
+  } finally { await env.cleanup(); }
+});
+test("places: a limit of one reads as one", async () => {
+  const env = await setup();
+  try {
+    env.missions.configure({ limits: { maxActiveMissions: 1 } }, "test");
+    await runningMission(env);
+    const second = planned(env);
+    assert.throws(() => env.missions.approve(second, "workstation"), { name: "CommandRefusedError", message: "1 mission is already running, which is the limit. Wait until it is finished, or stop it." });
+  } finally { await env.cleanup(); }
+});
+test("places: Try again needs a free one, and a refusal changes nothing", async () => {
+  const env = await setup();
+  try {
+    noRetries(env);
+    const { id } = await forgottenMission(env);
+    const running = [];
+    for (let n = 0; n < 4; n++) running.push(await runningMission(env));
+    const before = everything(env, id), launched = env.launched.length;
+    await assert.rejects(tryAgain(env, id), PLACES_FULL);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(everything(env, id), before);
+    assert.equal(env.launched.length, launched, "nothing was started");
+    await env.missions.stop(running[0].id, "workstation");
+    await tryAgain(env, id);
+    await until(() => env.launched.length === launched + 1, "the step again");
+  } finally { await env.cleanup(); }
+});
+test("places: a reviewed uncertain step is not retried without a free one, and stays as uncertain as it was", async () => {
+  const env = await setup();
+  try {
+    noRetries(env);
+    const { id, runs } = await runningMission(env, [model("Coding", "edit", [], { access: "write" })]);
+    runs[0].finish({ ok: false, output: "", error: "provider crashed" });
+    await until(() => env.missions.mission(id).state === "waiting_for_user", "paused for reconciliation");
+    const running = [];
+    for (let n = 0; n < 4; n++) running.push(await runningMission(env));
+    const uncertain = env.missions.store.steps(id)[0];
+    assert.equal(uncertain.reconciliation?.required, true);
+    await assert.rejects(env.missions.reconcile(id, uncertain.id, "retry", "workstation"), PLACES_FULL);
+    assert.deepEqual(env.missions.store.steps(id)[0].reconciliation, uncertain.reconciliation);
+    assert.equal(env.missions.mission(id).state, "waiting_for_user");
+  } finally { await env.cleanup(); }
+});
+test("places: an answer to a permission question is never refused because all are taken", async () => {
+  const env = await setup();
+  try {
+    noRetries(env);
+    const outside = (name: string) => ({ role: "Writer", objective: "write", executor: { kind: "capability", action: "filesystem.write", params: { path: join(env.dir, name), content: "x" } } });
+    const asking: string[] = [];
+    for (const name of ["allowed.txt", "denied.txt"]) {
+      const id = env.missions.create({ objective: "Write", mode: "fast", origin: "workstation", steps: [outside(name)] }).id;
+      env.missions.approve(id, "workstation");
+      await until(() => env.missions.mission(id).state === "waiting_for_user", "a question");
+      asking.push(id);
+    }
+    for (let n = 0; n < 4; n++) await runningMission(env);
+    const question = (id: string) => env.missions.store.requests(id)[0].id;
+    await env.missions.respond(question(asking[0]), "allow_once", "workstation");
+    await until(() => env.missions.mission(asking[0]).state === "completed", "the allowed write");
+    await env.missions.respond(question(asking[1]), "deny", "workstation");
+    await until(() => env.missions.mission(asking[1]).state === "failed", "the denied write");
+  } finally { await env.cleanup(); }
+});
+test("places: a worker is held back by missions that run, not by missions that only wait", async () => {
+  const env = await setup();
+  try {
+    noRetries(env);
+    const parent = await runningMission(env);
+    for (let n = 0; n < 4; n++) await forgottenMission(env);
+    const worker = () => env.missions.create({ objective: "Worker task", mode: "fast", origin: "personal-agent:1:worker", steps: [model("Worker", "Read the notes", [], { access: "read" })] }).id;
+    assert.deepEqual(env.missions.deriveWorkerAuthorization(worker(), parent.id).reasons, []);
+    for (let n = 0; n < 2; n++) await runningMission(env);
+    assert.deepEqual(env.missions.deriveWorkerAuthorization(worker(), parent.id).reasons, ["4 missions are already running, which is the limit"]);
+  } finally { await env.cleanup(); }
+});
+
+// ── refusals the owner can read ──────────────────────────────────────────────
+const refused = (message: string) => ({ name: "CommandRefusedError", message });
+const asOwner = (env: Env, action: string, data: Record<string, unknown>) => missionCommand(env.missions, action, data, { local: true, actor: "workstation" });
+test("refusals: settings that cannot be right say so, and none of them is saved", async () => {
+  const env = await setup();
+  try {
+    const before = JSON.stringify(env.missions.config());
+    for (const [patch, message] of [
+      [{ browserHeadless: false, enabled: "yes" }, "enabled must be true or false."],
+      [{ browserHeadless: false, triggersEnabled: 1 }, "triggersEnabled must be true or false."],
+      [{ browserHeadless: 0 }, "browserHeadless must be true or false."],
+      [{ browserHeadless: false, limits: { places: 4 } }, "Unknown mission limit places."],
+      [{ browserHeadless: false, limits: { maxActiveMissions: 11 } }, "maxActiveMissions must be an integer from 1 to 10."],
+    ] as [Record<string, unknown>, string][]) await assert.rejects(asOwner(env, "mission.configure", patch), refused(message));
+    assert.equal(JSON.stringify(env.missions.config()), before);
+    assert.throws(() => env.missions.create({ objective: "x".repeat(8001), mode: "fast", origin: "workstation" }), refused("Mission objective must be 1–8,000 characters."));
+    assert.equal(env.missions.store.missions().length, 0);
+  } finally { await env.cleanup(); }
+});
+test("refusals: a mission that has ended, or whose Stop still runs, says so", async () => {
+  const env = await setup();
+  try {
+    const { id } = await runningMission(env);
+    const first = env.missions.stop(id, "workstation");
+    await assert.rejects(asOwner(env, "mission.stop", { id }), refused("Mission Stop is already in progress."));
+    await first;
+    const before = everything(env, id);
+    await assert.rejects(asOwner(env, "mission.stop", { id }), refused("Mission has already ended."));
+    await assert.rejects(asOwner(env, "mission.revoke_batch", { missionId: id, batchId: "none" }), refused("Unknown approval batch for this mission."));
+    assert.equal(everything(env, id), before);
+  } finally { await env.cleanup(); }
+});
+test("refusals: a Stop that is refused after the owner's decision was recorded is no refusal", async () => {
+  const env = await setup();
+  try {
+    const { id, runs } = await runningMission(env, [model("Coding", "edit", [], { access: "write" })]);
+    runs[0].finish({ ok: false, output: "", error: "provider crashed" });
+    await until(() => env.missions.mission(id).state === "waiting_for_user", "paused for reconciliation");
+    await env.missions.stop(id, "workstation");
+    const uncertain = env.missions.store.steps(id)[0];
+    // "Refused" would tell the app that nothing was executed, but the decision is saved.
+    await assert.rejects(env.missions.reconcile(id, uncertain.id, "stop", "workstation"), { name: "Error", message: "Mission has already ended." });
+    assert.equal(env.missions.store.steps(id)[0].reconciliation?.required, false);
+  } finally { await env.cleanup(); }
+});
+test("refusals: a plan whose provider scope no longer fits asks for a new plan", async () => {
+  const env = await setup();
+  try {
+    const id = planned(env), mission = env.missions.mission(id), scope = mission.requestedScope!;
+    env.missions.store.saveMission({ ...mission, requestedScope: { ...scope, providers: { ...scope.providers, sessions: undefined } } });
+    const before = everything(env, id);
+    await assert.rejects(asOwner(env, "mission.approve", { id }), refused("Provider execution scope changed or is missing; replan and review the new scope before approval."));
+    assert.equal(everything(env, id), before);
+  } finally { await env.cleanup(); }
+});
+test("refusals: a small batch that can no longer be granted says why and leaves the question open", async () => {
+  const env = await setup();
+  try {
+    const id = env.missions.create({ objective: "Write", mode: "fast", origin: "workstation", steps: [{ role: "Writer", objective: "write", executor: { kind: "capability", action: "filesystem.write", params: { path: join(env.dir, "outside.txt"), content: "x" } } }] }).id;
+    env.missions.approve(id, "workstation");
+    await until(() => env.missions.mission(id).state === "waiting_for_user", "a question");
+    const store = env.missions.store, question = store.requests(id)[0], authorizationId = env.missions.mission(id).authorizationId!, live = store.authorization(authorizationId)!;
+    store.saveRequest({ ...question, batchOffer: { actions: ["filesystem.write"], maxActions: 2, ttlMs: 1000 } as never });
+    const answer = () => asOwner(env, "mission.respond", { requestId: question.id, decision: "allow_batch" });
+    store.saveAuthorization({ ...live, expiresAt: Date.now() - 1 });
+    await assert.rejects(answer(), refused("The mission authorization expired; approve the mission again to grant a fresh batch."));
+    store.saveAuthorization({ ...live, revokedAt: Date.now() });
+    await assert.rejects(answer(), refused("The mission authorization was revoked."));
+    store.saveAuthorization(live);
+    await assert.rejects(answer(), refused("The planned batch changed; a new approval is required."));
+    assert.equal(store.request(question.id).resolvedAt, null);
+  } finally { await env.cleanup(); }
+});
+test("refusals: a task of a mission cannot move to a Codex that is not allowed there, and an agent's missing scope is named", async () => {
+  const env = await setup({ providers: ["codex", "claude"] });
+  try {
+    const id = planned(env);
+    assert.throws(() => env.missions.adjustAgentAuthorization(id, 1, {}), refused("No Agentic scope to adjust."));
+    assert.throws(() => env.missions.reauthorizeAgent(id, 1, "workstation"), refused("No historical Agentic authorization."));
+    const task = env.tasks.submit({ prompt: "Read", mode: "fast", override: "claude" });
+    const child = { ...env.db.get(task.id), mission: { missionId: id, stepId: env.missions.store.steps(id)[0].id } };
+    env.db.write(child, "task.created", "a child from before scopes existed");
+    assert.throws(() => env.missions.retargetTask(task.id, "codex"), refused("Mission retarget has no approved execution scope."));
+    assert.equal(env.db.get(task.id).provider, "claude");
+  } finally { await env.cleanup(); }
+});
+
 test("mission stop cancels only its own children and never auto-retries", async () => {
   const env = await setup();
   try {

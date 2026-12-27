@@ -31,7 +31,7 @@ import { agentPrompt, type DependencyResult } from "./context.ts";
 import { autonomyPhase } from "./autonomy.ts";
 import { Inbox } from "./inbox.server.ts";
 import {
-  assertMissionTransition, assertStepTransition, blockedBy, classifyTaskFailure, enforcedIdempotent, settled, uncertainRun, uncertainSkillRuns, MISSION_ACTIVE, missionProgress, readySteps, retryVerdict, STEP_DONE, validateGraph,
+  assertMissionTransition, assertStepTransition, blockedBy, classifyTaskFailure, enforcedIdempotent, holdsPlace, settled, uncertainRun, uncertainSkillRuns, MISSION_ACTIVE, missionProgress, readySteps, retryVerdict, STEP_DONE, validateGraph,
 } from "./machine.ts";
 import { MissionMemory } from "./memory.server.ts";
 import { scopedPath } from "./paths.server.ts";
@@ -424,11 +424,11 @@ export class MissionManager {
   retargetTask(id: string, provider: ProviderId, modelOverride?: string | null) {
     const task = this.tasks.db.get(id);
     if (task.mission && provider === "codex") {
-      if (!task.executionScope) throw new Error("Mission retarget has no approved execution scope.");
+      if (!task.executionScope) throw new CommandRefusedError("Mission retarget has no approved execution scope.");
       const reason = codexMissionExclusion({ id: "codex", securityCompatibility: this.tasks.live().find((live ) => live.id === "codex")?.securityCompatibility ,
         }, task.executionScope.access,
       );
-      if (reason) throw new Error(reason);
+      if (reason) throw new CommandRefusedError(reason);
     }
     // M-A-3 T3 §27: an exact-model pin is forwarded with the retarget; honored only where a real model surface exists (§9).
     if (modelOverride) return this.tasks.retarget(id, provider, modelOverride);
@@ -456,17 +456,17 @@ export class MissionManager {
   }
   configure(patch: Record<string, unknown>, by: string): MissionConfig {
     const next: MissionConfig = { ...this.cached, limits: { ...this.cached.limits } };
-    if (patch.enabled !== undefined) { if (typeof patch.enabled !== "boolean") throw new Error("enabled must be true or false."); next.enabled = patch.enabled; }
-    if (patch.triggersEnabled !== undefined) { if (typeof patch.triggersEnabled !== "boolean") throw new Error("triggersEnabled must be true or false."); next.triggersEnabled = patch.triggersEnabled; }
-    if (patch.browserHeadless !== undefined) { if (typeof patch.browserHeadless !== "boolean") throw new Error("browserHeadless must be true or false."); next.browserHeadless = patch.browserHeadless; }
+    if (patch.enabled !== undefined) { if (typeof patch.enabled !== "boolean") throw new CommandRefusedError("enabled must be true or false."); next.enabled = patch.enabled; }
+    if (patch.triggersEnabled !== undefined) { if (typeof patch.triggersEnabled !== "boolean") throw new CommandRefusedError("triggersEnabled must be true or false."); next.triggersEnabled = patch.triggersEnabled; }
+    if (patch.browserHeadless !== undefined) { if (typeof patch.browserHeadless !== "boolean") throw new CommandRefusedError("browserHeadless must be true or false."); next.browserHeadless = patch.browserHeadless; }
     const bounds: Record<keyof MissionConfig["limits"], [number, number]> = { maxConcurrentAgents: [1, 6], maxSteps: [1, 20], maxRetriesPerStep: [0, 5], maxReplans: [0, 5], maxMissionRuntimeMs: [60_000, 6 * 3_600_000], maxActiveMissions: [1, 10] ,
     };
     const limits = (patch.limits ?? {}) as Record<string, unknown>;
     for (const [key, value] of Object.entries(limits)) {
       const range = bounds[key as keyof typeof bounds];
-      if (!range) throw new Error(`Unknown mission limit ${key}.`);
+      if (!range) throw new CommandRefusedError(`Unknown mission limit ${key}.`);
       if (!Number.isInteger(value) || (value as number) < range[0] || (value as number) > range[1])
-        throw new Error(`${key} must be an integer from ${range[0]} to ${range[1]}.`);
+        throw new CommandRefusedError(`${key} must be an integer from ${range[0]} to ${range[1]}.`);
       next.limits[key as keyof typeof bounds] = value as number;
     }
     if (process.env.BUNNY_MISSIONS === "0" || process.env.BUNNY_MISSIONS === "1")
@@ -693,7 +693,7 @@ export class MissionManager {
     this.requireEnabled();
     const objective = input.objective.trim();
     if (!objective || objective.length > 8000)
-      throw new Error("Mission objective must be 1–8,000 characters.");
+      throw new CommandRefusedError("Mission objective must be 1–8,000 characters.");
     const project = input.projectId ? this.tasks.projects.forExecution(input.projectId) : null;
     if (input.projectId && !project) throw new Error("Project is not registered on this Host.");
     const now = Date.now();
@@ -932,7 +932,22 @@ export class MissionManager {
       );
     }
   }
-  approve(id: string, by: string, start = true, agenticRevision?: number, planReference?: string, coordinatorId?: string): MissionView {
+  /** Why no further mission can run now, or null. A place that the mission `own` holds already is not counted against it. */
+  private placesFull(own?: string): string | null {
+    const limit = this.cached.limits.maxActiveMissions;
+    const taken = this.store.missionsIn(MISSION_ACTIVE).filter((mission) => mission.id !== own && holdsPlace(mission.state, () => this.store.steps(mission.id))).length;
+    return taken < limit ? null : `${limit === 1 ? "1 mission is" : `${limit} missions are`} already running, which is the limit`;
+  }
+  /** Refuses work that needs a free place. Called before anything changes; an answer to a question never needs one. */
+  needPlace(own?: string): void {
+    const full = this.placesFull(own);
+    if (full) throw new CommandRefusedError(`${full}. ${this.cached.limits.maxActiveMissions === 1 ? "Wait until it is finished, or stop it." : "Wait until one is finished, or stop one."}`);
+  }
+  /**
+   * Every reason to refuse an approval, asked before anything changes: {@link approve} begins with it, and a caller that
+   * has to write something of its own first (an Agent opens its run) asks before it does.
+   */
+  checkApproval(id: string, by: string, agenticRevision?: number, planReference?: string, coordinatorId?: string) {
     this.requireEnabled();
     const mission = this.store.mission(id);
     if (mission.state !== "waiting_for_approval" || !mission.requestedScope)
@@ -965,15 +980,11 @@ export class MissionManager {
     if (agentic) {
       this.agentic.assertRevision(agentic.id, agenticRevision ?? -1);
       if (agentic.plan_reference !== this.agenticPlanReference(id))
-        throw new Error("The offered plan changed; fresh exact scope review required.");
+        throw new CommandRefusedError("The offered plan changed; fresh exact scope review required.");
       if (agentic.current_state !== "WAITING_FOR_USER")
-        throw new Error("Agentic user consent is not pending.");
+        throw new CommandRefusedError("Agentic user consent is not pending.");
     }
-    const active = this.store.missionsIn(MISSION_ACTIVE).length;
-    if (active >= this.cached.limits.maxActiveMissions)
-      throw new Error(
-        `${active} missions are already active (limit ${this.cached.limits.maxActiveMissions}).`,
-      );
+    this.needPlace();
     const steps = this.store.steps(id);
     const requestedScope = mission.requestedScope;
     const plannedAuthority = steps
@@ -985,9 +996,13 @@ export class MissionManager {
         JSON.stringify(requestedScope.providers.sessions.steps) !==
           JSON.stringify(plannedAuthority))
     )
-      throw new Error(
+      throw new CommandRefusedError(
         "Provider execution scope changed or is missing; replan and review the new scope before approval.",
       );
+    return { mission, requestedScope, steps, agentic };
+  }
+  approve(id: string, by: string, start = true, agenticRevision?: number, planReference?: string, coordinatorId?: string): MissionView {
+    const { mission, requestedScope, steps, agentic } = this.checkApproval(id, by, agenticRevision, planReference, coordinatorId);
     const extra = steps.some((step) => step.scope.isolation === "worktree")
       ? [join(this.dataDirectory, "worktrees", id.slice(0, 8))]
       : [];
@@ -1066,8 +1081,8 @@ export class MissionManager {
     const planned = this.store.steps(childId).filter((step) => step.executor.kind === "model").map((step) => ({ stepId: step.id, scope: { access: step.scope.access } }));
     if (planned.length && JSON.stringify(child.requestedScope?.providers.sessions?.steps) !== JSON.stringify(planned)) reasons.push("the worker's provider scope does not match its plan");
     if (this.store.steps(childId).some((step) => step.scope.isolation === "worktree")) reasons.push("the worker needs its own worktree");
-    const active = this.store.missionsIn(MISSION_ACTIVE).length;
-    if (active >= this.cached.limits.maxActiveMissions) reasons.push(`${active} missions are already active (limit ${this.cached.limits.maxActiveMissions})`);
+    const full = this.placesFull();
+    if (full) reasons.push(full);
     if (reasons.length || !envelope || !child.requestedScope) {
       this.emit("authorization.derived_refused", `Worker Mission ${childId} waits for the owner: ${reasons.join("; ")}.`, childId);
       return { view: null, reasons };
@@ -2312,10 +2327,10 @@ export class MissionManager {
     const row = this.tasks.db.db
       .prepare("SELECT mission_id,stopped FROM agents WHERE id=?")
       .get(agentId) as { mission_id: string; stopped: number } | undefined;
-    if (!row || row.stopped) throw new Error("Unknown or stopped Agent.");
+    if (!row || row.stopped) throw new CommandRefusedError("Unknown or stopped Agent.");
     const mission = this.store.mission(row.mission_id);
     if (mission.state !== "waiting_for_approval" || !mission.requestedScope)
-      throw new Error("Review the planned Mission before proposing delegation.");
+      throw new CommandRefusedError("Review the planned Mission before proposing delegation.");
     // M-A-3 T11: a team's one consent belongs to its Coordinator and covers the reviewed EXECUTION plan, never the
     // planner-only phase (whose plan is replaced) and never a member Agent's slice of it.
     if (mission.team && (mission.team.coordinatorAgentId !== agentId || planningPhase(this.store.steps(mission.id))))
@@ -2430,7 +2445,7 @@ export class MissionManager {
     if (crossApp)
       for (const step of steps) {
         if (!step.crossApp)
-          throw new Error(
+          throw new CommandRefusedError(
             "A cross-app consent requires explicit bounded metadata/postconditions on every step.",
           );
         const actions =
@@ -2449,13 +2464,13 @@ export class MissionManager {
             !operationContract(op.action) ||
             (op.action.startsWith("computer.") && !calculatorOperation(op.action, op.params))
           )
-            throw new Error(
+            throw new CommandRefusedError(
               "Unsupported cross-app operation or application; no authority offered.",
             );
           if (op.action === "browser.navigate") {
             const url = new URL(String(op.params.url));
             if (!["http:", "https:"].includes(url.protocol) || url.username || url.password)
-              throw new Error("Browser needs a concrete credential-free HTTP origin.");
+              throw new CommandRefusedError("Browser needs a concrete credential-free HTTP origin.");
             origins.add(url.origin);
           }
         }
@@ -2530,7 +2545,7 @@ export class MissionManager {
   }
   adjustAgentAuthorization(missionId: string, revision: number, patch: AgenticAdjustment) {
     const e = this.agentic.forMission(missionId);
-    if (!e) throw new Error("No Agentic scope to adjust.");
+    if (!e) throw new CommandRefusedError("No Agentic scope to adjust.");
     const next = this.agentic.adjust(e.id, revision, patch);
     this.syncAgentic(next);
     // M-A-3 T9R-F02 (D3): a narrowed permission stays narrowed. An answer given at the earlier revision, used or not,
@@ -3300,7 +3315,7 @@ export class MissionManager {
   }
   reauthorizeAgent(missionId: string, revision: number, actor: string) {
     const e = this.agentic.forMission(missionId);
-    if (!e) throw new Error("No historical Agentic authorization.");
+    if (!e) throw new CommandRefusedError("No historical Agentic authorization.");
     this.agentic.assertRevision(e.id, revision);
     const m = this.store.mission(missionId);
     if (
@@ -3308,18 +3323,18 @@ export class MissionManager {
       e.current_state !== "WAITING_FOR_USER" ||
       e.expires_at <= Date.now()
     )
-      throw new Error("Historical consent is not eligible for reviewed reauthorization.");
+      throw new CommandRefusedError("Historical consent is not eligible for reviewed reauthorization.");
     if (e.plan_reference !== this.agenticPlanReference(missionId))
-      throw new Error("Plan changed; historical scope cannot be reauthorized.");
+      throw new CommandRefusedError("Plan changed; historical scope cannot be reauthorized.");
     for (const root of e.permitted_resource_scopes)
       if (canonical(root.root) !== root.root || rootIdentity(root.root) !== root.identity)
-        throw new Error("Approved root changed.");
+        throw new CommandRefusedError("Approved root changed.");
     for (const command of e.commands)
       if (
         fileDigest(command.script) !== command.script_hash ||
         fileDigest(command.executable) !== command.executable_hash
       )
-        throw new Error("Approved command changed.");
+        throw new CommandRefusedError("Approved command changed.");
     const envelope = envelopeFrom(
       e.scope,
       missionId,
@@ -4450,18 +4465,18 @@ export class MissionManager {
       ? this.store.authorization(mission.authorizationId)
       : null;
     if (!envelope)
-      throw new Error("The mission has no live authorization to grant a batch inside.");
-    if (envelope.revokedAt) throw new Error("The mission authorization was revoked.");
+      throw new CommandRefusedError("The mission has no live authorization to grant a batch inside.");
+    if (envelope.revokedAt) throw new CommandRefusedError("The mission authorization was revoked.");
     if (envelope.expiresAt <= Date.now())
-      throw new Error(
+      throw new CommandRefusedError(
         "The mission authorization expired; approve the mission again to grant a fresh batch.",
       );
     if (["completed", "failed", "stopped"].includes(mission.state))
-      throw new Error("The mission has already ended.");
+      throw new CommandRefusedError("The mission has already ended.");
     const offer = request.batchOffer;
     const currentOffer = this.batchOfferFor(mission, step, request.action);
     if (!currentOffer || JSON.stringify(currentOffer) !== JSON.stringify(offer))
-      throw new Error("The planned batch changed; a new approval is required.");
+      throw new CommandRefusedError("The planned batch changed; a new approval is required.");
     if (
       this.store
         .grants()
@@ -4472,7 +4487,7 @@ export class MissionManager {
             (grant.scope === "global" || grant.scope === `mission:${missionId}`),
         )
     )
-      throw new Error("A standing ask every time rule prevents batching.");
+      throw new CommandRefusedError("A standing ask every time rule prevents batching.");
     const maxActions = Math.max(
       1,
       Math.min(
@@ -4521,8 +4536,8 @@ export class MissionManager {
   revokeBatch(id: string, batchId: string, by: string): MissionView {
     this.requireEnabled();
     const batch = this.store.batch(batchId);
-    if (!batch || batch.missionId !== id) throw new Error("Unknown approval batch for this mission.");
-    if (batch.status === "ended") throw new Error("The approval batch has already ended.");
+    if (!batch || batch.missionId !== id) throw new CommandRefusedError("Unknown approval batch for this mission.");
+    if (batch.status === "ended") throw new CommandRefusedError("The approval batch has already ended.");
     this.store.endBatch(batchId, "revoked", by);
     this.emit("approval.batch_ended", `Small approval batch revoked by ${by} (${batch.usedCount} / ${batch.maxActions} actions used); subsequent desktop actions ask for fresh approval.`,
       id,
@@ -4758,8 +4773,8 @@ export class MissionManager {
   async stop(id: string, by: string): Promise<MissionView> {
     const mission = this.store.mission(id);
     if (["completed", "stopped"].includes(mission.state))
-      throw new Error("Mission has already ended.");
-    if (this.stopping.has(id)) throw new Error("Mission Stop is already in progress.");
+      throw new CommandRefusedError("Mission has already ended.");
+    if (this.stopping.has(id)) throw new CommandRefusedError("Mission Stop is already in progress.");
     this.stopping.add(id);
     this.revokeDesktopGrants(id, `Mission stopped by ${by}`);
     this.withdrawStaged(id, by, `Mission stopped by ${by}.`);
@@ -4863,7 +4878,9 @@ export class MissionManager {
     const recorded = `${by} reviewed the uncertain outcome of ${step.role} and chose ${resolution}.`;
     if (resolution === "stop") {
       this.setStep(step, { reconciliation: resolved }, "mission.step.reconciled", recorded);
-      return await this.stop(id, by);
+      // The decision is saved by now, so a Stop that is refused here must not tell the owner that nothing was done.
+      try { return await this.stop(id, by); }
+      catch (error) { throw error instanceof CommandRefusedError ? new Error(error.message) : error; }
     }
     // A retry never runs beside a process of an earlier attempt that may still be alive: this Host's watch of any child
     // task of the step, a restart survivor of this Mission, or an unreadable record, which names no owner (fail closed).
@@ -4914,6 +4931,7 @@ export class MissionManager {
         throw new NewPlanNeeded(
           `${step.role} reached its attempt ceiling (${step.attempts.length}); replan instead.`,
         );
+    this.needPlace(id);
     // M-A-3 T9R-F01: a trusted-desktop grant covers one attempt; Retry always asks again (after every refusal check).
     this.revokeDesktopGrants(id, `Mission retried by ${by}`);
     for (const step of waitingPromotion) {

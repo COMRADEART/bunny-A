@@ -28,6 +28,15 @@ const STEP_NEXT: Record<StepState, StepState[]> = {
 
 export const MISSION_TERMINAL: MissionState[] = ["completed", "stopped"];
 export const MISSION_ACTIVE: MissionState[] = ["ready", "running", "waiting_for_user", "verifying"];
+/**
+ * Whether a mission takes one of the `maxActiveMissions` places. One that waits for its owner takes a place only while another
+ * of its steps really runs. A step that is only `ready` does not count there: steps are started for a `running` mission alone,
+ * so it would hold the place until the owner acts, with nothing running. The steps are asked for only when they decide it.
+ */
+export function holdsPlace(state: MissionState, steps: () => Pick<MissionStep, "state">[]): boolean {
+  if (state === "waiting_for_user") return steps().some((step) => ["running", "verifying"].includes(step.state));
+  return ["ready", "running", "verifying"].includes(state);
+}
 export const STEP_DONE: StepState[] = ["completed", "skipped"];
 export const STEP_TERMINAL: StepState[] = ["completed", "failed", "skipped", "stopped", "blocked"];
 

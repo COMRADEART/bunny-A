@@ -16,6 +16,9 @@ import {
   agentCanTransition, deriveAgentState, deriveMemberState, mapFailure, routingExhausted, type AgentFailure, type AgentProfile, type AgentRun, type AgentSnapshot, type AgentState, type CheckpointBoundary ,
 } from "./agent-types.ts";
 
+/** Why a run ended that never began: an Agent whose last run ended so still follows its Mission. */
+const NOT_APPROVED = "The approval failed; nothing was started.";
+
 /**
  * M-A-3 T4 — the durable Agent runtime. Continuity authority only: durable identity, run generations,
  * checkpoints, pause/resume/stop, and the post-restart walk. It reads canonical truth through
@@ -175,11 +178,25 @@ export class AgentRuntime {
       );
     const delegation = this.missions.agentic.forMission(agent.missionId!);
     if (delegation) this.missions.agentic.assertRevision(delegation.id, revision ?? -1);
+    const coordinatorId = agent.team?.role === "coordinator" ? agent.id : undefined;
+    // Whatever refuses the approval refuses it here, while the Agent and its runs are still as they were.
+    this.missions.checkApproval(agent.missionId!, actor, revision, planReference, coordinatorId);
     // Run open before approval so the first mission events land under a live run (A09 lineage).
     const run = this.openRun(agent.id, null, null);
     const prior = this.rowState(agent.id);
     if (prior && agentCanTransition(prior, "RUNNING")) this.transition(agent, "RUNNING", run);
-    this.missions.approve(agent.missionId!, actor, true, revision, planReference, agent.team?.role === "coordinator" ? agent.id : undefined);
+    try { this.missions.approve(agent.missionId!, actor, true, revision, planReference, coordinatorId); }
+    catch (error) {
+      // A fault of the Host. While the Mission still waits for its approval nothing runs, so the Agent goes back to waiting
+      // for it: PLANNING, which has no direct way back from RUNNING.
+      if (this.missions.mission(agent.missionId!).state === "waiting_for_approval") {
+        this.transition(agent, "WAITING_FOR_USER", run);
+        this.deriveTransition(agent);
+        this.store.closeRun(run.id, "INTERRUPTED", NOT_APPROVED, Date.now());
+      }
+      // "Refused" would tell the owner that nothing was written, but the attempt is in the Agent's history.
+      throw error instanceof CommandRefusedError ? new Error(error.message) : error;
+    }
     this.emitLifecycle("agent.started", agent, null, run.id);
     return this.snapshot();
   }
@@ -548,7 +565,8 @@ export class AgentRuntime {
     const agent = this.coordinatorFor(missionId);
     if (!agent) return;
     if (this.store.agentFlags(agent.id).stopped) return;
-    const run = this.store.latestRun(agent.id) ?? this.followMission(agent);
+    const last = this.store.latestRun(agent.id);
+    const run = !last || last.endReason === NOT_APPROVED ? this.followMission(agent) : last;
     if (!run || run.endedAt !== null) return;
     if (event.type === "agent.capability_selected" || event.type === "agent.application_handoff") {
       const detail = JSON.parse(event.detail) as { stepId?: string };

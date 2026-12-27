@@ -26,6 +26,7 @@ import type { HostSample } from "../orch/types.ts";
 import type { EventEmitter } from "node:events";
 import { stopOwnedChildren } from "./owned-processes.server.ts";
 import { dashboardSnapshot, publicEventDetail, projectHostActivity } from "./presentation.ts";
+import { ErrorReports, isCommandName, wordsOf } from "./error-reports.server.ts";
 import { releaseIdentity } from "./release-identity.server.ts";
 import { AGENT_ACTIONS, AGENT_LIMITS, AgentRuntime, agentCommand } from "./agent-runtime.server.ts";
 import { PersistentTaskRuntime, type RuntimeDeps } from "./ma4/task-runtime.server.ts";
@@ -481,6 +482,13 @@ async function openHost(
     });
   containment.options.secrets = [...(containment.options.secrets ?? []), token];
   registerDiagnosticSecret(token);
+  // The errors for the owner. A Host without a folder of its own keeps them only as long as it runs.
+  const reports =
+    containment.options.reports instanceof ErrorReports
+      ? containment.options.reports
+      : new ErrorReports(options.ephemeral ? { diagnostics: null } : { diagnostics: paths.diagnostics, runtime: paths.runtime });
+  containment.options.reports = reports;
+  undo.push(() => reports.close());
   if (options.ephemeral && paths.installed) throw new Error("An ephemeral Host cannot use installed Bunny state.");
   const db = new HostDatabase(options.ephemeral ? ":memory:" : paths.database);
   undo.push(() => db.close());
@@ -542,6 +550,7 @@ async function openHost(
   // MA4-S3-T0: durable local-only beta feedback (opt-in, no remote upload). Survives Host restart via diagnostics dir.
   const betaFeedback = new LocalBetaFeedbackStore({ filePath: join(paths.diagnostics, "beta-feedback.json") });
   const FEEDBACK_ACTIONS = new Set(["feedback.opt_in", "feedback.opt_out", "feedback.status", "feedback.preview", "feedback.submit", "feedback.list", "feedback.export", "feedback.clear", "feedback.delete", "onboarding.get", "onboarding.save", "notification.decide", "notification.prefs", "diagnostics.health"]);
+  const ERROR_ACTIONS = new Set(["errors.list", "errors.fixed", "errors.reopen", "errors.clear_fixed", "errors.report"]);
   const ptasks = new PersistentTaskRuntime({
     store: new TaskStore(db),
     roots: connected.roots,
@@ -829,6 +838,24 @@ async function openHost(
     unload: unloadModel,
     onUpdate: (type, detail) => manager.emit(db.event(type, null, detail)),
   });
+  // Listens from here on: what the recovery above found was ended by the restart, not by an error of its own.
+  reports.attach((what) => manager.emit(db.event("error.reported", null, what)), {
+    committed: (event) => !!db.db.prepare("SELECT 1 FROM events WHERE sequence=? AND at=? AND type=?").get(event.sequence, event.at, event.type),
+    task: (id) => db.get(id),
+    mission: (id) => missions.store.mission(id),
+    steps: (missionId) => missions.store.steps(missionId),
+    research: () => research.list().filter((row) => row.status === "failed").sort((a, b) => b.changedAt - a.changedAt)[0] ?? null,
+    goal: () => { const [run] = goals.snapshot().runs.filter((row) => row.status === "paused").sort((a, b) => b.updatedAt - a.updatedAt); return run ? goals.get(run.id) : null; },
+    named: (id) => {
+      const agent = agents.store.agent(id);
+      if (agent) return [agent.name];
+      const looked = research.get(id);
+      if (looked) return [looked.question, ...looked.parts.map((part) => part.question)];
+      const goal = goals.snapshot().runs.some((row) => row.id === id) ? goals.get(id) : null;
+      return goal ? [goal.goal, ...goal.guidance] : [];
+    },
+  });
+  db.onEvent = (event) => reports.saw(event);
   const runSecurity = <T>(fn: () => T): T => {
     try { return fn(); } catch (error) { throw new CodedRefusal("SECURITY_ROUND_REFUSED", error instanceof Error ? error.message : String(error), 409); }
   };
@@ -1801,7 +1828,9 @@ async function openHost(
     // Voice is workstation-only: a device projection never carries it.
     if (principal.kind === "device") {
       const { personalAgentContext: _private, harnesses: _harnesses, sessionLedger: _ledger, scheduler: _scheduler, routingLearning: _learning, routingLedger: _routingLedger, voicePersonalization: _voicePreferences, ...shared } = withVerdicts;
-      const device = dashboardSnapshot(deviceSnapshot(shared, principal, presence));
+      // The errors of this Bunny are for the owner at the workstation, not even that there was one.
+      const events = shared.events.filter((event) => event.type !== "error.reported");
+      const device = dashboardSnapshot(deviceSnapshot({ ...shared, events }, principal, presence));
       // M-A-3 T13: a device reads its slots only. The bindable list is a workstation Studio concern and reaches
       // beyond the Agents a device is shown (finished Agents are trimmed for devices), so it never leaves the workstation.
       if (!device.personalAgents) return device;
@@ -1878,6 +1907,8 @@ async function openHost(
     let action = "";
     let operationId: string | null = null;
     let began = false;
+    /** What the command was given, to keep the owner's words out of a report about it. */
+    let given: Record<string, unknown> = {};
     try {
       const after = Number(path.searchParams.get("after") ?? 0);
       if (!Number.isSafeInteger(after) || after < 0) throw new CommandRefusedError("Invalid event cursor.");
@@ -2094,6 +2125,7 @@ async function openHost(
       // M-A-3 T9: default-deny paired-device role, checked before anything is read or dispatched.
       if (device) assertDeviceAction(action);
       const data = record(input.data ?? {});
+      given = data;
       // Whatever a phone may do with a task, it never does it with a run of a research, also when it knows its id.
       if (device && Object.values(data).some((value) => typeof value === "string" && value.length <= 200 && db.ofResearch(value)))
         throw new WorkstationRequiredError("Research on the web stays on the workstation.");
@@ -2179,6 +2211,8 @@ async function openHost(
         "notification.decide",
         "notification.prefs",
         "diagnostics.health",
+        // The list of errors is needed most when something is broken.
+        ...ERROR_ACTIONS,
       ]);
       if (!safeActions.has(action)) containment.assertAccepting("http");
       if (typeof input.action === "string" && AGENT_ACTIONS.has(input.action)) {
@@ -2193,6 +2227,21 @@ async function openHost(
         extra = await agentCommand(agents, input.action, data, actor);
       } else if (typeof input.action === "string" && PTASK_ACTIONS.has(input.action)) {
         extra = { data: await ptaskCommand(ptasks, input.action, data, actor, connected, proactive) };
+      } else if (typeof input.action === "string" && ERROR_ACTIONS.has(input.action)) {
+        if (!isTrustedLocalActor(actor)) throw new WorkstationRequiredError("The list of errors stays on the workstation.");
+        const id = typeof data.id === "string" ? data.id.slice(0, 80) : "";
+        if (input.action === "errors.list") {
+          // Answered on its own: the app takes a failure here for an older Host without this command, and the list is
+          // needed most when the rest of the answer cannot be made.
+          let view: HostSnapshot | undefined;
+          try { view = viewFor(after, principal); } catch { /* the list alone is worth more */ }
+          if (began && operationId) ledger.finish(actor, operationId, { state: "applied", status: 200 });
+          return json(res, { ...(view ? { snapshot: view } : {}), data: reports.list() });
+        }
+        if (input.action === "errors.fixed") extra = { data: { report: reports.fixed(id) } };
+        else if (input.action === "errors.reopen") extra = { data: { report: reports.reopen(id) } };
+        else if (input.action === "errors.clear_fixed") extra = { data: { cleared: reports.clearFixed() } };
+        else extra = { data: { report: reports.appCrash(data) } };
       } else if (typeof input.action === "string" && FEEDBACK_ACTIONS.has(input.action)) {
         if (input.action !== "notification.decide" && !isTrustedLocalActor(actor)) throw new WorkstationRequiredError("Beta feedback, onboarding and diagnostics stay on the Windows workstation.");
         const cat = data.category as BetaFeedbackCategory;
@@ -3761,7 +3810,8 @@ async function openHost(
       const requestId = containment.context.getStore()?.owner.requestId;
       if (!(error instanceof CommandRefusedError) && !(error instanceof HostUnavailableError))
         await containment.contain(error, "boundary", {
-          owner: { subsystem: "http-command", requestId },
+          owner: { subsystem: "http-command", requestId, ...(isCommandName(action) ? { action } : {}) },
+          words: () => [...wordsOf(given), ...reports.wordsAbout(given)],
         });
       const status = error instanceof HostUnavailableError ? 503 : error instanceof CodedRefusal ? error.status : 400;
       const code =
@@ -3914,6 +3964,8 @@ async function openHost(
   const close = () => {
     if (closed) return closed;
     closing = true;
+    // Said first: whoever waits for this Host may lose patience and kill it, and it still was a clean stop.
+    reports.goodbye();
     sortingStops.abort();
     for (const loop of loops) loop.stop();
     missions.deactivate();
@@ -3956,6 +4008,7 @@ async function openHost(
         server.closeAllConnections();
         server.close(() => r());
       });
+      reports.close();
       db.close();
       process.off("SIGTERM", signalClose);
       process.off("SIGINT", signalClose);
@@ -3979,6 +4032,8 @@ async function openHost(
     );
   process.once("SIGTERM", signalClose);
   process.once("SIGINT", signalClose);
+  // Not before the lines above: until then a normal request to stop would look like an end without a goodbye.
+  if (!closing) reports.started();
   server.on("error", (error) =>
     containment.background(
       { subsystem: "http" },

@@ -14,6 +14,8 @@ There are no analytics, advertising, tracking or crash-reporting services in eit
 - Speech is transcribed on your PC by a local Whisper model. Raw audio is not saved.
 - Local AI models (through Ollama) run on your PC; prompts sent to them do not leave it.
 - Diagnostics are written locally and redacted. They leave your PC only if you export and send them yourself.
+- Bunny A keeps a list of errors and crashes on your computer so that they can be repaired. It leaves out keys, your
+  requests and the contents of files. It is never sent by Bunny A.
 
 ## When data leaves your PC — only if you turn it on
 
