@@ -51,6 +51,8 @@ export class HostDatabase {
   get(id: string): OrchTask { const row = this.db.prepare("SELECT record FROM tasks WHERE id=?").get(id) as { record: string } | undefined; if (!row) throw new Error("Unknown task."); return JSON.parse(row.record) as OrchTask; }
   inserted = 0;
   onFailure: ((error:unknown,rollbackFailed:boolean)=>void)|null=null;
+  /** Sees every event once, but often inside a transaction that may still be taken back: only take a note here. */
+  onEvent: ((event: HostEvent) => void) | null = null;
   /** Synchronous SQLite boundary: preserve the original failure even if rollback itself fails. */
   transaction<T>(work: () => T): T {
     let started=false;
@@ -64,7 +66,9 @@ export class HostDatabase {
     const at = Date.now(); const result = this.db.prepare("INSERT INTO events(at,type,task_id,detail,mission_id) VALUES(?,?,?,?,?)").run(at,type,taskId,detail.slice(0,16000),missionId);
     // Bound the journal: keep the newest 20,000 events, trimming every 500 inserts.
     if (++this.inserted % 500 === 0) this.db.prepare("DELETE FROM events WHERE sequence<=?").run(Number(result.lastInsertRowid) - 20000);
-    return { sequence: Number(result.lastInsertRowid), at, type, taskId, detail: detail.slice(0,16000), missionId };
+    const event: HostEvent = { sequence: Number(result.lastInsertRowid), at, type, taskId, detail: detail.slice(0,16000), missionId };
+    try { this.onEvent?.(event); } catch { /* who listens never undoes what is written */ }
+    return event;
   }
   write(task: OrchTask, type: string, detail: string): HostEvent {
     return this.transaction(()=>{
@@ -77,7 +81,8 @@ export class HostDatabase {
   taskEvents(taskId: string, after = 0): HostEvent[] { return (this.db.prepare("SELECT sequence,at,type,task_id AS taskId,detail,mission_id AS missionId FROM events WHERE task_id=? AND sequence>? ORDER BY sequence LIMIT 500").all(taskId, after) as HostEvent[]); }
   /** One run of a research on the web. A paired phone sees nothing of it. */
   ofResearch(taskId: string): boolean { return !!this.db.prepare("SELECT 1 FROM tasks WHERE id=? AND json_extract(record,'$.tools') IS NOT NULL").get(taskId); }
-  deviceEvents(taskId: string | null, after = 0): HostEvent[] { return (this.db.prepare("SELECT sequence,at,type,task_id AS taskId,detail,mission_id AS missionId FROM events WHERE sequence>?1 AND (?2 IS NULL OR task_id=?2) AND NOT EXISTS (SELECT 1 FROM tasks WHERE id=events.task_id AND json_extract(record,'$.tools') IS NOT NULL) ORDER BY sequence LIMIT 500").all(after, taskId) as HostEvent[]); }
+  /** What a paired phone may follow: neither the research of the owner nor the errors of this Host. */
+  deviceEvents(taskId: string | null, after = 0): HostEvent[] { return (this.db.prepare("SELECT sequence,at,type,task_id AS taskId,detail,mission_id AS missionId FROM events WHERE sequence>?1 AND (?2 IS NULL OR task_id=?2) AND type<>'error.reported' AND NOT EXISTS (SELECT 1 FROM tasks WHERE id=events.task_id AND json_extract(record,'$.tools') IS NOT NULL) ORDER BY sequence LIMIT 500").all(after, taskId) as HostEvent[]); }
   recentEvents(): HostEvent[] { return (this.db.prepare("SELECT sequence,at,type,task_id AS taskId,detail,mission_id AS missionId FROM events ORDER BY sequence DESC LIMIT 80").all() as HostEvent[]).reverse(); }
   /** A mission's own events plus those of its child tasks, in journal order. */
   missionEvents(missionId: string, taskIds: string[], after = 0, limit = 500): HostEvent[] {
