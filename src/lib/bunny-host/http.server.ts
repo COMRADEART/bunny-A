@@ -566,6 +566,30 @@ async function openHost(
     uiAttached: () => workstationClients.streams > 0 || Date.now() - workstationClients.seen < 20_000,
     emit: (type, detail) => manager.emit(db.event(type, null, detail)),
     now: options.proactive?.now, maxSleepMs: options.proactive?.maxSleepMs,
+    runResearch: async (question) => {
+      const unavailable = noResearch(false);
+      if (unavailable) return { ok: false, reason: unavailable };
+      if (research.snapshot().some((row) => row.status === "searching" || row.status === "checking" || row.status === "writing"))
+        return { ok: false, reason: "Another research is already running. Wait for it or stop it.", transient: true };
+      try {
+        const parts = await splitQuestion({ question, before: null, ...(await sorter(null, AbortSignal.timeout(30_000))) });
+        const planned = research.plan(question, parts);
+        research.start(planned.id);
+        return { ok: true, id: planned.id };
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : "The research could not be started.";
+        return { ok: false, reason, transient: /already running/i.test(reason) };
+      }
+    },
+    runGoal: async ({ goal, hours, model }) => {
+      try {
+        const run = goals.start({ goal, hours, model });
+        return { ok: true, id: run.id };
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : "The goal could not be started.";
+        return { ok: false, reason, transient: /already running/i.test(reason) };
+      }
+    },
   });
   manager.setExecutionRuntime({ ptasks, connected, proactive });
   const projects = new ProjectService(missions, agents);

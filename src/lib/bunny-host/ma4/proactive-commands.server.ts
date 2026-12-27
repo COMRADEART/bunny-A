@@ -11,11 +11,11 @@ import type { ProactiveEngine } from "./proactive.server.ts";
 export const PROACTIVE_ACTIONS = new Set([
   "proactive.list", "proactive.notification.dismiss", "proactive.notification.snooze", "proactive.prefs", "proactive.policy", "proactive.away.ack",
   "goal.create", "goal.approve", "goal.pause", "goal.resume", "goal.cancel", "goal.link",
-  "schedule.create", "schedule.approve", "schedule.update", "schedule.pause", "schedule.resume", "schedule.cancel",
+  "schedule.create", "schedule.approve", "schedule.update", "schedule.run_now", "schedule.pause", "schedule.resume", "schedule.cancel",
   "monitor.create", "monitor.approve", "monitor.pause", "monitor.resume", "monitor.disable",
   "goal.preview", "schedule.preview", "monitor.preview", "schedule.draft",
 ]);
-const WORKSTATION_ONLY = new Set(["goal.preview", "schedule.preview", "monitor.preview", "schedule.draft", "goal.create", "goal.approve", "goal.link", "schedule.create", "schedule.approve", "schedule.update", "monitor.create", "monitor.approve", "proactive.prefs", "proactive.policy"]);
+const WORKSTATION_ONLY = new Set(["goal.preview", "schedule.preview", "monitor.preview", "schedule.draft", "goal.create", "goal.approve", "goal.link", "schedule.create", "schedule.approve", "schedule.update", "schedule.run_now", "monitor.create", "monitor.approve", "proactive.prefs", "proactive.policy"]);
 /** Reading and stopping never wait on a healthy Host. */
 export const PROACTIVE_SAFE_ACTIONS = ["proactive.list", "proactive.notification.dismiss", "proactive.notification.snooze", "proactive.away.ack", "goal.pause", "goal.cancel", "schedule.pause", "schedule.cancel", "monitor.pause", "monitor.disable"];
 
@@ -49,7 +49,8 @@ export async function proactiveCommand(engine: ProactiveEngine, action: string, 
       case "goal.link": return engine.goalLink(id(data.id), id(data.criterionId), id(data.taskId), actor);
       case "schedule.create": return engine.scheduleCreate({ spec: data.spec, approve: data.approve === true }, actor);
       case "schedule.approve": return engine.scheduleApprove(id(data.id), actor, { expectVersion: version(data.version), ttlMs: typeof data.ttlMs === "number" ? data.ttlMs : undefined });
-      case "schedule.update": return engine.scheduleUpdate(id(data.id), data.spec, actor, { expectVersion: version(data.version) });
+      case "schedule.update": return engine.scheduleUpdate(id(data.id), data.spec, actor, { expectVersion: version(data.version), approve: data.approve === true });
+      case "schedule.run_now": return engine.scheduleRunNow(id(data.id), actor);
       case "schedule.pause": case "schedule.resume": case "schedule.cancel": return engine.scheduleControl(id(data.id), action.slice(9) as "pause" | "resume" | "cancel", actor);
       case "monitor.create": return engine.monitorCreate({ spec: data.spec }, actor);
       case "monitor.approve": return engine.monitorApprove(id(data.id), actor, { expectVersion: version(data.version), ttlMs: typeof data.ttlMs === "number" ? data.ttlMs : undefined });

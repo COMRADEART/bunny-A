@@ -17,6 +17,9 @@ type OkExpect = {
   ok: true;
   trigger: Trigger;
   remind?: string;
+  research?: string;
+  goal?: { goal: string; hours?: number; model?: string | null };
+  title?: string;
   file?: { task: "check" | "summarize"; root: string; path: string };
   projectId?: string;
   missedPolicy?: "skip" | "run_once";
@@ -114,6 +117,20 @@ const CASES: readonly Case[] = [
   ["check build/log.txt in the Notes folder on the 1st of every month at 9:00", { ok: true, trigger: { type: "monthly", day: 1, time: "09:00", timeZone: "UTC" }, file: { task: "check", root: "notes", path: "build/log.txt" } }],
   ["every day at 18:00 check todo.txt in Notes", { ok: true, trigger: { type: "daily", time: "18:00", timeZone: "UTC" }, file: { task: "check", root: "notes", path: "todo.txt" }, projectId: "proj-1", ctx: { projectId: "proj-1" } }],
 
+  // ── research and goal actions (and remind-me keeping reminders as reminders) ──
+  ["/every weekday at 8:00 research AI chip news", { ok: true, trigger: { type: "daily", time: "08:00", timeZone: "UTC", days: [1, 2, 3, 4, 5] }, research: "AI chip news", title: "Research: AI chip news" }],
+  ["every day at 9:00 research: local LLM benchmarks", { ok: true, trigger: { type: "daily", time: "09:00", timeZone: "UTC" }, research: "local LLM benchmarks", title: "Research: local LLM benchmarks" }],
+  ["research AI chip news every weekday at 8:00", { ok: true, trigger: { type: "daily", time: "08:00", timeZone: "UTC", days: [1, 2, 3, 4, 5] }, research: "AI chip news", title: "Research: AI chip news" }],
+  ["/every friday at 18:00 run goal polish the landing page", { ok: true, trigger: { type: "daily", time: "18:00", timeZone: "UTC", days: [5] }, goal: { goal: "polish the landing page", hours: 1, model: "qwen2.5-coder:7b" }, title: "Goal: polish the landing page" }],
+  ["every monday at 9:00 goal: clean up the changelog", { ok: true, trigger: { type: "daily", time: "09:00", timeZone: "UTC", days: [1] }, goal: { goal: "clean up the changelog", hours: 1, model: "qwen2.5-coder:7b" }, title: "Goal: clean up the changelog" }],
+  ["every monday at 9:00 goal build a status dashboard", { ok: true, trigger: { type: "daily", time: "09:00", timeZone: "UTC", days: [1] }, goal: { goal: "build a status dashboard", hours: 1, model: null }, title: "Goal: build a status dashboard", ctx: { model: undefined } }],
+  ["run goal polish the landing page every friday at 18:00", { ok: true, trigger: { type: "daily", time: "18:00", timeZone: "UTC", days: [5] }, goal: { goal: "polish the landing page", hours: 1, model: "qwen2.5-coder:7b" }, title: "Goal: polish the landing page" }],
+  ["remind me tomorrow at 9:00 to research AI chip news", { ok: true, trigger: { type: "once", at: "2026-10-25T09:00", timeZone: "UTC" }, remind: "research AI chip news" }],
+  ["remind me tomorrow at 9:00 to run goal polish the landing page", { ok: true, trigger: { type: "once", at: "2026-10-25T09:00", timeZone: "UTC" }, remind: "run goal polish the landing page" }],
+  ["every weekday at 8:00 research", { ok: false, problemMatch: /What should I research/i }],
+  ["every friday at 18:00 run goal", { ok: false, problemMatch: /What should the goal work on/i }],
+  ["every friday at 18:00 goal", { ok: false, problemMatch: /What should the goal work on/i }],
+
   // ── refusals and clarifications: never guesses ──
   ["", { ok: false, problemMatch: /what to do and when/i }],
   ["     ", { ok: false, problemMatch: /what to do and when/i }],
@@ -170,6 +187,15 @@ test(`QW-A parser table (${CASES.length} sentences): every accepted form validat
         assert.deepEqual(result.spec.action, { type: "remind", text: expected.remind }, sentence);
         assert.equal(result.file, null, sentence);
       }
+      if (expected.research !== undefined) {
+        assert.deepEqual(result.spec.action, { type: "research", question: expected.research }, sentence);
+        assert.equal(result.file, null, sentence);
+      }
+      if (expected.goal !== undefined) {
+        assert.deepEqual(result.spec.action, { type: "goal", goal: expected.goal.goal, hours: expected.goal.hours ?? 1, model: expected.goal.model ?? null }, sentence);
+        assert.equal(result.file, null, sentence);
+      }
+      if (expected.title !== undefined) assert.equal(result.spec.title, expected.title, sentence);
       if (expected.file) {
         assert.equal(result.spec.action.type, "task", sentence);
         assert.deepEqual(result.file, { root: expected.file.root, path: expected.file.path }, sentence);

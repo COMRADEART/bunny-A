@@ -35,6 +35,8 @@ export type ProactiveDeps = {
   timers?: boolean;
   /** Test seam: throwing here simulates the Host dying after a decision was committed and before its task exists. */
   faults?(point: "after-decision", key: string): void;
+  runResearch?: (question: string) => Promise<{ ok: true; id: string } | { ok: false; reason: string; transient?: boolean }>;
+  runGoal?: (input: { goal: string; hours: number; model: string | null }) => Promise<{ ok: true; id: string } | { ok: false; reason: string; transient?: boolean }>;
 };
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
 const WORKSTATION = "workstation";
@@ -42,6 +44,7 @@ const WORKSTATION = "workstation";
 const MAX_BACKLOG = (MAX_APPROVAL_MS / DAY + 2) * 48;
 const short = (e: unknown) => sanitize(e instanceof Error ? e.message : String(e), 200);
 const containsSecret = (value: unknown) => typeof value === "string" && CHECKPOINT_SECRET_PATTERNS.some(r => r.pattern.test(value));
+const isExternalRunId = (taskId: string | null) => !!taskId && (taskId.startsWith("research:") || taskId.startsWith("goal:"));
 const owner = (actor: unknown, what: string) => { if (!isTrustedLocalActor(actor)) throw new Error(`${what} happens on the Windows workstation.`); };
 
 export class ProactiveEngine {
@@ -140,6 +143,8 @@ export class ProactiveEngine {
       } catch { problems.push("That goal does not exist."); }
     }
     if (spec.action.type === "remind" && containsSecret(spec.action.text)) problems.push("The reminder looks like it contains a credential.");
+    if (spec.action.type === "research" && containsSecret(spec.action.question)) problems.push("The research question looks like it contains a credential.");
+    if (spec.action.type === "goal" && containsSecret(spec.action.goal)) problems.push("The goal text looks like it contains a credential.");
     if (spec.action.type === "task") {
       const { spec: template, envelope } = spec.action;
       problems.push(...validateTask({ ...template, deadlineAt: null }, envelope, this.deps.runtime.executorFacts(), now));
@@ -176,16 +181,98 @@ export class ProactiveEngine {
     this.changed(`Schedule approved: ${r.record.spec.title}`);
     return this.scheduleView(r.record, r.version);
   }
-  /** Any change is a new authorization: the schedule waits for approval again. */
-  scheduleUpdate(id: string, rawSpec: unknown, actor: unknown, o: { expectVersion?: number } = {}) {
+  /** Any change is a new authorization: the schedule waits for approval again unless the owner approves it directly. */
+  scheduleUpdate(id: string, rawSpec: unknown, actor: unknown, o: { expectVersion?: number; approve?: boolean } = {}) {
     owner(actor, "Changing a schedule");
     const spec = ScheduleSpecSchema.parse(rawSpec), now = this.now(), problems = this.validateSchedule(spec, now);
     if (problems.length) throw new Error(`Schedule change refused: ${problems.join(" ")}`);
-    const r = this.store.update("schedule", id, { actor: WORKSTATION, reason: "changed by owner; approval needed again", now, from: ["AWAITING_APPROVAL", "ACTIVE", "PAUSED"], to: "AWAITING_APPROVAL", expectVersion: o.expectVersion,
+    const r = this.store.update("schedule", id, { actor: WORKSTATION, reason: o.approve ? "changed by owner" : "changed by owner; approval needed again", now, from: ["AWAITING_APPROVAL", "ACTIVE", "PAUSED"], to: "AWAITING_APPROVAL", expectVersion: o.expectVersion,
       mutate: s => { if (spec.projectId !== s.projectId) throw new ProactiveConflictError("A schedule cannot move to another project."); s.spec = spec; s.cursor = Math.max(s.cursor, spec.startsAt ?? 0); s.nextAt = nextSlot(spec.trigger, Math.max(s.cursor, now)); },
-      notify: [this.note("approval_required", "schedule", id, spec.title, "The schedule changed; approve it again before it runs.", "AWAITING_APPROVAL", "approve", `${id}:approval:${specHash(spec).slice(0, 12)}`)] });
+      notify: o.approve ? [] : [this.note("approval_required", "schedule", id, spec.title, "The schedule changed; approve it again before it runs.", "AWAITING_APPROVAL", "approve", `${id}:approval:${specHash(spec).slice(0, 12)}`)] });
+    if (o.approve) return this.scheduleApprove(id, actor, { expectVersion: r.version });
     this.changed(`Schedule changed: ${spec.title}`);
     return this.scheduleView(r.record, r.version);
+  }
+  /** Runs an active, approved schedule right now without moving its cursor or next scheduled slot. */
+  async scheduleRunNow(id: string, actor: unknown) {
+    owner(actor, "Running a schedule");
+    const { record: s, version } = this.store.get("schedule", id), now = this.now();
+    if (s.state !== "ACTIVE") throw new ProactiveConflictError(`This schedule is ${s.state.toLowerCase().replace("_", " ")}; only active schedules can run now.`);
+    if (s.spec.expiresAt <= now) throw new ProactiveConflictError("This schedule reached its end date.");
+    if (!s.approval || s.approval.expiresAt <= now || s.approval.specSha256 !== s.specSha256)
+      throw new ProactiveConflictError("This schedule's approval is missing or expired; approve it before running.");
+    if (s.spec.action.type === "task" && s.spec.action.envelope.expiresAt <= now)
+      throw new ProactiveConflictError("The task's authorization expired.");
+    const policy = this.store.policy();
+    if (!policy.enabled) throw new ProactiveConflictError("Proactive work is turned off.");
+
+    const key = `${s.id}:manual:${now}:${randomUUID().slice(0, 8)}`;
+    const deliver = () => {
+      for (const n of this.store.deliverDue(this.now())) this.emit("proactive.notification", `${n.category}: ${n.title} — ${n.reason}`);
+    };
+
+    if (s.spec.action.type === "remind") {
+      const reason = "Reminder due.";
+      const r = this.store.update("schedule", s.id, {
+        actor: WORKSTATION, reason: "manual run: notify", now, expectVersion: version,
+        mutate: x => { x.lastFiredAt = now; x.lastAttempt = { at: now, slot: now, outcome: "notify", reason, taskId: null }; },
+        occurrence: { key, scheduleId: s.id, slot: now, outcome: "notify", reason, taskId: null, modelSteps: 0 },
+        notify: [this.note("reminder_due", "schedule", s.id, s.spec.title, s.spec.action.text, "DUE", "open", key, "high")],
+      });
+      deliver();
+      this.changed(`Schedule run now: ${s.spec.title}`);
+      return { schedule: this.scheduleView(r.record, r.version), outcome: "notify" as Outcome, reason, runId: null as string | null };
+    }
+
+    const facts = await this.facts(s, now, "meaningful", now), d = decide(facts);
+    if (d.outcome !== "execute" && d.outcome !== "queue") {
+      const r = this.store.update("schedule", s.id, {
+        actor: WORKSTATION, reason: `manual run: ${d.outcome}: ${d.reason}`, now, expectVersion: version,
+        mutate: x => { x.lastAttempt = { at: now, slot: now, outcome: d.outcome, reason: d.reason, taskId: null }; },
+        occurrence: { key, scheduleId: s.id, slot: now, outcome: d.outcome, reason: d.reason, taskId: null, modelSteps: 0 },
+      });
+      this.changed(`Schedule run now (${d.outcome}): ${s.spec.title}`);
+      return { schedule: this.scheduleView(r.record, r.version), outcome: d.outcome, reason: d.reason, runId: null as string | null };
+    }
+
+    if (s.spec.action.type === "research" || s.spec.action.type === "goal") {
+      const res = await this.runExternalAction(s.spec.action);
+      if (!res.ok) {
+        const why = sanitize(res.reason, 200) || "The scheduled action could not start.";
+        const r = this.store.update("schedule", s.id, {
+          actor: WORKSTATION, reason: `manual run failed: ${why}`, now, expectVersion: version,
+          mutate: x => { x.lastAttempt = { at: now, slot: now, outcome: "fail_safe", reason: why, taskId: null }; },
+          occurrence: { key, scheduleId: s.id, slot: now, outcome: "fail_safe", reason: why, taskId: null, modelSteps: 0 },
+          notify: [this.note("task_failed", "schedule", s.id, s.spec.title, why, "FAILED", "open", `${key}:failed`, "high")],
+        });
+        deliver();
+        this.changed(`Schedule run now failed: ${s.spec.title}`);
+        return { schedule: this.scheduleView(r.record, r.version), outcome: "fail_safe" as Outcome, reason: why, runId: null as string | null };
+      }
+      const runId = `${s.spec.action.type}:${res.id}`;
+      const r = this.store.update("schedule", s.id, {
+        actor: WORKSTATION, reason: `manual run: ${d.reason}`, now, expectVersion: version,
+        mutate: x => { x.lastFiredAt = now; x.lastAttempt = { at: now, slot: now, outcome: d.outcome, reason: d.reason, taskId: runId }; },
+        occurrence: { key, scheduleId: s.id, slot: now, outcome: d.outcome, reason: d.reason, taskId: runId, modelSteps: 0, dispatched: true },
+      });
+      this.store.settle(key, [], now);
+      this.emit("proactive.dispatched", `${s.spec.title}: ${s.spec.action.type} started`);
+      this.changed(`Schedule run now: ${s.spec.title}`);
+      return { schedule: this.scheduleView(r.record, r.version), outcome: d.outcome, reason: d.reason, runId };
+    }
+
+    const taskId = `ptask-${s.id.slice(0, 32)}-m-${randomUUID().slice(0, 12)}`.slice(0, 80);
+    const r = this.store.update("schedule", s.id, {
+      actor: WORKSTATION, reason: `manual run: ${d.outcome}: ${d.reason}`, now, expectVersion: version,
+      mutate: x => { x.lastFiredAt = now; x.lastAttempt = { at: now, slot: now, outcome: d.outcome, reason: d.reason, taskId }; },
+      occurrence: { key, scheduleId: s.id, slot: now, outcome: d.outcome, reason: d.reason, taskId, modelSteps: facts.modelSteps },
+    });
+    await this.dispatch(this.store.occurrence(key)!, r.record, now);
+    const occ = this.store.occurrence(key)!;
+    const latest = this.store.get("schedule", s.id);
+    deliver();
+    this.changed(`Schedule run now: ${s.spec.title}`);
+    return { schedule: this.scheduleView(latest.record, latest.version), outcome: occ.outcome, reason: occ.reason, runId: occ.outcome === "fail_safe" ? null : taskId };
   }
   scheduleControl(id: string, control: "pause" | "resume" | "cancel", actor: string) {
     const now = this.now();
@@ -292,11 +379,26 @@ export class ProactiveEngine {
     for (let t = nextSlot(spec.trigger, Math.max(now, spec.startsAt ?? 0)); t !== null && next.length < 3 && t <= spec.expiresAt; t = nextSlot(spec.trigger, t)) next.push({ at: t, note: slotNote(spec.trigger, t) });
     const facts = this.deps.runtime.executorFacts(), task = spec.action.type === "task" ? spec.action : null;
     const steps = task?.spec.steps ?? [], gpu = steps.filter(x => facts.get(x.kind)?.gpu), consequential = steps.filter(x => facts.get(x.kind)?.consequential);
+    const willDo = spec.action.type === "task"
+      ? steps.map(x => this.describeStep(x))
+      : spec.action.type === "research"
+        ? [`Runs a web research briefing: "${sanitize(spec.action.question, 200)}"`]
+        : spec.action.type === "goal"
+          ? [`Runs a local Goal for ${spec.action.hours} hour${spec.action.hours === 1 ? "" : "s"}: "${sanitize(spec.action.goal, 200)}"`]
+          : [`Show the reminder: "${sanitize(spec.action.text, 200)}"`];
+    const reads = spec.action.type === "task"
+      ? (spec.action.envelope.grants?.files ?? []).map(f => `Folder "${this.deps.roots?.get(f.root)?.label ?? f.root}" (${f.access})`)
+      : spec.action.type === "research"
+        ? ["Web search (checked sources)"]
+        : spec.action.type === "goal"
+          ? ["SkyDrive workspace and shared memory"]
+          : [];
     return {
       ok: problems.length === 0, problems, trigger: this.triggerText(spec.trigger), next,
-      willDo: task ? steps.map(x => this.describeStep(x)) : [`Show the reminder: "${sanitize(spec.action.type === "remind" ? spec.action.text : "", 200)}"`],
-      reads: (task?.envelope.grants?.files ?? []).map(f => `Folder "${this.deps.roots?.get(f.root)?.label ?? f.root}" (${f.access})`),
-      model: { runs: gpu.length > 0, calls: gpu.length, models: [...new Set(gpu.flatMap(x => x.model ? [x.model] : []))] },
+      willDo, reads,
+      model: spec.action.type === "goal"
+        ? { runs: true, calls: 0, models: spec.action.model ? [spec.action.model] : [] }
+        : { runs: gpu.length > 0, calls: gpu.length, models: [...new Set(gpu.flatMap(x => x.model ? [x.model] : []))] },
       approvals: consequential.map(x => `${this.describeStep(x)}: each time, in the Approval Center`),
       background: task ? task.envelope.background : false, missedPolicy: spec.missedPolicy, graceMs: spec.graceMs, maxRunsPerDay: spec.maxRunsPerDay,
       budget: task ? task.envelope.budgets : null, expiresAt: spec.expiresAt, approvalUntil: Math.min(now + MAX_APPROVAL_MS, spec.expiresAt),
@@ -497,7 +599,7 @@ export class ProactiveEngine {
     return { steps: gpu.length, models: [...new Set(gpu.flatMap(x => x.model ? [x.model] : []))] };
   }
   private activeTaskIds(scheduleId?: string): string[] {
-    return this.store.openOccurrences().filter(o => o.taskId && (!scheduleId || o.scheduleId === scheduleId)).flatMap(o => {
+    return this.store.openOccurrences().filter(o => o.taskId && !isExternalRunId(o.taskId) && (!scheduleId || o.scheduleId === scheduleId)).flatMap(o => {
       const v = this.deps.runtime.view(o.taskId!);
       return v.corrupt || !TERMINAL_TASK_STATES.includes(v.state) ? [o.taskId!] : [];
     });
@@ -526,9 +628,21 @@ export class ProactiveEngine {
       runsToday: this.runsOfDay(s, slot, now), maxRunsPerDay: s.spec.maxRunsPerDay,
       proactiveEnabled: policy.enabled, activeTasks: this.activeTaskIds().length, maxConcurrentTasks: policy.maxConcurrentTasks,
       modelCallsToday: this.store.modelStepsSince(now - DAY), maxModelCallsPerDay: policy.maxModelCallsPerDay, modelSteps: steps, modelsAvailable,
-      mayRunUnattended: this.deps.uiAttached() || (this.deps.runtime.store.policy().background && !!envelope?.background),
+      mayRunUnattended: this.deps.uiAttached() || (this.deps.runtime.store.policy().background && (envelope ? !!envelope.background : true)),
       approvalLive: true,
     };
+  }
+  private async runExternalAction(action: Extract<ScheduleSpec["action"], { type: "research" | "goal" }>): Promise<{ ok: true; id: string } | { ok: false; reason: string; transient?: boolean }> {
+    try {
+      if (action.type === "research") {
+        if (!this.deps.runResearch) return { ok: false, reason: "Web research is not available on this Host." };
+        return await this.deps.runResearch(action.question);
+      }
+      if (!this.deps.runGoal) return { ok: false, reason: "Goal runs are not available on this Host." };
+      return await this.deps.runGoal({ goal: action.goal, hours: action.hours, model: action.model });
+    } catch (e) {
+      return { ok: false, reason: short(e) };
+    }
   }
   /** Decides one trigger and records the decision and its occurrence atomically; then (only then) creates the task. */
   private async fire(s: ScheduleRecord, version: number, slot: number, key: string, change: ChangeClass, now: number) {
@@ -536,20 +650,40 @@ export class ProactiveEngine {
     const facts = await this.facts(s, now, change, slot), d = decide(facts), time = s.spec.trigger.type !== "condition";
     const taskId = s.spec.action.type === "task" ? `ptask-${s.id.slice(0, 44)}-${key.slice(s.id.length + 1)}`.slice(0, 80) : null;
     // One transaction: the schedule's cursor, the occurrence (the duplicate guard) and its notification.
-    const record = (outcome: Outcome, o: { to?: string; fired?: boolean } = {}, notify: NewNotification[] = []) => {
+    const record = (outcome: Outcome, o: { to?: string; fired?: boolean; reason?: string; taskId?: string | null; dispatched?: boolean } = {}, notify: NewNotification[] = []) => {
       const created = outcome === "execute" || outcome === "queue";
+      const reason = o.reason ?? d.reason;
+      const occTaskId = o.taskId !== undefined ? o.taskId : (created ? taskId : null);
       // A one-time schedule is done the moment its only slot is decided.
       const done = time && nextSlot(s.spec.trigger, slot) === null ? "COMPLETED" : undefined;
-      this.store.update("schedule", s.id, { actor: "proactive", reason: `${outcome}: ${d.reason}`, now, expectVersion: version, to: o.to ?? done, notify,
+      this.store.update("schedule", s.id, { actor: "proactive", reason: `${outcome}: ${reason}`, now, expectVersion: version, to: o.to ?? done, notify,
         mutate: x => {
           if (time) { x.cursor = slot; x.nextAt = nextSlot(x.spec.trigger, slot); }
           if (o.fired) x.lastFiredAt = now;
-          x.retryAt = null; x.lastAttempt = { at: now, slot, outcome, reason: d.reason, taskId: created ? taskId : null };
+          x.retryAt = null; x.lastAttempt = { at: now, slot, outcome, reason, taskId: occTaskId };
         },
-        occurrence: { key, scheduleId: s.id, slot, outcome, reason: d.reason, taskId: created ? taskId : null, modelSteps: created ? facts.modelSteps : 0 } });
+        occurrence: { key, scheduleId: s.id, slot, outcome, reason, taskId: occTaskId, modelSteps: created ? facts.modelSteps : 0, dispatched: o.dispatched } });
     };
     switch (d.outcome) {
       case "execute": case "queue": {
+        if (s.spec.action.type === "research" || s.spec.action.type === "goal") {
+          const res = await this.runExternalAction(s.spec.action);
+          if (!res.ok) {
+            const why = sanitize(res.reason, 200) || "The scheduled action could not start.";
+            if (res.transient && time && now - slot < s.spec.graceMs) {
+              this.store.update("schedule", s.id, { actor: "proactive", reason: `deferred: ${why}`, now, expectVersion: version, mutate: x => { x.retryAt = now + MINUTE; x.lastAttempt = { at: now, slot, outcome: "defer", reason: why, taskId: null }; } });
+              return;
+            }
+            record("fail_safe", { reason: why, taskId: null }, [this.note("task_failed", "schedule", s.id, s.spec.title, why, "FAILED", "open", `${key}:failed`, "high")]);
+            return;
+          }
+          const runId = `${s.spec.action.type}:${res.id}`;
+          if (time) this.late(now - slot);
+          record(d.outcome, { fired: true, taskId: runId, dispatched: true });
+          this.store.settle(key, [], now);
+          this.emit("proactive.dispatched", `${s.spec.title}: ${s.spec.action.type} started`);
+          return;
+        }
         if (time) this.late(now - slot);
         record(d.outcome, { fired: true });
         if (this.deps.faults) try { this.deps.faults("after-decision", key); } catch (e) { this.closed = true; throw e; }
@@ -613,6 +747,10 @@ export class ProactiveEngine {
   private async settleOccurrences(now: number) {
     for (const o of this.store.openOccurrences()) {
       if (!o.taskId) continue;
+      if (isExternalRunId(o.taskId)) {
+        this.store.settle(o.key, [], now);
+        continue;
+      }
       let s: ScheduleRecord;
       try { s = this.store.get("schedule", o.scheduleId).record; } catch { this.store.recordOutcome(o.key, "fail_safe", "Its schedule record is unreadable."); continue; }
       if (!o.dispatched) {
@@ -757,10 +895,31 @@ export class ProactiveEngine {
   }
   scheduleView(s: ScheduleRecord, version: number) {
     const active = s.spec.action.type === "task" ? this.activeTaskIds(s.id)[0] ?? null : null;
+    const specSummary = {
+      trigger: s.spec.trigger,
+      action: s.spec.action.type === "remind"
+        ? { type: "remind" as const, text: sanitize(s.spec.action.text, 200) }
+        : s.spec.action.type === "research"
+          ? { type: "research" as const, question: sanitize(s.spec.action.question, 200) }
+          : s.spec.action.type === "goal"
+            ? { type: "goal" as const, goal: sanitize(s.spec.action.goal, 200), hours: s.spec.action.hours ?? 1, model: s.spec.action.model ?? null }
+            : { type: "task" as const },
+      maxRunsPerDay: s.spec.maxRunsPerDay,
+      missedPolicy: s.spec.missedPolicy,
+    };
+    const recentRuns = this.store.occurrences(s.id, 8).map(o => ({
+      key: o.key,
+      at: o.at,
+      slot: o.slot,
+      outcome: o.outcome,
+      reason: sanitize(o.reason, 160),
+      taskId: o.taskId,
+      manual: o.key.includes(":manual:"),
+    }));
     return { id: s.id, title: sanitize(s.spec.title, 120), projectId: s.projectId, state: s.state, version, trigger: this.triggerText(s.spec.trigger), action: s.spec.action.type,
       nextAt: s.state === "ACTIVE" ? (s.retryAt ?? s.nextAt) : null, lastAttempt: s.lastAttempt ? { at: s.lastAttempt.at, outcome: s.lastAttempt.outcome, reason: sanitize(s.lastAttempt.reason, 160) } : null,
       approvedUntil: s.approval && s.approval.specSha256 === s.specSha256 ? s.approval.expiresAt : null, goalId: s.spec.goal?.id ?? null, missedPolicy: s.spec.missedPolicy,
-      runningTaskId: active, expiresAt: s.spec.expiresAt, startsAt: s.spec.startsAt, updatedAt: s.updatedAt };
+      runningTaskId: active, expiresAt: s.spec.expiresAt, startsAt: s.spec.startsAt, updatedAt: s.updatedAt, specSummary, recentRuns };
   }
   monitorView(m: MonitorRecord, version: number) {
     return { id: m.id, title: sanitize(m.spec.title, 120), label: sanitize(m.spec.label, 60), projectId: m.projectId, state: m.state, version, source: m.spec.source.kind,
@@ -782,7 +941,7 @@ export class ProactiveEngine {
   away(now: number) {
     const since = this.store.awayMarker() ?? now, parts: string[] = [];
     const occs = this.store.occurrencesSince(since), obs = this.store.observationsSince(since), gaps = this.store.gapsSince(since);
-    const ran = occs.filter(o => o.taskId && o.dispatched), done = ran.filter(o => { const v = this.deps.runtime.view(o.taskId!); return !v.corrupt && v.state === "COMPLETED"; }).length;
+    const ran = occs.filter(o => o.taskId && o.dispatched && !isExternalRunId(o.taskId)), done = ran.filter(o => { const v = this.deps.runtime.view(o.taskId!); return !v.corrupt && v.state === "COMPLETED"; }).length;
     const failed = ran.filter(o => { const v = this.deps.runtime.view(o.taskId!); return !v.corrupt && v.state === "FAILED"; }).length;
     const missed = occs.filter(o => o.outcome === "missed" || o.outcome === "defer").length, reminders = occs.filter(o => o.outcome === "notify").length;
     const checks = obs.reduce((n, o) => n + o.n, 0), changes = obs.filter(o => o.class === "meaningful").reduce((n, o) => n + o.n, 0);
