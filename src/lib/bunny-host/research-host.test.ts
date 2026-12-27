@@ -34,6 +34,17 @@ test("the owner sees the parts first; one tap starts all searches as limited run
     assert.deepEqual(data.research.answer, [{ text: "SQLite.", sources: [1] }]);
     assert.match(data.text, /SQLite\. \[\\\[1\\\]\]\(https:\/\/sqlite\.org\/fast\.html\)/);
     assert.equal(((await h.state()).sharedMemory as Body).total, 1, "nothing enters the memory by itself");
+    // One notice for the whole research, none for the runs behind it.
+    await h.ok("notification.prefs", { prefs: { enabled: true } });
+    const events = (await h.state()).events as Body[], news: string[][] = [];
+    for (const event of events.filter((row) => /^(?:approval|task|research)\./.test(row.type))) {
+      const { decision } = (await h.ok("notification.decide", { sequence: event.sequence })).data;
+      if (decision?.deliver) news.push([event.type, decision.bannerTitle, decision.bannerBody]);
+    }
+    assert.deepEqual(news, [["research.completed", "Research finished", "Which database works offline and syncs later?"]]);
+    const phone = await h.pair();
+    assert.doesNotMatch(JSON.stringify(await h.state(phone)) + (await h.stream("after=0", phone)), /works offline/);
+    assert.notEqual((await h.command("notification.decide", { sequence: events.find((row) => row.type === "research.completed")!.sequence }, phone)).status, 200);
   } finally { await h.close(); }
 });
 
@@ -46,6 +57,7 @@ test("Stop ends the runs of Claude", async () => {
     assert.equal((await h.ok("research.stop", { id: research.id })).data.research.status, "stopped");
     await h.until("no task runs", async () => ((await h.state()).tasks as Body[]).every((task) => task.state === "stopped"));
     assert.equal(h.launched.length, 2);
+    assert.deepEqual([...new Set(((await h.state()).events as Body[]).map((event) => event.type).filter((type) => type.startsWith("research.")))], ["research.changed"], "the owner knows");
   } finally { await h.close(); }
 });
 
@@ -59,6 +71,7 @@ test("when Bunny itself ends a run, the research says why", async () => {
     const ended = await h.until("it ended", async () => { const now = (await h.ok("research.get", { id: research.id })).data.research; return now.finishedAt && now; });
     assert.equal(ended.status, "failed");
     assert.match(ended.error, /unexpected API billing source/);
+    assert.deepEqual(((await h.state()).events as Body[]).filter((event) => event.type === "research.failed").map((event) => event.detail), ["Compare databases"]);
   } finally { await h.close(); }
 });
 

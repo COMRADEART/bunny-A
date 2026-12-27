@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startHost } from "./http.server.ts";
@@ -31,7 +31,7 @@ async function boot({ found = true } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "bunny-shared-host-"));
   const root = join(directory, "project");
   mkdirSync(root, { recursive: true });
-  const asked: Body[] = [];
+  const asked: Body[] = [], formed: Body[] = [];
   const tags: Body[] = [{ name: LOCAL }, { name: HOSTED, remote_host: "https://ollama.com" }];
   const ollama = createServer((req, res) => {
     let text = "";
@@ -41,7 +41,7 @@ async function boot({ found = true } = {}) {
       if (req.url === "/api/embed") return res.end(JSON.stringify({ embeddings: (JSON.parse(text) as { input: string[] }).input.map(direction) }));
       if (req.url !== "/api/chat") return res.end("{}");
       const body = JSON.parse(text) as Body;
-      if (!body.format) asked.push(body); // what Bunny asks for itself, in a fixed form, is not a chat message
+      (body.format ? formed : asked).push(body); // what Bunny asks for itself, in a fixed form, is not a chat message
       res.end(`${JSON.stringify({ model: body.model, message: { content: "fine" }, done: true })}\n`);
     });
   });
@@ -71,7 +71,7 @@ async function boot({ found = true } = {}) {
   const state = async (token = host.token) => (await (await fetch(`${base}/state`, { headers: { authorization: `Bearer ${token}` } })).json()) as Body;
   while (found && !((await state()).providers as Body[]).some((row) => row.id === "ollama" && row.models?.includes(LOCAL))) await new Promise((done) => setTimeout(done, 25));
   return {
-    asked, tags, launched, command, ok, state,
+    directory, asked, formed, tags, launched, command, ok, state,
     chat: async (input: string, more: object = {}) => (await (await post("/chat/stream", { input, ...more })).text()).trim().split("\n").map((line) => JSON.parse(line) as Body),
     pair: async () => ((await (await post("/pair", { code: (await ok("pairing.create")).pairCode, name: "Phone" })).json()) as { token: string }).token,
     until: async <T,>(what: string, read: () => T | undefined | false | Promise<T | undefined | false>): Promise<T> => {
@@ -253,5 +253,28 @@ test("an answer written with a private entry stays out of the history a hosted m
     assert.match(JSON.stringify(h.asked.at(-1)), /telescope/);
     await h.ok("chat.respond", { input: "tell me a joke", model: HOSTED, history });
     assert.doesNotMatch(JSON.stringify(h.asked.at(-1)), /telescope/);
+  } finally { await h.close(); }
+});
+
+test("a Goal reads the shared memory: private entries only for a model that is surely on this Mac, and nothing of it is saved", async () => {
+  const h = await boot();
+  try {
+    await remember(h);
+    h.tags.push({ name: "my-writer:latest", remote_host: "https://ollama.com" });
+    for (const [model, reads, isPrivate] of [["auto", true, true], [LOCAL, true, true], ["not-there:7b", true, false], ["my-writer", false, false], [HOSTED, false, false]] as const) {
+      h.formed.length = 0;
+      const { data: { run } } = await h.ok("goalrun.start", { goal: "Make a finished mesh of a lighthouse", model });
+      if (reads) await h.until(`${model} plans`, () => h.formed.length);
+      else await h.until(`${model} is refused`, async () => ((await h.state()).goals.runs as Body[]).find((row) => row.id === run.id && /Model problem/.test(row.activity)));
+      await h.ok("goalrun.stop", { id: run.id });
+      const prompts = h.formed.map(last);
+      assert.equal(prompts.length > 0, reads, model);
+      for (const prompt of prompts) {
+        assert.match(prompt, /GOAL:\nMake a finished mesh of a lighthouse\n\n<memory>\n[\s\S]*Always GLB[\s\S]*\n<\/memory>\n\n/);
+        assert.equal(/birthday/.test(prompt), isPrivate, `private entry for ${model}`);
+      }
+    }
+    const { goals, events } = await h.state();
+    assert.doesNotMatch(readFileSync(join(h.directory, "goals.json"), "utf8") + JSON.stringify([goals, events]), /Always GLB|birthday/);
   } finally { await h.close(); }
 });

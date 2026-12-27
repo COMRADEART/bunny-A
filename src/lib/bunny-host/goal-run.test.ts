@@ -1,23 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addedTwice, checkFile, copiedEntry, entriesWanted, fitCode, fitText, lostEntries, onlyLooks, withoutRepeats, codeClues, fitHistory, GoalEngine, GOAL_FORMAT, GOAL_SCHEMA, joinReply, looseFind, mergeOutput, missingReferences, parseOutput, stitch, type GoalChat, type GoalDeps } from "./goal-run.server.ts";
+import { addedTwice, checkFile, copiedEntry, entriesWanted, fitCode, fitText, lostEntries, onlyLooks, withoutRepeats, codeClues, fitHistory, fitMemory, GoalEngine, GOAL_FORMAT, GOAL_SCHEMA, joinReply, looseFind, mergeOutput, missingReferences, parseOutput, stitch, type GoalChat, type GoalDeps } from "./goal-run.server.ts";
 
 const signalless = (text: string, truncated = false) => ({ text, truncated, outputTokens: 1, model: "fake" });
 const file = (name: string, body: string, notes = "") => `=== FILE: ${name} ===\n${body}\n=== END FILE ===\n${notes ? `=== NOTES ===\n${notes}\n=== END NOTES ===` : ""}`;
 const plan = (...titles: string[]) => JSON.stringify({ steps: titles.map((title) => ({ title, detail: title, files: [`${title}.js`] })) });
 const verdict = (complete: boolean, ...titles: string[]) => JSON.stringify({ complete, summary: "sum", steps: titles.map((title) => ({ title, detail: title, files: [`${title}.js`] })) });
-type Ask = { kind: "plan" | "review" | "step"; prompt: string; tokens: number };
+type Ask = { kind: "plan" | "review" | "step"; prompt: string; tokens: number; model: string | null };
 
 /** Final checks answer "nothing to change" unless a test says otherwise. */
 const FINE = "=== NOTES ===\nfine\n=== END NOTES ===";
-function rig(answer: (ask: Ask, index: number, signal: AbortSignal) => ReturnType<GoalChat> | string, options: { context?: number; dir?: string; files?: Map<string, string>; checks?: boolean; outageDelaysMs?: number[]; /** What using the page showed. */ page?: string[] } = {}) {
+function rig(answer: (ask: Ask, index: number, signal: AbortSignal) => ReturnType<GoalChat> | string, options: { context?: number; dir?: string; files?: Map<string, string>; checks?: boolean; outageDelaysMs?: number[]; /** What using the page showed. */ page?: string[] } & Pick<GoalDeps, "memory" | "memoryMs" | "pickModel"> = {}) {
   const dir = options.dir ?? mkdtempSync(join(tmpdir(), "bunny-goal-test-"));
   const files = options.files ?? new Map<string, string>(), asks: Ask[] = [];
   let clock = 0;
-  const awake = { now: 0, times: 0 };
+  const awake = { now: 0, times: 0 }, events: { type: string; detail: string }[] = [];
   const times = new Map<string, number>();
   const deps: GoalDeps = {
     stateFile: join(dir, "goals.json"),
@@ -30,9 +30,11 @@ function rig(answer: (ask: Ask, index: number, signal: AbortSignal) => ReturnTyp
       read: (path) => files.get(path)!,
       write: (path, content) => { files.set(path, content); times.set(path, ++clock); },
     },
-    chat: async ({ messages, schema, maxTokens, signal }) => {
+    memory: options.memory, memoryMs: options.memoryMs, pickModel: options.pickModel,
+    onUpdate: (type, detail) => { events.push({ type, detail }); },
+    chat: async ({ model, messages, schema, maxTokens, signal }) => {
       const prompt = messages.map((message) => message.content).join("\n");
-      const ask: Ask = { kind: !schema ? "step" : "complete" in (schema as { properties: object }).properties ? "review" : "plan", prompt, tokens: Math.ceil(prompt.length / 3) + maxTokens };
+      const ask: Ask = { kind: !schema ? "step" : "complete" in (schema as { properties: object }).properties ? "review" : "plan", prompt, tokens: Math.ceil(prompt.length / 3) + maxTokens, model };
       asks.push(ask);
       const reply = /THIS STEP: Check:/.test(prompt) && !options.checks ? FINE : await answer(ask, asks.length - 1, signal);
       return typeof reply === "string" ? signalless(reply) : reply;
@@ -46,7 +48,7 @@ function rig(answer: (ask: Ask, index: number, signal: AbortSignal) => ReturnTyp
     for (let i = 0; i < 600; i++) { if (engine.get(id).status === status) return engine.get(id); await new Promise((done) => setTimeout(done, 10)); }
     assert.fail(`still ${engine.get(id).status}: ${engine.get(id).reason}`);
   };
-  return { engine, files, asks, freed, awake, dir, until, clean: async () => { await engine.close(); rmSync(dir, { recursive: true, force: true }); } };
+  return { engine, files, asks, events, freed, awake, dir, until, clean: async () => { await engine.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
 const inFolder = (files: Map<string, string>, folder: string, name: string) => files.get(`${folder}/${name}`);
 
@@ -637,4 +639,136 @@ test("goal: one from before reading was counted says so instead of showing too l
   const r = rig(() => FINE, { dir });
   try { assert.deepEqual([r.engine.snapshot().runs[0]!.inputTokens, r.engine.snapshot().runs[0]!.outputTokens], [null, 50]); }
   finally { await r.clean(); }
+});
+
+const BLOCK = (...notes: string[]) => `<memory>\nFrom the owner's memory. Use what fits.\n${notes.map((note) => `- ${note}`).join("\n")}\n</memory>`;
+const simple = (ask: Ask) => ask.kind === "plan" ? plan("a") : ask.kind === "review" ? verdict(true) : file("a.js", "let ok = 1;", "a is there");
+
+test("goal: what the owner told Bunny to remember stands behind the goal in every brief, and is saved nowhere", async () => {
+  const about: string[] = [];
+  const r = rig(simple, { memory: async (text) => { about.push(text); return BLOCK("Colours: always teal (you told me)"); } });
+  try {
+    const id = r.engine.start({ goal: "make it" }).id;
+    const run = await r.until(id, "completed");
+    assert.ok(r.asks.length >= 4);
+    for (const ask of r.asks) assert.match(ask.prompt, /GOAL:\nmake it\n\n<memory>\n.*\n- Colours: always teal \(you told me\)\n<\/memory>\n\n(?:PLAN|FILES)/, ask.kind);
+    assert.deepEqual([...new Set(about)], ["make it"]);
+    r.engine.steer(id, "add a map");
+    await r.until(id, "completed");
+    assert.equal(about.at(-1), "make it\nadd a map");
+    assert.match(r.asks.at(-1)!.prompt, /<\/memory>\n\nTHE OWNER ADDED:\n- add a map/);
+    for (const [where, text] of [["the state file", readFileSync(join(r.dir, "goals.json"), "utf8")], ["the snapshot", JSON.stringify(r.engine.snapshot())], ["the run", JSON.stringify(run)], ["the events", JSON.stringify(r.events)]]) assert.doesNotMatch(text!, /teal|<memory>/, where);
+  } finally { await r.clean(); }
+});
+
+test("goal: without fitting notes, or when the lookup fails or takes too long, every request is what it was", async () => {
+  const prompts = async (memory?: GoalDeps["memory"]) => {
+    const r = rig(simple, { memory, memoryMs: 20 });
+    try { await r.until(r.engine.start({ goal: "make it" }).id, "completed"); return r.asks.map((ask) => ask.prompt); } finally { await r.clean(); }
+  };
+  const plainOnes = await prompts();
+  assert.deepEqual(await prompts(async () => ""), plainOnes, "nothing fits");
+  assert.deepEqual(await prompts(async () => { throw new Error("no memory today"); }), plainOnes, "it fails");
+  assert.deepEqual(await prompts(() => { throw new Error("no memory today"); }), plainOnes, "it fails at once");
+  assert.deepEqual(await prompts(() => new Promise(() => {})), plainOnes, "it never answers");
+});
+
+test("goal: Pause does not wait for the memory", async () => {
+  let given: AbortSignal | undefined;
+  const r = rig(simple, { memoryMs: 60_000, memory: (_about, _model, signal) => { given = signal; return new Promise(() => {}); } });
+  try {
+    const { id } = r.engine.start({ goal: "make it" });
+    for (let i = 0; i < 100 && !given; i++) await new Promise((done) => setTimeout(done, 5));
+    const from = performance.now();
+    await r.engine.stop(id, "paused");
+    assert.ok(performance.now() - from < 1_000);
+    assert.equal(given!.aborted, true, "the lookup is told too");
+    assert.equal(r.asks.length, 0);
+  } finally { await r.clean(); }
+});
+
+test("goal: when a second model takes over a step, the notes are asked for anew, for that model", async () => {
+  const r = rig((ask) => ask.kind === "plan" ? plan("a") : ask.kind === "review" ? verdict(true) : file("a.js", ask.model === "second" ? "let ok = 1;" : "let broken = ;"), {
+    pickModel: (role, avoid) => role === "code" && avoid.includes("first") ? "second" : "first",
+    memory: async (_about, model) => BLOCK("Export: always GLB", ...(model === "first" ? ["Party: a surprise"] : [])),
+  });
+  try {
+    await r.until(r.engine.start({ goal: "make it" }).id, "completed");
+    const second = r.asks.filter((ask) => ask.model === "second");
+    assert.ok(second.length > 0);
+    for (const ask of r.asks) { assert.match(ask.prompt, /always GLB/); assert.equal(/surprise/.test(ask.prompt), ask.model === "first", `${ask.kind} for ${ask.model}`); }
+  } finally { await r.clean(); }
+});
+
+test("goal: only whole notes are left out, and the closest stay", () => {
+  const block = BLOCK("one: 1111111111", "two: 2222222222222222222222222222", "three: 3");
+  assert.equal(fitMemory(block, block.length), block);
+  assert.equal(fitMemory(block, block.length - 1), BLOCK("one: 1111111111", "two: 2222222222222222222222222222"));
+  assert.equal(fitMemory(block, BLOCK("one: 1111111111", "three: 3").length), BLOCK("one: 1111111111", "three: 3"));
+  assert.equal(fitMemory(block, 60), "");
+  for (const max of [0, -50]) assert.equal(fitMemory(block, max), "");
+  assert.equal(fitMemory("", -50), "");
+});
+
+test("goal: in a small window the goal and the notes stay whole, and there is still room for files", async () => {
+  const notes = Array.from({ length: 8 }, (_, i) => `Rule ${i}: ${"keep this in mind ".repeat(12)}end${i} (you told me)`);
+  for (const [context, goal] of [[4_096, "build a small farm game with a map"], [32_768, `build a farm game. ${"It has fields and a barn. ".repeat(60)}`], [4_096, `build a farm game. ${"It has fields and a barn. ".repeat(130)}`]] as const) {
+    const code = "let ok = 1; // the start\n" + "// more of it\n".repeat(30);
+    const r = rig((ask) => ask.kind === "plan" ? plan("a", "b") : ask.kind === "review" ? verdict(true) : /THIS STEP: a/.test(ask.prompt) ? file("a.js", code, "n".repeat(600)) : file("b.js", "let b = 1;"), { context, memory: async () => BLOCK(...notes) });
+    try {
+      await r.until(r.engine.start({ goal }).id, "completed");
+      const long = goal.length > 2_000;
+      for (const ask of r.asks) {
+        const block = /<memory>\n[\s\S]*?\n<\/memory>/.exec(ask.prompt)?.[0] ?? "";
+        assert.equal(!block, long, `${ask.kind} at ${context}`);
+        if (block) {
+          assert.ok(block.length <= Math.min(1_500, context * 0.6 * 3 * 0.15), `${block.length} characters at ${context}`); // three characters a token, and 40 % is kept for the reply
+          assert.ok(ask.prompt.includes(`GOAL:\n${goal.trim()}\n\n${block}\n\n`));
+          for (const line of block.split("\n").slice(2, -1)) assert.ok(notes.includes(line.slice(2)), line);
+        } else assert.doesNotMatch(ask.prompt, /<\/?memory>/);
+        assert.ok(ask.tokens <= context);
+      }
+      if (!long) assert.ok(r.asks.filter((ask) => ask.kind !== "plan").slice(1).every((ask) => ask.prompt.includes("--- a.js ---\nlet ok = 1; // the start")), "files are shown");
+    } finally { await r.clean(); }
+  }
+});
+
+test("goal: a reply that is continued is not asked for with half of the notes", async () => {
+  const whole = file("b.js", `let start = 1;\n${"// line\n".repeat(200)}let end = 2;`);
+  let left = 0;
+  for (const goal of [0, 20, 30, 40].map((times) => `make it. ${"It has fields and a barn. ".repeat(times)}`)) {
+    const r = rig((ask) => ask.kind === "plan" ? plan("a", "b") : ask.kind === "review" ? verdict(true) : /THIS STEP: a/.test(ask.prompt) ? file("a.js", "// all of a\n".repeat(180))
+      : Promise.resolve(/was cut off/.test(ask.prompt) ? signalless(whole.slice(700)) : signalless(whole.slice(0, 700), true)), { context: 4_096, memory: async () => BLOCK(...Array.from({ length: 5 }, (_, i) => `Rule ${i}: ${"word ".repeat(20)}.`)) });
+    try {
+      await r.until(r.engine.start({ goal }).id, "completed");
+      const more = r.asks.filter((ask) => /was cut off/.test(ask.prompt));
+      assert.ok(more.length > 0);
+      for (const { prompt } of more) {
+        const block = /<memory>\n.*\n(?:- Rule \d: (?:word ){20}\.\n)+<\/memory>\n/;
+        if (!block.test(prompt)) left++;
+        assert.doesNotMatch(prompt.replace(block, ""), /memory>|Rule \d/, `${goal.length} characters of goal`);
+      }
+    } finally { await r.clean(); }
+  }
+  assert.ok(left > 0, "some had no room for them");
+});
+
+test("goal: only an end that nobody asked for says that the goal needs its owner", async () => {
+  const ends = (events: { type: string }[]) => events.map((event) => event.type).filter((type) => /completed|needs_owner|paused|stopped/.test(type));
+  const stuck = rig((ask) => ask.kind === "plan" ? "not a plan" : verdict(true));
+  try {
+    const run = await stuck.until(stuck.engine.start({ goal: "make a farm" }).id, "paused");
+    assert.deepEqual(ends(stuck.events), ["goal.needs_owner"]);
+    assert.equal(stuck.events.at(-1)!.detail, `Goal paused: make a farm: ${run.reason}`);
+  } finally { await stuck.clean(); }
+  const r = rig(async (ask, _index, signal) => { if (ask.kind !== "plan") await new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("stopped")))); return signalless(plan("a")); });
+  try {
+    const { id } = r.engine.start({ goal: "make a farm" });
+    for (let i = 0; i < 200 && !r.asks.some((ask) => ask.kind === "step"); i++) await new Promise((done) => setTimeout(done, 5));
+    await r.engine.stop(id, "paused");
+    await r.engine.stop(id);
+    assert.deepEqual(ends(r.events), ["goal.paused", "goal.stopped"]);
+  } finally { await r.clean(); }
+  const fine = rig(simple);
+  try { await fine.until(fine.engine.start({ goal: "make a farm" }).id, "completed"); assert.deepEqual(ends(fine.events), ["goal.completed"]); assert.equal(fine.events.at(-1)!.detail, "Goal completed: make a farm"); } finally { await fine.clean(); }
 });

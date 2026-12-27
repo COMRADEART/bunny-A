@@ -6,6 +6,8 @@
  */
 import { z } from "zod";
 import { CHECKPOINT_SECRET_PATTERNS } from "../agent-checkpoint.server.ts";
+import { redactPaths } from "./native-notifications.ts";
+import { clock, intervalTimes, minutesOf } from "./schedule-template.ts";
 import { canonical, EnvelopeSchema, sha256, TaskSpecSchema } from "./task-runtime.ts";
 
 export const PROACTIVE_SCHEMA_VERSION = 1;
@@ -63,11 +65,17 @@ function realDate(at: string): boolean {
   return y >= 2000 && y <= 2100 && t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d;
 }
 const tz = z.string().min(1).max(64).refine(validTimeZone, "Use a named IANA time zone, such as Europe/London.");
+const weekdays = z.array(z.number().int().min(0).max(6)).min(1).max(7).optional();
 export const TriggerSchema = z.discriminatedUnion("type", [
   /** One local wall time, once. */
   z.object({ type: z.literal("once"), at: z.string().regex(/^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d$/).refine(realDate, "That date does not exist."), timeZone: tz }).strict(),
   /** Every day (or the listed weekdays, 0 = Sunday) at a local wall time. */
-  z.object({ type: z.literal("daily"), time: hhmm, timeZone: tz, days: z.array(z.number().int().min(0).max(6)).min(1).max(7).optional() }).strict(),
+  z.object({ type: z.literal("daily"), time: hhmm, timeZone: tz, days: weekdays }).strict(),
+  /** Several times a day: start, start + everyMinutes, ... up to and including end. It starts again on each day. */
+  z.object({ type: z.literal("interval"), everyMinutes: z.number().int().min(30, "The shortest repeat is every 30 minutes.").max(720, "The longest repeat within a day is every 12 hours."),
+    start: hhmm.default("00:00"), end: hhmm.default("23:59"), timeZone: tz, days: weekdays }).strict().refine(t => t.start <= t.end, "The start must not be after the end."),
+  /** Once a month; a month without that day runs on its last day. */
+  z.object({ type: z.literal("monthly"), day: z.number().int().min(1).max(31), time: hhmm, timeZone: tz }).strict(),
   /** When an approved monitor in the same project reports a meaningful change. */
   z.object({ type: z.literal("condition"), monitorId: id }).strict(),
 ]);
@@ -108,6 +116,19 @@ export const SCHEDULE_STATES = ["AWAITING_APPROVAL", "ACTIVE", "PAUSED", "COMPLE
 export type ScheduleState = (typeof SCHEDULE_STATES)[number];
 export type Approval = { by: "workstation"; at: number; expiresAt: number; specSha256: string };
 
+type Repeating = Extract<Trigger, { type: "daily" | "interval" | "monthly" }>;
+/** The wall times a repeating trigger asks for on one of its days, in minutes. */
+const timesOf = (t: Repeating) => t.type === "interval" ? intervalTimes(t) : [minutesOf(t.time)];
+/** The most often a time trigger runs on one day. */
+export const slotsPerDay = (t: Trigger) => t.type === "interval" ? timesOf(t).length : 1;
+const lastDayOf = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+const dayAfter = (w: Wall, days: number) => new Date(Date.UTC(w.y, w.m - 1, w.d + days));
+const wallAt = (day: Date, minutes: number): Wall => ({ y: day.getUTCFullYear(), m: day.getUTCMonth() + 1, d: day.getUTCDate(), h: Math.floor(minutes / 60), mi: minutes % 60 });
+/** The slots of one local day as instants. When clocks change they can be out of order or twice the same: callers sort. */
+function daySlots(t: Repeating, day: Date): number[] {
+  if (t.type === "monthly" ? day.getUTCDate() !== Math.min(t.day, lastDayOf(day.getUTCFullYear(), day.getUTCMonth() + 1)) : t.days && !t.days.includes(day.getUTCDay())) return [];
+  return timesOf(t).map(minutes => localToUtc(t.timeZone, wallAt(day, minutes)).utc);
+}
 /** The next slot strictly after `after` (UTC ms), or null when there is none. Condition triggers have no slots. */
 export function nextSlot(trigger: Trigger, after: number): number | null {
   if (trigger.type === "condition") return null;
@@ -116,28 +137,41 @@ export function nextSlot(trigger: Trigger, after: number): number | null {
     const slot = localToUtc(trigger.timeZone, { y, m, d, h, mi }).utc;
     return slot > after ? slot : null;
   }
-  const [h, mi] = trigger.time.split(":").map(Number), start = wallOf(trigger.timeZone, after);
-  for (let i = -1; i <= 8; i++) {
-    const day = new Date(Date.UTC(start.y, start.m - 1, start.d + i));
-    if (trigger.days && !trigger.days.includes(day.getUTCDay())) continue;
-    const slot = localToUtc(trigger.timeZone, { y: day.getUTCFullYear(), m: day.getUTCMonth() + 1, d: day.getUTCDate(), h, mi }).utc;
-    if (slot > after) return slot;
+  const start = wallOf(trigger.timeZone, after);
+  let next: number | null = null;
+  for (let i = -1; i <= 33; i++) {
+    const found = next !== null;
+    for (const slot of daySlots(trigger, dayAfter(start, i))) if (slot > after && (next === null || slot < next)) next = slot;
+    // A clock change can move a late time past midnight, behind the first slot of the next day: that day is looked at too.
+    if (found) break;
   }
-  return null;
+  return next;
 }
-/** Why a slot's instant differs from the wall time asked for (DST), or null when it is exact. */
+/** Why a slot differs from what was asked for (a clock change, a shorter month), or null when it is exact. */
 export function slotNote(trigger: Trigger, slot: number): string | null {
   if (trigger.type === "condition") return null;
-  const tz = trigger.timeZone, time = trigger.type === "once" ? trigger.at.slice(11) : trigger.time, w = wallOf(tz, slot);
-  const [h, mi] = time.split(":").map(Number);
-  if (w.h !== h || w.mi !== mi) return `${time} does not exist on ${w.y}-${String(w.m).padStart(2, "0")}-${String(w.d).padStart(2, "0")} (clocks move forward); it runs at ${String(w.h).padStart(2, "0")}:${String(w.mi).padStart(2, "0")}.`;
-  return localToUtc(tz, { y: w.y, m: w.m, d: w.d, h, mi }).resolution === "ambiguous" ? `${time} happens twice on ${w.y}-${String(w.m).padStart(2, "0")}-${String(w.d).padStart(2, "0")} (clocks move back); it runs once, at the first.` : null;
+  const tz = trigger.timeZone, w = wallOf(tz, slot), at = w.h * 60 + w.mi, date = `${w.y}-${String(w.m).padStart(2, "0")}-${String(w.d).padStart(2, "0")}`;
+  const times = trigger.type === "once" ? [minutesOf(trigger.at.slice(11))] : timesOf(trigger), notes: string[] = [];
+  // The time this instant stands for: its own, or one that the clock change moved here.
+  const asked = times.includes(at) ? at : times.find(t => [0, -1].some(i => localToUtc(tz, wallAt(dayAfter(w, i), t)).utc === slot)) ?? times[0];
+  if (asked !== at) notes.push(`${clock(asked)} does not exist on ${date} (clocks move forward); it runs at ${clock(at)}.`);
+  else if (localToUtc(tz, wallAt(dayAfter(w, 0), at)).resolution === "ambiguous") notes.push(`${clock(at)} happens twice on ${date} (clocks move back); it runs once, at the first.`);
+  if (trigger.type === "monthly" && trigger.day > lastDayOf(w.y, w.m))
+    notes.push(`${new Date(slot).toLocaleString("en-US", { month: "long", timeZone: tz })} has only ${lastDayOf(w.y, w.m)} days; it runs on the last one.`);
+  return notes.join(" ") || null;
 }
 /** Every slot in (after, until], oldest first, bounded so a clock jumping years ahead cannot loop. */
 export function slotsBetween(trigger: Trigger, after: number, until: number, max = 400): number[] {
-  const out: number[] = [];
-  for (let t = nextSlot(trigger, after); t !== null && t <= until && out.length < max; t = nextSlot(trigger, t)) out.push(t);
-  return out;
+  if (trigger.type === "condition" || trigger.type === "once") { const t = nextSlot(trigger, after); return t !== null && t <= until ? [t] : []; }
+  const start = wallOf(trigger.timeZone, after), out = new Set<number>();
+  // Day by day, not slot by slot: a month of half-hourly slots takes milliseconds. One day more than needed (see nextSlot).
+  for (let i = -1, full = false; !full; i++) {
+    const day = dayAfter(start, i);
+    if (day.getTime() - DAY > until) break;
+    full = out.size >= max;
+    for (const slot of daySlots(trigger, day)) if (slot > after && slot <= until) out.add(slot);
+  }
+  return [...out].sort((a, b) => a - b).slice(0, max);
 }
 
 // ── goals ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -247,7 +281,6 @@ export const ProactivePolicySchema = z.object({
 }).strict();
 export type ProactivePolicy = z.infer<typeof ProactivePolicySchema>;
 
-const minutesOf = (hm: string) => { const [h, m] = hm.split(":").map(Number); return h * 60 + m; };
 /** When a notification made at `now` may be shown: now, or the end of the owner's quiet hours. */
 export function deliverAt(prefs: NotificationPrefs, now: number): number {
   const q = prefs.quietHours;
@@ -264,7 +297,9 @@ export function deliverAt(prefs: NotificationPrefs, now: number): number {
 }
 /** Notifications may reach a phone: no paths, tokens, stack traces or long content. */
 export function sanitize(value: string, max = 200): string {
-  let out = value.replace(/\r?\n(?<!\n\s*?\n)\s+at [^\n]+/g, "").replace(/[A-Za-z]:\\[^\s"'<>|]+/g, "[path]").replace(/(^|[\s("'])\/(?:[^\s/"']+\/)+[^\s"']*/g, "$1[path]");
+  // Space-aware path redaction runs first so Mac/Windows paths with spaces and ~/ paths are not half-stripped before notice evaluation.
+  let out = redactPaths(value.replace(/\r?\n(?<!\n\s*?\n)\s+at [^\n]+/g, ""), "[path]")
+    .replace(/(^|[\s("'])\/(?:[^\s/"']+\/)+[^\s"']*/g, "$1[path]");
   for (const rule of CHECKPOINT_SECRET_PATTERNS) out = out.replace(new RegExp(rule.pattern.source, rule.pattern.flags.includes("g") ? rule.pattern.flags : rule.pattern.flags + "g"), "[redacted]");
   return out.replace(/\s+/g, " ").trim().slice(0, max);
 }

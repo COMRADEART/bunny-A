@@ -15,6 +15,13 @@ struct CommandResult {
     let operationId: String
 }
 
+/// Answers instead of the Host in tests; the app has none.
+struct HostStandIn {
+    let command: @MainActor (_ action: String, _ data: [String: Any], _ operationId: String) async -> CommandResult
+    /// Nil when the Host cannot be reached.
+    let state: @MainActor () -> [String: Any]?
+}
+
 @MainActor
 final class AppStore: ObservableObject {
     @Published var config: AppConfiguration = AppConfiguration.load()
@@ -74,6 +81,22 @@ final class AppStore: ObservableObject {
     @Published var toastMessage: String? = nil
     /// The app on disk was replaced after this one was started.
     @Published var newVersionWaiting = false
+    // Mac notifications (MacNotices.swift)
+    var noticeCenter: NoticeCenter? = nil
+    var inFront: @MainActor () -> Bool = { NSApp.isActive }
+    @Published var noticeProblem: NoticeProblem? = nil
+    @Published var noticesBusy = false
+    /// Reminders that were said inside the app, and those that wait until Bunny is in front.
+    var toldReminders: Set<String> = []
+    var waitingReminders: [String] = []
+
+    // Automations (Automations.swift): what is being changed, by automation or by message
+    @Published var automationsBusy: Set<String> = []
+    @Published var automationToStop: String? = nil
+    @Published var automationProblem: (id: String, version: Int, text: String)? = nil
+    @Published var finishedAutomationsOpen = false
+
+    var standIn: HostStandIn? = nil
     private var startedProgram: ProgramStamp? = nil
     private var seenProgram: ProgramStamp? = nil
 
@@ -100,6 +123,9 @@ final class AppStore: ObservableObject {
     /// Read by a timeline, not published: an unchanged refresh should not redraw the app.
     private(set) var lastSyncAt: Date? = nil
     private var sectionTags: [String: String] = [:]
+    /// The last event that came through the stream. `cursor` also moves with every refresh, and what happened while the
+    /// stream was interrupted would then never be noticed.
+    private var heardUpTo: Int64 = 0
     @Published var selectedApprovalKey: String? = nil
     @Published var voiceTextTurn: String = ""
     @Published var historyDetailText: String = "Select a finished task or mission to inspect its canonical Host record."
@@ -280,10 +306,10 @@ final class AppStore: ObservableObject {
         if waiting != newVersionWaiting { newVersionWaiting = waiting }
     }
 
-    func showToast(_ msg: String) {
+    func showToast(_ msg: String, seconds: UInt64 = 4) {
         toastMessage = msg
         Task {
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
             if toastMessage == msg { toastMessage = nil }
         }
     }
@@ -292,6 +318,12 @@ final class AppStore: ObservableObject {
 
     @discardableResult
     func refreshState() async -> Bool {
+        if let standIn {
+            let state = standIn.state()
+            connected = state != nil
+            if let state { snapshot = state }
+            return connected
+        }
         refreshSeq += 1
         let seq = refreshSeq
         guard let creds = readCredentials() else {
@@ -354,6 +386,7 @@ final class AppStore: ObservableObject {
             let reconnected = !connected
 
             let hostChanged = (!hostId.isEmpty && (hostId != newHostId || hostEpoch != newEpoch))
+            if hostId != newHostId { heardUpTo = 0 }
             if hostId != newHostId { hostId = newHostId }
             if hostEpoch != newEpoch { hostEpoch = newEpoch }
             if hostChanged || reconnected {
@@ -427,7 +460,8 @@ final class AppStore: ObservableObject {
                     try? await Task.sleep(nanoseconds: 3_000_000_000)
                     continue
                 }
-                let cur = await MainActor.run { self.cursor }
+                let cur = self.heardUpTo > 0 ? min(self.heardUpTo, self.cursor) : self.cursor
+                self.heardUpTo = cur
                 guard let url = URL(string: "http://127.0.0.1:\(creds.port)/events?after=\(cur)") else { break }
                 var req = URLRequest(url: url)
                 req.setValue("Bearer \(creds.token)", forHTTPHeaderField: "Authorization")
@@ -452,8 +486,10 @@ final class AppStore: ObservableObject {
                             let numStr = line.dropFirst(3).trimmingCharacters(in: .whitespaces)
                             if let n = Int64(numStr) {
                                 await MainActor.run { if n > self.cursor { self.cursor = n } }
+                                self.heardUpTo = n
                             }
                         } else if line.hasPrefix("data:") {
+                            if let event = (try? JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8))) as? [String: Any] { Task { await self.notice(event) } }
                             await MainActor.run { self.scheduleDebouncedRefresh() }
                         }
                     }
@@ -500,8 +536,10 @@ final class AppStore: ObservableObject {
     // MARK: - POST /command
 
     @discardableResult
-    func sendCommand(_ action: String, data payload: [String: Any], longTimeout: Bool = false) async -> CommandResult {
-        let opId = UUID().uuidString.lowercased()
+    /// With an `operationId` of its own, a command that is sent again is still carried out only once.
+    func sendCommand(_ action: String, data payload: [String: Any], longTimeout: Bool = false, operationId: String? = nil) async -> CommandResult {
+        let opId = operationId ?? UUID().uuidString.lowercased()
+        if let standIn { return await standIn.command(action, payload, opId) }
         guard let creds = readCredentials() else {
             return CommandResult(ok: false, data: [:], error: "Host credentials missing.", uncertain: false, operationId: opId)
         }
@@ -1477,6 +1515,12 @@ final class AppStore: ObservableObject {
         if trimmed.lowercased() == "/category" || trimmed.lowercased().hasPrefix("/category ") {
             chatMessages.append(ChatMessage(speaker: "Bunny", isUser: false, text: await categoryReply(String(trimmed.dropFirst(9)).trimmingCharacters(in: .whitespacesAndNewlines))))
             await refreshState()
+            return
+        }
+
+        // /every, /remind and "remind me" -> an automation, which waits for the owner's Start
+        if let asked = AutomationWords.typed(trimmed, mode: forced ?? composerMode) {
+            await draftAutomation(asked, typed: trimmed)
             return
         }
 

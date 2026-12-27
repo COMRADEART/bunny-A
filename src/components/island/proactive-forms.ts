@@ -3,6 +3,8 @@
  * messages to show beside the inputs. This only shapes the request; the Host validates everything again (previews and
  * creation run the same checks) and the owner approves what the Host previewed. Nothing here grants authority.
  */
+import { fileAction, fileSteps, intervalTimes } from "../../lib/bunny-host/ma4/schedule-template.ts";
+
 export type FieldErrors = Record<string, string>;
 export type Built<T> = { ok: true; spec: T } | { ok: false; errors: FieldErrors };
 const DAY = 86_400_000;
@@ -42,31 +44,48 @@ export function buildGoal(d: GoalDraft, now: number): Built<Record<string, unkno
 }
 
 // ── schedule ───────────────────────────────────────────────────────────────────────────────────────────────────────
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 export type ScheduleDraft = {
-  title: string; projectId: string; when: "once" | "daily" | "weekly" | "condition";
+  title: string; projectId: string; when: "once" | "daily" | "weekly" | "interval" | "monthly" | "condition";
   date: string; time: string; timeZone: string; days: number[]; monitorId: string; starts: string; expires: string;
+  /** "interval": every 30..720 minutes from start to end (defaults 00:00..23:59). */
+  everyMinutes?: number; start?: string; end?: string;
+  /** "monthly": day of the month (1..31); shorter months run on their last day. */
+  day?: number;
   task: "remind" | "check" | "summarize"; text: string; root: string; paths: string; model: string; review: boolean;
   missedPolicy: "skip" | "run_once"; background: boolean; maxModelCalls: number; maxMinutes: number; maxRunsPerDay: number;
   notifyCompleted: boolean; notifyFailed: boolean;
   goalId?: string; criterionId?: string;
 };
+/** How many slots an interval runs on one of its days, or 0 when its fields are not valid yet. */
+export function intervalRunCount(d: Pick<ScheduleDraft, "everyMinutes" | "start" | "end">): number {
+  const everyMinutes = d.everyMinutes ?? 60, start = d.start ?? "00:00", end = d.end ?? "23:59";
+  if (!Number.isInteger(everyMinutes) || everyMinutes < 30 || everyMinutes > 720 || !HHMM.test(start) || !HHMM.test(end) || start > end) return 0;
+  return intervalTimes({ everyMinutes, start, end }).length;
+}
 /** The steps a template produces; consumers show them, the Host re-validates them. */
 export function templateSteps(d: Pick<ScheduleDraft, "task" | "root" | "paths" | "model" | "review">) {
   const files = lines(d.paths.replace(/,/g, "\n")).slice(0, 4);
-  const reads = files.map((path, i) => ({ id: `read${i + 1}`, kind: d.task === "check" ? "file.stat" : "file.read", input: { root: d.root, path }, model: null }));
-  if (d.task !== "summarize") return reads;
-  const from = reads.map(r => r.id).join(",");
-  return [...reads, { id: "summary", kind: "local.generate", input: { prompt: "Summarize these files for the owner: what changed, what is open, what needs attention. Use only the sources.", contextFrom: from }, model: d.model },
-    ...(d.review ? [{ id: "review", kind: "local.review", input: { criteria: "Every statement in the summary is supported by the sources.", subjectFrom: "summary", contextFrom: from }, model: d.model }] : [])];
+  return d.task === "remind" ? [] : fileSteps({ task: d.task, root: d.root, files, model: d.model, review: d.review });
 }
 export function buildSchedule(d: ScheduleDraft, now: number): Built<Record<string, unknown>> {
   const errors: FieldErrors = {};
   if (!d.title.trim()) errors.title = "Name the schedule.";
   if (!d.projectId) errors.projectId = "Choose a project.";
   if (!d.timeZone) errors.timeZone = "Choose a time zone.";
-  if (d.when !== "condition" && !/^([01]\d|2[0-3]):[0-5]\d$/.test(d.time)) errors.time = "Choose a time.";
+  if (d.when !== "condition" && d.when !== "interval" && !HHMM.test(d.time)) errors.time = "Choose a time.";
   if (d.when === "once" && endOfDay(d.date) === null) errors.date = "Choose a valid date.";
   if (d.when === "weekly" && !d.days.length) errors.days = "Pick at least one day.";
+  const everyMinutes = d.everyMinutes ?? 60, start = d.start ?? "00:00", end = d.end ?? "23:59", day = d.day ?? 1;
+  let slots = 1;
+  if (d.when === "interval") {
+    if (!Number.isInteger(everyMinutes) || everyMinutes < 30 || everyMinutes > 720) errors.everyMinutes = "Between 30 minutes and 12 hours (720 minutes).";
+    if (!HHMM.test(start)) errors.start = "Choose a start time.";
+    if (!HHMM.test(end)) errors.end = "Choose an end time.";
+    else if (HHMM.test(start) && start > end) errors.end = "The end time must not be before the start time.";
+    slots = intervalRunCount({ everyMinutes, start, end }) || 1;
+  }
+  if (d.when === "monthly" && (!Number.isInteger(day) || day < 1 || day > 31)) errors.day = "Choose a day from 1 to 31.";
   if (d.when === "condition" && !d.monitorId) errors.monitorId = "Choose the monitor whose change starts this task.";
   if (d.when === "condition" && d.task === "remind") errors.task = "A condition starts a task; use the monitor's own notification for a reminder.";
   const expiresAt = endOfDay(d.expires), startsAt = d.starts ? startOfDay(d.starts) : null;
@@ -75,30 +94,32 @@ export function buildSchedule(d: ScheduleDraft, now: number): Built<Record<strin
   if (d.starts && startsAt === null) errors.starts = "Choose a valid start date or leave it empty.";
   else if (startsAt !== null && expiresAt !== null && startsAt >= expiresAt) errors.starts = "The schedule must start before it ends.";
   if (d.task === "remind" && !d.text.trim()) errors.text = "Write the reminder.";
+  const files = lines(d.paths.replace(/,/g, "\n"));
   if (d.task !== "remind") {
     if (!d.root) errors.root = "Choose a registered folder.";
-    if (!lines(d.paths.replace(/,/g, "\n")).length) errors.paths = "Name at least one file inside the folder.";
-    else if (lines(d.paths.replace(/,/g, "\n")).length > 4) errors.paths = "At most 4 files.";
+    if (!files.length) errors.paths = "Name at least one file inside the folder.";
+    else if (files.length > 4) errors.paths = "At most 4 files.";
     if (d.task === "summarize" && !d.model) errors.model = "Choose an installed local model.";
     const steps = templateSteps(d).filter(s => s.kind.startsWith("local.")).length;
     if (!Number.isInteger(d.maxModelCalls) || d.maxModelCalls < steps || d.maxModelCalls > 500) errors.maxModelCalls = `At least ${steps} (one per model step), at most 500.`;
     if (!Number.isInteger(d.maxMinutes) || d.maxMinutes < 1 || d.maxMinutes > 24 * 60) errors.maxMinutes = "Between 1 minute and 24 hours.";
   }
   if (!Number.isInteger(d.maxRunsPerDay) || d.maxRunsPerDay < 1 || d.maxRunsPerDay > 48) errors.maxRunsPerDay = "Between 1 and 48.";
+  else if (d.when === "interval" && d.task !== "remind" && d.maxRunsPerDay < slots) errors.maxRunsPerDay = `At least ${slots} to cover every run in this window.`;
   if (d.goalId && !d.criterionId) errors.criterionId = "Choose the goal criterion this schedule serves.";
   if (d.goalId && d.task === "remind") errors.goalId = "Only a task schedule can advance a goal criterion.";
   if (Object.keys(errors).length) return { ok: false, errors };
+  const days = [...new Set(d.days)].sort();
   const trigger = d.when === "once" ? { type: "once", at: `${d.date}T${d.time}`, timeZone: d.timeZone }
     : d.when === "condition" ? { type: "condition", monitorId: d.monitorId }
-      : { type: "daily", time: d.time, timeZone: d.timeZone, ...(d.when === "weekly" ? { days: [...d.days].sort() } : {}) };
-  const steps = templateSteps(d);
-  const action = d.task === "remind" ? { type: "remind", text: d.text.trim() } : {
-    type: "task",
-    spec: { title: d.title.trim(), projectId: d.projectId, steps, acceptance: { requiredSteps: steps.map(s => s.id), description: "Every step completed with a receipt." } },
-    envelope: { capabilities: [...new Set(steps.map(s => s.kind))], providers: ["ollama"], localOnly: true, models: d.task === "summarize" ? [d.model] : [], projectScopes: [d.projectId],
-      sideEffects: false, background: d.background, budgets: { maxModelCalls: d.maxModelCalls, maxWallMs: d.maxMinutes * 60_000 }, expiresAt: expiresAt! + DAY, grants: { files: [{ root: d.root, access: "read" }] } },
-  };
-  return { ok: true, spec: { title: d.title.trim(), projectId: d.projectId, ...(d.goalId && d.criterionId ? { goal: { id: d.goalId, criterionId: d.criterionId } } : {}), trigger, action, missedPolicy: d.missedPolicy, maxRunsPerDay: d.maxRunsPerDay, expiresAt, startsAt, notify: { completed: d.notifyCompleted, failed: d.notifyFailed } } };
+      : d.when === "interval" ? { type: "interval", everyMinutes, start, end, timeZone: d.timeZone, ...(days.length && days.length < 7 ? { days } : {}) }
+        : d.when === "monthly" ? { type: "monthly", day, time: d.time, timeZone: d.timeZone }
+          : { type: "daily", time: d.time, timeZone: d.timeZone, ...(d.when === "weekly" ? { days } : {}) };
+  const action = d.task === "remind"
+    ? { type: "remind", text: d.text.trim() }
+    : fileAction({ task: d.task, root: d.root, files: files.slice(0, 4), model: d.model, review: d.review, title: d.title.trim(), projectId: d.projectId, background: d.background, maxModelCalls: d.maxModelCalls, maxMinutes: d.maxMinutes, expiresAt: expiresAt! + DAY });
+  const maxRunsPerDay = d.when === "interval" && d.task === "remind" ? Math.min(48, Math.max(d.maxRunsPerDay, slots)) : d.maxRunsPerDay;
+  return { ok: true, spec: { title: d.title.trim(), projectId: d.projectId, ...(d.goalId && d.criterionId ? { goal: { id: d.goalId, criterionId: d.criterionId } } : {}), trigger, action, missedPolicy: d.missedPolicy, maxRunsPerDay, expiresAt, startsAt, notify: { completed: d.notifyCompleted, failed: d.notifyFailed } } };
 }
 
 // ── monitor ────────────────────────────────────────────────────────────────────────────────────────────────────────

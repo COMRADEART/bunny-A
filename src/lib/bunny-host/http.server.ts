@@ -722,7 +722,11 @@ async function openHost(
   const research = new ResearchDesk(db.db, {
     run: researchRun,
     reader: options.pages ?? (() => pageReader()),
-    changed: (row) => manager.emit(db.event("research.changed", null, `Research is ${row.status}.`)),
+    changed: (row) => {
+      manager.emit(db.event("research.changed", null, `Research is ${row.status}.`));
+      // It ended by itself, and is saved only once like that. One the owner stopped is no news.
+      if (row.status === "completed" || row.status === "failed") manager.emit(db.event(`research.${row.status}`, null, row.question.length > 120 ? `${row.question.slice(0, 119)}…` : row.question));
+    },
   });
   /** Why there can be no web research now, in words for the owner; null when it can start. */
   const noResearch = (localOnly: boolean): string | null => {
@@ -767,6 +771,13 @@ async function openHost(
     chat: localChat("goal"),
     tryPage,
     pickModel: (role, avoid) => modelLab.best(role, avoid),
+    memory: async (about, model, signal) => {
+      const base = ollamaBaseUrl();
+      // The model is chosen as the request itself chooses it a moment later. When Ollama cannot say where it runs, it counts as not here.
+      const reader = await selectOllamaModel({ base, requested: model, localOnly: true, signal }).then((choice) => choice.model, () => null);
+      const here = reader !== null && (await runsOnThisMachine(base, reader, signal));
+      return memoryBlock(await sharedMemory.find(about, { here, work: true }));
+    },
     unload: unloadModel,
     files: {
       list: (folder) => {

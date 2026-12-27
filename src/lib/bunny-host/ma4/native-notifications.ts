@@ -169,7 +169,7 @@ export const DEFAULT_NATIVE_NOTIFICATION_PREFS: NativeNotificationPrefs = {
     approval_needed: true,
     task_completed: true,
     task_failed: true,
-    schedule_triggered: false,
+    schedule_triggered: true, // the owner made them
     source_changed: true,
     recovery_needed: true,
   },
@@ -180,11 +180,24 @@ export const DEFAULT_NATIVE_NOTIFICATION_PREFS: NativeNotificationPrefs = {
   },
 };
 
-const SENSITIVE_PATTERNS: readonly RegExp[] = [
-  /[A-Za-z]:\\[^\s"']+/g,
-  /\/(?:home|Users|var|etc|tmp)\/[^\s"']+/g,
-  /\b(?:sk-[A-Za-z0-9]{16,}|Bearer\s+[A-Za-z0-9._-]+|eyJ[A-Za-z0-9_-]{10,})\b/g,
+/**
+ * What follows the beginning of a path. "My Documents" has a space in it, so a name may have up to five words when a slash
+ * or the ending of a file comes behind them. Without that the name of the owner could stay in view.
+ */
+const PATH_REST = String.raw`(?:[^\s\\/"]{1,255}(?: [^\s\\/"]{1,60}){0,4}[\\/])*(?:[^\s"\\/]{0,255}(?: [^\s"\\/.]{1,60}){0,4}?(?:\.[A-Za-z0-9]{1,10}){1,3}\b|[^\s"']*)`;
+const PATH_PATTERNS: readonly RegExp[] = [
+  new RegExp(String.raw`[A-Za-z]:\\${PATH_REST}`, "g"),
+  new RegExp(String.raw`(?:\/(?:home|Users|Volumes|private|var|etc|tmp|opt|mnt|media|root)|(?<![\w~])~(?:[A-Za-z_][\w.-]{0,60})?)\/${PATH_REST}`, "g"),
 ];
+const TOKEN_PATTERN = /\b(?:sk-[A-Za-z0-9]{16,}|Bearer\s+[A-Za-z0-9._-]+|eyJ[A-Za-z0-9_-]{10,})\b/g;
+
+/** Hides Windows, Mac, Unix and home-relative file paths, including directory and file names with spaces. */
+export function redactPaths(text: string, mark = "[redacted]"): string {
+  let out = text;
+  for (const pat of PATH_PATTERNS) out = out.replace(pat, mark);
+  return out;
+}
+
 /** Hides e-mail addresses. Each run of letters is looked at once, however long it is. */
 export const hideAddresses = (text: string, mark: string) => text.replace(/[A-Za-z0-9._%+-]+(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})?/g, (run: string, host?: string) => (host ? mark : run));
 
@@ -192,10 +205,7 @@ export const hideAddresses = (text: string, mark: string) => text.replace(/[A-Za
  * Redacts file paths, tokens, and email addresses from lock-screen / native notification banners.
  */
 export function sanitizeNotificationText(raw: string, maxLength = 140): string {
-  let cleaned = raw;
-  for (const pat of SENSITIVE_PATTERNS) {
-    cleaned = cleaned.replace(pat, "[redacted]");
-  }
+  let cleaned = redactPaths(raw.replace(/\s+/g, " "), "[redacted]").replace(TOKEN_PATTERN, "[redacted]");
   cleaned = hideAddresses(cleaned, "[redacted]").replace(/\s+/g, " ").trim();
   return cleaned.length > maxLength ? `${cleaned.slice(0, maxLength - 1)}…` : cleaned;
 }
@@ -240,14 +250,9 @@ export function evaluateNativeNotification(
   deviceContext?: { isPairedDevice: boolean; revoked: boolean; connected: boolean },
 ): NativeNotificationDecision {
   const dedupKey = `${event.category}:${event.sourceId}:r${event.revision}`;
-  const cleanTitle = sanitizeNotificationText(event.title, 80);
-  const cleanDetail = sanitizeNotificationText(event.detail, 140);
-
-  const bannerTitle = event.category === "approval_needed"
-    ? `Approval waiting (not started): ${cleanTitle}`
-    : event.category === "recovery_needed"
-      ? `Recovery needed (paused): ${cleanTitle}`
-      : cleanTitle;
+  const bannerTitle = sanitizeNotificationText(event.title, 80);
+  // Nobody may take an approval for something that runs already.
+  const cleanDetail = sanitizeNotificationText(event.category === "approval_needed" ? `Not started yet. ${event.detail}` : event.detail, 140);
 
   const impliesCompleted = event.category === "task_completed";
   const targetRoute = `/?view=tasks&focus=${encodeURIComponent(event.sourceId)}`;
@@ -417,13 +422,67 @@ export function migrateLegacyOnboarding(raw: unknown): GuidedOnboardingState {
   });
 }
 
+/** The events that may become a banner. The Mac app asks for the same ones: `MacNotices.swift` holds this list too. */
+export const NOTICE_EVENT_TYPES: Record<Exclude<NativeNotificationCategory, "source_changed">, readonly string[]> = {
+  approval_needed: ["approval.required", "mission.approval_required", "mission.permission_required", "agent.waiting_for_approval"],
+  task_completed: ["task.completed", "mission.completed", "ptask.notification", "goal.completed", "securityround.completed", "research.completed"],
+  task_failed: ["task.failed", "mission.failed", "research.failed"],
+  schedule_triggered: ["proactive.notification"],
+  recovery_needed: ["agent.waiting_for_input", "mission.waiting_for_user", "goal.needs_owner"],
+};
+const CATEGORY_OF = new Map(Object.entries(NOTICE_EVENT_TYPES).flatMap(([category, types]) => types.map((type) => [type, category as NativeNotificationCategory] as const)));
+
 export function mapEventToNativeCategory(type: string): NativeNotificationCategory | null {
-  if (type === "approval.required" || type === "mission.approval_required" || type === "mission.permission_required" || type === "agent.waiting_for_approval") return "approval_needed";
-  if (type === "task.completed" || type === "mission.completed" || type === "ptask.notification") return "task_completed";
-  if (type === "task.failed" || type === "mission.failed") return "task_failed";
-  if (type === "proactive.notification") return "schedule_triggered";
-  if (type === "agent.waiting_for_input") return "recovery_needed";
-  return null;
+  return CATEGORY_OF.get(type) ?? null;
+}
+
+const APPROVE = "Needs your approval";
+/** What happened, in the words of a banner's title. */
+const TITLES: Record<string, string> = {
+  "task.completed": "Task finished", "mission.completed": "Mission finished", "goal.completed": "Goal finished", "securityround.completed": "Security round finished", "research.completed": "Research finished",
+  "task.failed": "Task failed", "mission.failed": "Mission failed", "research.failed": "Research failed",
+  "agent.waiting_for_input": "Needs your answer", "mission.waiting_for_user": "Mission needs you", "goal.needs_owner": "Goal needs you",
+};
+/** Notices of automations begin with one of these words, which is for Bunny and not for the owner. */
+const AUTOMATION_TITLES: Record<string, string> = {
+  reminder_due: "Reminder", goal_milestone: "Goal progress", source_changed: "Something changed", task_completed: "Automation finished", task_failed: "Automation failed",
+  approval_required: APPROVE, schedule_missed: "Automation missed a run", recovery_blocked: "Automation needs you", permission_expired: "Automation stopped",
+};
+/** So do those of Bunny's own tasks. All of them have the same event type, so the word also says what kind of news it is. */
+const TASK_TITLES: Record<string, readonly [NativeNotificationCategory, string]> = {
+  completed: ["task_completed", "Task finished"], failed: ["task_failed", "Task failed"], deadline_missed: ["task_failed", "Task ran out of time"],
+  approval_required: ["approval_needed", APPROVE], recovery_blocked: ["recovery_needed", "Task needs you"],
+};
+
+/** Event details are written for the record. A banner leaves out numbers, codes and what its title says already. */
+const plain = (detail: string) => detail
+  .replace(/^(?:Goal|Security round) [a-z]+: /, "")
+  .replace(/^Mission \S+ "(.*?)" needs approval: .*$/s, "$1")
+  .replace(/^Mission "(.*?)"(?: failed \([a-z_]+\))?: /, "$1: ")
+  .replace(/^Mission \S+ request \S+: (.*?) needs permission for \S+ \(\w+\): /, "$1 needs permission: ")
+  .replace(/^Mission \S+: /, "")
+  .replace(/^Provider process completed; no independent verification was requested\.$/, "Bunny did not check the result.")
+  .replace(/\b[A-Z]{2,}(?:_[A-Z]+)+: /g, "")
+  .replaceAll(" — ", ": ");
+
+/** "Title — words" in two parts. Both may hold a dash of their own; often the words begin with the title. */
+function titleAndWords(text: string): [string, string] {
+  const parts = text.split(" — "), cuts = parts.slice(1).map((_, i) => [parts.slice(0, i + 1).join(" — "), parts.slice(i + 1).join(" — ")] as [string, string]);
+  return cuts.find(([title, words]) => words.startsWith(title.replace(/…$/, ""))) ?? cuts[0] ?? [text, ""];
+}
+
+/** Title and text of a banner. No internal word, such as `reminder_due`, may stand in them. */
+function noticeWords(type: string, category: NativeNotificationCategory, detail: string): { category: NativeNotificationCategory; title: string; detail: string } {
+  if (type !== "proactive.notification" && type !== "ptask.notification") return { category, title: TITLES[type] ?? APPROVE, detail: type.startsWith("research.") ? detail : plain(detail) }; // a question is the owner's own
+  const [, word = "", text = ""] = /^(?:([a-z_]+): )?(.*)$/s.exec(detail)!;
+  if (type === "ptask.notification") {
+    const [kind, title] = TASK_TITLES[word] ?? [category, "News about a task"];
+    return { category: kind, title, detail: plain(text.replace(/: (?:completed|needs your approval)$/, "")) };
+  }
+  const [title, words] = titleAndWords(text);
+  // The event holds 240 characters. Words that were cut there must not look whole.
+  const whole = detail.length >= 240 ? `${words}…` : words;
+  return { category, title: AUTOMATION_TITLES[word] ?? "Automation", detail: word === "reminder_due" ? whole || title : whole ? `${title}: ${whole}` : title };
 }
 
 const SOURCE_ID = /^[A-Za-z0-9_.:-]{1,80}$/;
@@ -438,22 +497,12 @@ export function hostNotificationEvent(input: {
   localHour: number;
 }): { ok: true; event: NativeNotificationEvent } | { ok: false; reason: string } {
   if (!Number.isInteger(input.sequence) || input.sequence < 1) return { ok: false, reason: "forged_sequence" };
-  const category = mapEventToNativeCategory(input.type);
-  if (!category) return { ok: false, reason: "unsupported_type" };
+  const mapped = mapEventToNativeCategory(input.type);
+  if (!mapped) return { ok: false, reason: "unsupported_type" };
   const sourceId = `${input.type}:${input.taskId ?? input.missionId ?? "host"}`.replace(/[^A-Za-z0-9_.:-]/g, "").slice(0, 80);
   if (!SOURCE_ID.test(sourceId)) return { ok: false, reason: "forged_source" };
   if (!Number.isInteger(input.localHour) || input.localHour < 0 || input.localHour > 23) return { ok: false, reason: "bad_hour" };
-  return {
-    ok: true,
-    event: {
-      category,
-      sourceId,
-      revision: input.sequence,
-      title: "Bunny-A",
-      detail: typeof input.detail === "string" ? input.detail : "",
-      localHour: input.localHour,
-    },
-  };
+  return { ok: true, event: { ...noticeWords(input.type, mapped, typeof input.detail === "string" ? input.detail : ""), sourceId, revision: input.sequence, localHour: input.localHour } };
 }
 
 export function claimNativeNotification(
@@ -478,7 +527,7 @@ export function normalizeNotificationPrefs(raw: unknown): NativeNotificationPref
       approval_needed: categories.approval_needed !== false,
       task_completed: categories.task_completed !== false,
       task_failed: categories.task_failed !== false,
-      schedule_triggered: categories.schedule_triggered === true,
+      schedule_triggered: categories.schedule_triggered !== false,
       source_changed: categories.source_changed !== false,
       recovery_needed: categories.recovery_needed !== false,
     },
