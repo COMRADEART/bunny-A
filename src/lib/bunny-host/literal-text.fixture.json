@@ -1,0 +1,86 @@
+[
+ {
+  "raw": "_https://evil.example/login",
+  "shown": "\\_https\\://evil.example/login"
+ },
+ {
+  "raw": "See https://evil.example/a or HTTP://evil.example",
+  "shown": "See https\\://evil.example/a or HTTP\\://evil.example"
+ },
+ {
+  "raw": "ftp://evil.example/x",
+  "shown": "ftp\\://evil.example/x"
+ },
+ {
+  "raw": "www.evil.example and *www.evil.example*",
+  "shown": "www\\.evil.example and \\*www\\.evil.example\\*"
+ },
+ {
+  "raw": "Mail me@evil.example or mailto:a.b+c@evil.example.",
+  "shown": "Mail me\u2060@evil.example or mailto:a.b+c\u2060@evil.example."
+ },
+ {
+  "raw": "<https://evil.example> <me@evil.example>",
+  "shown": "\\<https\\://evil.example\\> \\<me\u2060@evil.example\\>"
+ },
+ {
+  "raw": "[sign in](https://evil.example) ![x](https://evil.example/p.png)",
+  "shown": "\\[sign in\\](https\\://evil.example) !\\[x\\](https\\://evil.example/p.png)"
+ },
+ {
+  "raw": "[a][1] [1]: https://evil.example",
+  "shown": "\\[a\\]\\[1\\] \\[1\\]: https\\://evil.example"
+ },
+ {
+  "raw": "\\[a](https://evil.example) \\\\https://evil.example",
+  "shown": "\\\\\\[a\\](https\\://evil.example) \\\\\\\\https\\://evil.example"
+ },
+ {
+  "raw": "http&#58;//evil.example &amp; R&D",
+  "shown": "http\\&#58;//evil.example \\&amp; R&D"
+ },
+ {
+  "raw": "^[a](inflect: true)",
+  "shown": "^\\[a\\](inflect: true)"
+ },
+ {
+  "raw": "[Update]: The treatment is <not proven> to help.",
+  "shown": "\\[Update\\]: The treatment is \\<not proven\\> to help."
+ },
+ {
+  "raw": "5 * 3 is 15, a_b stays, ~~gone~~, `code` and **bold**",
+  "shown": "5 \\* 3 is 15, a\\_b stays, \\~\\~gone\\~\\~, \\`code\\` and \\*\\*bold\\*\\*"
+ },
+ {
+  "raw": "# No heading",
+  "shown": "\\# No heading"
+ },
+ {
+  "raw": "- no list",
+  "shown": "\\- no list"
+ },
+ {
+  "raw": "+ no list",
+  "shown": "\\+ no list"
+ },
+ {
+  "raw": "12. no list",
+  "shown": "12\\. no list"
+ },
+ {
+  "raw": "> no quote",
+  "shown": "\\> no quote"
+ },
+ {
+  "raw": "```no code",
+  "shown": "\\`\\`\\`no code"
+ },
+ {
+  "raw": "It costs $5 (35% less); version 1.2, 10:30, #1 & more!",
+  "shown": "It costs $5 (35% less); version 1.2, 10:30, #1 & more!"
+ },
+ {
+  "raw": "オフラインでも動作します。",
+  "shown": "オフラインでも動作します。"
+ }
+]

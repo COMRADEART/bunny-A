@@ -226,6 +226,8 @@ export type OrchTask = {
   routingPrompt?: string;
   /** The owner's own request on the workstation: it reads the shared memory when it starts. */
   memory?: true;
+  /** A run for research, set by the Host alone: "web" may only search and read web pages, "none" has no tools. */
+  tools?: "web" | "none";
   projectId: string | null;
   mode: Mode;
   state: TaskState;

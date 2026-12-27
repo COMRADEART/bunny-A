@@ -12,7 +12,7 @@ export function tokenWords(read: number | null | undefined, written: number | nu
   return written ? `${shortCount(written)} tokens written${read ? `, ${shortCount(read)} read` : ""}` : read ? `${shortCount(read)} tokens read` : "";
 }
 
-const NAMES: Record<TokenKind, string> = { chat: "Chat", goal: "Goals", security: "Security rounds", skydive: "SkyDive", live: "Live Skydive", task: "Tasks and Missions", test: "Model tests" };
+const NAMES: Record<TokenKind, string> = { chat: "Chat", goal: "Goals", security: "Security rounds", skydive: "SkyDive", live: "Live Skydive", task: "Tasks and Missions", test: "Model tests", research: "Research" };
 export const todayTokens = (use: TokenUseSnapshot | null | undefined) => (use ? shortCount(use.today.read + use.today.written) : "not counted");
 /** One row for everything that used tokens this week, most first. */
 export function tokenRows(use: TokenUseSnapshot): { name: string; today: string; week: string }[] {
