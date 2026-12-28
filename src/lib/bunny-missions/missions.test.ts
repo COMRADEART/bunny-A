@@ -781,6 +781,43 @@ test("places: Try again needs a free one, and a refusal changes nothing", async 
     await until(() => env.launched.length === launched + 1, "the step again");
   } finally { await env.cleanup(); }
 });
+test("places: a Try again refused for want of one leaves the owner's desktop grant and the staged change as they were", async () => {
+  const env = await setup();
+  try {
+    noRetries(env);
+    // Approved from a phone, so the file change is staged for the desktop and the coding step asks the desktop first.
+    const { id } = env.missions.create({ objective: "Write and edit", mode: "balanced", origin: "workstation", steps: [
+      { role: "Note", objective: "write a note", access: "write", executor: { kind: "capability", action: "filesystem.write", params: { path: "note.txt", content: "new", overwrite: true } } },
+      model("Coding", "edit", [], { access: "write" }),
+    ] });
+    await missionCommand(env.missions, "mission.approve", { id }, { local: false, actor: "device:phone" });
+    const asked = (action: string) => env.missions.store.requests(id).find((request) => request.action === action && !request.resolvedAt);
+    await until(() => !!asked("filesystem.promote") && !!asked("provider.execute"), "both questions");
+    const promotion = asked("filesystem.promote")!, ask = asked("provider.execute")!;
+    // The launch is held, so the grant that the answer mints stays unused.
+    const approve = env.tasks.approve.bind(env.tasks);
+    env.tasks.approve = (() => env.tasks.db.get(env.missions.store.step(ask.stepId).taskId!)) as typeof env.tasks.approve;
+    await env.missions.respond(ask.id, "allow_once", "workstation");
+    env.tasks.approve = approve;
+    env.missions.schedule(id);
+    await until(() => env.missions.mission(id).state === "waiting_for_user", "the mission waits for its owner");
+    const running = [];
+    for (let n = 0; n < 4; n++) running.push(await runningMission(env));
+    const grant = () => env.missions.store.request(ask.id).desktopGrant!, staged = () => env.missions.staging.forMission(id).map((record) => record.promotionState).join();
+    assert.deepEqual([grant().uses, grant().revokedAt, staged()], [0, null, "STAGED"]);
+    const before = everything(env, id);
+    await assert.rejects(tryAgain(env, id), PLACES_FULL);
+    assert.equal(grant().revokedAt, null, "the unused desktop grant still stands");
+    assert.equal(staged(), "STAGED", "the staged change can still be reviewed");
+    assert.equal(env.missions.store.request(promotion.id).resolvedAt, null, "and its question is still open");
+    assert.equal(everything(env, id), before);
+    // With a free place the same Try again does end both, so the refusal above is what kept them.
+    await env.missions.stop(running[0].id, "workstation");
+    await tryAgain(env, id);
+    assert.notEqual(grant().revokedAt, null);
+    assert.notEqual(env.missions.staging.get(promotion.promotion!.stagingId)!.promotionState, "STAGED");
+  } finally { await env.cleanup(); }
+});
 test("places: a reviewed uncertain step is not retried without a free one, and stays as uncertain as it was", async () => {
   const env = await setup();
   try {

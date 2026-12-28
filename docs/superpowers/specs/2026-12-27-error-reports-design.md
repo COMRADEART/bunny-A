@@ -20,7 +20,8 @@ nobody looks. An outside crash service is ruled out by `PRIVACY.md`.
 `verifying`, and `waiting_for_user` ones that still have a step in `running` or `verifying`. A `ready` step does not count there: the
 scheduler starts steps only for a mission that is `running` (found in review; the first version counted it). `MISSION_ACTIVE` itself stays
 as it is: revoking a phone and the budgets of workers use it. Both places that count (approve, `deriveWorkerAuthorization`) use
-one new function. **Try again** needs a free place as well, checked before anything changes; answering a question never does, so answered missions can bring the number above the limit for a while.
+one new function. **Try again** needs a free place as well, checked before anything changes; answering a question never does, and neither does work that goes on
+after a restart (Agent recovery, a renewed authorization), so the number can be above the limit for a while.
 
 **A refusal says why.** Refusals in `bunny-missions/manager.server.ts` that the owner can meet and that come before anything has
 changed become `CommandRefusedError`. A throw that can follow a change, or that means an internal fault, stays an `Error`. The
@@ -54,9 +55,14 @@ type ErrorReport = {
 - **Collects:** every contained failure and fatal error of the Host (`HostContainment`, before its one-per-minute filter); failed
   tasks, missions, research and goals; work stopped by a time limit; an end of the service without a goodbye, unless the Mac was restarted
   in between; and what the Mac app reports about its own crashes. Intended refusals and stops by the owner are not errors.
-- **Same error:** same kind, place and reason, with numbers, ids and paths taken out of the comparison. It raises `count` and `lastAt`.
+- **Same error:** same kind, place and reason, with numbers, ids and paths taken out of the comparison, except exit codes and HTTP states written as `HTTP 404` or `status 404`. It raises `count` and `lastAt`.
   For `app_crash` the first three lines of the stack count as well: most crashes of a Swift app have the same reason.
-- **Fixed** is set by the owner. The same error afterwards opens the report again (`reopened` + 1).
+- **Fixed** is set by the owner. The same error afterwards opens the report again (`reopened` + 1), with the reason and the stack of the new one.
+- **Only our own words:** the reasons of mission steps, goals, team plans and Bunny's own checks can hold the output of a program, the text of a page or the
+  answer of a model, so they are never copied. They are compared with the list in `error-own-words.ts`, and our text from there goes into
+  the report. A reason that is not in the list gives a general sentence (`What it said may be private and is left out.`). Found in review: the
+  first version cleaned these reasons, and file contents got through. Reasons that come from a provider are still cleaned as described next, so text that the provider quotes and that Bunny does not hold itself
+  (a file that an agent read) can remain.
 - **Private:** `safeError`, then `redactDiagnosticString`; the owner's own words (title, prompt, objective, question of the work) are replaced by
   `[your text]`. No file contents, no model output.
 - **Bounded:** 200 reports, the oldest fixed ones go first. A failing disk or a damaged file never stops the Host and never makes a report about itself.

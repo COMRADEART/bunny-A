@@ -345,6 +345,7 @@ class Sentence {
     for (let i = from; i < to; i++) {
       if (!["and", "&", "or", "plus", "then", "again"].includes(this.w(i))) continue;
       const j = this.w(i + 1) === "again" ? i + 2 : i + 1;
+      if (j >= to) continue;
       if (this.w(j) === "at" ? this.clock(j + 1, true) : this.clock(j, false)?.end === to && !(i > from && (this.clock(i - 1, true) || /^([ap]\.?m|o'?clock)$/.test(this.w(i - 1))))) return i;
     }
     return -1;
@@ -427,6 +428,7 @@ class Sentence {
     if (every) {
       const x = this.w(j);
       if (x === "day") return { kind: "daily", end: j + 1 };
+      if (x === "single" && this.w(j + 1) === "day") return { kind: "daily", end: j + 2 };
       if (x === "weekday" || x === "weekdays") return { kind: "days", days: [1, 2, 3, 4, 5], end: j + 1 };
       if (x === "weekend" || x === "weekends") return { kind: "days", days: [0, 6], end: j + 1 };
       if (x === "month") return { kind: "month", end: j + 1 };

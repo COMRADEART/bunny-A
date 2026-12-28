@@ -2877,8 +2877,8 @@ export class TaskManager {
   async settleStops() { await Promise.allSettled([...this.stopsInFlight.values()]); }
   async stop(id: string, detail = "User stopped the selected task.") {
     const task = this.db.get(id);
-    if (!canTransition(task.state, "stopped")) throw new Error("Task has already ended.");
-    if (this.stopping.has(id)) throw new Error("Stop already in progress.");
+    if (!canTransition(task.state, "stopped")) throw new CommandRefusedError("Task has already ended.");
+    if (this.stopping.has(id)) throw new CommandRefusedError("Stop already in progress.");
     const running = this.stopNow(id, detail);
     this.stopsInFlight.set(id, running);
     try { return await running; } finally { this.stopsInFlight.delete(id); }

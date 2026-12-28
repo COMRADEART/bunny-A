@@ -79,6 +79,18 @@ probe("A26 Pause blocks actual Bus admission; Resume revalidates", async f => { 
 probe("A27 UI reconnect is a read projection and preserves consent", async f => { const before = f.missions.agentic.get(f.e.id); for (let i = 0; i < 4; i++) await agentCommand(f.agents, "agent.get", { id: f.agentId }, "device:test"); assert.deepEqual(f.missions.agentic.get(f.e.id), before); await covered(f); });
 probe("A28 new generation retains history and requires fresh reviewed consent", async f => { await covered(f); const { AgenticStore } = await import("./agentic-store.server.ts"); const store = new AgenticStore(f.db, f.missions.store, "fresh-host-generation"); assert.equal(store.forMission(f.missionId)?.current_state, "WAITING_FOR_USER"); assert.equal(store.rows(f.e.id).length, 1); await blocked(f); });
 probe("A29 old approval ID is refused after restart invalidation", async f => { const s = f.missions.setStep(f.steps[0], { state: "running" }); f.missions.askPermission(f.missions.mission(f.missionId), s, "filesystem.read", "READ", "pending", "execute"); const r = f.missions.store.requests(f.missionId)[0]; f.missions.recover(); await assert.rejects(f.missions.respond(r.id, "allow_once", "workstation"), /answered|waiting|stale/); });
+probe("A29b a project folder replaced since the restart is refused in words the owner can read, and nothing is authorized", async f => {
+  // What a restart does: a new generation opens the store (as in A28), and the mission waits for its owner.
+  const { AgenticStore } = await import("./agentic-store.server.ts"); new AgenticStore(f.db, f.missions.store, "fresh-host-generation"); f.missions.recover();
+  const e = f.missions.agentic.forMission(f.missionId)!, again = () => f.missions.reauthorizeAgent(f.missionId, e.revision, "workstation");
+  assert.deepEqual([e.current_state, f.missions.mission(f.missionId).state], ["WAITING_FOR_USER", "waiting_for_user"]);
+  renameSync(f.root, join(f.dir, "moved")); mkdirSync(f.root);
+  assert.throws(again, { name: "CommandRefusedError", message: "Approved root changed." });
+  assert.deepEqual(f.missions.agentic.forMission(f.missionId), e);
+  // The folder that was approved is accepted, so the folder alone was the reason.
+  rmSync(f.root, { recursive: true }); renameSync(join(f.dir, "moved"), f.root);
+  again(); assert.equal(f.missions.agentic.forMission(f.missionId)?.current_state, "ACTIVE");
+});
 probe("A30 prior T9 epoch cannot be revived by Agentic grant", async f => { const { currentBatchEpoch } = await import("./batches.server.ts"); assert.ok(currentBatchEpoch()); await blocked(f, "computer.invoke_control", { title: "Calculator", automationId: "num1Button", batchEpoch: "old-host" }); });
 probe("A31 tampered persisted envelope fails closed", async f => { const tampered = { ...f.e, maximum_actions: 999 }; f.db.db.prepare("UPDATE agentic_authorizations SET record=? WHERE id=?").run(JSON.stringify(tampered), f.e.id); const out = await f.missions.bus.request(f.request()); assert.notEqual(out.decision.decision, "allow"); assert.throws(() => f.missions.agentic.get(f.e.id), /integrity/); });
 probe("A32 stale revision refused after scope reduction", async f => { const stale = f.request(); f.missions.adjustAgentAuthorization(f.missionId, f.e.revision, { maximumActions: 10 }); await blocked(f, undefined, undefined, stale); });

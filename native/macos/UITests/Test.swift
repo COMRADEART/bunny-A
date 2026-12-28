@@ -3,6 +3,8 @@ import SwiftUI
 
 @main struct Test {
   @MainActor static func main() {
+    // A check that fails has said why; it needs no crash file among the owner's.
+    signal(SIGTRAP) { _ in _exit(133) }
     let a = NSApplication.shared
     a.setActivationPolicy(.accessory)
     let d = BunnyAppDelegate()
@@ -1058,23 +1060,29 @@ extension Test {
     /// How the task stands at each look; the last one stays. Nil: the Host cannot be reached. A minute passes with every look.
     var looksLike: [[String: Any]?] = []
     var atLook: (Int) -> Void = { _ in }
+    /// What the Host answers to Stop, and how the task stands from then on; nil: as before.
+    var onStop: () async -> CommandResult = { FakeHost.ok([:]) }
+    var fromNow: [String: Any]? = nil
+    /// Every request is a task of its own.
+    var number = 1
     func task(_ state: String, _ output: String = "", _ more: [String: Any] = [:]) -> [String: Any] {
-      ["id": "t1", "state": state, "provider": "ollama", "model": "a:9b", "output": output].merging(more) { $1 }
+      ["id": "t\(number)", "state": state, "provider": "ollama", "model": "a:9b", "output": output].merging(more) { $1 }
     }
     s.standIn = HostStandIn(command: { action, data, order in
-      host.sent.append((action, data, order)); return host.answer(action, data)
+      host.sent.append((action, data, order)); return action == "stop" ? await onStop() : host.answer(action, data)
     }, state: {
       let at = looks; looks += 1; now += 60; atLook(at)
-      guard let live = looksLike[min(at, looksLike.count - 1)] else { return nil }
-      return ["tasks": jsonStr(live, "id") == "t1" ? [live] : []]
+      guard let live = fromNow ?? looksLike[min(at, looksLike.count - 1)] else { return nil }
+      return ["tasks": jsonStr(live, "id") == "another" ? [] : [live]]
     })
     s.clock = { now }; s.chatPause = 1_000_000; s.connected = true; s.selectedTab = .chat; s.composerMode = .ask
-    func ask(_ first: [String: Any], _ then: [[String: Any]?], look: @escaping (Int) -> Void = { _ in }, approves: Bool = true) -> ChatMessage {
-      s.chatMessages = []; host.sent = []; looks = 0; looksLike = then; atLook = look
+    func ask(_ first: [String: Any], _ then: [[String: Any]?], look: @escaping (Int) -> Void = { _ in }, approves: Bool = true, mode: ComposerMode = .ask) -> ChatMessage {
+      s.chatMessages = []; host.sent = []; looks = 0; looksLike = then; atLook = look; fromNow = nil; s.toastMessage = nil
+      defer { number += 1 }
       host.answer = { action, _ in
         action == "submit" ? FakeHost.ok(["task": first]) : action == "approve" && !approves ? FakeHost.no("The model is not installed.") : FakeHost.ok([:])
       }
-      wait { await s.sendChat(prompt: "Write a long story", as: .ask) }
+      wait { await s.sendChat(prompt: "Write a long story", as: mode) }
       precondition(!s.chatSending && s.activeChatTaskId == nil && !s.chatMessages.contains { $0.isStreaming }, "the chat is still waiting")
       return s.chatMessages.last!
     }
@@ -1125,38 +1133,105 @@ extension Test {
     answer = ask(task("running"), [["id": "another"]])
     precondition(answer.text == "Bunny's service no longer lists this request." && looks < 10, answer.text)
 
-    // Stop: what is there stays, and it is not called an answer that is still to come.
-    let stopAt = { (n: Int) in { (look: Int) in if look == n { Task { @MainActor in await s.stopActive() } } } }
-    answer = ask(task("running"), [task("running", "Once upon")], look: stopAt(6))
-    precondition(answer.text == "Once upon" && answer.meta.hasSuffix("stopped") && host.sent.last?.action == "stop" && host.sent.last?.data["id"] as? String == "t1", answer.meta)
-    answer = ask(task("running"), [task("running")], look: stopAt(2))
-    precondition(answer.text == "Stopped.", answer.text)
-    // Stop did not reach the Host: the owner is told.
-    s.toastMessage = nil
-    s.chatMessages = []; looks = 0; looksLike = [task("running")]; atLook = stopAt(2)
-    host.answer = { action, _ in action == "submit" ? FakeHost.ok(["task": task("running")]) : FakeHost.no("The request timed out.", uncertain: true) }
-    wait { await s.sendChat(prompt: "Write a long story", as: .ask) }
-    wait { try? await Task.sleep(nanoseconds: 50_000_000) }
-    precondition(s.toastMessage == "It could not be stopped: The request timed out.", s.toastMessage ?? "nothing")
-    s.toastMessage = nil
+    // Stop: the chat ends with the text the Host has, also when that is more than the chat has seen.
+    let byOwner = ["stopReason": "User stopped the selected task."], stops = { host.sent.filter { $0.action == "stop" }.count }
+    // A Stop that does nothing must fail here, not wait for ever.
+    let goesOnLong = { (text: String) in Array(repeating: task("running", text), count: 200) + [task("completed", "Nobody stopped it")] }
+    let press = { (at: [Int]) in { (look: Int) in if at.contains(look) { Task { @MainActor in await s.stopActive() } } } }
+    onStop = { fromNow = task("stopped", "Once upon a time there was", byOwner); return FakeHost.ok([:]) }
+    answer = ask(task("running"), goesOnLong("Once upon"), look: press([6]))
+    precondition(answer.text == "Once upon a time there was" && answer.meta.hasSuffix("stopped") && answer.note == nil, "Stop lost text: \(answer.text), \(answer.meta)")
+    precondition(stops() == 1 && host.sent.last?.data["id"] as? String == "t\(number - 1)" && s.toastMessage == nil)
+    onStop = { fromNow = task("stopped", "", byOwner); return FakeHost.ok([:]) }
+    answer = ask(task("running"), goesOnLong(""), look: press([2]))
+    precondition(answer.text == "Stopped." && answer.meta.hasSuffix("stopped"), answer.text)
+    // Stopped, and then the Host is gone: the app has heard the end already.
+    var gone = false
+    onStop = { fromNow = task("stopped", "Once upon a time there was", byOwner); return FakeHost.ok([:]) }
+    answer = ask(task("running"), goesOnLong("Once upon"), look: { press([6])($0); if gone { fromNow = nil; looksLike = [nil] }; gone = fromNow != nil })
+    precondition(answer.text == "Once upon a time there was" && answer.meta.hasSuffix("stopped") && answer.note == nil, "\(answer.note ?? answer.text)")
+    // It ended by itself in the same moment: that is its end, and nothing went wrong.
+    onStop = { fromNow = task("completed", "Once upon a time."); return FakeHost.no("Task has already ended.") }
+    answer = ask(task("running"), goesOnLong("Once upon"), look: press([6]))
+    precondition(answer.text == "Once upon a time." && !answer.meta.contains("stop") && answer.note == nil && s.toastMessage == nil, "\(answer.text), \(answer.meta), \(s.toastMessage ?? "")")
 
-    // New chat and another chat: the answer never lands there, and the old chat says where to look.
-    for other in [false, true] {
+    // Stop fails and the task goes on: the owner is told, the chat follows it to its end and never calls it stopped.
+    var seen: [(text: String, meta: String, writing: Bool)] = []
+    let watch = { seen.append((s.chatMessages.last!.text, s.chatMessages.last!.meta, s.chatMessages.last!.isStreaming)) }
+    let refused = "It could not be stopped: The request timed out."
+    onStop = { FakeHost.no("The request timed out.", uncertain: true) }
+    answer = ask(task("running"), Array(repeating: task("running", "Once upon"), count: 12) + [task("completed", "Once upon a time.")], look: { press([4])($0); watch() })
+    precondition(answer.text == "Once upon a time." && !answer.meta.contains("stop"), "a failed Stop ended the answer: \(answer.text), \(answer.meta)")
+    precondition(s.toastMessage == refused && stops() == 1, s.toastMessage ?? "nothing")
+    precondition(seen.allSatisfy { $0.writing } && !seen.last!.meta.contains("stop"), "\(seen)")
+    // Then Stop can be pressed again.
+    var tries = 0
+    onStop = { tries += 1; if tries == 1 { return FakeHost.no("The request timed out.", uncertain: true) }; fromNow = task("stopped", "Once upon a", byOwner); return FakeHost.ok([:]) }
+    answer = ask(task("running"), goesOnLong("Once upon"), look: press([4, 12]))
+    precondition(stops() == 2 && answer.text == "Once upon a" && answer.meta.hasSuffix("stopped"), "\(stops()) \(answer.meta)")
+    // Pressed twice while the Host is still at it: one command, no complaint, and the chat says what it is doing.
+    seen = []
+    onStop = { try? await Task.sleep(nanoseconds: 60_000_000); fromNow = task("stopped", "Once upon a", byOwner); return FakeHost.ok([:]) }
+    answer = ask(task("running"), goesOnLong("Once upon"), look: { press([2, 4])($0); watch() })
+    precondition(stops() == 1 && s.toastMessage == nil && seen.contains { $0.meta.hasSuffix("stopping…") } && answer.meta.hasSuffix(" · stopped") && !answer.meta.contains("stopping"), "\(stops()) \(answer.meta)")
+    // Stop fails because the Host is gone: that ends too, and is not called stopped.
+    onStop = { FakeHost.no("The request timed out.", uncertain: true) }
+    answer = ask(task("running"), Array(repeating: task("running", "Once upon"), count: 3) + [nil], look: press([2]))
+    precondition(answer.text == "Once upon" && !answer.meta.contains("stop") && answer.note == "Bunny's service does not answer. When it is back, you find this request under Tasks." && looks < 14, "\(answer.meta) \(looks)")
+
+    // A plan can become a Mission when it is whole, also after a Stop that failed, and not when it was stopped.
+    answer = ask(task("running"), Array(repeating: task("running", "1. Look"), count: 6) + [task("completed", "1. Look 2. Do")], look: press([2]), mode: .plan)
+    precondition(answer.canPromoteToMission && answer.text == "1. Look 2. Do")
+    onStop = { fromNow = task("stopped", "1. Look", byOwner); return FakeHost.ok([:]) }
+    answer = ask(task("running"), goesOnLong("1. Look"), look: press([2]), mode: .plan)
+    precondition(!answer.canPromoteToMission && answer.meta.hasSuffix("stopped"))
+
+    // New chat and another chat: the answer never lands there, and the old chat says where to look, also under half an answer.
+    let goesOn = "This answer was not finished yet. It goes on under Tasks."
+    func leave(_ text: String, to other: Bool = false, after: @escaping @MainActor () async -> Void = {}) -> ChatMessage {
       let past = SavedChat(id: UUID(), messages: (0..<4).map { ChatMessage(speaker: "Bunny", isUser: $0 % 2 == 0, text: "Old \($0)") })
       let left = s.currentChatId
-      s.chatMessages = []; looks = 0; looksLike = [task("running")]; host.sent = []
+      s.chatMessages = []; looks = 0; looksLike = [task("running", text)]; host.sent = []; fromNow = nil; s.toastMessage = nil
+      defer { number += 1 }
       host.answer = { action, _ in action == "submit" ? FakeHost.ok(["task": task("running")]) : FakeHost.ok([:]) }
       var gone = false
-      atLook = { look in if look == 5 { Task { @MainActor in if other { await s.openChat(past) } else { await s.startNewChat() }; gone = true } } }
+      atLook = { look in if look == 5 { Task { @MainActor in await after(); if other { await s.openChat(past) } else { await s.startNewChat() }; gone = true } } }
       wait { await s.sendChat(prompt: "Write a long story", as: .ask) }
       wait { while !gone { try? await Task.sleep(nanoseconds: 5_000_000) } }
-      looksLike = [task("completed", "Too late")]
-      wait { await s.refreshState(); try? await Task.sleep(nanoseconds: 50_000_000) }
+      fromNow = task("completed", "Too late")
+      wait { await s.refreshState(); try? await Task.sleep(nanoseconds: 80_000_000) }
       precondition(s.currentChatId != left && s.chatMessages.map(\.text) == (other ? past.messages.map(\.text) : []), "the answer landed in another chat")
-      precondition(ChatArchive.list().first { $0.id == left }!.messages.last!.text == "No answer arrived here yet. See **Tasks** for this request.")
-      precondition(!host.sent.contains { $0.action == "stop" }, "leaving a chat does not stop the work")
+      let last = ChatArchive.list().first { $0.id == left }!.messages.last!
+      precondition(!last.isStreaming && !last.meta.contains("stop"), last.meta)
       try? ChatArchive.delete(left)
+      return last
     }
+    for other in [false, true] {
+      answer = leave("", to: other)
+      precondition(answer.text == "No answer arrived here yet. See **Tasks** for this request." && answer.note == nil, answer.text)
+      answer = leave("Once upon", to: other)
+      precondition(answer.text == "Once upon" && answer.note == goesOn, "half an answer looks finished: \(answer.note ?? "no note")")
+      precondition(!host.sent.contains { $0.action == "stop" }, "leaving a chat does not stop the work")
+    }
+    // The app already knows that it ended: then the whole answer is kept.
+    answer = leave("Once upon", after: { fromNow = task("completed", "Once upon a time."); s.snapshot = ["tasks": [fromNow!]] })
+    precondition(answer.text == "Once upon a time." && answer.note == nil, answer.note ?? answer.text)
+    // Or that there is more of it by now.
+    answer = leave("Once upon", after: { fromNow = task("running", "Once upon a time"); s.snapshot = ["tasks": [fromNow!]] })
+    precondition(answer.text == "Once upon a time" && answer.note == goesOn, "leaving lost text: \(answer.text)")
+    // Stop, and away before the Host has answered: nobody knows yet that it goes on.
+    onStop = { try? await Task.sleep(nanoseconds: 60_000_000); return FakeHost.ok([:]) }
+    answer = leave("Once upon", after: { Task { @MainActor in await s.stopActive() }; try? await Task.sleep(nanoseconds: 5_000_000) })
+    precondition(answer.note == "Stop was pressed before this answer was finished. How it ended is under Tasks.", answer.note ?? "no note")
+
+    // Half an answer with its note, as the owner finds it in Chats. One from before the app was quit no longer "thinks".
+    let old = SavedChat(id: UUID(), messages: [ChatMessage(speaker: "You", isUser: true, text: "Write a long story"), ChatMessage(speaker: "Bunny", isUser: false, text: "Once upon", meta: "ollama · a:9b", note: goesOn),
+                                               ChatMessage(speaker: "You", isUser: true, text: "Thinking…"), ChatMessage(speaker: "Bunny", isUser: false, text: "Thinking…", meta: "ollama · a:9b", isStreaming: true)])
+    wait { await s.openChat(old) }
+    capture("answer-left")
+    precondition(s.chatMessages.last!.text == "No answer arrived here yet. See **Tasks** for this request." && !s.chatMessages.last!.isStreaming && s.chatMessages[1].note == goesOn && s.chatMessages[2].text == "Thinking…", s.chatMessages.last!.text)
+    try? ChatArchive.delete(old.id)
+    s.toastMessage = nil
 
     s.standIn = nil; s.clock = { Date() }; s.chatPause = 500_000_000; s.snapshot = kept; s.chatMessages = chat; s.composerMode = mode; s.connected = true
   }

@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Mission, MissionStep } from "../bunny-missions/types.ts";
 import type { OrchTask } from "../orch/types.ts";
 import type { HostEvent } from "./contracts.ts";
+import { abilityWords, goalWords, isAbility, planWords, stepWords, taskWords } from "./error-own-words.ts";
 import { CommandRefusedError, safeError, type FailureIncident, type SafeError } from "./failure.server.ts";
 import { redactDiagnosticString } from "./ma4/diagnostics-feedback.ts";
 import { releaseIdentity } from "./release-identity.server.ts";
@@ -50,9 +51,9 @@ export type WorkSources = {
   task(id: string): OrchTask | null;
   mission(id: string): Mission | null;
   steps(missionId: string): MissionStep[];
-  /** The research, and the goal, that ended last without success. */
+  /** The research, and the goal, that ended last without success. Of a goal only our own words are used. */
   research(): { question: string; parts: { question: string }[]; error: string | null } | null;
-  goal(): { goal: string; guidance?: readonly string[]; reason: string | null } | null;
+  goal(): { reason: string | null } | null;
   /** What the owner called or asked any other record with this id. */
   named?(id: string): readonly string[];
 };
@@ -260,7 +261,8 @@ function hidePlaces(text: string): string {
 const INVISIBLE = /(?![\t\n\r])\p{Cc}|[\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/gu;
 /** Between a message and what caused it, until the lines of both are looked at. */
 const CAUSE = "\u2029";
-const STRING = /"(?:[^"\\]|\\.)*(?:"|$)/gs;
+/** Also one whose end was cut off, even right behind a backslash. */
+const STRING = /"(?:[^"\\]|\\.)*(?:"|\\?$)/gs;
 /** A message that tells what stands in a file or in an answer, always in quotes. */
 const TELLS_CONTENT = /verification failed|from disk|does not (?:exactly )?match|expected .{0,40}"/i;
 /** A character that was cut in half would make the file unreadable for other programs. */
@@ -285,13 +287,20 @@ function reason(raw: string, hide: readonly string[] = [], answer = ""): string 
   text = text.split(CAUSE).map((message) => {
     const lines = message.split(/[\r\n]+/).map((line) => line.trim()).filter(Boolean);
     let first = lines.shift() ?? "";
-    while (first.length < 40 && lines.length && !/[.!?]$/.test(first)) first += ` ${lines.shift()}`;
+    // Behind this one the system puts what the program has written.
+    while (first.length < 40 && lines.length && !/^Command failed: /.test(first)) first += ` ${lines.shift()}`;
     return first;
   }).filter(Boolean).join(": ");
   return redactDiagnosticString(hidePlaces(text)).replace(/\s+/g, " ").trim() || "No reason was given.";
 }
+/** Numbers that say what went wrong: the state of an answer, and what a program ended with. */
+const STATE = /(?:^|[^\p{L}\p{N}])(?:http(?:\/\d(?:\.\d)?)?|(?:http[ _-]?)?status(?:[ _-]?code)?)["']?[\s:=(#]*$/u, EXITED = /(?:^|[^\p{L}\p{N}])exit(?:ed)?(?:[ _-](?:with|code|status))*["']?[\s:=(]*$/u;
 /** Without what differs from one time to the next, so that the same error is found again. */
-const pattern = (text: string) => text.toLowerCase().replace(/[\p{L}\p{N}_-]+/gu, (word) => (/\p{N}/u.test(word) ? "#" : word)).slice(0, WHY);
+const pattern = (text: string) => text.toLowerCase().replace(/[\p{L}\p{N}_-]+/gu, (word, at: number, all: string) => {
+  if (!/\p{N}/u.test(word)) return word;
+  const before = all.slice(Math.max(0, at - 24), at);
+  return (/^[1-5]\d\d$/.test(word) && STATE.test(before)) || (/^-?\d{1,10}$/.test(word) && EXITED.test(before)) || /^http[_-]?[1-5]\d\d$/.test(word) ? word : "#";
+}).slice(0, WHY);
 
 /**
  * Most crashes of a Swift app have the same reason, so where it was counts as well: "<image> <symbol>", three times. Only
@@ -299,6 +308,8 @@ const pattern = (text: string) => text.toLowerCase().replace(/[\p{L}\p{N}_-]+/gu
  */
 const crashedAt = (stack: string) => stack.split("\n").slice(0, 3).map((line) => line.replace(/\b0x[0-9a-f]+\b/gi, "#").replace(/ \+ \d+$/, ""));
 
+/** "async Host.start", "new Promise", "Object.run [as call]". Other words with spaces between them are no name of a function. */
+const NAMED = /^(?=.{1,120}$)(?:(?:async|new|get|set) )*[\w$.<>#]+(?: \[as [\w$.<>#]+\])?$/;
 /** The frames of a stack: names of our functions and places. The message above them is not repeated. */
 function frames(stack: string): string {
   const out: string[] = [];
@@ -311,7 +322,7 @@ function frames(stack: string): string {
       const named = line.endsWith(")") ? /^at (.*?) \(((?:file:|node:|native|index |<anonymous>|eval |[/\\]|[A-Za-z]:|src[/\\]|scripts[/\\]|node_modules[/\\]).*)\)$/.exec(ownPlaces(line)) : null;
       const place = sourcePlace(named ? named[2]! : ownPlaces(line).replace(/^at (?:async )?/, ""));
       if (!place) continue;
-      const name = named ? (/^[\w$.<>[\] #]{1,120}$/.test(named[1]!) ? named[1]! : "[name]") : /^at async /.test(line) ? "async" : "";
+      const name = named ? (NAMED.test(named[1]!) ? named[1]! : "[name]") : /^at async /.test(line) ? "async" : "";
       clean = named ? `at ${name} (${place})` : `at ${name ? `${name} ` : ""}${place}`;
     }
     if (!clean) continue;
@@ -437,7 +448,7 @@ const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catc
 /** The end of the work was asked for, or nothing went wrong in it. */
 const ASKED_FOR = new Set(["user_stopped", "permission_denied", "permission_required", "host_restart"]);
 const LIMIT = "Runtime limit reached", PLAN = "The team plan could not be installed";
-const WATCHED = new Set(["task.failed", "task.stopped", "mission.failed", "mission.step.failed", "mission.waiting_for_user", "research.failed", "goal.needs_owner"]);
+const WATCHED = new Set(["task.failed", "task.stopped", "mission.failed", "mission.step.failed", "mission.waiting_for_user", "research.failed", "goal.needs_owner", "skydive.failed", "trigger.failed"]);
 /** Texts anywhere in the parameters of a step. */
 function texts(value: unknown, out: string[] = [], depth = 0): string[] {
   if (typeof value === "string") { if (out.length < 200) out.push(value); }
@@ -506,7 +517,8 @@ export class ErrorReports {
     if (report) {
       report.count++; report.stack ??= clean.stack; report.firstAt = Math.min(report.firstAt, at);
       if (at >= report.lastAt) { report.lastAt = at; report.lastVersion = version; }
-      if (back) { report.status = "open"; report.fixedAt = null; report.reopened++; }
+      // It is another happening than the one that was repaired, perhaps at another place: the old one would lead to the old place.
+      if (back) { report.status = "open"; report.fixedAt = null; report.reopened++; report.why = clean.why; report.stack = clean.stack; }
     } else {
       report = { ...clean, status: "open", count: 1, firstAt: at, lastAt: at, version, lastVersion: version, fixedAt: null, reopened: 0 };
       if (reports.size >= KEPT) {
@@ -569,7 +581,9 @@ export class ErrorReports {
     const command = owner.subsystem === "http-command", action = command && NAME.test(owner.action ?? "") ? owner.action! : null;
     hide = [...hide, ...this.wordsFor(owner)];
     const answer = owner.taskId ? this.read(() => this.sources?.task(owner.taskId!)?.output) : "";
-    this.record({ kind: command ? "command_failed" : "work_failed", what: action ? whatFor(action) : command ? "A command" : PARTS.get(owner.subsystem) ?? (owner.missionId ? MISSION : owner.taskId ? TASK : "A part of Bunny's service"), where: action ?? owner.subsystem, why: told(error), stack: stackOf(error), hide, answer: answer ?? "" });
+    // An ability of a mission often throws the first line that a program has written.
+    const ours = owner.capabilityRunId || isAbility(owner.subsystem) ? abilityWords(owner.subsystem, error) : null;
+    this.record({ kind: command ? "command_failed" : "work_failed", what: action ? whatFor(action) : command ? "A command" : PARTS.get(owner.subsystem) ?? (owner.missionId ? MISSION : owner.taskId ? TASK : "A part of Bunny's service"), where: action ?? owner.subsystem, why: ours ?? told(error), stack: stackOf(error), ...(ours ? {} : { hide, answer: answer ?? "" }) });
     for (const [kind, id] of [["task", owner.taskId], ["step", owner.stepId], ["mission", owner.missionId]] as const) {
       if (!id) continue;
       if (this.said.size >= 500) this.said.delete(this.said.keys().next().value!);
@@ -631,36 +645,40 @@ export class ErrorReports {
       if (!task || task.mission || task.tools) return;
       // The words of a limit are ours. What follows them in the event is about the process.
       if (event.type === "task.stopped") return work(TASK, "tasks", task.stopReason?.startsWith(LIMIT) ? task.stopReason : `${LIMIT}.`, true, []);
-      if (!told(`task:${task.id}`, task.error ?? "")) work(TASK, "tasks", task.error ?? "", (task.error ?? "").startsWith(LIMIT), this.ofTask(task), task.output);
+      const ours = taskWords(task);
+      if (!told(`task:${task.id}`, task.error ?? "")) work(TASK, "tasks", ours ?? task.error ?? "", (task.error ?? "").startsWith(LIMIT), ours ? [] : this.ofTask(task), ours ? "" : task.output);
     } else if (event.type === "mission.step.failed") {
       const id = /\(step ([\w-]+)\)$/.exec(event.detail)?.[1], step = mission && id ? sources.steps(mission).find((one) => one.id === id) : undefined, failure = step?.failure;
       // Work that waits for a failed step is no error of its own, and a step that Bunny replaces is being repaired.
       if (!step || !failure || ASKED_FOR.has(failure.category) || failure.category === "dependency_failed" || step.team?.supersededBy) return;
       // The second try often fails only because the provider of the first one is left out. The first one then says what broke.
       const first = failure.category === "provider_unavailable" ? step.attempts?.find((one) => one.outcome === "failed" && one.category && one.category !== failure.category && !ASKED_FOR.has(one.category)) : undefined;
-      const why = first ? `${first.detail}${CAUSE}${failure.detail}` : failure.detail, taskId = first?.taskId ?? step.taskId;
+      const taskId = first?.taskId ?? step.taskId;
       if ([`step:${step.id}`, `mission:${mission}`, `task:${taskId}`].some((key) => told(key, (first ?? failure).detail))) return;
-      work(MISSION, "missions", why, (first ?? failure).category === "timeout", why.startsWith(LIMIT) && !first ? [] : this.ofMission(mission!), taskId ? this.read(() => sources.task(taskId)?.output) : "");
+      // What a program, a page or a model wrote stands on the same line as our words. So only a text of ours is taken, and one from a provider is cleaned.
+      const parts = (first ? [{ category: first.category!, detail: first.detail }, failure] : [failure]).map((one) => ({ ours: stepWords(step, one), detail: one.detail }));
+      const why = parts.map((part) => part.ours ?? part.detail).join(CAUSE), ours = parts.every((part) => part.ours !== null);
+      work(MISSION, "missions", why, (first ?? failure).category === "timeout", ours || (why.startsWith(LIMIT) && !first) ? [] : this.ofMission(mission!), taskId && !ours ? this.read(() => sources.task(taskId)?.output) : "");
     } else if (event.type === "mission.failed") {
       const failure = mission ? sources.mission(mission)?.failure : null;
       if (!failure || ASKED_FOR.has(failure.category) || told(`mission:${mission}`, failure.detail)) return;
-      if (failure.stepId && sources.steps(mission!).some((step) => step.id === failure.stepId && step.state === "failed")) return;
-      work(MISSION, "missions", failure.detail, failure.category === "timeout" || /^Mission runtime limit/.test(failure.detail), this.ofMission(mission!));
+      const step = failure.stepId ? sources.steps(mission!).find((one) => one.id === failure.stepId) : undefined, ours = step ? stepWords(step, failure) : null;
+      if (step?.state === "failed") return;
+      work(MISSION, "missions", ours ?? failure.detail, failure.category === "timeout" || /^Mission runtime limit/.test(failure.detail), ours ? [] : this.ofMission(mission!));
     } else if (event.type === "mission.waiting_for_user") {
       const at = event.detail.indexOf(PLAN);
-      if (at >= 0) work(MISSION, "missions", event.detail.slice(at), false, mission ? this.ofMission(mission) : []);
+      if (at >= 0) work(MISSION, "missions", planWords(event.detail.slice(at)), false, []);
     } else if (event.type === "research.failed") {
       const run = sources.research(), why = run?.error ?? "";
       const known = [...this.said.keys()].some((key) => key.startsWith("task:") && told(key, why) && !!this.read(() => sources.task(key.slice(5))?.tools));
       if (run && !known) work(RESEARCH, "research", why, /^(?:It took longer than|Runtime limit)/.test(why), [run.question, ...run.parts.map((part) => part.question)]);
+    } else if (event.type === "skydive.failed") {
+      work("A SkyDive", "skydive", "A SkyDive failed. What it said may be private and is left out.", false, []);
+    } else if (event.type === "trigger.failed") {
+      work("A trigger", "triggers", "A trigger failed. What it said may be private and is left out.", false, []);
     } else {
       const run = sources.goal();
-      if (run) {
-        const raw = run.reason ?? "";
-        // After the fixed opening sentence of a goal pause, the rest is a model summary or a file check.
-        const why = /^(Paused after \d+ rounds of improvement\.)/.exec(raw)?.[1] ?? raw;
-        work(GOAL, "goals", why, /^The time limit/.test(raw), [run.goal, ...(run.guidance ?? [])]);
-      }
+      if (run) work(GOAL, "goals", run.reason ? goalWords(run.reason) : "", /^The time limit/.test(run.reason ?? ""), []);
     }
   }
 
