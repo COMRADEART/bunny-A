@@ -8,6 +8,7 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { HostEvent } from "./contracts.ts";
 import { ErrorReports, readReports, runningVersion, whatFor, wordsOf, type ErrorReport, type Found, type WorkSources } from "./error-reports.server.ts";
+import { abilityWords, goalWords, isAbility, planWords, stepWords, taskWords } from "./error-own-words.ts";
 import { CommandRefusedError, HostContainment, HostUnavailableError, registerDiagnosticSecret, safeError, type FailureIncident } from "./failure.server.ts";
 import { GoalEngine, type GoalDeps } from "./goal-run.server.ts";
 import { hostWithModels, type Body } from "./host-with-models.fixture.ts";
@@ -869,5 +870,49 @@ test("npm run errors prints the open ones, newest first, and changes nothing", (
     assert.match(run().text, /no open errors/i);
     writeFileSync(r.file, "{");
     assert.deepEqual([run().code, /cannot be read/.test(run().text)], [1, true]);
+  } finally { r.clean(); }
+});
+
+test("error-own-words keeps only our own sentences across tasks, steps, plans, goals, and abilities", () => {
+  // taskWords: verification checks and persistent tasks never leak private text; provider errors pass through for cleaning.
+  assert.equal(taskWords({ error: "No local model" }), null);
+  assert.equal(taskWords({ error: 'Bunny-A verification failed: Bunny-A read /Users/bob/diary.txt: "secret"' }), "Bunny's own check of the task failed: the file does not hold exactly the expected text.");
+  assert.equal(taskWords({ error: "Bunny-A verification failed: something custom from secret.txt" }), "Bunny's own check of the task failed: what it said may be private and is left out.");
+  assert.equal(taskWords({ error: "The task used its model-call budget.", persistentTaskId: "p1" }), "The task used its model-call budget.");
+  assert.match(taskWords({ error: "Secret owner crash in diary.md", persistentTaskId: "p1" }) ?? "", /^A task with several agents failed\./);
+
+  // stepWords: terminal commands keep only the safe program name and exit code.
+  assert.equal(stepWords({ executor: { kind: "capability", action: "terminal.exec", params: { command: "node", args: ["secret.js"] } } } as unknown as MissionStep, { category: "capability_failed", detail: "node secret.js exited with 1.\nDear Rosalind" }), "node … exited with 1.");
+  assert.equal(stepWords({ executor: { kind: "capability", action: "filesystem.read" } } as unknown as MissionStep, { category: "capability_failed", detail: "Private leaked content" }), "A step with filesystem.read failed (capability_failed). What it said may be private and is left out.");
+  assert.equal(stepWords({ executor: { kind: "model" } } as unknown as MissionStep, { category: "verification_failed", detail: "git diff: no changes; artifact report: missing" }), "Bunny's own check of the step failed: git diff: no changes; a result is missing.");
+
+  // planWords and goalWords: known rules pass, unknown free text is replaced.
+  assert.equal(planWords("No step can run."), "No step can run.");
+  assert.equal(planWords("Private plan about Grandma"), "The team plan could not be installed.");
+  assert.equal(goalWords("Paused after 12 rounds of improvement. Grandma Rosalind is missing."), "Paused after 12 rounds of improvement.");
+  assert.equal(goalWords("Ollama returned HTTP 500: model requires more system memory"), "Ollama returned HTTP 500: the model requires more memory than is available.");
+  assert.match(goalWords("Unexpected secret sentence about Alex") ?? "", /^The goal was paused\./);
+
+  // abilityWords and isAbility: only known rules survive.
+  assert.equal(isAbility("git"), true);
+  assert.equal(isAbility("unknown"), false);
+  assert.equal(abilityWords("git", { name: "Error", message: "Merge conflicted: secret.md" }), "Merge conflicted.");
+  assert.match(abilityWords("git", { name: "Error", message: "Private stdout from repo" }), /^An ability of Bunny failed\./);
+});
+
+test("skydive.failed and trigger.failed record generic safe reports without private detail", async () => {
+  const r = rig();
+  try {
+    const reports = r.open();
+    const sources: WorkSources = {
+      committed: () => true, task: () => null, mission: () => null, steps: () => [], research: () => null, goal: () => null,
+    };
+    reports.attach(() => {}, sources);
+    reports.saw({ sequence: 1, at: 0, type: "skydive.failed", taskId: null, missionId: null, detail: "SkyDive failed at 30,000 ft: Secret Alex diary" });
+    reports.saw({ sequence: 2, at: 0, type: "trigger.failed", taskId: null, missionId: null, detail: "Trigger failed for Grandma Rosalind" });
+    await new Promise<void>((done) => setImmediate(() => setImmediate(done)));
+    const list = reports.list().reports;
+    assert.equal(list.length, 2);
+    assert.doesNotMatch(JSON.stringify(list), /Alex|Rosalind|Grandma|diary/i);
   } finally { r.clean(); }
 });

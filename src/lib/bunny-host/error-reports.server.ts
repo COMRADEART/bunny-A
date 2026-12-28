@@ -448,7 +448,7 @@ const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catc
 /** The end of the work was asked for, or nothing went wrong in it. */
 const ASKED_FOR = new Set(["user_stopped", "permission_denied", "permission_required", "host_restart"]);
 const LIMIT = "Runtime limit reached", PLAN = "The team plan could not be installed";
-const WATCHED = new Set(["task.failed", "task.stopped", "mission.failed", "mission.step.failed", "mission.waiting_for_user", "research.failed", "goal.needs_owner"]);
+const WATCHED = new Set(["task.failed", "task.stopped", "mission.failed", "mission.step.failed", "mission.waiting_for_user", "research.failed", "goal.needs_owner", "skydive.failed", "trigger.failed"]);
 /** Texts anywhere in the parameters of a step. */
 function texts(value: unknown, out: string[] = [], depth = 0): string[] {
   if (typeof value === "string") { if (out.length < 200) out.push(value); }
@@ -672,6 +672,10 @@ export class ErrorReports {
       const run = sources.research(), why = run?.error ?? "";
       const known = [...this.said.keys()].some((key) => key.startsWith("task:") && told(key, why) && !!this.read(() => sources.task(key.slice(5))?.tools));
       if (run && !known) work(RESEARCH, "research", why, /^(?:It took longer than|Runtime limit)/.test(why), [run.question, ...run.parts.map((part) => part.question)]);
+    } else if (event.type === "skydive.failed") {
+      work("A SkyDive", "skydive", "A SkyDive failed. What it said may be private and is left out.", false, []);
+    } else if (event.type === "trigger.failed") {
+      work("A trigger", "triggers", "A trigger failed. What it said may be private and is left out.", false, []);
     } else {
       const run = sources.goal();
       if (run) work(GOAL, "goals", run.reason ? goalWords(run.reason) : "", /^The time limit/.test(run.reason ?? ""), []);
