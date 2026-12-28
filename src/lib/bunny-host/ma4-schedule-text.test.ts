@@ -422,3 +422,18 @@ test("QW-A parser handles 10,000-character input immediately with no slow regex"
   }
   assert.ok(elapsed < 50, `expected < 50 ms, took ${elapsed.toFixed(1)} ms`);
 });
+
+test("again at <time> and every single day are accepted cleanly", () => {
+  const again = parseSchedule("remind me to call Sam again at 18:00", WINTER);
+  assert.ok(again.ok, again.ok ? "" : again.problem);
+  if (again.ok) {
+    assert.deepEqual(again.spec.trigger, { type: "once", at: "2026-12-27T18:00", timeZone: "UTC" });
+    assert.deepEqual(again.spec.action, { type: "remind", text: "call Sam again" });
+  }
+  const single = parseSchedule("every single day at 9:00 stand up", WINTER);
+  assert.ok(single.ok, single.ok ? "" : single.problem);
+  if (single.ok) {
+    assert.equal(single.spec.trigger.type, "daily");
+    assert.deepEqual(single.spec.action, { type: "remind", text: "stand up" });
+  }
+});

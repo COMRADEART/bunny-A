@@ -50,8 +50,10 @@ final class AppStore: ObservableObject {
     private var chatSaveTask: Task<Void, Never>? = nil
     @Published var chatSending: Bool = false
     @Published var activeChatTaskId: String? = nil
-    /// The one the owner pressed Stop for, until the Host has answered.
+    /// The one the owner pressed Stop for, until it ends or Stop fails.
     private var stoppingChatTaskId: String? = nil
+    /// True when Stop was pressed after sending a chat message, before the Host returned its task id.
+    private var stopPendingBeforeTaskId: Bool = false
     @Published var selectedSpeakerSlot: Int = 0 // 0 = Bunny, 1..4 = Personal Agents
     @Published var selectedModelId: String = "auto"
     @Published var localOnly: Bool = true
@@ -1962,6 +1964,7 @@ final class AppStore: ObservableObject {
 
         let sub = await sendCommand("submit", data: payload)
         guard sub.ok else {
+            stopPendingBeforeTaskId = false
             chatMessages.append(ChatMessage(speaker: "Bunny", isUser: false, text: "Refused: \(sub.error ?? "Unknown error")", mode: effectiveMode))
             return
         }
@@ -1971,10 +1974,12 @@ final class AppStore: ObservableObject {
         let model = jsonStr(taskObj, "model")
         let state = jsonStr(taskObj, "state")
         activeChatTaskId = taskId
+        let stopEarly = stopPendingBeforeTaskId
+        stopPendingBeforeTaskId = false
 
         let isLocalLaunch = (provider == "ollama" && !model.contains(":cloud") && !model.contains("-cloud"))
         var waitsForOwner = state == "waiting_for_approval"
-        if waitsForOwner && isLocalLaunch { waitsForOwner = !(await sendCommand("approve", data: ["id": taskId])).ok }
+        if !stopEarly && waitsForOwner && isLocalLaunch { waitsForOwner = !(await sendCommand("approve", data: ["id": taskId])).ok }
 
         let answer = ChatMessage(
             speaker: "Bunny",
@@ -1988,7 +1993,9 @@ final class AppStore: ObservableObject {
             note: note
         )
         chatMessages.append(answer)
+        if stopEarly { Task { await stopActive() } }
         await followAnswer(of: taskId, in: answer, waitsForOwner: waitsForOwner)
+        if stoppingChatTaskId == taskId { stoppingChatTaskId = nil }
         activeChatTaskId = nil
     }
 
@@ -2078,9 +2085,17 @@ final class AppStore: ObservableObject {
             stoppingChatTaskId = id
             let res = await sendCommand("stop", data: ["id": id, "reason": "user_stop"])
             await refreshState()
-            if stoppingChatTaskId == id { stoppingChatTaskId = nil }
-            // It may have ended by itself in the same moment; then there is nothing to say.
-            if !res.ok && !hasEnded(id) { showToast("It could not be stopped: \(res.error ?? "Bunny did not say why.")") }
+            // Keep stoppingChatTaskId set until followAnswer finishes if Stop succeeded or the task already ended,
+            // so a quick second click does not send a duplicate stop command.
+            if !res.ok && !hasEnded(id) {
+                if stoppingChatTaskId == id { stoppingChatTaskId = nil }
+                showToast("It could not be stopped: \(res.error ?? "Bunny did not say why.")")
+            }
+            return
+        }
+        if chatSending {
+            // Stop was pressed while submit is still in flight; never stop an unrelated mission.
+            stopPendingBeforeTaskId = true
             return
         }
         guard let item = activeStoppableItem else {
