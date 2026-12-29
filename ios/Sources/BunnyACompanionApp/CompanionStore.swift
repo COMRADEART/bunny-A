@@ -153,6 +153,7 @@ final class CompanionStore: ObservableObject {
                         self.errorBanner = failure.message
                         self.transportMode = "Offline"
                         self.stopPolling()
+                        self.unpairProblem = nil
                         try? self.store.erase()
                         self.session = nil
                         self.statusLine = "Pairing required"
@@ -307,7 +308,10 @@ final class CompanionStore: ObservableObject {
         }
         isUnpairing = false
         // A slow reply is about the old pairing only; meanwhile there may be a new one.
-        guard session == current else { return }
+        guard session == current else {
+            if isInForeground { startPolling() }
+            return
+        }
         if let problem {
             // Erasing now would leave the workstation trusting a device nobody can revoke from here.
             unpairProblem = "\(problem) This device kept its pairing."
