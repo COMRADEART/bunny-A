@@ -18,8 +18,8 @@ final class ChatTurn {
 
     static final long TRACK_LIMIT_MS = 10 * 60_000;
     static final String GONE_TEXT = "The workstation restarted or changed after this message, so its outcome can no longer be confirmed from the phone. Check Tasks here or on your workstation.";
-    /** The Host's device projection (publicTask) withholds model output, so an empty field is not an empty answer. */
-    static final String NO_OUTPUT = "Completed on the workstation. No answer text reached this phone: the Host does not send model output to paired devices. Read the answer on your workstation.";
+    /** The Host sends only answers of a local model to chats of this phone, so an empty field is not an empty answer. */
+    static final String NO_OUTPUT = "Completed on the workstation, but its answer was not sent to this phone. Read it on your workstation.";
     static final String UNKNOWN_TEXT = "This message may have reached the workstation and may be running. It was not sent again. Check the workstation before sending it again.";
 
     final long id;

@@ -8,12 +8,13 @@ import { DatabaseSync } from "node:sqlite";
 import { request as httpRequest } from "node:http";
 import { startHost } from "./http.server.ts";
 import { providerBase } from "./adapters.server.ts";
-import type { AdapterResult, ProviderAdapter } from "./contracts.ts";
+import type { AdapterResult, HostSnapshot, ProviderAdapter } from "./contracts.ts";
+import { pageSnapshot } from "./presentation.ts";
 import type { OrchTask, ProviderId, ProviderLive } from "../orch/types.ts";
 import { probeOllama } from "../orch/exec.server.ts";
 import type { AgentSnapshot } from "./agent-types.ts";
 import { FilesystemCapability, GitCapability, TerminalCapability } from "../bunny-missions/capabilities/local.server.ts";
-import { DEVICE_IDLE_MS, DEVICE_SESSION_MS, hidePaths, OperationLedger, WindowLimiter } from "./device-authority.server.ts";
+import { DEVICE_ANSWER_LENGTH, DEVICE_ANSWERS, DEVICE_IDLE_MS, DEVICE_SESSION_MS, hidePaths, OperationLedger, WindowLimiter, withOwnAnswers } from "./device-authority.server.ts";
 
 /**
  * M-A-3 T9: the paired-device boundary at the real Host HTTP surface, with real paired device credentials on
@@ -843,4 +844,65 @@ test("pairing grants exactly one device and expires at ten minutes, including ti
     assert.equal(await pair(replaced), 403);
     assert.equal(await pair(latest), 200);
   } finally { clock.mock.restore(); await f.close(); }
+});
+
+test("a paired device reads the answers to its own chats and no other model text", async () => {
+  const f = await fixture();
+  try {
+    const mine = await f.pair("Kitchen phone"), other = await f.pair("Other phone");
+    const chat = async (token: string | undefined, override = "ollama") => {
+      const id = (await f.api("submit", { prompt: "What is the capital?", mode: "fast", override }, token)).body.task!.id;
+      return f.host.manager.snapshot(0).tasks.find((task) => task.id === id)!;
+    };
+    const finish = (task: OrchTask, output: string, more: Partial<OrchTask> = {}) => {
+      let row = task;
+      for (const state of ["launching", "running"] as const) row = f.host.manager.update(row, { state }, "agent.started", "working") ?? { ...row, state };
+      f.host.manager.update(row, { state: "completed", finishedAt: Date.now(), output, ...more }, "task.completed", "done");
+    };
+    const own = await chat(mine.token);
+    finish(own, "OWN_ANSWER, see /Users/owner/notes.txt and password=hunter2hunter2 api_key=sk-abcdefghijklmnopqrstuvwxyz123456");
+    const secrets: string[] = [];
+    const withheld = async (label: string, token: string | undefined, override?: string, more?: Partial<OrchTask>) => { const text = `WITHHELD_${label}`; secrets.push(text); finish(await chat(token, override), text, more); };
+    await withheld("OTHER_PHONE", other.token);
+    await withheld("OWNER", undefined);
+    await withheld("AGENT_WITH_TOOLS", mine.token, "claude");
+    await withheld("HOSTED_MODEL", mine.token, "ollama", { model: "gpt-oss:120b-cloud" });
+    await withheld("RUNNING", mine.token, "ollama", { state: "running", finishedAt: null });
+    await withheld("FAILED", mine.token, "ollama", { state: "failed" });
+    await withheld("SPOKEN", mine.token, "ollama", { routingPrompt: "spoken words" });
+    await withheld("RESEARCH", mine.token, "ollama", { tools: ["web"] } as unknown as Partial<OrchTask>);
+
+    const view = (await f.state(mine.token)).body as unknown as HostSnapshot, text = JSON.stringify(view);
+    const answer = view.tasks.find((task) => task.id === own.id)!.output;
+    assert.match(answer, /^OWN_ANSWER, see \[Host path\]/);
+    assert.doesNotMatch(answer, /owner|sk-abcdef/);
+    for (const secret of secrets) assert.ok(!text.includes(secret), secret);
+    // Another device, a stream and the answer to a command carry nothing more.
+    assert.ok(!JSON.stringify((await f.state(other.token)).body).includes("OWN_ANSWER"));
+    const answered = JSON.stringify((await f.api("submit", { prompt: "Next", mode: "fast", override: "ollama" }, mine.token)).body);
+    for (const secret of secrets) assert.ok(!answered.includes(secret), secret);
+    assert.ok(!new TextDecoder().decode((await (await f.stream(mine.token)).body!.getReader().read()).value).includes("OWN_ANSWER"));
+
+    // The phone's web page passes on what the Host allowed; the workstation's own page is reduced as before.
+    assert.equal(pageSnapshot(view).tasks.find((task) => task.id === own.id)!.output, answer);
+    assert.ok(!JSON.stringify(pageSnapshot((await f.state()).body as unknown as HostSnapshot)).includes("OWN_ANSWER"));
+
+    // Paired again, it is a new device. Revoked, it reads nothing at all.
+    const again = await f.pair("Kitchen phone");
+    assert.ok(!JSON.stringify((await f.state(again.token)).body).includes("OWN_ANSWER"));
+    await f.api("device.revoke", { id: mine.deviceId });
+    assert.equal((await f.state(mine.token)).status, 401);
+  } finally {
+    await f.close();
+  }
+});
+
+test("answers for a device are the newest ones, shortened", () => {
+  const task = (n: number, output = `answer ${n}`) => ({ id: `t${n}`, createdAt: n, state: "completed", provider: "ollama", model: "m:1b", output, submittedBy: { deviceId: "d", name: "Phone" } }) as OrchTask;
+  const tasks = Array.from({ length: DEVICE_ANSWERS + 3 }, (_, n) => task(n, n === DEVICE_ANSWERS + 2 ? "x".repeat(DEVICE_ANSWER_LENGTH + 5) : undefined));
+  const blank = { tasks: tasks.map((row) => ({ ...row, output: "" })) } as HostSnapshot;
+  const got = withOwnAnswers(blank, tasks, { id: "d" }).tasks;
+  assert.deepEqual(got.filter((row) => row.output).map((row) => row.id), tasks.slice(3).map((row) => row.id));
+  assert.match(got.at(-1)!.output, /^x{20000}…\n\nThe rest is on your workstation\.$/);
+  assert.ok(withOwnAnswers(blank, tasks, { id: "d" }, ["m:1b"]).tasks.every((row) => !row.output), "a hosted model behind a local name");
 });

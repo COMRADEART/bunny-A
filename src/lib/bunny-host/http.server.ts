@@ -28,7 +28,7 @@ import type { HostSample } from "../orch/types.ts";
 import type { EventEmitter } from "node:events";
 import { stopOwnedChildren } from "./owned-processes.server.ts";
 import { workReader } from "./work-lifecycle.server.ts";
-import { dashboardSnapshot, publicEventDetail, projectHostActivity } from "./presentation.ts";
+import { dashboardSnapshot, publicEventDetail, publicTask, projectHostActivity } from "./presentation.ts";
 import { ErrorReports, isCommandName, wordsOf } from "./error-reports.server.ts";
 import { releaseIdentity } from "./release-identity.server.ts";
 import { AGENT_ACTIONS, AGENT_LIMITS, AgentRuntime, agentCommand } from "./agent-runtime.server.ts";
@@ -121,7 +121,7 @@ import { BOX_ACTIONS, BoxManager, type BoxAction, type BoxDeps } from "./ma4/box
 import {
   actorOf, APPROVAL_ON_HOST, assertDeviceAction, authenticateDevice, CodedRefusal, deviceArtifactRead, deviceExpiresAt, DEVICE_SESSION_MS,
   deviceMayLaunch, DevicePresence, deviceSnapshot, deviceStillValid, DeviceStreams, deviceTask, ensureDeviceSchema,
-  hidePaths, hostId as stableHostId, mutating, OPERATION_ID, OperationLedger, viewerOf, WindowLimiter,
+  hidePaths, hostId as stableHostId, mutating, OPERATION_ID, OperationLedger, viewerOf, WindowLimiter, withOwnAnswers,
   WorkstationRequiredError, type DevicePrincipal, type OperationState, type Principal,
 } from "./device-authority.server.ts";
 
@@ -1933,7 +1933,8 @@ async function openHost(
       const { personalAgentContext: _private, harnesses: _harnesses, sessionLedger: _ledger, scheduler: _scheduler, routingLearning: _learning, routingLedger: _routingLedger, voicePersonalization: _voicePreferences, ...shared } = withVerdicts;
       // The errors of this Bunny are for the owner at the workstation, not even that there was one.
       const events = shared.events.filter((event) => event.type !== "error.reported");
-      const device = dashboardSnapshot(deviceSnapshot({ ...shared, events }, principal, presence));
+      const device = withOwnAnswers(dashboardSnapshot(deviceSnapshot({ ...shared, events }, principal, presence)), base.tasks, principal,
+        base.providers.find((provider) => provider.id === "ollama")?.remoteModels);
       // M-A-3 T13: a device reads its slots only. The bindable list is a workstation Studio concern and reaches
       // beyond the Agents a device is shown (finished Agents are trimmed for devices), so it never leaves the workstation.
       if (!device.personalAgents) return device;
@@ -3930,7 +3931,7 @@ async function openHost(
       }
       json(res, {
         snapshot: projected,
-        task: device && task ? projected.tasks.find((row) => row.id === task!.id) ?? deviceTask(task) : task,
+        task: device && task ? projected.tasks.find((row) => row.id === task!.id) ?? publicTask(deviceTask(task)) : task,
         pairCode,
         session,
         ...extra,

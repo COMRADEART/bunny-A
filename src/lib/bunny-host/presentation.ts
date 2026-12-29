@@ -653,6 +653,17 @@ const DASHBOARD_DATA_ACTIONS = ["action.inspect", "action.receipts", "connector.
   // Pages that wait for the answer itself: without it nothing is shown or saved. The Host answers all of these on the workstation only.
   "securityround.start", "securityround.report", "securityround.apply", "ui.design.create", "ui.design.refine", "ui.version.get", "ui.version.polish",
   "ui.version.retry", "ui.version.save", "box.start", "box.exec", "lotus.export"];
+/**
+ * What a page gets from a reply of the Host. For a paired browser the Host has already decided which answers it may read
+ * (`withOwnAnswers`), so those stay; everything else is reduced as before. The workstation's own page is not a device.
+ */
+export function pageSnapshot(snapshot: HostSnapshot): HostSnapshot {
+  const page = dashboardSnapshot(snapshot);
+  if (snapshot.viewer?.kind !== "device") return page;
+  const answers = new Map(snapshot.tasks.filter((task) => task.output && task.submittedBy).map((task) => [task.id, task.output]));
+  return { ...page, tasks: page.tasks.map((task) => (answers.has(task.id) ? { ...task, output: answers.get(task.id)! } : task)) };
+}
+
 /** Only the fields used by the dashboard cross its command boundary. Private session/capability data stays local. */
 export function dashboardCommand<
   T extends { snapshot?: HostSnapshot; task?: OrchTask; mission?: MissionView; pairCode?: string ;
@@ -661,7 +672,7 @@ export function dashboardCommand<
   },
 >(result: T, projectAction?: string) {
   // M-A-3 T10: voice responses carry only {data: VoiceSnapshot} and no dashboard snapshot.
-  const snapshot = result.snapshot ? dashboardSnapshot(result.snapshot) : undefined;
+  const snapshot = result.snapshot ? pageSnapshot(result.snapshot) : undefined;
   const voiceData = VOICE_ACTIONS.has(projectAction ?? "") && result.data !== undefined;
   return {
     ...(snapshot ? { snapshot } : {}),

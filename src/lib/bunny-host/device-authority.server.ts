@@ -8,6 +8,7 @@ import type { ProjectDetail } from "./project-types.ts";
 import { connectionDeviceView } from "./connections.ts";
 import { publicTask } from "./presentation.ts";
 import { isRemoteOllamaTag } from "../orch/exec.server.ts";
+import { redactSecrets } from "./ma4/action-broker.server.ts";
 
 /**
  * M-A-3 T9: the Host-side authority for paired devices. A paired device is a thin remote client of
@@ -36,6 +37,29 @@ export const TOOL_FREE_PROVIDERS: ReadonlySet<string> = new Set(["ollama"]);
 export function deviceMayLaunch(task: Pick<OrchTask, "provider" | "model">, remoteModels: readonly string[] = []) {
   const model = task.model ?? "";
   return TOOL_FREE_PROVIDERS.has(task.provider) && !!model && !isRemoteOllamaTag({ name: model }) && !remoteModels.includes(model);
+}
+/** The newest answers a device gets with every state, and how much of each: the state is read again every few seconds. */
+export const DEVICE_ANSWERS = 10;
+export const DEVICE_ANSWER_LENGTH = 20_000;
+/**
+ * Owner decision of 2026-12-29: a paired device may read the answers to the chats it started itself, and no other model
+ * text. The Host stamps `submittedBy` from the authenticated device, so no request can claim another one's chat. Only
+ * finished text of a local model without tools counts: research, missions, spoken turns and agents that work on files
+ * keep theirs on the workstation. A device that is paired again is a new device and does not get its earlier answers.
+ */
+export function deviceMayReadAnswer(task: OrchTask, principal: Pick<DevicePrincipal, "id">, remoteModels: readonly string[] = []) {
+  return task.submittedBy?.deviceId === principal.id && task.state === "completed" && !!task.output.trim()
+    && !task.mission && !task.tools && task.routingPrompt === undefined && deviceMayLaunch(task, remoteModels);
+}
+/** Puts those answers back into a projection that has lost all model text. */
+export function withOwnAnswers(view: HostSnapshot, tasks: readonly OrchTask[], principal: Pick<DevicePrincipal, "id">, remoteModels: readonly string[] = []): HostSnapshot {
+  const answers = new Map(tasks.filter((task) => deviceMayReadAnswer(task, principal, remoteModels))
+    .sort((a, b) => b.createdAt - a.createdAt).slice(0, DEVICE_ANSWERS)
+    .map((task) => {
+      const text = hidePaths(redactSecrets(task.output));
+      return [task.id, text.length > DEVICE_ANSWER_LENGTH ? `${text.slice(0, DEVICE_ANSWER_LENGTH)}…\n\nThe rest is on your workstation.` : text];
+    }));
+  return { ...view, tasks: view.tasks.map((task) => (answers.has(task.id) ? { ...task, output: answers.get(task.id)! } : task)) };
 }
 export const APPROVAL_ON_HOST = "Approval required on Windows Host.";
 

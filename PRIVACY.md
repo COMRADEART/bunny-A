@@ -43,6 +43,10 @@ There are no analytics, advertising, tracking or crash-reporting services in the
 
 The native iOS app stores the pairing token and Host identifier in the device Keychain. The phone browser uses a separate session. Revoke paired devices from the workstation when access is no longer needed.
 
+## Answers on a paired phone
+
+Your computer sends a paired phone the text of an answer only for a chat started on that same phone and written by a model on your computer. Folder paths and recognizable keys are removed first. The mobile apps keep these answers in memory only.
+
 ## Your choices
 
 - Revoke paired devices before uninstalling. Removing local app data does not erase files you exported or data already sent to other providers.
