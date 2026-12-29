@@ -110,9 +110,12 @@ const ONE_DAY_RULES = `Say what a question about opening, hours, tickets or a pr
 - task: it also asks for something to be done, like booking or sending.`;
 const ONE_DAY_KINDS = ["sight", "business", "transport", "market", "person", "software", "fiction", "own", "task"] as const;
 const PUBLIC_KINDS: readonly string[] = ["sight", "business", "transport", "market"];
+/** The owner wants several places read, or means "open" as in open source: the first reply counts. */
+const ASKS_TO_SEARCH = /\b(?:sources?|studies|reports?|citations|compare|find|search|look up|research|articles?|news|analysts?|experts|open[- ](?:models?|weights?|data|standards?))\b/i;
+const PERSONAL = /\b(?:mine|surgery|operation|treat(?:ment|ing)|therapy|diagnos\w+|divorce|custody|salary|wages?|accounts?|debts?|loan|mortgage)\b/i;
 /** One plain question: no second wish, nothing the owner said, and no word against searching. */
 const PLAIN_QUESTION = /^(?:what|when|how much|is|are|does|do|will)\b(?!.*(?:,|\b(?:and|i|me|we|no|not|without|memory)\b))/i;
-const oneDayQuestion = (text: string) => text.length <= 200 && FOR_ONE_DAY.test(text) && OPEN_OR_PRICED.test(text) && !MULTIPLE_SENTENCES.test(text) && !/\b(?:sources?|studies|reports?|citations|compare)\b/i.test(text);
+const oneDayQuestion = (text: string) => text.length <= 200 && FOR_ONE_DAY.test(text) && OPEN_OR_PRICED.test(text) && !MULTIPLE_SENTENCES.test(text) && !ASKS_TO_SEARCH.test(text);
 
 /** Resolve unambiguous wording before asking Ollama for its models and context size. */
 export function decisionFromWords(text: string, before: Exchange | null): Decision | null {
@@ -166,7 +169,7 @@ export async function decideNeed(input: Question): Promise<Decision> {
   if ((needs === "answer" || needs === "research") && !leans && oneDayQuestion(input.text.trim())) {
     const about = await choose(input, ONE_DAY_RULES, "about", ONE_DAY_KINDS, false);
     if (about && !PUBLIC_KINDS.includes(about)) needs = "answer";
-    else if (about && PLAIN_QUESTION.test(input.text.trim()) && !NOT_PUBLIC.test(input.text)) needs = "research";
+    else if (about && PLAIN_QUESTION.test(input.text.trim()) && !NOT_PUBLIC.test(input.text) && !PERSONAL.test(input.text)) needs = "research";
   }
   return needs ? { needs, by: "model", leans } : { needs: "answer", by: "unsure", leans };
 }

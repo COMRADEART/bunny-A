@@ -31,6 +31,7 @@ final class CompanionStore: ObservableObject {
     @Published var isUnpairing: Bool = false
     /// Why the workstation did not confirm the revocation; the owner then decides.
     @Published var unpairProblem: String? = nil
+    var isInForeground = true
     @Published var pendingInviteOrigin: String = ""
     @Published var pendingInviteCode: String = ""
     @Published var inviteNotice: String? = nil
@@ -92,7 +93,7 @@ final class CompanionStore: ObservableObject {
     }
 
     func startPolling() {
-        guard session != nil else { return }
+        guard session != nil, !isUnpairing else { return }
         if pollTask == nil {
             pollTask = Task { [weak self] in
                 while !Task.isCancelled {
@@ -221,6 +222,7 @@ final class CompanionStore: ObservableObject {
                 errorBanner = failure.message
                 transportMode = "Offline"
                 stopPolling()
+                unpairProblem = nil
                 try? store.erase()
                 session = nil
                 statusLine = "Pairing required"
@@ -294,16 +296,22 @@ final class CompanionStore: ObservableObject {
     func unpairAndErase() async {
         guard let current = session, !isUnpairing else { return }
         isUnpairing = true
-        defer { isUnpairing = false }
         stopPolling()
+        var problem: String?
         do {
             try await client.revoke(session: current)
         } catch let failure as HostFailure where failure.kind == .auth {
             // The workstation already refuses this credential: nothing is left to revoke.
         } catch {
+            problem = (error as? HostFailure)?.message ?? "The request failed."
+        }
+        isUnpairing = false
+        // A slow reply is about the old pairing only; meanwhile there may be a new one.
+        guard session == current else { return }
+        if let problem {
             // Erasing now would leave the workstation trusting a device nobody can revoke from here.
-            unpairProblem = "\((error as? HostFailure)?.message ?? "The request failed.") This device kept its pairing."
-            startPolling()
+            unpairProblem = "\(problem) This device kept its pairing."
+            if isInForeground { startPolling() }
             return
         }
         forgetHere()
@@ -312,6 +320,7 @@ final class CompanionStore: ObservableObject {
     /// Erases the pairing on this device only. The workstation still lists the device until the owner revokes it there.
     func forgetHere() {
         stopPolling()
+        unpairProblem = nil
         try? store.erase()
         session = nil
         snapshot = [:]

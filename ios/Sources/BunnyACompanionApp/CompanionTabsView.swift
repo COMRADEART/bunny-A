@@ -1046,7 +1046,13 @@ struct CompanionSettingsTab: View {
                 get: { store.unpairProblem != nil },
                 set: { if !$0 { store.unpairProblem = nil } }
             )) {
-                Button("Try Again") { Task { await store.unpairAndErase() } }
+                Button("Try Again") {
+                    Task {
+                        // Lets this alert close first: a failure at once would ask for the next one too early.
+                        try? await Task.sleep(nanoseconds: 500_000_000)
+                        await store.unpairAndErase()
+                    }
+                }
                 Button("Erase Here Only", role: .destructive) { store.forgetHere() }
                 Button("Keep Pairing", role: .cancel) {}
             } message: {

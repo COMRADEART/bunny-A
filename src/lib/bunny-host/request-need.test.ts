@@ -218,10 +218,13 @@ test("a price or hours on one day: a second question tells public places from pr
     for (about of ["person", "software", "fiction", "own", "task"]) assert.equal(await ask("How much does the wedding of Lena cost now?"), "answer", about);
     // Not one plain question, or the owner's own: the model's "public" alone never sends it to Research.
     first = "answer"; about = "market";
-    for (const text of ["Tell me the price of gold I wrote down for Peter today", "What is the price of gold today, from memory", "What is the price of gold today and email Anna", "Is our museum open tomorrow?"]) assert.equal(await ask(text), "answer", text);
+    for (const text of ["Tell me the price of gold I wrote down for Peter today", "What is the price of gold today, from memory", "What is the price of gold today and email Anna", "Is our museum open tomorrow?", "What does Anna's surgery cost today?", "Is the clinic treating John Miller open tomorrow?", "Is the bank account of John Miller closed now?", "Is mine open now?"]) assert.equal(await ask(text), "answer", text);
     // Nothing else pays for a second question, and work stays work.
     await ask("Explain why the sky is dark at night"); assert.equal(env.asked.length, 1);
     first = "work"; assert.equal(await ask("Put today's opening hours on the page"), "work"); assert.equal(env.asked.length, 1);
+    // An explicit search is never talked down to an answer.
+    first = "research"; about = "own";
+    for (const text of ["Find independent articles on ticket fees today", "What are analysts saying about closing prices on Wall Street today?", "What open models are the best now?"]) assert.equal(await ask(text), "research", text);
     // Without a usable second reply the first one counts.
     first = "research"; about = "nonsense"; assert.equal(await ask("Is the Uffizi Gallery open tomorrow?"), "research");
   } finally { env.close(); }
