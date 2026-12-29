@@ -96,6 +96,18 @@ test("no spelling of the report folder opens it for a device", () => {
       }
     assert.equal(drive.read("SkyDive/own.md").content, "own");
     assert.equal(drive.read("SkyDiver/note.md").content, "shared");
+    // Goals carry the owner's chat with them; a device sees nothing of them, not even the folder.
+    vault.write("Goals/secret-party-1/from-chat.md", { content: "secret words" });
+    for (const path of ["Goals", "goals", "GOALS/secret-party-1", "Goals/secret-party-1/from-chat.md", "Goal\u017F/secret-party-1/from-chat.md"]) { gone(() => drive.read(path), path); gone(() => drive.list(path), path); gone(() => drive.move(path, "x"), path); }
+    gone(() => drive.list("SkyDive/secret.md"), "a list does not tell that a report exists");
+    // Hidden files take no place among the results.
+    for (let n = 0; n < 120; n++) vault.write(`SkyDive/r${n}.md`, { content: "budget" });
+    vault.write("Zoo/budget.md", { content: "shared" });
+    assert.deepEqual(drive.search("budget").map((row) => row.path), ["Zoo/budget.md"]);
+    assert.deepEqual(drive.search("secret"), []);
+    assert.deepEqual(drive.summary().recentFiles.map((row) => row.path).sort(), ["SkyDive/own.md", "SkyDiver/note.md", "Zoo/budget.md"]);
+    vault.remove("Zoo");
+    assert.deepEqual(drive.list("").entries.map((row) => row.path).sort(), ["SkyDive", "SkyDiver"]);
     assert.deepEqual(drive.list("skydive").entries.map((row) => row.path).filter((path) => /secret|deep/i.test(path)), []);
     assert.deepEqual(drive.manifest().entries.map((row) => row.path), ["SkyDive", "SkyDive/own.md", "SkyDiver", "SkyDiver/note.md"]);
     assert.equal(vault.read("SkyDive/secret.md").content, "secret");
