@@ -103,6 +103,7 @@ struct PairingView: View {
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled(true)
                                     .keyboardType(.URL)
+                                    .textContentType(.URL)
                                     .padding(12)
                                     .background(fieldBg)
                                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -122,7 +123,10 @@ struct PairingView: View {
                                 Text("ONE-TIME 10-MINUTE PAIRING CODE")
                                     .font(.caption2.monospaced().bold())
                                     .foregroundStyle(CompanionPalette.muted)
-                                SecureField("Code shown on Workstation", text: $pairCode)
+                                // Not a SecureField: iOS would offer to save the code as a password, over the first screen
+                                // after pairing. It works once, for 10 minutes, and the workstation shows it anyway.
+                                TextField("Code shown on Workstation", text: $pairCode)
+                                    .textContentType(.oneTimeCode)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled(true)
                                     .padding(12)

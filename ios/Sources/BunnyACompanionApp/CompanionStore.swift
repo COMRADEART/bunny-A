@@ -255,7 +255,7 @@ final class CompanionStore: ObservableObject {
             if let m = model { turns[idx].model = m }
             if st == "completed" {
                 turns[idx].state = .completed
-                turns[idx].detail = "Completed"
+                turns[idx].detail = ChatTurnRecord.noOutput
             } else if st == "failed" || st == "stopped" {
                 turns[idx].state = .failed
                 turns[idx].detail = (live["error"] as? String) ?? "Task \(st)"
