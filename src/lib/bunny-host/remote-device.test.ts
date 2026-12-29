@@ -44,7 +44,9 @@ function fakeAdapter(id: ProviderId, model: string) {
       launched.push(task);
       let finish!: (result: AdapterResult) => void;
       const done = new Promise<AdapterResult>((resolve) => (finish = resolve));
-      setTimeout(() => finish({ ok: true, output: "done", exitCode: 0 }), task.prompt.includes("Take your time") ? 60_000 : 5);
+      const long = task.prompt.includes("Take your time");
+      const timer = setTimeout(() => finish({ ok: true, output: "done", exitCode: 0 }), long ? 60_000 : 5);
+      if (long) timer.unref();
       return { done, stop: async () => finish({ ok: false, output: "", stopped: true }) };
     },
   };
