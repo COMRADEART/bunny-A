@@ -65,7 +65,12 @@ test("a paired phone reads the SkyDives it started, not the others, and not thei
     }
     await host.ok("skydrive.share.create", { path: secret });
     for (const [action, data] of [["skydrive.list", { path: "SkyDive" }], ["skydrive.list", { path: "skydive" }], ["skydrive.manifest", {}], ["skydrive.stats", {}], ["skydrive.share.list", {}], ["composer.catalog", {}], ["skydrive.search", { query: "report" }], ["skydrive.search", { query: "md" }],
-      ["composer.prepare", { input: "Read this", attachments: [`skydrive:${secret}`] }]] as const) clean((await host.command(action, data, mine)).body.data, action);
+      ["composer.prepare", { input: "Read this", attachments: [`@skydrive:${secret}`] }]] as const) {
+      const seen = JSON.stringify((await host.command(action, data, mine)).body.data);
+      // An attachment comes back under the name the phone gave; what counts is that nothing of the file does.
+      if (action === "composer.prepare") assert.doesNotMatch(seen, /HIDDENREPORT/, action);
+      else clean(seen, action);
+    }
     assert.match(JSON.stringify((await host.command("skydrive.list", { path: "SkyDive" }, mine)).body.data), new RegExp(own.savedSkyDrivePath));
     assert.match(JSON.stringify((await host.command("skydrive.search", { query: "ownreport" }, mine)).body.data), /OWNREPORT/);
     const trashId = ((await host.ok("skydrive.delete", { path: secret })).data as Body).trashItem.id;
@@ -74,7 +79,9 @@ test("a paired phone reads the SkyDives it started, not the others, and not thei
     // The rest of the drive is shared as before, and the workstation sees everything.
     await host.ok("skydrive.write", { path: "Shared/list.md", content: "milk" });
     assert.equal((await host.command("skydrive.read", { path: "Shared/list.md" }, mine)).body.data.content, "milk");
+    assert.match(JSON.stringify((await host.command("composer.prepare", { input: "Read this", attachments: ["@skydrive:Shared/list.md"] }, mine)).body.data), /milk/);
     await host.ok("skydrive.trash.restore", { trashId });
+    assert.match(JSON.stringify((await host.ok("composer.prepare", { input: "Read this", attachments: [`@skydrive:${secret}`] })).data), /HIDDENREPORT/, "the attachment works for the owner");
     assert.match(JSON.stringify(await host.ok("skydrive.read", { path: secret })), /HIDDENREPORT/);
     assert.equal((await host.state()).skydive.totalCount, 3);
   } finally {
