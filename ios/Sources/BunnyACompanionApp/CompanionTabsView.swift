@@ -1028,6 +1028,7 @@ struct CompanionSettingsTab: View {
                                     .foregroundStyle(CompanionPalette.negative)
                                     .frame(maxWidth: .infinity)
                             }
+                            .disabled(store.isUnpairing)
                         }
                     }
                     .padding(16)
@@ -1040,6 +1041,16 @@ struct CompanionSettingsTab: View {
                 }
             } message: {
                 Text("This revokes the device session on the workstation and deletes the Keychain credential on this device.")
+            }
+            .alert("Revocation not confirmed", isPresented: Binding(
+                get: { store.unpairProblem != nil },
+                set: { if !$0 { store.unpairProblem = nil } }
+            )) {
+                Button("Try Again") { Task { await store.unpairAndErase() } }
+                Button("Erase Here Only", role: .destructive) { store.forgetHere() }
+                Button("Keep Pairing", role: .cancel) {}
+            } message: {
+                Text("\(store.unpairProblem ?? "") If you erase it here only, also revoke this device on your workstation.")
             }
         }
     }

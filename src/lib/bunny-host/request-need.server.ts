@@ -95,6 +95,25 @@ const RULES = `You sort requests to an assistant on the owner's computer. You ne
 - research: many sources must be read and compared, or the owner asks for sources, studies or a thorough report.
 A question asking for current facts from the web is research. A question that also asks you to make a change is work. Explaining how to make a change without doing it is an answer.
 If the owner agrees to work that was offered or described before ("yes, do it"), it is work.`;
+// The sorter alone answered 16 of 24 such questions from memory and offered 5 of 41 private ones to Research.
+// Asked "public or other?" it took nearly everything for "other"; asked for the kind it got 27 of 28.
+const ONE_DAY_RULES = `Say what a question about opening, hours, tickets or a price is about. You never answer it.
+
+- sight: a real museum, sight, park, zoo, library, castle, mountain road or bridge that anybody can visit.
+- business: real shops, banks, offices, stock exchanges or a chain, asked as any customer would.
+- transport: a fare, pass, ticket or toll of a real train, tram, bus, ferry, cable car, road or tunnel.
+- market: today's price of a metal, a fuel, a currency or another public good.
+- person: somebody named or known to the owner: their time, home, health, job, account, purchase, event or agreement.
+- software: an app, a window, a file, a server, a port, a ticket or an issue in a tracker, a chat, a run or a computer.
+- fiction: a game, a film or a story.
+- own: the owner's home, bills, deals, meetings or work.
+- task: it also asks for something to be done, like booking or sending.`;
+const ONE_DAY_KINDS = ["sight", "business", "transport", "market", "person", "software", "fiction", "own", "task"] as const;
+const PUBLIC_KINDS: readonly string[] = ["sight", "business", "transport", "market"];
+/** One plain question: no second wish, nothing the owner said, and no word against searching. */
+const PLAIN_QUESTION = /^(?:what|when|how much|is|are|does|do|will)\b(?!.*(?:,|\b(?:and|i|me|we|no|not|without|memory)\b))/i;
+const oneDayQuestion = (text: string) => text.length <= 200 && FOR_ONE_DAY.test(text) && OPEN_OR_PRICED.test(text) && !MULTIPLE_SENTENCES.test(text) && !/\b(?:sources?|studies|reports?|citations|compare)\b/i.test(text);
+
 /** Resolve unambiguous wording before asking Ollama for its models and context size. */
 export function decisionFromWords(text: string, before: Exchange | null): Decision | null {
   const needs = explicitNeed(text.trim()) ?? (needsNoModel(text) ? "answer" : null);
@@ -142,7 +161,13 @@ export async function decideNeed(input: Question): Promise<Decision> {
   const direct = decisionFromWords(input.text, input.before);
   if (direct) return direct;
   const leans = !!input.before && leansOnChat(input.text);
-  const said = await choose(input, RULES, "needs", KINDS, leans), needs = said === "told" ? "answer" : said;
+  const said = await choose(input, RULES, "needs", KINDS, leans);
+  let needs = said === "told" ? "answer" : said;
+  if ((needs === "answer" || needs === "research") && !leans && oneDayQuestion(input.text.trim())) {
+    const about = await choose(input, ONE_DAY_RULES, "about", ONE_DAY_KINDS, false);
+    if (about && !PUBLIC_KINDS.includes(about)) needs = "answer";
+    else if (about && PLAIN_QUESTION.test(input.text.trim()) && !NOT_PUBLIC.test(input.text)) needs = "research";
+  }
   return needs ? { needs, by: "model", leans } : { needs: "answer", by: "unsure", leans };
 }
 

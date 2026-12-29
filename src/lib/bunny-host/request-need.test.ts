@@ -207,3 +207,22 @@ test("whether a place is open on one day is asked of the sorter, not answered at
   for (const text of ["Is the Uffizi Gallery open tomorrow?", "Is the pharmacy closed tonight?", "What does the ferry cost tomorrow?"]) assert.equal(decisionFromWords(text, null), null, text);
   for (const text of ["Is it rude to leave a party early?", "How do museums decide how much a ticket costs?"]) assert.equal(decisionFromWords(text, null)?.needs, "answer", text);
 });
+
+test("a price or hours on one day: a second question tells public places from private matters", async () => {
+  let first = "answer", about = "sight";
+  const env = await ollama((body) => JSON.stringify(body.format.properties.about ? { about } : { needs: first }));
+  const ask = async (text: string, before: typeof shop | null = null) => { env.asked.length = 0; return (await decideNeed({ text, before, base: env.base, model: "m", context: null, signal })).needs; };
+  try {
+    for (about of ["sight", "business", "transport", "market"]) assert.equal(await ask("Is the Uffizi Gallery open tomorrow?"), "research", about);
+    first = "research";
+    for (about of ["person", "software", "fiction", "own", "task"]) assert.equal(await ask("How much does the wedding of Lena cost now?"), "answer", about);
+    // Not one plain question, or the owner's own: the model's "public" alone never sends it to Research.
+    first = "answer"; about = "market";
+    for (const text of ["Tell me the price of gold I wrote down for Peter today", "What is the price of gold today, from memory", "What is the price of gold today and email Anna", "Is our museum open tomorrow?"]) assert.equal(await ask(text), "answer", text);
+    // Nothing else pays for a second question, and work stays work.
+    await ask("Explain why the sky is dark at night"); assert.equal(env.asked.length, 1);
+    first = "work"; assert.equal(await ask("Put today's opening hours on the page"), "work"); assert.equal(env.asked.length, 1);
+    // Without a usable second reply the first one counts.
+    first = "research"; about = "nonsense"; assert.equal(await ask("Is the Uffizi Gallery open tomorrow?"), "research");
+  } finally { env.close(); }
+});

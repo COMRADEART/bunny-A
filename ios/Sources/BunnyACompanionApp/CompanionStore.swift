@@ -28,6 +28,9 @@ final class CompanionStore: ObservableObject {
     @Published var errorBanner: String? = nil
     @Published var turns: [ChatTurnRecord] = []
     @Published var isPairing: Bool = false
+    @Published var isUnpairing: Bool = false
+    /// Why the workstation did not confirm the revocation; the owner then decides.
+    @Published var unpairProblem: String? = nil
     @Published var pendingInviteOrigin: String = ""
     @Published var pendingInviteCode: String = ""
     @Published var inviteNotice: String? = nil
@@ -289,10 +292,26 @@ final class CompanionStore: ObservableObject {
     }
 
     func unpairAndErase() async {
+        guard let current = session, !isUnpairing else { return }
+        isUnpairing = true
+        defer { isUnpairing = false }
         stopPolling()
-        if let current = session {
-            try? await client.revoke(session: current)
+        do {
+            try await client.revoke(session: current)
+        } catch let failure as HostFailure where failure.kind == .auth {
+            // The workstation already refuses this credential: nothing is left to revoke.
+        } catch {
+            // Erasing now would leave the workstation trusting a device nobody can revoke from here.
+            unpairProblem = "\((error as? HostFailure)?.message ?? "The request failed.") This device kept its pairing."
+            startPolling()
+            return
         }
+        forgetHere()
+    }
+
+    /// Erases the pairing on this device only. The workstation still lists the device until the owner revokes it there.
+    func forgetHere() {
+        stopPolling()
         try? store.erase()
         session = nil
         snapshot = [:]
