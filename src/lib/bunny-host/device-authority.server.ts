@@ -47,13 +47,18 @@ export const DEVICE_ANSWER_LENGTH = 20_000;
  * finished text of a local model without tools counts: research, missions, spoken turns and agents that work on files
  * keep theirs on the workstation. A device that is paired again is a new device and does not get its earlier answers.
  */
-export function deviceMayReadAnswer(task: OrchTask, principal: Pick<DevicePrincipal, "id">, remoteModels: readonly string[] = []) {
+export function deviceMayReadAnswer(task: OrchTask, principal: Pick<DevicePrincipal, "id">, localModels: readonly string[]) {
   return task.submittedBy?.deviceId === principal.id && task.state === "completed" && !!task.output.trim()
-    && !task.mission && !task.tools && task.routingPrompt === undefined && deviceMayLaunch(task, remoteModels);
+    && !task.mission && !task.tools && task.routingPrompt === undefined && deviceMayLaunch(task) && localModels.includes(task.model ?? "");
+}
+/** The models Ollama itself lists as stored here. Unknown, for example while Ollama is off, means none: nothing is guessed to be local. */
+export function modelsStoredHere(providers: HostSnapshot["providers"]): string[] {
+  const ollama = providers.find((provider) => provider.id === "ollama");
+  return ollama?.availability === "ready" ? (ollama.models ?? []).filter((model) => !ollama.remoteModels?.includes(model)) : [];
 }
 /** Puts those answers back into a projection that has lost all model text. */
-export function withOwnAnswers(view: HostSnapshot, tasks: readonly OrchTask[], principal: Pick<DevicePrincipal, "id">, remoteModels: readonly string[] = []): HostSnapshot {
-  const answers = new Map(tasks.filter((task) => deviceMayReadAnswer(task, principal, remoteModels))
+export function withOwnAnswers(view: HostSnapshot, tasks: readonly OrchTask[], principal: Pick<DevicePrincipal, "id">, localModels: readonly string[]): HostSnapshot {
+  const answers = new Map(tasks.filter((task) => deviceMayReadAnswer(task, principal, localModels))
     .sort((a, b) => b.createdAt - a.createdAt).slice(0, DEVICE_ANSWERS)
     .map((task) => {
       const text = hidePaths(redactSecrets(task.output));
@@ -588,9 +593,10 @@ export function deviceExpiresAt(createdAt: number, lastSeenAt: number | null, se
 /** Local folder paths never reach a paired device inside refusal text. */
 export function hidePaths(text: string) {
   return text
-    .replace(/[A-Za-z]:[\\/][^\s'"`,;)]*/g, "[Host path]")
+    // Not the "s:/" of a web address.
+    .replace(/(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s'"`,;)]*/g, "[Host path]")
     .replace(/\\\\[^\s'"`,;)]+/g, "[Host path]")
-    .replace(/(^|[\s'"`(])\/(?:Users|home|tmp|var|private|mnt|opt|root)\/[^\s'"`,;)]*/g, "$1[Host path]");
+    .replace(/(^|[\s'"`([<=:*])(?:~|\/(?:Users|home|tmp|var|private|mnt|opt|root|Volumes))\/[^\s'"`,;)\]>*]*/g, "$1[Host path]");
 }
 /** A device artifact read keeps the verified body and identity, never the Host file location. */
 export function deviceArtifactRead<T>(result: T, teamStep: (stepId: string) => boolean = () => false): T {

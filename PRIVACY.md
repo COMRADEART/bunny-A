@@ -45,7 +45,7 @@ The native iOS app stores the pairing token and Host identifier in the device Ke
 
 ## Answers on a paired phone
 
-Your computer sends a paired phone the text of an answer only for a chat started on that same phone and written by a model on your computer. Folder paths and recognizable keys are removed first. The mobile apps keep these answers in memory only.
+Your computer sends a paired phone the text of an answer only for a chat started on that same phone and written by a model stored on your computer. Common folder paths and recognizable keys are removed first. A paired phone also sees the list of tasks, with what was asked in them. The mobile apps keep these answers in memory only.
 
 ## Your choices
 

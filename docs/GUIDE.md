@@ -345,9 +345,9 @@ Open **Tasks & Agents (`⌘3`) → NOCA** (or type **`/noca <goal>`** in Chat) t
 A paired phone can follow work, chat, browse SkyDrive and stop things. Starting Missions, changing settings and security rounds
 stay on your computer.
 
-The answer to a chat you started on a phone also appears on that phone, when a model on your computer wrote it. Other phones do not
-get it, nor do they get what you do on the computer: your own chats, research, Missions and work on files stay there. After you pair a phone
-again it no longer shows its earlier answers.
+The answer to a chat you started on a phone also appears on that phone, when a model stored on your computer wrote it. The answers to your
+chats on the computer, to chats of other phones and to research stay on the computer. A paired phone does see the list of tasks, with what was
+asked in them. After you pair a phone again it no longer shows its earlier answers.
 
 - **Any phone, nothing to install:** build the phone page once with `npm run companion:build`, start it with `npm run companion`, and give it a
   private address, for example with Tailscale. Then open that address on the phone and enter the one-time code from **Settings → Pairing**.

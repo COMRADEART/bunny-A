@@ -14,7 +14,7 @@ import type { OrchTask, ProviderId, ProviderLive } from "../orch/types.ts";
 import { probeOllama } from "../orch/exec.server.ts";
 import type { AgentSnapshot } from "./agent-types.ts";
 import { FilesystemCapability, GitCapability, TerminalCapability } from "../bunny-missions/capabilities/local.server.ts";
-import { DEVICE_ANSWER_LENGTH, DEVICE_ANSWERS, DEVICE_IDLE_MS, DEVICE_SESSION_MS, hidePaths, OperationLedger, WindowLimiter, withOwnAnswers } from "./device-authority.server.ts";
+import { DEVICE_ANSWER_LENGTH, DEVICE_ANSWERS, DEVICE_IDLE_MS, DEVICE_SESSION_MS, hidePaths, modelsStoredHere, OperationLedger, WindowLimiter, withOwnAnswers } from "./device-authority.server.ts";
 
 /**
  * M-A-3 T9: the paired-device boundary at the real Host HTTP surface, with real paired device credentials on
@@ -860,7 +860,7 @@ test("a paired device reads the answers to its own chats and no other model text
       f.host.manager.update(row, { state: "completed", finishedAt: Date.now(), output, ...more }, "task.completed", "done");
     };
     const own = await chat(mine.token);
-    finish(own, "OWN_ANSWER, see /Users/owner/notes.txt and password=hunter2hunter2 api_key=sk-abcdefghijklmnopqrstuvwxyz123456");
+    finish(own, "OWN_ANSWER, see /Users/owner/notes.txt or https://nodejs.org/api/fs.html and password=hunter2hunter2 api_key=sk-abcdefghijklmnopqrstuvwxyz123456");
     const secrets: string[] = [];
     const withheld = async (label: string, token: string | undefined, override?: string, more?: Partial<OrchTask>) => { const text = `WITHHELD_${label}`; secrets.push(text); finish(await chat(token, override), text, more); };
     await withheld("OTHER_PHONE", other.token);
@@ -874,7 +874,7 @@ test("a paired device reads the answers to its own chats and no other model text
 
     const view = (await f.state(mine.token)).body as unknown as HostSnapshot, text = JSON.stringify(view);
     const answer = view.tasks.find((task) => task.id === own.id)!.output;
-    assert.match(answer, /^OWN_ANSWER, see \[Host path\]/);
+    assert.match(answer, /^OWN_ANSWER, see \[Host path\] or https:\/\/nodejs\.org\/api\/fs\.html and/);
     assert.doesNotMatch(answer, /owner|sk-abcdef/);
     for (const secret of secrets) assert.ok(!text.includes(secret), secret);
     // Another device, a stream and the answer to a command carry nothing more.
@@ -901,8 +901,20 @@ test("answers for a device are the newest ones, shortened", () => {
   const task = (n: number, output = `answer ${n}`) => ({ id: `t${n}`, createdAt: n, state: "completed", provider: "ollama", model: "m:1b", output, submittedBy: { deviceId: "d", name: "Phone" } }) as OrchTask;
   const tasks = Array.from({ length: DEVICE_ANSWERS + 3 }, (_, n) => task(n, n === DEVICE_ANSWERS + 2 ? "x".repeat(DEVICE_ANSWER_LENGTH + 5) : undefined));
   const blank = { tasks: tasks.map((row) => ({ ...row, output: "" })) } as HostSnapshot;
-  const got = withOwnAnswers(blank, tasks, { id: "d" }).tasks;
+  const got = withOwnAnswers(blank, tasks, { id: "d" }, ["m:1b"]).tasks;
   assert.deepEqual(got.filter((row) => row.output).map((row) => row.id), tasks.slice(3).map((row) => row.id));
   assert.match(got.at(-1)!.output, /^x{20000}…\n\nThe rest is on your workstation\.$/);
-  assert.ok(withOwnAnswers(blank, tasks, { id: "d" }, ["m:1b"]).tasks.every((row) => !row.output), "a hosted model behind a local name");
+  assert.ok(withOwnAnswers(blank, tasks, { id: "d" }, ["other:1b"]).tasks.every((row) => !row.output), "a model Ollama does not list as stored here");
+  const ollama = { id: "ollama", availability: "ready", models: ["m:1b", "big"], remoteModels: ["big"] } as unknown as ProviderLive;
+  assert.deepEqual(modelsStoredHere([ollama]), ["m:1b"]);
+  assert.deepEqual(modelsStoredHere([{ ...ollama, availability: "unavailable" } as ProviderLive]), []);
+  assert.deepEqual(modelsStoredHere([]), []);
+  // Research runs are hidden from devices altogether; their text would not pass here either.
+  const research = tasks.map((row) => ({ ...row, tools: ["web"] })) as unknown as OrchTask[];
+  assert.ok(withOwnAnswers(blank, research, { id: "d" }, ["m:1b"]).tasks.every((row) => !row.output), "research");
+});
+
+test("folder paths are hidden and web addresses stay whole", () => {
+  for (const text of ["See https://www.rijksmuseum.nl/en/tickets for tickets.", "[Docs](https://nodejs.org/api/fs.html), then http://example.com/home/x", "fetch('https://api.example.com/v1')", "ratio 3:/4", "either/or"]) assert.equal(hidePaths(text), text);
+  for (const [text, hidden] of [["open C:\\Users\\anna\\x.txt", "open [Host path]"], ["D:/work/x", "[Host path]"], ["~/Secret/z", "[Host path]"], ["/Volumes/Disk/w", "[Host path]"], ["dir=/Users/anna/q", "dir=[Host path]"], ["**/home/anna/n**", "**[Host path]**"], ["[/Users/anna/a]", "[[Host path]]"]]) assert.equal(hidePaths(text!), hidden);
 });
