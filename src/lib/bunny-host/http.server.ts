@@ -121,7 +121,7 @@ import { BOX_ACTIONS, BoxManager, type BoxAction, type BoxDeps } from "./ma4/box
 import {
   actorOf, APPROVAL_ON_HOST, assertDeviceAction, authenticateDevice, CodedRefusal, deviceArtifactRead, deviceExpiresAt, DEVICE_SESSION_MS,
   deviceMayLaunch, DevicePresence, deviceSnapshot, deviceStillValid, DeviceStreams, ensureDeviceSchema,
-  hidePaths, hostId as stableHostId, mutating, OPERATION_ID, longTaskReplyFor, modelsStoredHere, OperationLedger, taskFor, viewerOf, WindowLimiter, withOwnAnswers,
+  hidePaths, hostId as stableHostId, mutating, OPERATION_ID, longTaskReplyFor, modelsStoredHere, nocaForDevice, OperationLedger, taskFor, viewerOf, WindowLimiter, withOwnAnswers,
   WorkstationRequiredError, type DevicePrincipal, type OperationState, type Principal,
 } from "./device-authority.server.ts";
 
@@ -3226,13 +3226,14 @@ async function openHost(
             break;
           }
           case "noca.list": {
-            extra = { data: { noca: noca.snapshot() } };
+            extra = { data: { noca: local ? noca.snapshot() : nocaForDevice(noca.snapshot()) } };
             break;
           }
           case "noca.get": {
             const run = noca.get(String(data.id ?? ""));
             if (!run) throw new CodedRefusal("NOT_FOUND", "NOCA run not found.", 404);
-            extra = { data: { run } };
+            // A device gets the row it already knows, not the plan, the steps or the evidence.
+            extra = { data: { run: local ? run : nocaForDevice(noca.snapshot()).runs.find((row) => row.id === run.id) ?? null } };
             break;
           }
           case "noca.observe": {
@@ -3329,7 +3330,8 @@ async function openHost(
           case "noca.stop": {
             const reason = typeof data.reason === "string" && data.reason.trim() ? data.reason.trim().slice(0, 120) : "Stopped by operator.";
             const run = await runNoca(() => noca.stop(String(data.id ?? ""), reason));
-            extra = { data: { run, noca: noca.snapshot() } };
+            const shown = local ? noca.snapshot() : nocaForDevice(noca.snapshot());
+            extra = { data: { run: local ? run : shown.runs.find((row) => row.id === run.id) ?? null, noca: shown } };
             break;
           }
           case "composer.catalog": {

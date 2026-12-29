@@ -45,7 +45,7 @@ The native iOS app stores the pairing token and Host identifier in the device Ke
 
 ## Answers on a paired phone
 
-Your computer sends a paired phone the text of an answer only for a chat started on that same phone and written by a model stored on your computer. Common folder paths and recognizable keys are removed first. Of requests made elsewhere it sees that they exist, their state and their model, not what was asked. It does see the names of Missions with their steps, goals, schedules, monitors and SkyDives. The mobile apps keep these answers in memory only.
+Your computer sends a paired phone the text of an answer only for a chat started on that same phone and written by a model stored on your computer. Common folder paths and recognizable keys are removed first. Of requests made elsewhere it sees that they exist, their state and their model, not what was asked. It does see the names of Missions with their steps and agents, goals, schedules, monitors and SkyDives. The mobile apps keep these answers in memory only.
 
 ## Your choices
 

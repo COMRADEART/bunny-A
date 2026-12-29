@@ -14,7 +14,7 @@ import type { OrchTask, ProviderId, ProviderLive } from "../orch/types.ts";
 import { probeOllama } from "../orch/exec.server.ts";
 import type { AgentSnapshot } from "./agent-types.ts";
 import { FilesystemCapability, GitCapability, TerminalCapability } from "../bunny-missions/capabilities/local.server.ts";
-import { DEVICE_ANSWER_LENGTH, DEVICE_ANSWERS, DEVICE_IDLE_MS, DEVICE_SESSION_MS, hidePaths, longTaskReplyFor, modelsStoredHere, OperationLedger, OTHER_DEVICE_REQUEST_LABEL, OTHER_LONG_TASK_LABEL, taskFor, WindowLimiter, withOwnAnswers, WORKSTATION_REQUEST_LABEL } from "./device-authority.server.ts";
+import { DEVICE_ANSWER_LENGTH, DEVICE_ANSWERS, DEVICE_IDLE_MS, DEVICE_SESSION_MS, hidePaths, longTaskReplyFor, modelsStoredHere, NOCA_DEVICE_LABEL, OperationLedger, OTHER_DEVICE_REQUEST_LABEL, OTHER_LONG_TASK_LABEL, taskFor, WindowLimiter, withOwnAnswers, WORKSTATION_REQUEST_LABEL } from "./device-authority.server.ts";
 
 /**
  * M-A-3 T9: the paired-device boundary at the real Host HTTP surface, with real paired device credentials on
@@ -968,6 +968,27 @@ test("a paired device reads the words of its own requests only", async () => {
       assert.doesNotMatch(JSON.stringify(stopped.body), /HIDDEN/);
     }
     for (const action of ["project.list", "agent.list", "ptask.list", "proactive.list"]) assert.doesNotMatch(JSON.stringify((await f.api(action, {}, mine.token)).body), /HIDDEN/, action);
+
+    // The same goes for a computer task asked for with /noca, whichever way a device looks at it.
+    const projectId = (await f.api("project.add", { name: "P", path: f.root })).body.data!.id as string;
+    const planned = await f.api("noca.plan", { goal: "HIDDEN noca goal", profiles: ["terminal_use"], projectId });
+    assert.equal(planned.status, 200, JSON.stringify(planned.body).slice(0, 300));
+    const run = (planned.body.data as { run: { id: string } }).run.id;
+    assert.match(JSON.stringify((await f.state()).body), /HIDDEN noca goal/);
+    assert.match(JSON.stringify((await f.api("noca.get", { id: run })).body), /HIDDEN noca goal/);
+    const seen = JSON.stringify((await f.state(mine.token)).body);
+    assert.ok(seen.includes(run) && seen.includes(NOCA_DEVICE_LABEL));
+    assert.doesNotMatch(seen, /HIDDEN/);
+    await f.api("submit", { prompt: "HIDDEN work in a project", mode: "fast", override: "ollama", projectId });
+    const page = JSON.stringify((await f.api("project.get", { id: projectId }, mine.token)).body);
+    assert.ok(page.includes(WORKSTATION_REQUEST_LABEL));
+    assert.doesNotMatch(page, /HIDDEN/);
+    for (const action of ["noca.list", "noca.get", "noca.stop"]) {
+      const reply = await f.api(action, { id: run, reason: "enough" }, mine.token);
+      assert.equal(reply.status, 200, action);
+      assert.ok(JSON.stringify(reply.body.data).includes(NOCA_DEVICE_LABEL), action);
+      assert.doesNotMatch(JSON.stringify(reply.body), /HIDDEN/, action);
+    }
     // The owner at the workstation reads everything.
     assert.match((await f.state()).body.tasks.find((task) => task.id === others)!.prompt, /^HIDDEN/);
   } finally {
@@ -980,7 +1001,7 @@ test("what a device gets of another request is a fixed list, and of long-running
   try {
     const id = (await f.api("submit", { prompt: "x", mode: "fast", override: "ollama" })).body.task!.id;
     const task = f.host.manager.snapshot(0).tasks.find((row) => row.id === id)!;
-    const later = { ...task, addedLater: "HIDDEN", activity: "HIDDEN", cwd: "HIDDEN", decision: { ...task.decision, reason: "HIDDEN", requirements: ["HIDDEN"] }, logs: [{ at: 1, line: "HIDDEN" }], proposal: { title: "HIDDEN" } } as unknown as OrchTask;
+    const later = { ...task, addedLater: "HIDDEN", activity: "HIDDEN", cwd: "HIDDEN", decision: { ...task.decision, reason: "HIDDEN", requirements: ["HIDDEN"] }, logs: [{ at: 1, line: "HIDDEN" }], progress: { kind: "determinate", completed: 1, total: 2, source: "HIDDEN", current: "HIDDEN" }, usage: { inputTokens: 1, outputTokens: 1, cachedInputTokens: 0, source: "HIDDEN" }, proposal: { title: "HIDDEN" } } as unknown as OrchTask;
     assert.doesNotMatch(JSON.stringify(taskFor(later, "d")), /HIDDEN/);
     assert.match(JSON.stringify(taskFor({ ...later, submittedBy: { deviceId: "d", name: "Phone" } }, "d")), /HIDDEN/);
 

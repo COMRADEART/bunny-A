@@ -4,6 +4,7 @@ import { CommandRefusedError } from "./failure.server.ts";
 import type { ActionManifest, RiskClass } from "../bunny-missions/types.ts";
 import type { HostSnapshot, SnapshotViewer } from "./contracts.ts";
 import type { OrchTask } from "../orch/types.ts";
+import type { NocaSnapshot } from "./noca/types.ts";
 import type { ProjectDetail } from "./project-types.ts";
 import { connectionDeviceView } from "./connections.ts";
 import { publicTask } from "./presentation.ts";
@@ -522,6 +523,7 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
         }
       : snapshot.agents,
     // MA4-S2-T1: codes and states reach the phone; free-text failure details (which may quote executor errors) stay on the PC.
+    noca: snapshot.noca ? nocaForDevice(snapshot.noca) : undefined,
     persistentTasks: snapshot.persistentTasks ? longTasksFor(snapshot.persistentTasks, snapshot.tasks, principal.id) : snapshot.persistentTasks,
     // M-A-3 T13.1: credential state, provider limits and usage are workstation-owner settings.
     intelligence: undefined,
@@ -531,6 +533,15 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
     connections: undefined,
     deviceConnections: snapshot.connections?.accounts.map(connectionDeviceView),
     skydrive: snapshot.skydrive ? { ...snapshot.skydrive, root: "[Bunny SkyDrive Vault]" } : undefined,
+  };
+}
+
+export const NOCA_DEVICE_LABEL = "Computer task from the workstation";
+/** NOCA runs start on the workstation only, so a device follows and stops them without what was asked or what went wrong. */
+export function nocaForDevice(noca: NocaSnapshot): NocaSnapshot {
+  return {
+    ...noca,
+    runs: noca.runs.map((run) => ({ ...run, goal: NOCA_DEVICE_LABEL, lastError: run.lastError ? "Details are retained on the workstation." : null })),
   };
 }
 
@@ -672,7 +683,10 @@ export function taskFor(task: OrchTask, deviceId: string): OrchTask {
     },
     output: "", logs: [], error: task.error, stopReason: task.stopReason, stopCleanup: task.stopCleanup,
     pauseSupported: task.pauseSupported, exitCode: task.exitCode, retries: task.retries, maxRuntimeMs: task.maxRuntimeMs,
-    verification: task.verification, latestEvent: task.latestEvent, progress: task.progress, usage: task.usage,
+    verification: task.verification, latestEvent: task.latestEvent,
+    // Counts only: a provider writes its own words next to them.
+    progress: task.progress?.kind === "determinate" ? { kind: "determinate", completed: task.progress.completed, total: task.progress.total, source: "Provider plan", current: null } : task.progress ? { kind: "indeterminate" } : null,
+    usage: task.usage ? { inputTokens: task.usage.inputTokens, outputTokens: task.usage.outputTokens, cachedInputTokens: task.usage.cachedInputTokens, source: "provider" } : null,
     pid: null, processTree: null, processTreeAt: null, sessionId: null,
     ...(task.reconciliation ? { reconciliation: { required: task.reconciliation.required, reason: "Review this task on the workstation.", at: task.reconciliation.at } } : {}),
     ...(task.truthState ? { truthState: task.truthState } : {}),
