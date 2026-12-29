@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { driveForDevice } from "./device-skydrive.ts";
 import { Words, hostWithModels, type Body } from "./host-with-models.fixture.ts";
+import { SkyDiveEngine } from "./skydive.server.ts";
 import { SkyDriveVault } from "./skydrive.server.ts";
 
 test("a dive's steps have room to finish, and one that ran out of room ends with a whole sentence", async () => {
@@ -113,10 +114,33 @@ test("no spelling of the report folder opens it for a device", () => {
     assert.deepEqual(drive.search("budget").map((row) => row.path), ["Zoo/budget.md"]);
     assert.deepEqual(drive.search("secret"), []);
     assert.deepEqual(drive.summary().recentFiles.map((row) => row.path).sort(), ["SkyDive/own.md", "SkyDiver/note.md", "Zoo/budget.md"]);
+    // The totals speak of the files a device may see, or they would tell of the others.
+    vault.createShare("SkyDive/secret.md"); vault.createShare("Zoo/budget.md");
+    vault.write("SkyDive/gone.md", { content: "x" }); vault.remove("SkyDive/gone.md");
+    const { fileCount, folderCount, totalBytes, trashCount, shareCount } = drive.summary();
+    assert.deepEqual([fileCount, folderCount, totalBytes, trashCount, shareCount], [3, 3, "own".length + "shared".length * 2, 0, 1]);
+    assert.ok(vault.summary().fileCount > 120 && vault.summary().trashCount === 1 && vault.summary().shareCount === 2);
     vault.remove("Zoo");
     assert.deepEqual(drive.list("").entries.map((row) => row.path).sort(), ["SkyDive", "SkyDiver"]);
     assert.deepEqual(drive.list("skydive").entries.map((row) => row.path).filter((path) => /secret|deep/i.test(path)), []);
     assert.deepEqual(drive.manifest().entries.map((row) => row.path), ["SkyDive", "SkyDive/own.md", "SkyDiver", "SkyDiver/note.md"]);
     assert.equal(vault.read("SkyDive/secret.md").content, "secret");
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a report stays its phone's own after the SkyDive itself has made room for newer ones", () => {
+  const directory = mkdtempSync(join(tmpdir(), "bunny-dive-reports-")), stateFile = join(directory, "skydive.json");
+  try {
+    // As an older Bunny wrote it: dives only, no list of reports.
+    const row = (n: number, actor: string) => ({ id: `d${n}`, topic: `t${n}`, status: "completed", actor, createdAt: 1, savedSkyDrivePath: `SkyDive/${n}.md`, altitude: 0, updatedAt: 1, horizon: { altitude: 0, output: "" }, tracks: [], canopy: { altitude: 0, output: "" }, touchdown: { altitude: 0, output: "" } });
+    writeFileSync(stateFile, JSON.stringify({ schema: "x", dives: Array.from({ length: 50 }, (_, n) => row(n, n % 2 ? "device:a" : "workstation")) }));
+    const deps = { stateFile, archiveToSkyDrive: () => undefined } as unknown as ConstructorParameters<typeof SkyDiveEngine>[0];
+    const engine = new SkyDiveEngine(deps);
+    engine.exportToSkyDrive("d0"); // saves the list
+    const saved = JSON.parse(readFileSync(stateFile, "utf8")) as { dives: unknown[] };
+    writeFileSync(stateFile, JSON.stringify({ ...saved, dives: [] }));
+    const later = new SkyDiveEngine(deps);
+    assert.deepEqual([later.list().length, later.reportsOf("device:a").size, later.reportsOf("device:b").size], [0, 25, 0]);
+    assert.ok(later.reportsOf("device:a").has("SkyDive/1.md") && !later.reportsOf("device:a").has("SkyDive/2.md"));
+  } finally { rmSync(directory, { recursive: true, force: true }); }
 });

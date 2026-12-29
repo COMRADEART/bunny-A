@@ -824,9 +824,10 @@ export class SkyDriveVault {
         const st = lstatSync(childFull);
         if (st.isSymbolicLink()) continue;
         if (st.isDirectory()) {
-          folderCount++;
+          if (!hide?.(childVirtual, "folder")) folderCount++;
           walk(childVirtual, childFull);
         } else if (st.isFile()) {
+          if (hide?.(childVirtual, "file")) continue;
           fileCount++;
           totalBytes += st.size;
           files.push({
@@ -857,11 +858,11 @@ export class SkyDriveVault {
       fileCount,
       folderCount,
       totalBytes,
-      versionCount: this.loadVersions().length,
-      trashCount: this.loadTrash().length,
-      shareCount: this.listShares().length,
+      versionCount: this.loadVersions().filter((version) => !hide?.(version.path, "file")).length,
+      trashCount: this.loadTrash().filter((item) => !hide?.(item.originalPath, "file")).length,
+      shareCount: this.listShares().filter((share) => !hide?.(share.path, "file")).length,
       syncCursor,
-      recentFiles: files.filter((file) => !hide?.(file.path, "file")).slice(0, 12),
+      recentFiles: files.slice(0, 12),
     };
   }
 }

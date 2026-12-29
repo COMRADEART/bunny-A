@@ -122,7 +122,7 @@ import { BOX_ACTIONS, BoxManager, type BoxAction, type BoxDeps } from "./ma4/box
 import {
   actorOf, APPROVAL_ON_HOST, assertDeviceAction, authenticateDevice, CodedRefusal, deviceArtifactRead, deviceExpiresAt, DEVICE_SESSION_MS,
   deviceMayLaunch, DevicePresence, deviceSnapshot, deviceStillValid, DeviceStreams, ensureDeviceSchema,
-  hidePaths, hostId as stableHostId, mutating, OPERATION_ID, liveSkydiveForDevice, longTaskReplyFor, modelsStoredHere, NOCA_DEVICE_LABEL, nocaForDevice, OperationLedger, taskFor, viewerOf, WindowLimiter, withOwnAnswers,
+  hidePaths, hostId as stableHostId, mutating, OPERATION_ID, liveSkydiveForDevice, longTaskReplyFor, modelsStoredHere, NOCA_DEVICE_LABEL, nocaForDevice, OperationLedger, readStoredModels, taskFor, viewerOf, WindowLimiter, withOwnAnswers,
   WorkstationRequiredError, type DevicePrincipal, type OperationState, type Principal,
 } from "./device-authority.server.ts";
 
@@ -694,8 +694,7 @@ async function openHost(
   /** The drive as one principal may use it: a device does not get the reports of SkyDives it did not start. */
   const driveFor = (principal: Principal): DeviceDrive => {
     if (principal.kind === "workstation") return skyDrive;
-    const actor = actorOf(principal);
-    return driveForDevice(skyDrive, new Set(skyDive.list().flatMap((dive) => (dive.actor === actor && dive.savedSkyDrivePath ? [dive.savedSkyDrivePath] : []))));
+    return driveForDevice(skyDrive, skyDive.reportsOf(actorOf(principal)));
   };
   const runSkyDrive = <T>(fn: () => T): T => {
     try {
@@ -1247,8 +1246,11 @@ async function openHost(
       if (!response) break;
       if (!response.ok && nearest) break; // a later correction failed: the earlier short answer still stands
       if (!response.ok) throw new CodedRefusal("INFERENCE_FAILED", localModelProblem(await response.text().catch(() => "")) ?? `Local model returned HTTP ${response.status}.`, 502);
-      const payload = await response.json() as ChatAnswer & { done_reason?: string; error?: string };
-      if (payload.error && nearest) break;
+      const payload = await (response.json() as Promise<ChatAnswer & { done_reason?: string; error?: string }>).catch((error: unknown) => {
+        if (nearest && !input.signal.aborted) return null; // the connection broke while the correction was read
+        throw error;
+      });
+      if (!payload || (payload.error && nearest)) break;
       if (payload.error) throw new CodedRefusal("INFERENCE_FAILED", localModelProblem(payload.error) ?? payload.error, 502);
       tokenUse.add("chat", payload.prompt_eval_count, payload.eval_count);
       promptTokens += payload.prompt_eval_count ?? 0;
@@ -1896,11 +1898,16 @@ async function openHost(
     journal: (type, detail) => manager.emit(db.event(type, null, detail)),
   });
   /** Ollama's last list of the models stored here, kept so that an answer does not disappear when Ollama is closed. */
-  let storedHere: string[] = [];
+  const storedHereFile = join(dataDirectory, "stored-models.json");
+  let storedHere: string[] = readStoredModels(storedHereFile);
   /** The snapshot as one principal may see it: Host identity and viewer for all, the device projection for devices. */
   const viewFor = (after: number, principal: Principal): HostSnapshot => {
     const base = snapshot(after);
-    storedHere = modelsStoredHere(base.providers) ?? storedHere;
+    const listed = modelsStoredHere(base.providers);
+    if (listed && listed.join("\n") !== storedHere.join("\n")) {
+      storedHere = listed;
+      try { writeFileSync(storedHereFile, JSON.stringify(listed), { mode: 0o600 }); } catch { /* only the memory over a restart is lost */ }
+    }
     const withVerdicts: HostSnapshot = {
       ...base,
       hostIdentity,

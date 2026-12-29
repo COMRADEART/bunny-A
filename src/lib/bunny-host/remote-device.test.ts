@@ -919,6 +919,30 @@ test("a phone gets its answer while another local task is still running", async 
   }
 });
 
+test("a phone still gets its answer when Bunny restarts while Ollama is closed", async () => {
+  const f = await fixture();
+  let again: Awaited<ReturnType<typeof startHost>> | undefined;
+  try {
+    const phone = await f.pair("Kitchen phone");
+    const id = (await f.api("submit", { prompt: "What is the capital?", mode: "fast", override: "ollama" }, phone.token)).body.task!.id;
+    await f.api("approve", { id }, phone.token);
+    await until(async () => (await f.state(phone.token)).body.tasks.some((task) => task.id === id && task.output === "done"), "the answer");
+    await f.host.close();
+    const closed: ProviderAdapter = { ...f.ollama.adapter, detect: async () => ({ ...providerBase("ollama"), installed: true, availability: "offline", models: [], remoteModels: [] }) };
+    again = await startHost({ dataDirectory: f.directory, root: f.root, port: Number(new URL(f.base).port), adapters: [closed] });
+    await until(async () => again!.manager.live().some((row) => row.id === "ollama" && row.availability === "offline"), "Ollama to be found closed");
+    assert.equal((await f.state(phone.token)).body.tasks.find((task) => task.id === id)!.output, "done");
+    await again.close();
+    // A damaged list means that nothing is known: no answer, and no failure either.
+    writeFileSync(join(f.directory, "stored-models.json"), "{");
+    again = await startHost({ dataDirectory: f.directory, root: f.root, port: Number(new URL(f.base).port), adapters: [closed] });
+    assert.equal((await f.state(phone.token)).body.tasks.find((task) => task.id === id)!.output, "");
+  } finally {
+    await again?.close();
+    await f.close();
+  }
+});
+
 test("answers for a device are the newest ones, shortened", () => {
   const task = (n: number, output = `answer ${n}`) => ({ id: `t${n}`, createdAt: n, state: "completed", provider: "ollama", model: "m:1b", output, submittedBy: { deviceId: "d", name: "Phone" } }) as OrchTask;
   const tasks = Array.from({ length: DEVICE_ANSWERS + 3 }, (_, n) => task(n, n === DEVICE_ANSWERS + 2 ? "x".repeat(DEVICE_ANSWER_LENGTH + 5) : undefined));

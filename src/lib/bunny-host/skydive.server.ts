@@ -225,6 +225,9 @@ function writeJsonAtomic(filePath: string, data: unknown): void {
 }
 
 export const MAX_RUNNING_DIVES = 3;
+const KEPT_DIVES = 50, KEPT_REPORTS = 1000;
+/** Whose report a file is. It outlives the dive, of which only the newest are kept. */
+type SkyDiveReport = { path: string; actor: string };
 
 /** A dive cannot look anything up. Told so, the local model stops inventing exact figures and names what to check instead. */
 const FROM_MEMORY = `You have no sources and cannot look anything up: this is written from memory. Write only what you are sure of. Give no measurements, percentages, prices, dates or version numbers from memory. Where one matters, write "Look up:" and what to look up.`;
@@ -232,6 +235,7 @@ const FROM_MEMORY = `You have no sources and cannot look anything up: this is wr
 export class SkyDiveEngine {
   private readonly deps: SkyDiveEngineDeps;
   private dives: SkyDiveRecord[] = [];
+  private reports: SkyDiveReport[] = [];
   private readonly controllers = new Map<string, AbortController>();
 
   constructor(deps: SkyDiveEngineDeps) {
@@ -245,8 +249,10 @@ export class SkyDiveEngine {
       return;
     }
     try {
-      const parsed = JSON.parse(readFileSync(this.deps.stateFile, "utf8")) as { dives?: SkyDiveRecord[] };
+      const parsed = JSON.parse(readFileSync(this.deps.stateFile, "utf8")) as { dives?: SkyDiveRecord[]; reports?: SkyDiveReport[] };
       this.dives = Array.isArray(parsed.dives) ? parsed.dives : [];
+      this.reports = (Array.isArray(parsed.reports) ? parsed.reports : []).filter((row) => typeof row?.path === "string" && typeof row.actor === "string");
+      for (const dive of this.dives) this.remember(dive); // a file written before reports were listed
       // Any dive that was mid-air when the Host stopped must recover honestly as "interrupted".
       let changed = false;
       const now = Date.now();
@@ -272,8 +278,18 @@ export class SkyDiveEngine {
   private save(): void {
     writeJsonAtomic(this.deps.stateFile, {
       schema: SKYDIVE_SCHEMA,
-      dives: this.dives.slice(0, 50),
+      dives: this.dives.slice(0, KEPT_DIVES),
+      reports: this.reports,
     });
+  }
+
+  private remember({ savedSkyDrivePath: path, actor }: SkyDiveRecord): void {
+    if (path && !this.reports.some((row) => row.path === path)) this.reports = [...this.reports, { path, actor }].slice(-KEPT_REPORTS);
+  }
+
+  /** The files Bunny saved for the dives of one actor. */
+  reportsOf(actor: string): Set<string> {
+    return new Set(this.reports.flatMap((row) => (row.actor === actor ? [row.path] : [])));
   }
 
   list(): SkyDiveRecord[] {
@@ -420,6 +436,7 @@ export class SkyDiveEngine {
     const relPath = `SkyDive/${stamp}-${slugifyTopic(dive.topic)}-${dive.id.slice(0, 6)}.md`;
     this.deps.archiveToSkyDrive(relPath, renderSkyDiveMarkdown(dive), actor);
     dive.savedSkyDrivePath = relPath;
+    this.remember(dive);
     dive.updatedAt = Date.now();
     this.save();
     return relPath;

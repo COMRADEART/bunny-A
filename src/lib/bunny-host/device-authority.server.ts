@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { CommandRefusedError } from "./failure.server.ts";
 import type { ActionManifest, RiskClass } from "../bunny-missions/types.ts";
@@ -57,6 +58,13 @@ export function deviceMayReadAnswer(task: OrchTask, principal: Pick<DevicePrinci
 export function modelsStoredHere(providers: HostSnapshot["providers"]): string[] | null {
   const ollama = providers.find((provider) => provider.id === "ollama");
   return ollama?.availability === "ready" || ollama?.availability === "busy" ? (ollama.models ?? []).filter((model) => !ollama.remoteModels?.includes(model)) : null;
+}
+/** The list from before the restart; none when the file is missing or damaged. */
+export function readStoredModels(file: string): string[] {
+  try {
+    const list: unknown = JSON.parse(readFileSync(file, "utf8"));
+    return Array.isArray(list) ? list.filter((model): model is string => typeof model === "string") : [];
+  } catch { return []; }
 }
 /** Puts those answers back into a projection that has lost all model text. */
 export function withOwnAnswers(view: HostSnapshot, tasks: readonly OrchTask[], principal: Pick<DevicePrincipal, "id">, localModels: readonly string[]): HostSnapshot {
