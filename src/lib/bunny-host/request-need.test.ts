@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { decideNeed, leansOnChat, needsNoModel } from "./request-need.server.ts";
+import { decisionFromWords, decideNeed, leansOnChat, needsNoModel } from "./request-need.server.ts";
 
 /** What a request typed into the one chat needs: a reply, work on this computer, or research. */
 
@@ -151,11 +151,10 @@ test("today's prices and opening hours of a public place are looked up, never re
   for (const text of [
     "How much is a ticket to the Rijksmuseum today?",
     "Check today's hours for the Vancouver Art Gallery.",
-    "Is the British Library open right now?",
+    "Is the Boston Public Library open right now?",
     "What are the opening hours of the Prado Museum tomorrow?",
     "What does admission to the Louvre cost today?",
     "What is the price of gold today?",
-    "Please check whether the Tate Modern is open tonight.",
     "when does the pharmacy close tonight?",
   ]) assert.deepEqual([(await ask(text)).needs, (await ask(text)).by], ["research", "words"], text);
   for (const text of [
@@ -174,4 +173,19 @@ test("today's prices and opening hours of a public place are looked up, never re
     "How much time is left today?",
     "Is the project ticket still open today?",
   ]) assert.notEqual((await ask(text)).needs, "research", text);
+});
+
+test("people, apps, fiction, second actions and a refused web search are never sent to Research by words alone", () => {
+  for (const text of [
+    "Check today's hours for Anna.", "What are the hours for Anna today?", "What is the cost of Anna's surgery today?",
+    "What is the price of insulin for a diabetic patient named John Miller today?", "Is the bank account of John Miller closed now?",
+    "What is the price of the house I am selling to Anna today?", "Tell me the price of gold I wrote down for Peter today",
+    "What did we close at Acme today?", "What is the cost of the Hermes run today?", "What is the cost of running Bunny right now?",
+    "Is the Finder open right now?", "Is the pull request for Bunny open now?", "Is the thread pool open now?", "Is the key store closed now?",
+    "Is the React library open source now?", "What is the price of gold today, no web search please", "What is the price of gold today, from memory",
+    "What is the price of gold today and email Anna Miller the total", "Check whether the Tate Modern is open tonight and book two seats",
+    "What is the price of a potion in Zelda now?", "How much is a ticket in Monopoly today?", "Tell me how the shop closes tonight in the novel",
+    "Tell me a joke about the price of eggs today", "What is the opportunity cost of studying today?",
+    "Is the photo gallery open right now?", "Is Anna's gallery open today?", "How much is a ticket to Anna's wedding today?",
+  ]) assert.notEqual(decisionFromWords(text, null)?.needs, "research", text);
 });

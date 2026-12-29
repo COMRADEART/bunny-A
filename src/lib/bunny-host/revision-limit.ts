@@ -1,6 +1,6 @@
 /** Told below a summary that stayed too short. It holds no figures: a follow-up checks the figures of the text. */
 export const SHORTFALL_NOTE =
-  "(Shorter than you asked: the notes hold too little to fill more without adding details.)";
+  "(Shorter than the length you asked for. Please check it against your notes.)";
 
 /** Only enforce explicit word bounds on summaries and rewrites. Count the original text, never the
  * instructions, retrieved notes, or messages removed by the chat privacy filter. */
@@ -77,7 +77,7 @@ export function revisionLimit(
     const sourceWords = source ? wordCount(source) : 0;
     const sparse = Boolean(strict && prose && sourceWords < min);
     const plan = sparse
-      ? `Write ${min} to ${max} words, about ${target}. Give each fact its own full, separate sentence, including each thing that is missing. Name the subject in the first sentence.`
+      ? `Write ${min} to ${max} words, about ${target}. Give each fact its own full, separate sentence, including each thing that is missing. Name the subject in the first sentence. Keep what was decided apart from what is still open.`
       : prose
         ? `Write about ${sentences} full sentences of ${Math.round(target / sentences)} words each.`
         : `Write just the requested text. Target ${target} words, minimum ${min}, maximum ${max}.`;
@@ -115,24 +115,28 @@ export function revisionLimit(
       max,
       instruction: `${plan} Use only the supplied facts. No repetition, filler, recommendations or speculation.${digits}${grounding}`,
       problem,
-      /** Drops one sentence that holds nothing of the source beyond what the rest says, when that alone makes the draft fit. */
+      /** Drops one sentence with no word of the source, no figure and no negation, when that alone makes the draft fit. */
       withoutFiller(text: string) {
         if (!sparse || wordCount(text) <= max) return;
         const said = text.trim().split(/(?<=[.!?])\s+/);
-        const facts = new Set(source.toLowerCase().match(/[\p{L}\d]+/gu));
+        const facts = contentWords(source);
         for (let i = said.length - 1; i > 0; i--) {
+          const line = said[i]!;
+          if (/\d/.test(line) || NEGATION.test(line)) continue;
+          if ([...contentWords(line)].some((word) => facts.has(word))) continue;
           const rest = said.filter((_, at) => at !== i).join(" ");
-          const kept = new Set(rest.toLowerCase().match(/[\p{L}\d]+/gu));
-          const lost = (said[i]!.toLowerCase().match(/[\p{L}\d]+/gu) ?? []).some(
-            (word) => facts.has(word) && !kept.has(word),
-          );
-          if (!lost && !problem(rest)) return rest;
+          if (!problem(rest)) return rest;
         }
       },
       /** When no draft fits, a correct answer that is only too short is still worth more than an error. */
       shortfall(text: string) {
         const count = wordCount(text);
-        if (!sparse || count >= min || count < sourceWords / 2) return;
+        if (!sparse || count >= min) return;
+        // Most of what the notes say has to be there. This compares words and does not prove the text right.
+        const facts = contentWords(source);
+        const said = contentWords(text);
+        if ([...facts].filter((word) => said.has(word)).length < facts.size * 0.7) return;
+        if (NEGATION.test(source) !== NEGATION.test(text)) return;
         if (digits && numbers(text).join("|") !== values.join("|")) return;
         if (unsupportedPurpose(text, source)) return;
         return { count, note: SHORTFALL_NOTE };
@@ -163,6 +167,17 @@ export function revisionLimit(
         return "Preserve the original numbers exactly, with no additional numbers.";
     },
   };
+}
+
+const NEGATION = /\b(?:not|no|none|nobody|nothing|never|neither|nor|without|cannot)\b|n['’]t\b/i;
+const FUNCTION_WORDS = new Set(
+  "a an and any are as at be been by for from has have had he her his in is it its of on or our she so still that the their them there these they this those to was we were which will with you".split(
+    " ",
+  ),
+);
+function contentWords(text: string) {
+  const words = text.toLowerCase().match(/[\p{L}\d]+/gu) ?? [];
+  return new Set(words.filter((word) => word.length > 1 && !FUNCTION_WORDS.has(word)));
 }
 
 function wordCount(text: string) {

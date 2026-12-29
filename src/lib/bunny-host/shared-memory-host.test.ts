@@ -27,7 +27,7 @@ const direction = (text: string) => {
 };
 
 /** `found: false`: Ollama started after Bunny looked for models. */
-async function boot({ found = true, replies = [] as string[], refusal = null as string | null } = {}) {
+async function boot({ found = true, replies = [] as string[], refusal = null as string | null, refuseAfter = Infinity } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "bunny-shared-host-"));
   const root = join(directory, "project");
   mkdirSync(root, { recursive: true });
@@ -42,6 +42,7 @@ async function boot({ found = true, replies = [] as string[], refusal = null as 
       if (req.url !== "/api/chat") return res.end("{}");
       const body = JSON.parse(text) as Body;
       (body.format ? formed : asked).push(body); // what Bunny asks for itself, in a fixed form, is not a chat message
+      if (!body.format && asked.length > refuseAfter) { res.statusCode = 500; return res.end(JSON.stringify({ error: "out of memory" })); }
       if (refusal && !body.format) { res.statusCode = 500; return res.end(JSON.stringify({ error: refusal })); }
       res.end(`${JSON.stringify({ model: body.model, message: { content: body.format ? "fine" : replies.shift() ?? "fine" }, load_duration: 25000000, done: true })}\n`);
     });
@@ -465,7 +466,7 @@ test("a summary the notes cannot fill comes back short with the reason, never as
     const rows = await h.chat(SPARSE, { model: LOCAL });
     const text = rows.filter(row => row.type === "delta").map(row => row.delta).join("");
     assert.ok(text.startsWith(SHORT + "\n\n"));
-    assert.match(text, /Shorter than you asked/);
+    assert.match(text, /Shorter than the length you asked for/);
     // "Make it shorter" works on the summary alone: the note adds no words and no figures.
     const { revisionLimit } = await import("./revision-limit.ts");
     const next = revisionLimit("Make it half as long. Keep the quantity.", [{ role: "assistant", content: text }])!;
@@ -525,5 +526,38 @@ test("a local model that runs out of memory says so on either chat path, without
     const said = JSON.stringify(await h.chat("Tell me about bridges.", { model: LOCAL }));
     assert.match(said, /HTTP 500/);
     assert.doesNotMatch(said, /ran out of memory|secret-path/);
+  } finally { await h.close(); }
+});
+
+test("a sentence with a negation, a figure or a word of the notes is never taken for filler", async () => {
+  const { revisionLimit } = await import("./revision-limit.ts");
+  const ask = "Summarize this in 20 to 25 words. Do not add details. ";
+  for (const [source, draft] of [
+    ["The wall is not safe. The roof is safe. The door is not painted.", "The roof is safe, as the notes say quite clearly. The door is not painted, and the wall is another item in these notes. The wall is not safe."],
+    ["The wall is not safe. The roof is safe.", "The roof is safe, as the notes say quite clearly here today. The wall is another item that these notes mention as well. The wall isn't safe."],
+    ["Anna owes Ben money. Ben owes Carl money.", "Anna owes Ben money, which is what the notes say about her first of all. Carl is another person that they mention. Ben owes Carl money."],
+    ["Shelf A has 3 boxes. Shelf B has 3 boxes.", "Shelf A has 3 boxes, which is what the notes say first of all. Shelf B is another one that the notes mention. Shelf B has 3 boxes."],
+  ]) {
+    const rule = revisionLimit(ask + source, [])!;
+    assert.ok(rule.problem(draft!), draft);
+    assert.equal(rule.withoutFiller!(draft!), undefined, draft);
+  }
+});
+
+test("a short draft that turns the notes around, refuses or skips most of them is not handed over", async () => {
+  const { revisionLimit } = await import("./revision-limit.ts");
+  const rule = revisionLimit(SPARSE, [])!;
+  assert.ok(rule.shortfall!(SHORT));
+  for (const bad of ["The group rejected 82 pine shelves. Delivery is complete and the owner is Peter Miller today.", "I cannot summarize this text, sorry. 82", "The group agreed on 82 pine shelves.", "The group agreed on 82 pine shelves. Delivery is unresolved and has dates and owners."])
+    assert.equal(rule.shortfall!(bad), undefined, bad);
+});
+
+test("a valid short draft survives a later correction that fails", async () => {
+  const h = await boot({ replies: [SHORT], refuseAfter: 1 });
+  try {
+    const rows = await h.chat(SPARSE, { model: LOCAL });
+    assert.ok(rows.some(row => row.type === "delta" && String(row.delta).startsWith(SHORT)));
+    assert.equal(rows.at(-1)!.type, "done");
+    assert.equal(h.asked.length, 2);
   } finally { await h.close(); }
 });
