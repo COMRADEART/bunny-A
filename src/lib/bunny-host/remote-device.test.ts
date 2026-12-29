@@ -14,7 +14,7 @@ import type { OrchTask, ProviderId, ProviderLive } from "../orch/types.ts";
 import { probeOllama } from "../orch/exec.server.ts";
 import type { AgentSnapshot } from "./agent-types.ts";
 import { FilesystemCapability, GitCapability, TerminalCapability } from "../bunny-missions/capabilities/local.server.ts";
-import { DEVICE_ANSWER_LENGTH, DEVICE_ANSWERS, DEVICE_IDLE_MS, DEVICE_SESSION_MS, hidePaths, modelsStoredHere, OperationLedger, WindowLimiter, withOwnAnswers } from "./device-authority.server.ts";
+import { DEVICE_ANSWER_LENGTH, DEVICE_ANSWERS, DEVICE_IDLE_MS, DEVICE_SESSION_MS, hidePaths, longTaskReplyFor, modelsStoredHere, OperationLedger, OTHER_DEVICE_REQUEST_LABEL, OTHER_LONG_TASK_LABEL, taskFor, WindowLimiter, withOwnAnswers, WORKSTATION_REQUEST_LABEL } from "./device-authority.server.ts";
 
 /**
  * M-A-3 T9: the paired-device boundary at the real Host HTTP surface, with real paired device credentials on
@@ -938,4 +938,60 @@ test("answers for a device are the newest ones, shortened", () => {
 test("folder paths are hidden and web addresses stay whole", () => {
   for (const text of ["See https://www.rijksmuseum.nl/en/tickets for tickets.", "[Docs](https://nodejs.org/api/fs.html), then http://example.com/home/x", "fetch('https://api.example.com/v1')", "ratio 3:/4", "either/or", "about ~/5 people", "~/ is your home folder", "https://uni.edu/~smith/page", "http://localhost:3000/home/a"]) assert.equal(hidePaths(text), text);
   for (const [text, hidden] of [["open C:\\Users\\anna\\x.txt", "open [Host path]"], ["D:/work/x", "[Host path]"], ["~/Secret/z", "[Host path]"], ["/Volumes/Disk/w", "[Host path]"], ["dir=/Users/anna/q", "dir=[Host path]"], ["**/home/anna/n**", "**[Host path]**"], ["[/Users/anna/a]", "[[Host path]]"], ["file:///Users/anna/x", "file://[Host path]"], ["{/Users/anna/x}", "{[Host path]}"], ["|/Users/anna/x|", "|[Host path]|"]]) assert.equal(hidePaths(text!), hidden);
+});
+
+test("a paired device reads the words of its own requests only", async () => {
+  const f = await fixture();
+  try {
+    const mine = await f.pair("Kitchen phone"), other = await f.pair("Other phone");
+    const ask = async (prompt: string, token?: string, override?: string) => (await f.api("submit", { prompt, mode: "fast", ...(override ? { override } : {}) }, token)).body.task!.id;
+    const own = await ask("OWNWORDS plan my trip", mine.token, "ollama");
+    const owner = await ask("HIDDEN name for a cat", undefined, "ollama");
+    // A larger request also repeats its words in a proposal with steps.
+    const large = await ask("Research HIDDEN competitors, compare them in a table, then write and test a script that reviews the results with several agents and verify it");
+    const others = await ask("HIDDEN plan my party", other.token, "ollama");
+    assert.ok(f.host.manager.snapshot(0).tasks.find((task) => task.id === large)!.proposal, "the large request has a proposal");
+
+    const view = (await f.state(mine.token)).body;
+    const row = (id: string) => view.tasks.find((task) => task.id === id)!;
+    assert.match(row(own).prompt, /^OWNWORDS/);
+    assert.deepEqual([row(owner).title, row(owner).prompt, row(large).title], [WORKSTATION_REQUEST_LABEL, WORKSTATION_REQUEST_LABEL, WORKSTATION_REQUEST_LABEL]);
+    assert.deepEqual([row(others).title, row(others).submittedBy], [OTHER_DEVICE_REQUEST_LABEL, undefined]);
+    assert.equal(row(owner).state, "waiting_for_approval");
+    assert.doesNotMatch(JSON.stringify(view), /HIDDEN/);
+    assert.doesNotMatch(JSON.stringify((await f.state(other.token)).body), /OWNWORDS/);
+
+    // It can still stop them, and no reply brings the words back.
+    for (const id of [owner, large, others]) {
+      const stopped = await f.api("stop", { id }, mine.token);
+      assert.equal(stopped.status, 200);
+      assert.doesNotMatch(JSON.stringify(stopped.body), /HIDDEN/);
+    }
+    for (const action of ["project.list", "agent.list", "ptask.list", "proactive.list"]) assert.doesNotMatch(JSON.stringify((await f.api(action, {}, mine.token)).body), /HIDDEN/, action);
+    // The owner at the workstation reads everything.
+    assert.match((await f.state()).body.tasks.find((task) => task.id === others)!.prompt, /^HIDDEN/);
+  } finally {
+    await f.close();
+  }
+});
+
+test("what a device gets of another request is a fixed list, and of long-running tasks only its own titles", async () => {
+  const f = await fixture();
+  try {
+    const id = (await f.api("submit", { prompt: "x", mode: "fast", override: "ollama" })).body.task!.id;
+    const task = f.host.manager.snapshot(0).tasks.find((row) => row.id === id)!;
+    const later = { ...task, addedLater: "HIDDEN", activity: "HIDDEN", cwd: "HIDDEN", decision: { ...task.decision, reason: "HIDDEN", requirements: ["HIDDEN"] }, logs: [{ at: 1, line: "HIDDEN" }], proposal: { title: "HIDDEN" } } as unknown as OrchTask;
+    assert.doesNotMatch(JSON.stringify(taskFor(later, "d")), /HIDDEN/);
+    assert.match(JSON.stringify(taskFor({ ...later, submittedBy: { deviceId: "d", name: "Phone" } }, "d")), /HIDDEN/);
+
+    const long = (n: string) => ({ id: n, title: `TITLE_${n}`, blocked: { code: "X", detail: `DETAIL_${n}` }, failure: { code: "STEP_FAILED", detail: "/secret" }, pendingAction: null });
+    const tasks = [{ ...task, persistentTaskId: "p1", submittedBy: { deviceId: "d", name: "Phone" } }, { ...task, persistentTaskId: "p2" }] as OrchTask[];
+    const list = longTaskReplyFor({ tasks: [long("p1"), long("p2"), long("p3")], notifications: [{ taskId: "p1", text: "TITLE_p1: done" }, { taskId: "p3", text: "TITLE_p3: done" }], readOnly: null }, tasks, "d");
+    assert.match(JSON.stringify(list), /TITLE_p1/);
+    assert.doesNotMatch(JSON.stringify(list), /_p2|_p3|secret/);
+    assert.equal((longTaskReplyFor(long("p2"), tasks, "d") as { title: string }).title, OTHER_LONG_TASK_LABEL);
+    assert.deepEqual(longTaskReplyFor({ acknowledged: true }, tasks, "d"), { acknowledged: true });
+  } finally {
+    await f.close();
+  }
 });

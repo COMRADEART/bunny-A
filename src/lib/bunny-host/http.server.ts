@@ -120,8 +120,8 @@ import { ProjectService } from "./project-service.server.ts";
 import { BOX_ACTIONS, BoxManager, type BoxAction, type BoxDeps } from "./ma4/box-manager.server.ts";
 import {
   actorOf, APPROVAL_ON_HOST, assertDeviceAction, authenticateDevice, CodedRefusal, deviceArtifactRead, deviceExpiresAt, DEVICE_SESSION_MS,
-  deviceMayLaunch, DevicePresence, deviceSnapshot, deviceStillValid, DeviceStreams, deviceTask, ensureDeviceSchema,
-  hidePaths, hostId as stableHostId, mutating, OPERATION_ID, modelsStoredHere, OperationLedger, viewerOf, WindowLimiter, withOwnAnswers,
+  deviceMayLaunch, DevicePresence, deviceSnapshot, deviceStillValid, DeviceStreams, ensureDeviceSchema,
+  hidePaths, hostId as stableHostId, mutating, OPERATION_ID, longTaskReplyFor, modelsStoredHere, OperationLedger, taskFor, viewerOf, WindowLimiter, withOwnAnswers,
   WorkstationRequiredError, type DevicePrincipal, type OperationState, type Principal,
 } from "./device-authority.server.ts";
 
@@ -2375,7 +2375,8 @@ async function openHost(
           throw new CommandRefusedError("Remote approval can only answer the exact Host offer.");
         extra = await agentCommand(agents, input.action, data, actor);
       } else if (typeof input.action === "string" && PTASK_ACTIONS.has(input.action)) {
-        extra = { data: await ptaskCommand(ptasks, input.action, data, actor, connected, proactive) };
+        const reply = await ptaskCommand(ptasks, input.action, data, actor, connected, proactive);
+        extra = { data: device ? longTaskReplyFor(reply, manager.snapshot(0).tasks, device.id) : reply };
       } else if (typeof input.action === "string" && ERROR_ACTIONS.has(input.action)) {
         if (!isTrustedLocalActor(actor)) throw new WorkstationRequiredError("The list of errors stays on the workstation.");
         const id = typeof data.id === "string" ? data.id.slice(0, 80) : "";
@@ -2491,7 +2492,7 @@ async function openHost(
       }
       else if (typeof input.action === "string" && input.action.startsWith("project.")) {
         try {
-          const result = await projects.command(input.action, data, local);
+          const result = await projects.command(input.action, data, local, device?.id);
           extra = { data: device && action === "project.artifact" ? deviceArtifactRead(result, (stepId) => { try { return !!missions.store.step(stepId).team; } catch { return false; } }) : result };
         } catch (error) {
           const message = error instanceof Error ? error.message : "Project command refused.";
@@ -3933,7 +3934,7 @@ async function openHost(
       }
       json(res, {
         snapshot: projected,
-        task: device && task ? projected.tasks.find((row) => row.id === task!.id) ?? publicTask(deviceTask(task)) : task,
+        task: device && task ? projected.tasks.find((row) => row.id === task!.id) ?? publicTask(taskFor(task, device.id)) : task,
         pairCode,
         session,
         ...extra,

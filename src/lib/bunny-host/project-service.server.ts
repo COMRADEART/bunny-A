@@ -34,7 +34,7 @@ export class ProjectService {
   get registry() {
     return this.missions.tasks.projects;
   }
-  async command(action: string, data: Record<string, unknown>, local: boolean): Promise<unknown> {
+  async command(action: string, data: Record<string, unknown>, local: boolean, deviceId = ""): Promise<unknown> {
     const text = (value: unknown, max = 4096) => {
       if (typeof value !== "string" || !value.trim() || value.length > max)
         throw new Error("Invalid Project input.");
@@ -56,7 +56,7 @@ export class ProjectService {
         data.offset == null ? 0 : Number(data.offset),
         data.limit == null ? 50 : Number(data.limit),
       );
-      return local ? detail : deviceProjectDetail(detail);
+      return local ? detail : deviceProjectDetail(detail, deviceId);
     }
     if (action === "project.artifact")
       return this.artifact(text(data.projectId, 200), text(data.artifactId, 200));

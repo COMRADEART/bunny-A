@@ -492,7 +492,7 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
       .map((device) => ({ ...device, expiresAt: principal.expiresAt, lastSeenAt: presence.lastSeen(principal.id) })),
     tasks: tasks
       .filter((task) => kept.has(task.id))
-      .map((task) => deviceTask(task)),
+      .map((task) => taskFor(task, principal.id)),
     providers: snapshot.providers.map((provider) => ({
       ...provider,
       executable: null,
@@ -522,17 +522,7 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
         }
       : snapshot.agents,
     // MA4-S2-T1: codes and states reach the phone; free-text failure details (which may quote executor errors) stay on the PC.
-    persistentTasks: snapshot.persistentTasks
-      ? {
-          ...snapshot.persistentTasks,
-          readOnly: snapshot.persistentTasks.readOnly ? "Task storage needs review on the Windows Host." : null,
-          tasks: snapshot.persistentTasks.tasks.map((task) => task.corrupt
-            ? { ...task, detail: "Review this task on the Windows Host." }
-            : { ...task, failure: task.failure ? { code: task.failure.code, detail: "Details are retained on the Windows Host." } : null,
-                // MA4-S2-T2: the phone learns that an action waits and what kind it is; names, paths and subjects stay on the PC.
-                pendingAction: task.pendingAction ? { ...task.pendingAction, target: task.pendingAction.connector, summary: `A ${task.pendingAction.connector} action is waiting for your permission on the PC.` } : null }),
-        }
-      : snapshot.persistentTasks,
+    persistentTasks: snapshot.persistentTasks ? longTasksFor(snapshot.persistentTasks, snapshot.tasks, principal.id) : snapshot.persistentTasks,
     // M-A-3 T13.1: credential state, provider limits and usage are workstation-owner settings.
     intelligence: undefined,
     modelIntelligence: undefined,
@@ -542,6 +532,40 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
     deviceConnections: snapshot.connections?.accounts.map(connectionDeviceView),
     skydrive: snapshot.skydrive ? { ...snapshot.skydrive, root: "[Bunny SkyDrive Vault]" } : undefined,
   };
+}
+
+type LongTasks = NonNullable<HostSnapshot["persistentTasks"]>;
+type LongTask = LongTasks["tasks"][number];
+export const OTHER_LONG_TASK_LABEL = "Task from the workstation";
+/** The long-running tasks that grew out of this device's own chats. */
+const ownLongTasks = (tasks: readonly OrchTask[], deviceId: string) =>
+  new Set(tasks.flatMap((task) => (task.persistentTaskId && task.submittedBy?.deviceId === deviceId ? [task.persistentTaskId] : [])));
+/** A long-running task takes its title from what was asked, so a device reads the title of its own only. */
+function longTaskFor(task: LongTask, own: ReadonlySet<string>): LongTask {
+  if (task.corrupt) return { ...task, detail: "Review this task on the Windows Host." };
+  const mine = own.has(task.id);
+  return {
+    ...task,
+    ...(mine ? {} : { title: OTHER_LONG_TASK_LABEL, blocked: task.blocked ? { code: task.blocked.code, detail: "Details are retained on the Windows Host." } : null }),
+    failure: task.failure ? { code: task.failure.code, detail: "Details are retained on the Windows Host." } : null,
+    // MA4-S2-T2: the phone learns that an action waits and what kind it is; names, paths and subjects stay on the PC.
+    pendingAction: task.pendingAction ? { ...task.pendingAction, target: task.pendingAction.connector, summary: `A ${task.pendingAction.connector} action is waiting for your permission on the PC.` } : null,
+  };
+}
+function longTasksFor(view: LongTasks, tasks: readonly OrchTask[], deviceId: string): LongTasks {
+  const own = ownLongTasks(tasks, deviceId);
+  return {
+    ...view,
+    readOnly: view.readOnly ? "Task storage needs review on the Windows Host." : null,
+    tasks: view.tasks.map((task) => longTaskFor(task, own)),
+    notifications: view.notifications.map((note) => (own.has(note.taskId) ? note : { ...note, text: "News about a task from the workstation." })),
+  };
+}
+/** The direct reply to a long-running task command, under the same rule as the snapshot. */
+export function longTaskReplyFor(reply: unknown, tasks: readonly OrchTask[], deviceId: string): unknown {
+  if (!reply || typeof reply !== "object") return reply;
+  if ("tasks" in reply && "notifications" in reply) return longTasksFor(reply as LongTasks, tasks, deviceId);
+  return "title" in reply || "corrupt" in reply ? longTaskFor(reply as LongTask, ownLongTasks(tasks, deviceId)) : reply;
 }
 
 type SnapshotMission = NonNullable<HostSnapshot["missions"]>["missions"][number];
@@ -562,13 +586,13 @@ function deviceTeamMission<T extends Pick<SnapshotMission, "root" | "requestedSc
 }
 
 /** Project read endpoints use the same privacy boundary as device snapshots, including retained team metadata. */
-export function deviceProjectDetail(detail: ProjectDetail): ProjectDetail {
+export function deviceProjectDetail(detail: ProjectDetail, deviceId: string): ProjectDetail {
   const folder = "[Project folder on the Windows Host]";
   return {
     ...detail,
     project: { ...detail.project, path: folder },
     missions: detail.missions.map((mission) => deviceTeamMission(mission)),
-    tasks: detail.tasks.map((task) => publicTask(deviceTask(task))),
+    tasks: detail.tasks.map((task) => publicTask(taskFor(task, deviceId))),
     agents: detail.agents.map((agent) => ({ ...agent, authorization: agent.authorization ? { ...agent.authorization, roots: agent.authorization.roots.map(() => folder), commands: agent.authorization.commands.map((command) => ({ ...command, cwd: folder })) } : agent.authorization })),
     workspaces: detail.workspaces.map((workspace) => ({ ...workspace, root: { ...workspace.root, path: folder }, scratch: { ...workspace.scratch, path: folder }, workspaceRoot: { ...workspace.workspaceRoot, path: folder }, ownershipMarker: "[Ownership evidence on the Windows Host]" })),
     artifacts: detail.artifacts.map((artifact) => ({ ...artifact, location: { kind: artifact.location.kind, mediaType: artifact.location.mediaType } as typeof artifact.location })),
@@ -624,6 +648,36 @@ const REJECTION_DEVICE_LABEL = "Bunny's plan validation rejected this proposal (
  */
 /** What a paired device sees instead of a spoken voice turn's prompt (privacy#0). */
 export const VOICE_TURN_DEVICE_LABEL = "Voice question (workstation)";
+export const WORKSTATION_REQUEST_LABEL = "Request from the workstation";
+export const OTHER_DEVICE_REQUEST_LABEL = "Request from another device";
+
+/**
+ * Owner decision of 2026-12-29: a device reads the words of its own requests only. Of any other request it gets what it
+ * needs to follow and stop it. The fields are named one by one, so a field added later stays on the workstation until
+ * it is listed here. Mission steps keep their objective: a device follows and answers Missions as before.
+ */
+export function taskFor(task: OrchTask, deviceId: string): OrchTask {
+  if (task.mission || task.submittedBy?.deviceId === deviceId) return deviceTask(task);
+  const label = task.submittedBy ? OTHER_DEVICE_REQUEST_LABEL : task.routingPrompt !== undefined ? VOICE_TURN_DEVICE_LABEL : WORKSTATION_REQUEST_LABEL;
+  const route = "The reason for this route is on the workstation.";
+  return {
+    id: task.id, title: label, prompt: label,
+    projectId: task.projectId, mode: task.mode, state: task.state, provider: task.provider, model: task.model, manual: task.manual,
+    createdAt: task.createdAt, startedAt: task.startedAt, finishedAt: task.finishedAt,
+    decision: {
+      task_type: task.decision.task_type, complexity: task.decision.complexity, latency_priority: task.decision.latency_priority,
+      privacy_priority: task.decision.privacy_priority, context_requirement: task.decision.context_requirement,
+      recommended_provider: task.decision.recommended_provider, recommended_model: task.decision.recommended_model,
+      confidence: task.decision.confidence, reason: route, alternatives: [], scores: [],
+    },
+    output: "", logs: [], error: task.error, stopReason: task.stopReason, stopCleanup: task.stopCleanup,
+    pauseSupported: task.pauseSupported, exitCode: task.exitCode, retries: task.retries, maxRuntimeMs: task.maxRuntimeMs,
+    verification: task.verification, latestEvent: task.latestEvent, progress: task.progress, usage: task.usage,
+    pid: null, processTree: null, processTreeAt: null, sessionId: null,
+    ...(task.reconciliation ? { reconciliation: { required: task.reconciliation.required, reason: "Review this task on the workstation.", at: task.reconciliation.at } } : {}),
+    ...(task.truthState ? { truthState: task.truthState } : {}),
+  };
+}
 
 export function deviceTask<T extends Pick<OrchTask, "prompt" | "routingPrompt" | "mission"> & { constraints?: OrchTask["constraints"]; cwd?: string; pid?: number | null; processTree?: unknown; processTreeAt?: number | null; sessionId?: string | null }>(task: T): T {
   // privacy#0: a voice turn's prompt carries spoken history and Bunny's earlier answers, and its routingPrompt is the spoken
