@@ -30,7 +30,7 @@ export type GoalRun = {
   createdAt: number; updatedAt: number; finishedAt: number | null;
 };
 /** Trouble that passes by itself, unlike a model that is not installed. */
-const isOutage = (error: unknown) => /fetch failed|ECONN|socket|terminated|HTTP 5\d\d|system memory|sent nothing|stopped in the middle/i.test(error instanceof Error ? `${error.message} ${String((error as { cause?: unknown }).cause ?? "")}` : String(error));
+const isOutage = (error: unknown) => /fetch failed|ECONN|socket|terminated|HTTP 5\d\d|system memory|ran out of memory|sent nothing|stopped in the middle/i.test(error instanceof Error ? `${error.message} ${String((error as { cause?: unknown }).cause ?? "")}` : String(error));
 export type GoalMessage = { role: "system" | "user" | "assistant"; content: string };
 export type GoalChat = (request: { model: string | null; messages: GoalMessage[]; schema?: object; maxTokens: number; signal: AbortSignal; temperature?: number }) => Promise<{ text: string; truncated: boolean; outputTokens: number; /** What the model counted for the prompt, when it says so. */ promptTokens?: number; /** It got stuck repeating itself and was stopped. */ looped?: boolean; model: string }>;
 /** What a call is for. Different models are good at different jobs. */

@@ -115,7 +115,7 @@ export function revisionLimit(
       max,
       instruction: `${plan} Use only the supplied facts. No repetition, filler, recommendations or speculation.${digits}${grounding}`,
       problem,
-      /** Drops one sentence with no word of the source, no figure and no negation, when that alone makes the draft fit. */
+      /** Drops one sentence with no word of the source, no figure and no negation, when the rest holds every word of the source and fits. */
       withoutFiller(text: string) {
         if (!sparse || wordCount(text) <= max) return;
         const said = text.trim().split(/(?<=[.!?])\s+/);
@@ -125,7 +125,9 @@ export function revisionLimit(
           if (/\d/.test(line) || NEGATION.test(line)) continue;
           if ([...contentWords(line)].some((word) => facts.has(word))) continue;
           const rest = said.filter((_, at) => at !== i).join(" ");
-          if (!problem(rest)) return rest;
+          // What a draft says in other words cannot be recognised, so all that the notes say has to be in the rest.
+          const kept = contentWords(rest);
+          if ([...facts].every((word) => kept.has(word)) && !problem(rest)) return rest;
         }
       },
       /** When no draft fits, a correct answer that is only too short is still worth more than an error. */

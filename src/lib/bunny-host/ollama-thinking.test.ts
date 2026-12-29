@@ -74,11 +74,30 @@ test("local chat: a model that asked to think little goes in circles unseen is s
   }
 });
 
+test("local chat: a full memory is named in our words, also in the middle of an answer; other reasons are passed on", async () => {
+  const panic = "mlx runner failed: panic: [METAL] Insufficient Memory at /Users/runner/transforms.cpp:73";
+  for (const [status, error, expected] of [
+    [500, panic, /^Ollama returned HTTP 500: The local model ran out of memory\./], [200, panic, /^The local model ran out of memory\./],
+    [500, "template: broken", /^Ollama returned HTTP 500: template: broken$/],
+  ] as const) {
+    const server = createServer((req, res) => { req.resume(); if (req.url === "/api/show") return void res.end("{}"); res.statusCode = status; res.end(`${JSON.stringify({ error })}\n`); });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      await assert.rejects(streamLocalChat({ base, model: "a", messages: [], options: {}, signal: new AbortController().signal }), (thrown: Error) => {
+        assert.match(thrown.message, expected);
+        assert.doesNotMatch(thrown.message, /METAL|runner\//);
+        return true;
+      });
+    } finally { server.close(); }
+  }
+});
+
 test("local chat: when Ollama cannot answer, its own reason is passed on", async () => {
   const server = createServer((req, res) => { req.resume(); if (req.url === "/api/show") return void res.end("{}"); res.statusCode = 500; res.end(JSON.stringify({ error: "model requires more system memory (20.1 GiB) than is available (9.4 GiB)" })); });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  try { await assert.rejects(streamLocalChat({ base, model: "a", messages: [], options: {}, signal: new AbortController().signal }), /HTTP 500: model requires more system memory/); } finally { server.close(); }
+  try { await assert.rejects(streamLocalChat({ base, model: "a", messages: [], options: {}, signal: new AbortController().signal }), /HTTP 500: The local model ran out of memory/); } finally { server.close(); }
 });
 
 test("local chat: a loaded model keeps its window, and another gets what this computer and the model can hold", async () => {

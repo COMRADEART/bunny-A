@@ -27,7 +27,7 @@ const direction = (text: string) => {
 };
 
 /** `found: false`: Ollama started after Bunny looked for models. */
-async function boot({ found = true, replies = [] as string[], refusal = null as string | null, refuseAfter = Infinity } = {}) {
+async function boot({ found = true, replies = [] as string[], refusal = null as string | null, refuseAfter = Infinity, hangUp = false } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "bunny-shared-host-"));
   const root = join(directory, "project");
   mkdirSync(root, { recursive: true });
@@ -42,7 +42,7 @@ async function boot({ found = true, replies = [] as string[], refusal = null as 
       if (req.url !== "/api/chat") return res.end("{}");
       const body = JSON.parse(text) as Body;
       (body.format ? formed : asked).push(body); // what Bunny asks for itself, in a fixed form, is not a chat message
-      if (!body.format && asked.length > refuseAfter) { res.statusCode = 500; return res.end(JSON.stringify({ error: "out of memory" })); }
+      if (!body.format && asked.length > refuseAfter) { if (hangUp) return req.socket.destroy(); res.statusCode = 500; return res.end(JSON.stringify({ error: "out of memory" })); }
       if (refusal && !body.format) { res.statusCode = 500; return res.end(JSON.stringify({ error: refusal })); }
       res.end(`${JSON.stringify({ model: body.model, message: { content: body.format ? "fine" : replies.shift() ?? "fine" }, load_duration: 25000000, done: true })}\n`);
     });
@@ -553,11 +553,21 @@ test("a short draft that turns the notes around, refuses or skips most of them i
 });
 
 test("a valid short draft survives a later correction that fails", async () => {
-  const h = await boot({ replies: [SHORT], refuseAfter: 1 });
+  for (const hangUp of [false, true]) {
+  const h = await boot({ replies: [SHORT], refuseAfter: 1, hangUp });
   try {
     const rows = await h.chat(SPARSE, { model: LOCAL });
     assert.ok(rows.some(row => row.type === "delta" && String(row.delta).startsWith(SHORT)));
     assert.equal(rows.at(-1)!.type, "done");
     assert.equal(h.asked.length, 2);
   } finally { await h.close(); }
+  }
+});
+
+test("the open issue is never dropped because the draft words it differently", async () => {
+  const { revisionLimit } = await import("./revision-limit.ts");
+  const draft = "The Silo project group agreed on exactly 82 pine shelves, and this is the decision which was recorded in the supplied notes. There are no dates or owners recorded anywhere in the same notes. The shipment question remains undecided at present.";
+  const rule = revisionLimit(SPARSE, [])!;
+  assert.ok(rule.problem(draft));
+  assert.equal(rule.withoutFiller!(draft), undefined);
 });

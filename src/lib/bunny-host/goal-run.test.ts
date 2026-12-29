@@ -579,6 +579,9 @@ test("goal: it waits for hours until there is memory or Ollama is back, but not 
   let down = 0;
   const r = rig((ask) => { if (ask.kind === "plan" && ++down <= 9) throw new Error("Ollama returned HTTP 500: model requires more system memory (20.1 GiB) than is available (9.4 GiB)"); return ask.kind === "plan" ? plan("a") : ask.kind === "review" ? verdict(true) : file("a.js", "let ok = 1;"); }, { outageDelaysMs: Array<number>(8).fill(1) });
   try { await r.until(r.engine.start({ goal: "make it" }).id, "completed"); assert.equal(down, 10); } finally { await r.clean(); }
+  let full = 0;
+  const later = rig((ask) => { if (ask.kind === "plan" && ++full <= 6) throw new Error("The local model ran out of memory. Close other apps."); return ask.kind === "plan" ? plan("a") : ask.kind === "review" ? verdict(true) : file("a.js", "let ok = 1;"); }, { outageDelaysMs: Array<number>(8).fill(1) });
+  try { await later.until(later.engine.start({ goal: "make it" }).id, "completed"); assert.equal(full, 7); } finally { await later.clean(); }
   let asked = 0;
   const never = rig(() => { asked++; throw new Error("No local Ollama model is available."); }, { outageDelaysMs: Array<number>(8).fill(1) });
   try { const run = await never.until(never.engine.start({ goal: "make it" }).id, "paused"); assert.match(run.reason!, /No local Ollama model/); assert.equal(asked, 4); } finally { await never.clean(); }

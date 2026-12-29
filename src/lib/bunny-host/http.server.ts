@@ -1233,7 +1233,11 @@ async function openHost(
           options: { temperature: input.revision ? (attempt ? 0.5 : 0) : input.mode === "plan" ? 0.25 : 0.35, ...(input.context ? { num_ctx: input.context } : {}) },
           messages,
         }),
+      }).catch((error: unknown) => {
+        if (nearest && !input.signal.aborted) return null; // Stop still stops; only a lost connection leaves the short answer
+        throw error;
       });
+      if (!response) break;
       if (!response.ok && nearest) break; // a later correction failed: the earlier short answer still stands
       if (!response.ok) throw new CodedRefusal("INFERENCE_FAILED", localModelProblem(await response.text().catch(() => "")) ?? `Local model returned HTTP ${response.status}.`, 502);
       const payload = await response.json() as ChatAnswer & { done_reason?: string; error?: string };

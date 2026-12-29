@@ -19,26 +19,32 @@ const MULTIPLE_SENTENCES = /[.!?:;]\s+\S|\n\s*\S/;
 const ALSO_AN_ACTION = /(?:,|\band\b|\bthen\b)\s*(?:then\s+)?(?:(?:can|could|would) you\s+)?(?:apply|patch|fix|repair|build|make|create|change|add|write|save|delete|remove|install|update|rename)\b/i;
 const MAY_NEED_EVIDENCE = /\b(?:research|sources?|studies|reports?|citations|references|publications?|independent (?:reviews?|reviewers?|outlets|experts|newspapers)|according to|latest|newest|current|today|recent|online|official|web search)\b/i;
 /**
- * Today's price or opening hours of a public place. A model that recalls them states an old value as a fact. The whole
- * request has to have one of these forms: a name alone may be a person or an app, and what is offered to Research can
- * leave this computer. Everything else is left to the sorter.
+ * Today's price of a public ware, or the hours and tickets of a museum, zoo or the like. A model that recalls them states an
+ * old value as a fact. The whole request has to have one of these forms, and the kind of place has to be said: a name alone,
+ * a shop or an event may be private, and what is offered to Research can leave this computer. The sorter gets the rest.
  */
 const DAY = "(?:today|tonight|tomorrow|now|right now|currently|this (?:morning|afternoon|evening|weekend))";
-const VENUE = "(?:the |a )?(?:[\\p{L}\\d&.-]+ ){0,4}(?:\\p{L}*museum|gallery|supermarket|pharmacy|restaurant|cinema|zoo|aquarium|post office|embassy|public library)(?: of (?:[\\p{L}]+ ?){1,4}?)?";
+// Every word needs its own space. An optional one inside a repeat takes minutes on a long run of letters.
+const NAME = "(?:(?!(?:a|an|the|at|in|on|of|for|to|with|by|from|near|about|and|or) )[\\p{L}\\d&.-]+ ){0,4}";
+const VENUE = `(?:the )?${NAME}(?:\\p{L}{0,20}museum|art gallery|public library|zoo|aquarium)(?: of \\p{L}+(?: \\p{L}+){0,3})?`;
 const ASK = "(?:please )?(?:check|look up|find out|tell me|show me|what(?:['’]s| is| are))";
-const WARES = "(?:gold|silver|platinum|copper|crude oil|oil|petrol|gasoline|diesel|natural gas|bitcoin|ethereum)";
+const WARES = "(?:gold|silver|platinum|copper|crude oil|petrol|gasoline|diesel|natural gas|bitcoin|ethereum)";
 const LIVE_FACTS = [
   `${ASK} (?:the )?(?:current )?price of ${WARES} ${DAY}`,
   `${ASK} (?:today['’]s|the current) (?:price of ${WARES}|${WARES} price)`,
-  `how much (?:is|are|does|do) (?:a |an |the )?(?:day |adult |child )?(?:tickets?|admission|entry) (?:to|for) (?:${VENUE}|the \\p{L}+) (?:cost )?${DAY}`,
-  `what (?:does|do) (?:a |an |the )?(?:tickets?|admission|entry) (?:to|for) (?:${VENUE}|the \\p{L}+) cost ${DAY}`,
+  `how much (?:is|are) (?:a |the )?(?:day |adult |child )?(?:tickets?|admission) to ${VENUE} ${DAY}`,
+  `what (?:does|do) (?:a |the )?(?:tickets?|admission) to ${VENUE} cost ${DAY}`,
   `${ASK} (?:the )?(?:opening )?hours (?:for|of|at) ${VENUE} ${DAY}`,
   `${ASK} (?:today|tonight|tomorrow)['’]s (?:opening )?hours (?:for|of|at) ${VENUE}`,
-  `(?:is|are|${ASK} (?:whether|if)) ${VENUE} (?:is )?(?:open|closed) ${DAY}`,
+  `(?:is|${ASK} (?:whether|if)) ${VENUE} (?:is )?(?:open|closed) ${DAY}`,
   `(?:when|what time) (?:does|will) ${VENUE} (?:open|close) ${DAY}`,
-].map((form) => new RegExp(`^${form}[?.!]*$`, "iu"));
-const NOT_PUBLIC = /\b(?:my|our|your|his|her|their|this (?!morning|afternoon|evening|weekend)|that|photo|image|picture|app|file|folder|game|novel|story|movie|fictional|simulated|virtual|local)\b/i;
-const asksTodaysPriceOrHours = (text: string) => !NOT_PUBLIC.test(text) && LIVE_FACTS.some((form) => form.test(text));
+].map((form) => new RegExp(`^${form}[?.!]{0,3}$`, "iu"));
+const NOT_PUBLIC = /\b(?:my|our|your|his|her|their|this (?!morning|afternoon|evening|weekend)|that|photos?|images?|pictures?|apps?|plugins?|extensions?|files?|folders?|games?|novels?|story|stories|movies?|fictional|simulated|virtual|local)\b/i;
+const asksTodaysPriceOrHours = (text: string) => text.length <= 160 && !NOT_PUBLIC.test(text) && LIVE_FACTS.some((form) => form.test(text));
+
+/** Whether something is open or what it costs on one day: too loose for Research, but the sorter has to see it. */
+const FOR_ONE_DAY = new RegExp(`\\b${DAY}\\b`, "i");
+const OPEN_OR_PRICED = /\b(?:open|opens|closed?|closes|hours|tickets?|admission|fees?|prices?|costs?)\b/i;
 
 // Narrow, explicit requests can be offered even if the local model is unavailable.
 // A mention in the middle of a sentence is not enough. Neither route grants permission.
@@ -70,7 +76,7 @@ export function needsNoModel(text: string): boolean {
   const said = text.trim();
   if (SMALL_TALK.test(said) && SAYS_SO.test(said)) return true;
   return said.length <= 200 && OPENS_A_QUESTION.test(said) && !ONLY_SOUNDS_LIKE_ONE.test(said) && !MULTIPLE_SENTENCES.test(said) &&
-    !ALSO_AN_ACTION.test(said) && !MAY_NEED_EVIDENCE.test(said);
+    !ALSO_AN_ACTION.test(said) && !MAY_NEED_EVIDENCE.test(said) && !(FOR_ONE_DAY.test(said) && OPEN_OR_PRICED.test(said));
 }
 
 /** "Make it blue", "the second one", "yes": words that point at the message before. As good as asking the model (21 of 22) and free. */

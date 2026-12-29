@@ -153,9 +153,9 @@ test("today's prices and opening hours of a public place are looked up, never re
     "Check today's hours for the Vancouver Art Gallery.",
     "Is the Boston Public Library open right now?",
     "What are the opening hours of the Prado Museum tomorrow?",
-    "What does admission to the Louvre cost today?",
+    "What does admission to the Egyptian Museum cost today?",
     "What is the price of gold today?",
-    "when does the pharmacy close tonight?",
+    "when does the zoo close tonight?",
   ]) assert.deepEqual([(await ask(text)).needs, (await ask(text)).by], ["research", "words"], text);
   for (const text of [
     "Is the file open right now?",
@@ -187,5 +187,23 @@ test("people, apps, fiction, second actions and a refused web search are never s
     "What is the price of a potion in Zelda now?", "How much is a ticket in Monopoly today?", "Tell me how the shop closes tonight in the novel",
     "Tell me a joke about the price of eggs today", "What is the opportunity cost of studying today?",
     "Is the photo gallery open right now?", "Is Anna's gallery open today?", "How much is a ticket to Anna's wedding today?",
+    "What are the hours for Anna at the pharmacy today?", "Check the hours for John Miller at the museum tomorrow", "What are the hours of Maria in the museum today?",
+    "How much is a ticket to the wedding today?", "How much is entry to the party tonight?", "How much is the entry for the payroll today?", "How much is the entry for the rent today?",
+    "Is the pull request for restaurant closed now?", "Is the bug in the museum closed now?", "Is the account with the pharmacy closed now?", "Is the position at the zoo open now?",
+    "Is the plugin gallery closed now?", "Is the VS Code extension gallery open now?", "Is the gallery of wedding photos open now?", "Is the museum of wedding photos open now?",
   ]) assert.notEqual(decisionFromWords(text, null)?.needs, "research", text);
+});
+
+test("a long run of letters never holds up the Host", () => {
+  const long = "a".repeat(100_000);
+  const started = performance.now();
+  for (const text of [`Is the museum of ${long} 1`, `Is the museum of ${"a".repeat(140)} 1`, `Is ${long}museum open`, `Is the ${"a ".repeat(70)}1`, `Is the museum of ${"博物館".repeat(45)}。`, `What are the hours for ${"museum ".repeat(18)}1`])
+    assert.notEqual(decisionFromWords(text, null)?.needs, "research");
+  const took = performance.now() - started;
+  assert.ok(took < 500, `${took} ms`);
+});
+
+test("whether a place is open on one day is asked of the sorter, not answered at once", () => {
+  for (const text of ["Is the Uffizi Gallery open tomorrow?", "Is the pharmacy closed tonight?", "What does the ferry cost tomorrow?"]) assert.equal(decisionFromWords(text, null), null, text);
+  for (const text of ["Is it rude to leave a party early?", "How do museums decide how much a ticket costs?"]) assert.equal(decisionFromWords(text, null)?.needs, "answer", text);
 });

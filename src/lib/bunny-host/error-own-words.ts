@@ -81,8 +81,8 @@ const GOAL: readonly Rule[] = [
   [/^The model did not produce a readable plan after (\d{1,2}) tries\./, "The model did not produce a readable plan after $1 tries."], [/^The model sent nothing for (\d{1,4}) minute\(s\), so Bunny stopped waiting\./, "The model sent nothing for $1 minute(s), so Bunny stopped waiting."],
   "Ollama stopped in the middle of an answer.", "No local Ollama model is available.", "Local only is on, but OLLAMA_HOST points to another machine.", [/^Local only is on, but [^]* is hosted, not on this computer\.$/, "Local only is on, but the model is hosted, not on this computer."],
   // What Ollama says itself is the output of a program too. The two reasons that an owner can do something about are known.
-  [/^Ollama returned HTTP ([1-5]\d\d): model requires more system memory\b/, "Ollama returned HTTP $1: the model requires more memory than is available."], [/^Ollama returned HTTP ([1-5]\d\d): model ["'][^"']*["'] not found/, "Ollama returned HTTP $1: the model was not found."],
-  [/^Ollama returned HTTP ([1-5]\d\d)\b/, "Ollama returned HTTP $1."], "model requires more system memory",
+  [/^Ollama returned HTTP ([1-5]\d\d): (?:model requires more system memory|The local model ran out of memory)\b/, "Ollama returned HTTP $1: the model requires more memory than is available."], [/^Ollama returned HTTP ([1-5]\d\d): model ["'][^"']*["'] not found/, "Ollama returned HTTP $1: the model was not found."],
+  [/^Ollama returned HTTP ([1-5]\d\d)\b/, "Ollama returned HTTP $1."], "model requires more system memory", "The local model ran out of memory.",
   "Symbolic links are not permitted inside SkyDrive", "The internal .skydrive metadata folder cannot be accessed directly.", "Resolved path escaped SkyDrive root.", "Path traversal segments", [/^Upload exceeds (\d{1,12}) byte SkyDrive limit\.$/, "A file is larger than the SkyDrive limit of $1 bytes."],
   [/^Cannot overwrite folder [^]* with a file\.$/, "A folder stands where a file has to be written."], [/^Filename segment "[^]*" contains unsupported characters\.$/, "A file name contains unsupported characters."],
 ];
