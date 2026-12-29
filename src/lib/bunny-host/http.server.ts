@@ -76,6 +76,7 @@ import { PERSONAL_AGENT_CONTEXT_SCHEMA, answerFromOwnFacts, cleanTurn, parseIden
 import { LotusStore } from "./lotus.server.ts";
 import { noteFrom, parseLayer, parseScope, rank, render, withoutOverruled, type LotusMemory, type LotusScope } from "./lotus.ts";
 import { localEmbed, memoryBlock, SharedMemory, withMemory } from "./shared-memory.server.ts";
+import { driveForDevice, type DeviceDrive } from "./device-skydrive.ts";
 import { SkyDriveError, SKYDRIVE_MAX_FILE_BYTES, SkyDriveVault, skyDriveRootFor } from "./skydrive.server.ts";
 import { ollamaBaseUrl, onThisMachine, CHAT_IDLE_MS, idleAbort, selectOllamaModel, usableLocalModels, leastThinking, runsOnThisMachine } from "./ollama-local.server.ts";
 import { remoteReadiness } from "./remote-readiness.server.ts";
@@ -690,6 +691,12 @@ async function openHost(
   })().catch(() => undefined).finally(() => { sorting = null; }); };
   // Bunny SkyDrive: local-first private cloud vault hosted on this workstation (synced across paired devices via HTTPS).
   const skyDrive = new SkyDriveVault(skyDriveRootFor({ data: dataDirectory, installed: paths.installed, explicit: !!(options.dataDirectory ?? process.env.BUNNY_HOST_DATA_DIRECTORY) }));
+  /** The drive as one principal may use it: a device does not get the reports of SkyDives it did not start. */
+  const driveFor = (principal: Principal): DeviceDrive => {
+    if (principal.kind === "workstation") return skyDrive;
+    const actor = actorOf(principal);
+    return driveForDevice(skyDrive, new Set(skyDive.list().flatMap((dive) => (dive.actor === actor && dive.savedSkyDrivePath ? [dive.savedSkyDrivePath] : []))));
+  };
   const runSkyDrive = <T>(fn: () => T): T => {
     try {
       return fn();
@@ -1936,7 +1943,7 @@ async function openHost(
       const { personalAgentContext: _private, harnesses: _harnesses, sessionLedger: _ledger, scheduler: _scheduler, routingLearning: _learning, routingLedger: _routingLedger, voicePersonalization: _voicePreferences, ...shared } = withVerdicts;
       // The errors of this Bunny are for the owner at the workstation, not even that there was one.
       const events = shared.events.filter((event) => event.type !== "error.reported");
-      const device = withOwnAnswers(dashboardSnapshot(deviceSnapshot({ ...shared, events }, principal, presence)), base.tasks, principal, storedHere);
+      const device = withOwnAnswers(dashboardSnapshot(deviceSnapshot({ ...shared, events, skydive: skyDive.snapshot(actorOf(principal)), skydrive: driveFor(principal).summary() }, principal, presence)), base.tasks, principal, storedHere);
       // M-A-3 T13: a device reads its slots only. The bindable list is a workstation Studio concern and reaches
       // beyond the Agents a device is shown (finished Agents are trimmed for devices), so it never leaves the workstation.
       if (!device.personalAgents) return device;
@@ -2008,6 +2015,7 @@ async function openHost(
       return json(res, { error: "Authentication required.", code: auth && !auth.ok ? auth.code : "AUTH_REQUIRED" }, 401);
     const principal: Principal = device ?? { kind: "workstation" };
     const actor = actorOf(principal);
+    const drive = driveFor(principal);
     if (device) {
       // Paired-device load is bounded per device; the workstation is unchanged.
       const limiter = path.pathname === "/command" ? deviceCommands : path.pathname === "/events" ? deviceStreamOpens : deviceReads;
@@ -2600,6 +2608,9 @@ async function openHost(
               }
               if (pending.mission)
                 throw new WorkstationRequiredError("Mission work is approved through its Mission request.");
+              // Owner decision of 2026-12-29: nobody approves what they cannot read, and a device reads its own requests only.
+              if (pending.submittedBy?.deviceId !== device.id)
+                throw new WorkstationRequiredError(`${APPROVAL_ON_HOST} This request was not made on this device.`);
               if (!deviceMayLaunch(pending, manager.live().find((provider) => provider.id === pending.provider)?.remoteModels))
                 throw new WorkstationRequiredError(
                   `${APPROVAL_ON_HOST} This route can use workspace tools or a hosted model on the workstation.`,
@@ -2955,28 +2966,28 @@ async function openHost(
             break;
           }
           case "skydrive.stats": {
-            const s = runSkyDrive(() => skyDrive.summary());
+            const s = runSkyDrive(() => drive.summary());
             extra = { data: local ? s : { ...s, root: "[Bunny SkyDrive Vault]" } };
             break;
           }
           case "skydrive.list": {
-            extra = { data: runSkyDrive(() => skyDrive.list(data.path ?? "")) };
+            extra = { data: runSkyDrive(() => drive.list(data.path ?? "")) };
             break;
           }
           case "skydrive.mkdir": {
-            const entry = runSkyDrive(() => skyDrive.mkdir(data.path));
+            const entry = runSkyDrive(() => drive.mkdir(data.path));
             manager.emit(db.event("skydrive.mkdir", null, `Created SkyDrive folder /${entry.path}.`));
             extra = { data: { entry } };
             break;
           }
           case "skydrive.read": {
             const encoding = data.encoding === "base64" ? "base64" : data.encoding === "utf8" ? "utf8" : undefined;
-            extra = { data: runSkyDrive(() => skyDrive.read(data.path, { encoding })) };
+            extra = { data: runSkyDrive(() => drive.read(data.path, { encoding })) };
             break;
           }
           case "skydrive.write": {
             const result = runSkyDrive(() =>
-              skyDrive.write(data.path, {
+              drive.write(data.path, {
                 // Passed through as it came: the vault refuses anything but text, instead of saving an empty file over a real one.
                 content: data.content as string,
                 encoding: data.encoding === "base64" ? "base64" : "utf8",
@@ -2989,20 +3000,20 @@ async function openHost(
             break;
           }
           case "skydrive.move": {
-            const entry = runSkyDrive(() => skyDrive.move(data.from, data.to));
+            const entry = runSkyDrive(() => drive.move(data.from, data.to));
             manager.emit(db.event("skydrive.move", null, `Moved SkyDrive item to /${entry.path}.`));
             extra = { data: { entry } };
             break;
           }
           case "skydrive.delete": {
-            const item = runSkyDrive(() => skyDrive.remove(data.path, { actor }));
+            const item = runSkyDrive(() => drive.remove(data.path, { actor }));
             manager.emit(db.event("skydrive.delete", null, `Moved /${item.originalPath} to SkyDrive Trash.`));
             extra = { data: { trashItem: item } };
             break;
           }
           case "skydrive.search": {
             const hits = runSkyDrive(() =>
-              skyDrive.search(data.query ?? "", {
+              drive.search(data.query ?? "", {
                 maxResults: typeof data.maxResults === "number" ? data.maxResults : 40,
                 includeContent: data.includeContent !== false,
               }),
@@ -3011,21 +3022,21 @@ async function openHost(
             break;
           }
           case "skydrive.versions": {
-            extra = { data: { versions: runSkyDrive(() => skyDrive.versions(data.path)) } };
+            extra = { data: { versions: runSkyDrive(() => drive.versions(data.path)) } };
             break;
           }
           case "skydrive.restoreVersion": {
-            const entry = runSkyDrive(() => skyDrive.restoreVersion(data.path, String(data.versionId ?? ""), { actor }));
+            const entry = runSkyDrive(() => drive.restoreVersion(data.path, String(data.versionId ?? ""), { actor }));
             manager.emit(db.event("skydrive.restore_version", null, `Restored prior version of /${entry.path}.`));
             extra = { data: { entry } };
             break;
           }
           case "skydrive.trash.list": {
-            extra = { data: { items: runSkyDrive(() => skyDrive.listTrash()) } };
+            extra = { data: { items: runSkyDrive(() => drive.listTrash()) } };
             break;
           }
           case "skydrive.trash.restore": {
-            const entry = runSkyDrive(() => skyDrive.restoreTrash(String(data.trashId ?? ""), data.overridePath));
+            const entry = runSkyDrive(() => drive.restoreTrash(String(data.trashId ?? ""), data.overridePath));
             manager.emit(db.event("skydrive.trash_restore", null, `Restored /${entry.path} from SkyDrive Trash.`));
             extra = { data: { entry } };
             break;
@@ -3038,22 +3049,22 @@ async function openHost(
             break;
           }
           case "skydrive.manifest": {
-            extra = { data: runSkyDrive(() => skyDrive.manifest()) };
+            extra = { data: runSkyDrive(() => drive.manifest()) };
             break;
           }
           case "skydrive.share.create": {
             const ttl = typeof data.ttlMinutes === "number" ? data.ttlMinutes : 60;
-            const share = runSkyDrive(() => skyDrive.createShare(data.path, { ttlMinutes: ttl, actor }));
+            const share = runSkyDrive(() => drive.createShare(data.path, { ttlMinutes: ttl, actor }));
             manager.emit(db.event("skydrive.share_created", null, `Created temporary SkyDrive share link for /${share.path}.`));
             extra = { data: { share } };
             break;
           }
           case "skydrive.share.list": {
-            extra = { data: { shares: runSkyDrive(() => skyDrive.listShares()) } };
+            extra = { data: { shares: runSkyDrive(() => drive.listShares()) } };
             break;
           }
           case "skydrive.share.revoke": {
-            const res = runSkyDrive(() => skyDrive.revokeShare(String(data.shareId ?? data.token ?? "")));
+            const res = runSkyDrive(() => drive.revokeShare(String(data.shareId ?? data.token ?? "")));
             manager.emit(db.event("skydrive.share_revoked", null, `Revoked a SkyDrive share link.`));
             extra = { data: res };
             break;
@@ -3133,12 +3144,12 @@ async function openHost(
             break;
           }
           case "skydive.list": {
-            extra = { data: skyDive.snapshot() };
+            extra = { data: skyDive.snapshot(device ? actor : undefined) };
             break;
           }
           case "skydive.get": {
             const dive = skyDive.get(String(data.id ?? ""));
-            if (!dive) throw new CodedRefusal("NOT_FOUND", "SkyDive not found.", 404);
+            if (!dive || (device && dive.actor !== actor)) throw new CodedRefusal("NOT_FOUND", "SkyDive not found.", 404);
             extra = { data: { dive } };
             break;
           }
@@ -3160,12 +3171,14 @@ async function openHost(
             break;
           }
           case "skydive.cancel": {
+            if (device && skyDive.get(String(data.id ?? ""))?.actor !== actor) throw new CodedRefusal("NOT_FOUND", "SkyDive not found.", 404);
             const dive = skyDive.cancel(String(data.id ?? ""));
             if (!dive) throw new CodedRefusal("NOT_FOUND", "SkyDive not found.", 404);
             extra = { data: { dive } };
             break;
           }
           case "skydive.export": {
+            if (device && skyDive.get(String(data.id ?? ""))?.actor !== actor) throw new CodedRefusal("NOT_FOUND", "SkyDive not found.", 404);
             const path = runSkyDrive(() => skyDive.exportToSkyDrive(String(data.id ?? ""), actor));
             extra = { data: { path } };
             break;
@@ -3338,13 +3351,13 @@ async function openHost(
             const projects = db.projects().map((p) => ({ id: p.id, name: p.name, path: local ? p.path : "" }));
             let skyDriveFiles: string[] = [];
             try {
-              const rootList = skyDrive.list("");
+              const rootList = drive.list("");
               skyDriveFiles = rootList.entries
                 .filter((e) => e.kind === "file")
                 .map((e) => e.path);
               for (const dir of rootList.entries.filter((e) => e.kind === "folder").slice(0, 6)) {
                 try {
-                  const sub = skyDrive.list(dir.path);
+                  const sub = drive.list(dir.path);
                   for (const item of sub.entries.filter((e) => e.kind === "file").slice(0, 8)) {
                     skyDriveFiles.push(item.path);
                   }
@@ -3462,7 +3475,7 @@ async function openHost(
               verifyCommand: typeof data.verifyCommand === "string" ? data.verifyCommand : null,
               before: data.useBefore === true || leansOnChat(rawText) ? currentExchange(data.before, data.localOnly === true) : null,
               projects,
-              skyDrive,
+              skyDrive: drive,
             });
             // The category is found on this computer, so it may read the chat that only sometimes goes along with the work.
             const list = local && prepared.mode === "build" ? categories.list() : [];
@@ -3493,7 +3506,7 @@ async function openHost(
               acceptanceCriteria: Array.isArray(data.acceptanceCriteria) ? data.acceptanceCriteria.filter((x): x is string => typeof x === "string") : [],
               verifyCommand: typeof data.verifyCommand === "string" ? data.verifyCommand : null,
               projects,
-              skyDrive,
+              skyDrive: drive,
             });
             const ollamaBase = ollamaBaseUrl();
             const requestedModel = typeof data.model === "string" && data.model.trim() && data.model !== "auto" ? data.model.trim() : null;

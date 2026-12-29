@@ -127,11 +127,12 @@ export const shortId = (id: string | null | undefined) => (id ? id.slice(0, 8) :
  * only avoids offering a button the Host will refuse.
  */
 export function directApprovalVerdict(
-  task: { provider: string; model?: string | null; mission?: unknown },
+  task: { provider: string; model?: string | null; mission?: unknown; submittedBy?: { deviceId: string } },
   viewer: SnapshotViewer | null | undefined,
 ): Verdict {
   if (!isDevice(viewer)) return { allowed: true, caption: null };
   if (task.mission) return { allowed: false, caption: "Mission work is approved through its Mission request." };
+  if (task.submittedBy?.deviceId !== viewer.deviceId) return { allowed: false, caption: `${APPROVAL_ON_HOST} This request was not made on this device.` };
   if (task.provider === "ollama" && !/(:|-)cloud$/i.test(task.model ?? "")) return { allowed: true, caption: null };
   return { allowed: false, caption: `${APPROVAL_ON_HOST} This route can use workspace tools or a hosted model.` };
 }

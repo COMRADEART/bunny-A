@@ -963,6 +963,15 @@ test("a paired device reads the words of its own requests only", async () => {
     assert.doesNotMatch(JSON.stringify(view), /HIDDEN/);
     assert.doesNotMatch(JSON.stringify((await f.state(other.token)).body), /OWNWORDS/);
 
+    // Nobody approves what they cannot read; the same request on the asking phone or at the workstation still can be.
+    for (const id of [owner, large, others]) {
+      const refused = await f.api("approve", { id }, mine.token);
+      assert.deepEqual([refused.status, refused.body.code], [400, "WORKSTATION_REQUIRED"]);
+      assert.doesNotMatch(JSON.stringify(refused.body), /HIDDEN/);
+    }
+    assert.equal(f.ollama.launched.length, 0);
+    assert.equal((await f.api("approve", { id: own }, mine.token)).status, 200);
+
     // It can still stop them, and no reply brings the words back.
     for (const id of [owner, large, others]) {
       const stopped = await f.api("stop", { id }, mine.token);

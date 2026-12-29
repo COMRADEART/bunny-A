@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { driveForDevice } from "./device-skydrive.ts";
 import { Words, hostWithModels, type Body } from "./host-with-models.fixture.ts";
+import { SkyDriveVault } from "./skydrive.server.ts";
 
 test("a dive's steps have room to finish, and one that ran out of room ends with a whole sentence", async () => {
   const room: number[] = [];
@@ -21,4 +26,78 @@ test("a dive's steps have room to finish, and one that ran out of room ends with
   } finally {
     await host.close();
   }
+});
+
+test("a paired phone reads the SkyDives it started, not the others, and not their reports in SkyDrive either", async () => {
+  const host = await hostWithModels((asked) => (asked.startsWith("You are Bunny SkyDive") ? new Words(asked.includes("OWNTOPIC") ? "OWNREPORT." : "HIDDENREPORT.") : {}));
+  try {
+    const mine = await host.pair(), other = await host.pair();
+    const dive = async (topic: string, token?: string) => {
+      const started = await host.command("skydive.start", { topic }, token);
+      assert.equal(started.status, 200, JSON.stringify(started.body));
+      const id = started.body.data.dive.id as string;
+      return host.until(`${topic} ends`, async () => { const now = (await host.command("skydive.get", { id }, token)).body.data.dive; return now.savedSkyDrivePath && now; });
+    };
+    const own = await dive("OWNTOPIC boats", mine), owner = await dive("HIDDENTOPIC heat pumps"), others = await dive("HIDDENTOPIC party", other);
+    const clean = (value: unknown, label: string) => assert.doesNotMatch(JSON.stringify(value).replaceAll("-", ""), /hidden(topic|report)/i, label);
+
+    const view = await host.state(mine);
+    assert.deepEqual([view.skydive.dives.map((row: Body) => row.id), view.skydive.totalCount], [[own.id], 1]);
+    clean([view.skydive, view.skydrive], "state");
+    clean((await host.command("skydive.list", {}, mine)).body, "skydive.list");
+    for (const action of ["skydive.get", "skydive.cancel", "skydive.export"]) for (const { id } of [owner, others]) {
+      const reply = await host.command(action, { id }, mine);
+      assert.equal(reply.status, 404, action);
+      clean(reply.body, action);
+    }
+    assert.match(JSON.stringify((await host.command("skydive.get", { id: own.id }, mine)).body), /OWNREPORT/);
+    assert.equal((await host.command("skydive.export", { id: own.id }, mine)).status, 200);
+
+    // The drive: its own report opens, the others cannot be found, read, shared, moved out or thrown away, in any spelling.
+    assert.match((await host.command("skydrive.read", { path: own.savedSkyDrivePath }, mine)).body.data.content, /OWNREPORT/);
+    const secret = owner.savedSkyDrivePath as string;
+    await host.ok("skydrive.write", { path: secret, content: "HIDDENREPORT second version" });
+    for (const [action, data] of [["skydrive.read", { path: secret }], ["skydrive.versions", { path: secret }], ["skydrive.restoreVersion", { path: secret, versionId: "x" }], ["skydrive.share.create", { path: secret }],
+      ["skydrive.delete", { path: secret }], ["skydrive.move", { from: "SkyDive", to: "mine" }], ["skydrive.write", { path: secret, content: "x" }], ["skydrive.mkdir", { path: "SkyDive/x" }]] as const) {
+      const reply = await host.command(action, data, mine);
+      assert.equal(reply.status, 404, action);
+      assert.doesNotMatch(JSON.stringify(reply.body), /HIDDENREPORT/, action);
+    }
+    await host.ok("skydrive.share.create", { path: secret });
+    for (const [action, data] of [["skydrive.list", { path: "SkyDive" }], ["skydrive.list", { path: "skydive" }], ["skydrive.manifest", {}], ["skydrive.stats", {}], ["skydrive.share.list", {}], ["composer.catalog", {}], ["skydrive.search", { query: "report" }], ["skydrive.search", { query: "md" }],
+      ["composer.prepare", { input: "Read this", attachments: [`skydrive:${secret}`] }]] as const) clean((await host.command(action, data, mine)).body.data, action);
+    assert.match(JSON.stringify((await host.command("skydrive.list", { path: "SkyDive" }, mine)).body.data), new RegExp(own.savedSkyDrivePath));
+    assert.match(JSON.stringify((await host.command("skydrive.search", { query: "ownreport" }, mine)).body.data), /OWNREPORT/);
+    const trashId = ((await host.ok("skydrive.delete", { path: secret })).data as Body).trashItem.id;
+    clean((await host.command("skydrive.trash.list", {}, mine)).body.data, "trash");
+    assert.equal((await host.command("skydrive.trash.restore", { trashId, overridePath: "mine.md" }, mine)).status, 404);
+    // The rest of the drive is shared as before, and the workstation sees everything.
+    await host.ok("skydrive.write", { path: "Shared/list.md", content: "milk" });
+    assert.equal((await host.command("skydrive.read", { path: "Shared/list.md" }, mine)).body.data.content, "milk");
+    await host.ok("skydrive.trash.restore", { trashId });
+    assert.match(JSON.stringify(await host.ok("skydrive.read", { path: secret })), /HIDDENREPORT/);
+    assert.equal((await host.state()).skydive.totalCount, 3);
+  } finally {
+    await host.close();
+  }
+});
+
+test("no spelling of the report folder opens it for a device", () => {
+  const root = mkdtempSync(join(tmpdir(), "bunny-device-drive-"));
+  try {
+    const vault = new SkyDriveVault(root), drive = driveForDevice(vault, new Set(["SkyDive/own.md"]));
+    vault.write("SkyDive/own.md", { content: "own" }); vault.write("SkyDive/secret.md", { content: "secret" }); vault.write("SkyDive/deep/secret.md", { content: "secret" }); vault.write("SkyDiver/note.md", { content: "shared" });
+    const gone = (what: () => unknown, label: string) => assert.throws(what, (error: { code?: string }) => error.code === "NOT_FOUND" || error.code === "INVALID_PATH" || error.code === "PATH_TRAVERSAL", label);
+    for (const folder of ["SkyDive", "skydive", "SKYDIVE", "/SkyDive", "\\SkyDive", " SkyDive", "\u017FkyDive", "S\u212AyDive", "Sky\u200BDive", "SkyDive.", "SkyDive "])
+      for (const path of [folder, `${folder}/secret.md`, `${folder}/SECRET.md`, `${folder}/deep/secret.md`, `${folder}/OWN.md`, `Other/../${folder}/secret.md`]) {
+        gone(() => drive.read(path), `read ${path}`); gone(() => drive.move(path, "mine.md"), `move ${path}`); gone(() => drive.remove(path), `remove ${path}`);
+        gone(() => drive.createShare(path), `share ${path}`); gone(() => drive.versions(path), `versions ${path}`); gone(() => drive.write(path, { content: "x" }), `write ${path}`);
+        gone(() => drive.move("SkyDiver/note.md", path), `into ${path}`);
+      }
+    assert.equal(drive.read("SkyDive/own.md").content, "own");
+    assert.equal(drive.read("SkyDiver/note.md").content, "shared");
+    assert.deepEqual(drive.list("skydive").entries.map((row) => row.path).filter((path) => /secret|deep/i.test(path)), []);
+    assert.deepEqual(drive.manifest().entries.map((row) => row.path), ["SkyDive", "SkyDive/own.md", "SkyDiver", "SkyDiver/note.md"]);
+    assert.equal(vault.read("SkyDive/secret.md").content, "secret");
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

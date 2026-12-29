@@ -284,13 +284,15 @@ export class SkyDiveEngine {
     return this.dives.find((d) => d.id === id) ?? null;
   }
 
-  snapshot(): SkyDiveSnapshot {
-    const activeCount = this.dives.filter((d) => d.status === "running").length;
+  /** With an `actor`, only what that actor started: a paired device does not learn of other dives. */
+  snapshot(actor?: string): SkyDiveSnapshot {
+    const dives = actor === undefined ? this.dives : this.dives.filter((d) => d.actor === actor);
+    const activeCount = dives.filter((d) => d.status === "running").length;
     return {
       schema: SKYDIVE_SCHEMA,
       activeCount,
-      totalCount: this.dives.length,
-      dives: this.dives.slice(0, 25).map((d) => ({
+      totalCount: dives.length,
+      dives: dives.slice(0, 25).map((d) => ({
         id: d.id,
         topic: d.topic,
         preset: d.preset,
