@@ -51,10 +51,10 @@ export function deviceMayReadAnswer(task: OrchTask, principal: Pick<DevicePrinci
   return task.submittedBy?.deviceId === principal.id && task.state === "completed" && !!task.output.trim()
     && !task.mission && !task.tools && task.routingPrompt === undefined && deviceMayLaunch(task) && localModels.includes(task.model ?? "");
 }
-/** The models Ollama itself lists as stored here. Unknown, for example while Ollama is off, means none: nothing is guessed to be local. */
-export function modelsStoredHere(providers: HostSnapshot["providers"]): string[] {
+/** The models Ollama itself lists as stored here ("busy" is a reached Ollama at work), or null while it gives no list. */
+export function modelsStoredHere(providers: HostSnapshot["providers"]): string[] | null {
   const ollama = providers.find((provider) => provider.id === "ollama");
-  return ollama?.availability === "ready" ? (ollama.models ?? []).filter((model) => !ollama.remoteModels?.includes(model)) : [];
+  return ollama?.availability === "ready" || ollama?.availability === "busy" ? (ollama.models ?? []).filter((model) => !ollama.remoteModels?.includes(model)) : null;
 }
 /** Puts those answers back into a projection that has lost all model text. */
 export function withOwnAnswers(view: HostSnapshot, tasks: readonly OrchTask[], principal: Pick<DevicePrincipal, "id">, localModels: readonly string[]): HostSnapshot {
@@ -596,7 +596,7 @@ export function hidePaths(text: string) {
     // Not the "s:/" of a web address.
     .replace(/(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s'"`,;)]*/g, "[Host path]")
     .replace(/\\\\[^\s'"`,;)]+/g, "[Host path]")
-    .replace(/(^|[\s'"`([<=:*])(?:~|\/(?:Users|home|tmp|var|private|mnt|opt|root|Volumes))\/[^\s'"`,;)\]>*]*/g, "$1[Host path]");
+    .replace(/(^|[\s'"`([{<|=:*]|file:\/\/)(?:~(?=\/[A-Za-z.])|\/(?:Users|home|tmp|var|private|mnt|opt|root|Volumes)(?=\/))\/[^\s'"`,;)\]}>|*]*/g, "$1[Host path]");
 }
 /** A device artifact read keeps the verified body and identity, never the Host file location. */
 export function deviceArtifactRead<T>(result: T, teamStep: (stepId: string) => boolean = () => false): T {

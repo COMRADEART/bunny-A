@@ -44,7 +44,7 @@ function fakeAdapter(id: ProviderId, model: string) {
       launched.push(task);
       let finish!: (result: AdapterResult) => void;
       const done = new Promise<AdapterResult>((resolve) => (finish = resolve));
-      setTimeout(() => finish({ ok: true, output: "done", exitCode: 0 }), 5);
+      setTimeout(() => finish({ ok: true, output: "done", exitCode: 0 }), task.prompt.includes("Take your time") ? 60_000 : 5);
       return { done, stop: async () => finish({ ok: false, output: "", stopped: true }) };
     },
   };
@@ -897,6 +897,26 @@ test("a paired device reads the answers to its own chats and no other model text
   }
 });
 
+test("a phone gets its answer while another local task is still running", async () => {
+  const f = await fixture();
+  try {
+    const phone = await f.pair("Kitchen phone");
+    const run = async (prompt: string, token?: string) => {
+      const id = (await f.api("submit", { prompt, mode: "fast", override: "ollama" }, token)).body.task!.id;
+      await f.api("approve", { id }, token);
+      return id;
+    };
+    const long = await run("Take your time with this"), own = await run("What is the capital?", phone.token);
+    // The very first "completed" must carry the answer: the apps stop looking then.
+    const view = await until(async () => { const { body } = await f.state(phone.token); return body.tasks.find((task) => task.id === own)?.state === "completed" && body; }, "the phone's chat to finish");
+    assert.equal(f.host.manager.live().find((provider) => provider.id === "ollama")!.availability, "busy");
+    assert.equal(view.tasks.find((task) => task.id === own)!.output, "done");
+    await f.api("stop", { id: long });
+  } finally {
+    await f.close();
+  }
+});
+
 test("answers for a device are the newest ones, shortened", () => {
   const task = (n: number, output = `answer ${n}`) => ({ id: `t${n}`, createdAt: n, state: "completed", provider: "ollama", model: "m:1b", output, submittedBy: { deviceId: "d", name: "Phone" } }) as OrchTask;
   const tasks = Array.from({ length: DEVICE_ANSWERS + 3 }, (_, n) => task(n, n === DEVICE_ANSWERS + 2 ? "x".repeat(DEVICE_ANSWER_LENGTH + 5) : undefined));
@@ -907,14 +927,15 @@ test("answers for a device are the newest ones, shortened", () => {
   assert.ok(withOwnAnswers(blank, tasks, { id: "d" }, ["other:1b"]).tasks.every((row) => !row.output), "a model Ollama does not list as stored here");
   const ollama = { id: "ollama", availability: "ready", models: ["m:1b", "big"], remoteModels: ["big"] } as unknown as ProviderLive;
   assert.deepEqual(modelsStoredHere([ollama]), ["m:1b"]);
-  assert.deepEqual(modelsStoredHere([{ ...ollama, availability: "unavailable" } as ProviderLive]), []);
-  assert.deepEqual(modelsStoredHere([]), []);
+  assert.deepEqual(modelsStoredHere([{ ...ollama, availability: "busy" } as ProviderLive]), ["m:1b"]);
+  assert.equal(modelsStoredHere([{ ...ollama, availability: "unavailable" } as ProviderLive]), null);
+  assert.equal(modelsStoredHere([]), null);
   // Research runs are hidden from devices altogether; their text would not pass here either.
   const research = tasks.map((row) => ({ ...row, tools: ["web"] })) as unknown as OrchTask[];
   assert.ok(withOwnAnswers(blank, research, { id: "d" }, ["m:1b"]).tasks.every((row) => !row.output), "research");
 });
 
 test("folder paths are hidden and web addresses stay whole", () => {
-  for (const text of ["See https://www.rijksmuseum.nl/en/tickets for tickets.", "[Docs](https://nodejs.org/api/fs.html), then http://example.com/home/x", "fetch('https://api.example.com/v1')", "ratio 3:/4", "either/or"]) assert.equal(hidePaths(text), text);
-  for (const [text, hidden] of [["open C:\\Users\\anna\\x.txt", "open [Host path]"], ["D:/work/x", "[Host path]"], ["~/Secret/z", "[Host path]"], ["/Volumes/Disk/w", "[Host path]"], ["dir=/Users/anna/q", "dir=[Host path]"], ["**/home/anna/n**", "**[Host path]**"], ["[/Users/anna/a]", "[[Host path]]"]]) assert.equal(hidePaths(text!), hidden);
+  for (const text of ["See https://www.rijksmuseum.nl/en/tickets for tickets.", "[Docs](https://nodejs.org/api/fs.html), then http://example.com/home/x", "fetch('https://api.example.com/v1')", "ratio 3:/4", "either/or", "about ~/5 people", "~/ is your home folder", "https://uni.edu/~smith/page", "http://localhost:3000/home/a"]) assert.equal(hidePaths(text), text);
+  for (const [text, hidden] of [["open C:\\Users\\anna\\x.txt", "open [Host path]"], ["D:/work/x", "[Host path]"], ["~/Secret/z", "[Host path]"], ["/Volumes/Disk/w", "[Host path]"], ["dir=/Users/anna/q", "dir=[Host path]"], ["**/home/anna/n**", "**[Host path]**"], ["[/Users/anna/a]", "[[Host path]]"], ["file:///Users/anna/x", "file://[Host path]"], ["{/Users/anna/x}", "{[Host path]}"], ["|/Users/anna/x|", "|[Host path]|"]]) assert.equal(hidePaths(text!), hidden);
 });

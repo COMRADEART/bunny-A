@@ -1888,9 +1888,12 @@ async function openHost(
     accounts:()=>manager.connections.deviceView(),
     journal: (type, detail) => manager.emit(db.event(type, null, detail)),
   });
+  /** Ollama's last list of the models stored here, kept so that an answer does not disappear when Ollama is closed. */
+  let storedHere: string[] = [];
   /** The snapshot as one principal may see it: Host identity and viewer for all, the device projection for devices. */
   const viewFor = (after: number, principal: Principal): HostSnapshot => {
     const base = snapshot(after);
+    storedHere = modelsStoredHere(base.providers) ?? storedHere;
     const withVerdicts: HostSnapshot = {
       ...base,
       hostIdentity,
@@ -1933,7 +1936,7 @@ async function openHost(
       const { personalAgentContext: _private, harnesses: _harnesses, sessionLedger: _ledger, scheduler: _scheduler, routingLearning: _learning, routingLedger: _routingLedger, voicePersonalization: _voicePreferences, ...shared } = withVerdicts;
       // The errors of this Bunny are for the owner at the workstation, not even that there was one.
       const events = shared.events.filter((event) => event.type !== "error.reported");
-      const device = withOwnAnswers(dashboardSnapshot(deviceSnapshot({ ...shared, events }, principal, presence)), base.tasks, principal, modelsStoredHere(base.providers));
+      const device = withOwnAnswers(dashboardSnapshot(deviceSnapshot({ ...shared, events }, principal, presence)), base.tasks, principal, storedHere);
       // M-A-3 T13: a device reads its slots only. The bindable list is a workstation Studio concern and reaches
       // beyond the Agents a device is shown (finished Agents are trimmed for devices), so it never leaves the workstation.
       if (!device.personalAgents) return device;
