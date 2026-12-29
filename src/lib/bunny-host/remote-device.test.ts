@@ -989,6 +989,16 @@ test("a paired device reads the words of its own requests only", async () => {
       assert.ok(JSON.stringify(reply.body.data).includes(NOCA_DEVICE_LABEL), action);
       assert.doesNotMatch(JSON.stringify(reply.body), /HIDDEN/, action);
     }
+    // Live Skydive looks at the owner's screen: a device learns that it runs, not what it saw. The privacy shield answers without a model.
+    const step = await f.api("live_skydive.step", { frontmostApp: "HIDDEN 1Password", instruction: "HIDDEN goal", frameBase64: "AAAA" });
+    assert.match(JSON.stringify(step.body), /Privacy Shield active/);
+    assert.match(JSON.stringify((await f.api("live_skydive.status")).body.data), /HIDDEN 1Password/);
+    for (const action of ["live_skydive.status", "live_skydive.stop"]) {
+      const reply = await f.api(action, {}, mine.token);
+      assert.equal(reply.status, 200, action);
+      assert.deepEqual([(reply.body.data as { liveSkydive: { lastNarration: string; shieldedApps: string[] } }).liveSkydive.lastNarration, (reply.body.data as { liveSkydive: { shieldedApps: string[] } }).liveSkydive.shieldedApps], ["", []], action);
+      assert.doesNotMatch(JSON.stringify(reply.body), /HIDDEN/, action);
+    }
     // The owner at the workstation reads everything.
     assert.match((await f.state()).body.tasks.find((task) => task.id === others)!.prompt, /^HIDDEN/);
   } finally {

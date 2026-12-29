@@ -121,7 +121,7 @@ import { BOX_ACTIONS, BoxManager, type BoxAction, type BoxDeps } from "./ma4/box
 import {
   actorOf, APPROVAL_ON_HOST, assertDeviceAction, authenticateDevice, CodedRefusal, deviceArtifactRead, deviceExpiresAt, DEVICE_SESSION_MS,
   deviceMayLaunch, DevicePresence, deviceSnapshot, deviceStillValid, DeviceStreams, ensureDeviceSchema,
-  hidePaths, hostId as stableHostId, mutating, OPERATION_ID, longTaskReplyFor, modelsStoredHere, nocaForDevice, OperationLedger, taskFor, viewerOf, WindowLimiter, withOwnAnswers,
+  hidePaths, hostId as stableHostId, mutating, OPERATION_ID, liveSkydiveForDevice, longTaskReplyFor, modelsStoredHere, NOCA_DEVICE_LABEL, nocaForDevice, OperationLedger, taskFor, viewerOf, WindowLimiter, withOwnAnswers,
   WorkstationRequiredError, type DevicePrincipal, type OperationState, type Principal,
 } from "./device-authority.server.ts";
 
@@ -3171,14 +3171,14 @@ async function openHost(
             break;
           }
           case "live_skydive.status": {
-            extra = { data: { liveSkydive: liveSkydive.snapshot() } };
+            extra = { data: { liveSkydive: local ? liveSkydive.snapshot() : liveSkydiveForDevice(liveSkydive.snapshot()) } };
             break;
           }
           case "live_skydive.stop": {
             const reason = typeof data.reason === "string" && data.reason.trim() ? data.reason.trim().slice(0, 80) : "user_stop";
             const state = liveSkydive.stop(reason);
             manager.emit(db.event("live_skydive.stopped", null, `Live Skydive stopped (${reason}).`));
-            extra = { data: { liveSkydive: state } };
+            extra = { data: { liveSkydive: local ? state : liveSkydiveForDevice(state) } };
             break;
           }
           case "live_skydive.shield": {
@@ -3233,7 +3233,7 @@ async function openHost(
             const run = noca.get(String(data.id ?? ""));
             if (!run) throw new CodedRefusal("NOT_FOUND", "NOCA run not found.", 404);
             // A device gets the row it already knows, not the plan, the steps or the evidence.
-            extra = { data: { run: local ? run : nocaForDevice(noca.snapshot()).runs.find((row) => row.id === run.id) ?? null } };
+            extra = { data: { run: local ? run : nocaForDevice(noca.snapshot()).runs.find((row) => row.id === run.id) ?? { id: run.id, goal: NOCA_DEVICE_LABEL, status: run.status } } };
             break;
           }
           case "noca.observe": {
@@ -3331,7 +3331,7 @@ async function openHost(
             const reason = typeof data.reason === "string" && data.reason.trim() ? data.reason.trim().slice(0, 120) : "Stopped by operator.";
             const run = await runNoca(() => noca.stop(String(data.id ?? ""), reason));
             const shown = local ? noca.snapshot() : nocaForDevice(noca.snapshot());
-            extra = { data: { run: local ? run : shown.runs.find((row) => row.id === run.id) ?? null, noca: shown } };
+            extra = { data: { run: local ? run : shown.runs.find((row) => row.id === run.id) ?? { id: run.id, goal: NOCA_DEVICE_LABEL, status: run.status }, noca: shown } };
             break;
           }
           case "composer.catalog": {

@@ -4,6 +4,7 @@ import { CommandRefusedError } from "./failure.server.ts";
 import type { ActionManifest, RiskClass } from "../bunny-missions/types.ts";
 import type { HostSnapshot, SnapshotViewer } from "./contracts.ts";
 import type { OrchTask } from "../orch/types.ts";
+import type { LiveSkydiveSessionState } from "./live-skydive.server.ts";
 import type { NocaSnapshot } from "./noca/types.ts";
 import type { ProjectDetail } from "./project-types.ts";
 import { connectionDeviceView } from "./connections.ts";
@@ -476,6 +477,7 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
     freeMesh: snapshot.freeMesh
       ? { ...snapshot.freeMesh, config: { cloudflareAccountId: null, vendorConcurrency: snapshot.freeMesh.config.vendorConcurrency }, localRuntimes: snapshot.freeMesh.localRuntimes.map((r) => ({ ...r, baseUrl: "[loopback runtime on the Windows Host]" })) }
       : undefined,
+    noca: snapshot.noca ? nocaForDevice(snapshot.noca) : undefined,
     // Agent boxes run code on the workstation; devices neither see nor drive them.
     boxes: undefined,
     // Goals belong to the workstation: devices neither see nor steer them.
@@ -523,7 +525,6 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
         }
       : snapshot.agents,
     // MA4-S2-T1: codes and states reach the phone; free-text failure details (which may quote executor errors) stay on the PC.
-    noca: snapshot.noca ? nocaForDevice(snapshot.noca) : undefined,
     persistentTasks: snapshot.persistentTasks ? longTasksFor(snapshot.persistentTasks, snapshot.tasks, principal.id) : snapshot.persistentTasks,
     // M-A-3 T13.1: credential state, provider limits and usage are workstation-owner settings.
     intelligence: undefined,
@@ -543,6 +544,11 @@ export function nocaForDevice(noca: NocaSnapshot): NocaSnapshot {
     ...noca,
     runs: noca.runs.map((run) => ({ ...run, goal: NOCA_DEVICE_LABEL, lastError: run.lastError ? "Details are retained on the workstation." : null })),
   };
+}
+
+/** Live Skydive reads the owner's screen: a device sees that it runs and may stop it, not what it saw or which apps are protected. */
+export function liveSkydiveForDevice(state: LiveSkydiveSessionState): LiveSkydiveSessionState {
+  return { ...state, shieldedApps: [], lastNarration: "", lastStopReason: state.lastStopReason ? "Stopped." : null };
 }
 
 type LongTasks = NonNullable<HostSnapshot["persistentTasks"]>;
