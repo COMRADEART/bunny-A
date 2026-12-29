@@ -145,3 +145,33 @@ test("an outline explicitly confined to chat needs no research or file writes", 
     assert.notEqual((await decideNeed({...input,text})).by,"words");
   }
 });
+
+test("today's prices and opening hours of a public place are looked up, never recalled", async () => {
+  const ask = (text: string) => decideNeed({ text, before: null, base: "", model: null, context: null, signal });
+  for (const text of [
+    "How much is a ticket to the Rijksmuseum today?",
+    "Check today's hours for the Vancouver Art Gallery.",
+    "Is the British Library open right now?",
+    "What are the opening hours of the Prado Museum tomorrow?",
+    "What does admission to the Louvre cost today?",
+    "What is the price of gold today?",
+    "Please check whether the Tate Modern is open tonight.",
+    "when does the pharmacy close tonight?",
+  ]) assert.deepEqual([(await ask(text)).needs, (await ask(text)).by], ["research", "words"], text);
+  for (const text of [
+    "Is the file open right now?",
+    "Check today's hours in the timesheet.",
+    "Check today's hours for my team.",
+    "What is the price in the spreadsheet today?",
+    "Is the Safari window open now?",
+    "Is port 8080 open right now?",
+    "How do museums set the price of a ticket today?",
+    "Why is the shop closed today in my story?",
+    "What is the price of a ticket?",
+    "How much does it cost today?",
+    "Check today's hours for the Tate Modern and save them to a file.",
+    "Check today's prices for the Prado without searching the web.",
+    "How much time is left today?",
+    "Is the project ticket still open today?",
+  ]) assert.notEqual((await ask(text)).needs, "research", text);
+});

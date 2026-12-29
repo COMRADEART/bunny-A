@@ -27,7 +27,7 @@ const direction = (text: string) => {
 };
 
 /** `found: false`: Ollama started after Bunny looked for models. */
-async function boot({ found = true, replies = [] as string[] } = {}) {
+async function boot({ found = true, replies = [] as string[], refusal = null as string | null } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "bunny-shared-host-"));
   const root = join(directory, "project");
   mkdirSync(root, { recursive: true });
@@ -42,6 +42,7 @@ async function boot({ found = true, replies = [] as string[] } = {}) {
       if (req.url !== "/api/chat") return res.end("{}");
       const body = JSON.parse(text) as Body;
       (body.format ? formed : asked).push(body); // what Bunny asks for itself, in a fixed form, is not a chat message
+      if (refusal && !body.format) { res.statusCode = 500; return res.end(JSON.stringify({ error: refusal })); }
       res.end(`${JSON.stringify({ model: body.model, message: { content: body.format ? "fine" : replies.shift() ?? "fine" }, load_duration: 25000000, done: true })}\n`);
     });
   });
@@ -438,4 +439,91 @@ test("strict summaries reject invented purposes while allowing details in the so
     assert.deepEqual(rows.filter(row=>row.type==="delta").map(row=>row.delta),[valid]);
     assert.equal(h.asked.length,2);
   } finally {await h.close();}
+});
+
+const SPARSE = "Summarize this in 30 to 40 words. Keep the decision and open issue. Do not add details. Silo project. The group agreed on 82 pine shelves. Delivery is still unresolved. There are no dates or owners.";
+const SHORT = "The group agreed on 82 pine shelves. Delivery is unresolved, with no dates or owners.";
+
+test("a source shorter than the requested minimum gets small exact corrections, not a new sentence count", async () => {
+  const { revisionLimit } = await import("./revision-limit.ts");
+  const rule = revisionLimit(SPARSE, [])!;
+  assert.match(rule.instruction, /separate sentence/i);
+  const low = rule.problem("82 " + Array(27).fill("word").join(" "))!;
+  assert.match(low, /28 words/);
+  assert.match(low, /Add 2 to 12 words/);
+  assert.doesNotMatch(low, /complete sentences/);
+  const high = rule.problem("82 " + Array(40).fill("word").join(" "))!;
+  assert.match(high, /Remove 1 to 11 words/);
+  // A long source keeps the ordinary sentence plan.
+  const long = SPARSE + " " + Array(20).fill("Shelves are stored on site.").join(" ");
+  assert.doesNotMatch(revisionLimit(long, [])!.instruction, /separate sentence/i);
+});
+
+test("a summary the notes cannot fill comes back short with the reason, never as an error", async () => {
+  const h = await boot({ replies: [SHORT, SHORT + " " + Array(40).fill("extra").join(" "), "Shelves agreed.", SHORT] });
+  try {
+    const rows = await h.chat(SPARSE, { model: LOCAL });
+    const text = rows.filter(row => row.type === "delta").map(row => row.delta).join("");
+    assert.ok(text.startsWith(SHORT + "\n\n"));
+    assert.match(text, /Shorter than you asked/);
+    // "Make it shorter" works on the summary alone: the note adds no words and no figures.
+    const { revisionLimit } = await import("./revision-limit.ts");
+    const next = revisionLimit("Make it half as long. Keep the quantity.", [{ role: "assistant", content: text }])!;
+    assert.equal(next.max, 8);
+    assert.equal(next.problem("82 pine shelves agreed; delivery unresolved."), undefined);
+    assert.equal(rows.at(-1)!.type, "done");
+    assert.ok(!rows.some(row => row.type === "error"));
+    assert.equal(h.asked.length, 4);
+  } finally { await h.close(); }
+});
+
+test("a short summary with a wrong number or an invented purpose is still refused", async () => {
+  for (const bad of ["The group agreed on 80 pine shelves. Delivery is unresolved.", "The group agreed on 82 pine shelves for the renovation. Delivery is unresolved."]) {
+    const h = await boot({ replies: Array(4).fill(bad) });
+    try {
+      const rows = await h.chat(SPARSE, { model: LOCAL });
+      assert.ok(rows.some(row => row.type === "error"));
+      assert.ok(!rows.some(row => row.type === "delta" || row.type === "done"));
+    } finally { await h.close(); }
+  }
+});
+
+test("a draft that is too long only by an empty closing line loses that line, never a fact", async () => {
+  const { revisionLimit } = await import("./revision-limit.ts");
+  const rule = revisionLimit(SPARSE, [])!;
+  const facts = "The Silo project group agreed on exactly 82 pine shelves. The delivery status remains unresolved with no dates assigned. There are also no owners designated for this work.";
+  const filler = "These particular remarks represent everything which was known at the present moment in time.";
+  assert.equal(rule.withoutFiller!(facts + " " + filler), undefined, "still too short without it");
+  const full = facts + " Nobody has been given responsibility for it so far.";
+  assert.equal(rule.withoutFiller!(full + " " + filler), full);
+  // The only sentence with the owners stays, although the text is too long.
+  const needed = "The Silo project group agreed on exactly 82 pine shelves after a careful and lengthy discussion between everyone who attended. The delivery status remains unresolved with no dates assigned by anyone at all so far. There are no owners.";
+  assert.doesNotMatch(rule.withoutFiller!(needed) ?? "owners", /^(?!.*owners)/s);
+  const h = await boot({ replies: [full + " " + filler] });
+  try {
+    const rows = await h.chat(SPARSE, { model: LOCAL });
+    assert.deepEqual(rows.filter(row => row.type === "delta").map(row => row.delta), [full]);
+    assert.equal(h.asked.length, 1);
+  } finally { await h.close(); }
+});
+
+test("a local model that runs out of memory says so on either chat path, without the runner's own text", async () => {
+  const panic = "mlx runner failed: panic: mlx: [METAL] Command buffer execution failed: Insufficient Memory (kIOGPUCommandBufferCallbackErrorOutOfMemory). at /Users/runner/work/transforms.cpp:73";
+  for (const refusal of [panic, "model requires more system memory (20.1 GiB) than is available (9.0 GiB)"]) {
+    const h = await boot({ refusal });
+    try {
+      for (const input of ["Tell me about bridges.", SPARSE]) {
+        const said = JSON.stringify(await h.chat(input, { model: LOCAL }));
+        assert.match(said, /ran out of memory/, input);
+        assert.match(said, /smaller model/);
+        assert.doesNotMatch(said, /METAL|panic|transforms|HTTP 500/);
+      }
+    } finally { await h.close(); }
+  }
+  const h = await boot({ refusal: "template: broken at secret-path" });
+  try {
+    const said = JSON.stringify(await h.chat("Tell me about bridges.", { model: LOCAL }));
+    assert.match(said, /HTTP 500/);
+    assert.doesNotMatch(said, /ran out of memory|secret-path/);
+  } finally { await h.close(); }
 });

@@ -18,6 +18,21 @@ const ONLY_SOUNDS_LIKE_ONE = /^(?:why don['’]?t|are you able)\b/i;
 const MULTIPLE_SENTENCES = /[.!?:;]\s+\S|\n\s*\S/;
 const ALSO_AN_ACTION = /(?:,|\band\b|\bthen\b)\s*(?:then\s+)?(?:(?:can|could|would) you\s+)?(?:apply|patch|fix|repair|build|make|create|change|add|write|save|delete|remove|install|update|rename)\b/i;
 const MAY_NEED_EVIDENCE = /\b(?:research|sources?|studies|reports?|citations|references|publications?|independent (?:reviews?|reviewers?|outlets|experts|newspapers)|according to|latest|newest|current|today|recent|online|official|web search)\b/i;
+const RIGHT_NOW = /\b(?:today|tonight|tomorrow|now|currently|this (?:morning|afternoon|evening|weekend))\b/i;
+const ON_THIS_COMPUTER = /\b(?:my|our|your|it|this|that|these|those|local|offline|workspace|files?|folder|document|spreadsheet|sheet|timesheet|table|calendar|schedule|project|report|notes?|app|window|tab|browser|port|server|connection|issue|story|game|fictional|simulated)\b/i;
+const PUBLIC_PLACE = /\b(?:museum|gallery|library|shop|store|supermarket|pharmacy|bank|restaurant|cafe|zoo|park|pool|theat(?:er|re)|cinema|station|airport|post office|market|embassy|stadium)\b/i;
+/** Prices and opening hours that hold for one day. A model that recalls them states an old value as a fact. */
+function asksTodaysPriceOrHours(text: string): boolean {
+  if (!/^(?:(?:please )?(?:check|find out|look up|tell me)|what|how much|when|is|are|does)\b/i.test(text)) return false;
+  // "this evening" is a time, not something on the screen.
+  if (!RIGHT_NOW.test(text) || ON_THIS_COMPUTER.test(text.replace(/\bthis (?:morning|afternoon|evening|weekend)\b/gi, ""))) return false;
+  if (ALSO_AN_ACTION.test(text) || MULTIPLE_SENTENCES.test(text) || /\b(?:not|never|without|don['’]t|avoid)\b/i.test(text)) return false;
+  if (/\b(?:price of|cost of|(?:ticket|admission|entry|fare)s?\b.*\b(?:cost|price)|(?:cost|price)s?\b.*\b(?:ticket|admission|entry|fare)s?|how much (?:is|are) (?:a |an |the )?(?:ticket|admission|entry|fare)s?)\b/i.test(text)) return true;
+  // "Open" and "hours" mean many things, so they need a place: a kind of place, or a name inside the sentence.
+  const place = PUBLIC_PLACE.test(text) || /\s(?:for|of|at|is|does|the|whether|if)\s+(?:the\s+)?[A-Z][\p{L}'’-]+/u.test(text);
+  return place && /\b(?:hours|open(?:s|ing)?|clos(?:e|es|ed|ing))\b/i.test(text);
+}
+
 // Narrow, explicit requests can be offered even if the local model is unavailable.
 // A mention in the middle of a sentence is not enough. Neither route grants permission.
 function explicitNeed(text: string): Need | undefined {
@@ -25,6 +40,7 @@ function explicitNeed(text: string): Need | undefined {
   if (/^(?:please )?(?:outline\b|(?:draft|write|give me) an outline\b).*\b(?:without saving (?:anything|a file)|in (?:the )?chat only)[.!?]?$/i.test(text)
       && !MULTIPLE_SENTENCES.test(text) && !ALSO_AN_ACTION.test(text)
       && !MAY_NEED_EVIDENCE.test(text.replace(/\breport\b/i, "")) && !/\b(?:find|look up|search|cite|verify|investigate|links?)\b/i.test(text)) return "answer";
+  if (asksTodaysPriceOrHours(text)) return "research";
   if ((!OPENS_A_QUESTION.test(text) && !/^what time\b/i.test(text)) || MULTIPLE_SENTENCES.test(text) || /\b(?:not|never|without|only explain|don['’]t|avoid)\b/i.test(text)) return;
   // Public version and timetable questions go stale. Keep local artifacts and compound tasks out.
   if (!ALSO_AN_ACTION.test(text) && !/\b(my|our|your|this file|that file|local|installed|workspace|offline|fictional|simulated|game|simulation)\b/i.test(text)) {

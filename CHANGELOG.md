@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Summaries of very short notes no longer end in an error:** when the notes hold too little for the word count you asked for, Bunny corrects in small steps, removes an empty closing line, and at worst gives the shorter summary and says why.
+- **Today's prices and opening hours are looked up:** "How much is a ticket to the museum today?" goes to Research instead of being answered from the memory of the model.
+- **A full memory is named:** when a local model runs out of memory, the chat says so and what helps, instead of "HTTP 500".
 - **Error reports that stay on your computer:** Bunny notes failed actions and work, work that ran out of time, and crashes of its service or the Mac app by itself, counts repeats, and shows them in **Settings > Errors** (`errors.list`, `errors.fixed`, `errors.reopen`, `errors.clear_fixed`, `errors.report`, workstation only). Keys, requests and file contents are left out, and nothing is sent anywhere. `npm run errors` prints the open ones for a coding agent.
 - **Failed Missions no longer block new ones:** The limit of four active Missions counts only those with something running. Most refusals of the Mission engine now say why instead of "Host command failed".
 - **Long answers of local models:** A local model is stopped after 2 minutes without a sign of life or 15 minutes in all, no longer after 2 minutes while it is still writing, and the Mac chat follows the answer to its end.

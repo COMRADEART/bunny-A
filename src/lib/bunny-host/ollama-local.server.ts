@@ -184,3 +184,11 @@ export function idleAbort(ms: number) {
     clear() { clearTimeout(timer); },
   };
 }
+
+const OUT_OF_MEMORY = /insufficient memory|out ?of ?memory|requires more system memory/i;
+/** What the owner reads when the local model fails. The text of the runner can hold paths, so it is only compared. */
+export function localModelProblem(said: string): string | undefined {
+  return OUT_OF_MEMORY.test(said)
+    ? "The local model ran out of memory. Close other apps that use a lot of memory or another AI model, or choose a smaller model, then send this again."
+    : undefined;
+}

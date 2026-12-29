@@ -1,3 +1,7 @@
+/** Told below a summary that stayed too short. It holds no figures: a follow-up checks the figures of the text. */
+export const SHORTFALL_NOTE =
+  "(Shorter than you asked: the notes hold too little to fill more without adding details.)";
+
 /** Only enforce explicit word bounds on summaries and rewrites. Count the original text, never the
  * instructions, retrieved notes, or messages removed by the chat privacy filter. */
 export function revisionLimit(
@@ -27,9 +31,12 @@ export function revisionLimit(
       tail,
     )?.[0] ?? "";
   const prior = history.at(-1);
-  const source =
+  const source = (
     tail.slice(directives.length).trim() ||
-    (prior?.role === "assistant" ? prior.content.trim() : "");
+    (prior?.role === "assistant" ? prior.content.trim() : "")
+  )
+    .replace(SHORTFALL_NOTE, "")
+    .trim();
   const keepNumbers = /\b(?:quantity|quantities|numbers?|figures?|amounts?)\b/i.test(
     command + " " + directives,
   );
@@ -55,34 +62,80 @@ export function revisionLimit(
       !/\b(?:bullets?|list|table|format|sentences?|paragraphs?|json|verse)\b/i.test(
         command + " " + directives,
       );
-    const strict = source && /^(?:please\s+)?(?:summari[sz]e|recap)\b/i.test(command)
-      && /\b(?:(?:do not|don't|never) add (?:any |new |extra )*(?:details|facts|information)|no (?:new|extra) details)\b/i.test(command + " " + directives);
-    const grounding = strict ? " Keep the wording of the source for concrete facts. Do not invent a purpose or explain why a decision was made." : "";
+    const strict =
+      source &&
+      /^(?:please\s+)?(?:summari[sz]e|recap)\b/i.test(command) &&
+      /\b(?:(?:do not|don't|never) add (?:any |new |extra )*(?:details|facts|information)|no (?:new|extra) details)\b/i.test(
+        command + " " + directives,
+      );
+    const grounding = strict
+      ? " Keep the wording of the source for concrete facts. Do not invent a purpose or explain why a decision was made."
+      : "";
     const sentences = Math.round(target / 12);
-    const plan = prose
-      ? `Write about ${sentences} full sentences of ${Math.round(target / sentences)} words each.`
-      : `Write just the requested text. Target ${target} words, minimum ${min}, maximum ${max}.`;
+    // The notes are shorter than the answer they must fill. Changing the number of sentences on each
+    // retry then swings between too short and too long, so ask for exact small changes instead.
+    const sourceWords = source ? wordCount(source) : 0;
+    const sparse = Boolean(strict && prose && sourceWords < min);
+    const plan = sparse
+      ? `Write ${min} to ${max} words, about ${target}. Give each fact its own full, separate sentence, including each thing that is missing. Name the subject in the first sentence.`
+      : prose
+        ? `Write about ${sentences} full sentences of ${Math.round(target / sentences)} words each.`
+        : `Write just the requested text. Target ${target} words, minimum ${min}, maximum ${max}.`;
+    const problem = (text: string) => {
+      const count = wordCount(text);
+      const issues: string[] = [];
+      if (sparse && (count < min || count > max)) {
+        const [verb, least, most] =
+          count < min ? ["Add", min - count, max - count] : ["Remove", count - max, count - min];
+        issues.push(
+          `The last draft had ${count} words. ${verb} ${least} to ${most} words by wording the same facts more ${count < min ? "fully" : "tightly"}, without a closing remark. Return only ${min} to ${max} words.`,
+        );
+      } else if (count < min || count > max) {
+        const change = count < min ? "Expand the wording by" : "Remove";
+        const adjustment = prose
+          ? ` Use ${count < min ? sentences + 1 : sentences - 1} complete sentences.`
+          : "";
+        issues.push(
+          `The last draft had ${count} words. ${change} about ${Math.abs(target - count)} words.${adjustment} Keep the original facts. Return only ${min} to ${max} words.`,
+        );
+      }
+      if (digits && numbers(text).join("|") !== values.join("|")) issues.push(digits);
+      if (strict) {
+        const extra = unsupportedPurpose(text, source);
+        if (extra)
+          issues.push(
+            'Remove the unsupported purpose "' +
+              extra +
+              '". Rephrase using only the original facts.',
+          );
+      }
+      return issues.join(" ") || undefined;
+    };
     return {
       max,
       instruction: `${plan} Use only the supplied facts. No repetition, filler, recommendations or speculation.${digits}${grounding}`,
-      problem(text: string) {
-        const count = wordCount(text);
-        const issues: string[] = [];
-        if (count < min || count > max) {
-          const change = count < min ? "Expand the wording by" : "Remove";
-          const adjustment = prose
-            ? ` Use ${count < min ? sentences + 1 : sentences - 1} complete sentences.`
-            : "";
-          issues.push(
-            `The last draft had ${count} words. ${change} about ${Math.abs(target - count)} words.${adjustment} Keep the original facts. Return only ${min} to ${max} words.`,
+      problem,
+      /** Drops one sentence that holds nothing of the source beyond what the rest says, when that alone makes the draft fit. */
+      withoutFiller(text: string) {
+        if (!sparse || wordCount(text) <= max) return;
+        const said = text.trim().split(/(?<=[.!?])\s+/);
+        const facts = new Set(source.toLowerCase().match(/[\p{L}\d]+/gu));
+        for (let i = said.length - 1; i > 0; i--) {
+          const rest = said.filter((_, at) => at !== i).join(" ");
+          const kept = new Set(rest.toLowerCase().match(/[\p{L}\d]+/gu));
+          const lost = (said[i]!.toLowerCase().match(/[\p{L}\d]+/gu) ?? []).some(
+            (word) => facts.has(word) && !kept.has(word),
           );
+          if (!lost && !problem(rest)) return rest;
         }
-        if (digits && numbers(text).join("|") !== values.join("|")) issues.push(digits);
-        if (strict) {
-          const extra = unsupportedPurpose(text, source);
-          if (extra) issues.push('Remove the unsupported purpose "' + extra + '". Rephrase using only the original facts.');
-        }
-        return issues.join(" ") || undefined;
+      },
+      /** When no draft fits, a correct answer that is only too short is still worth more than an error. */
+      shortfall(text: string) {
+        const count = wordCount(text);
+        if (!sparse || count >= min || count < sourceWords / 2) return;
+        if (digits && numbers(text).join("|") !== values.join("|")) return;
+        if (unsupportedPurpose(text, source)) return;
+        return { count, note: SHORTFALL_NOTE };
       },
     };
   }
@@ -99,6 +152,8 @@ export function revisionLimit(
       : "";
   return {
     max,
+    shortfall: undefined,
+    withoutFiller: undefined,
     instruction: `Return only the revision, at most ${max} words. Aim for ${Math.max(1, Math.floor(max * 0.7))} words. Use the original key terms for the facts and open issues the user asked to retain. Remove filler and secondary details. Do not add assumptions, numbers or a preamble.${guidance}`,
     problem(text: string): string | undefined {
       const count = wordCount(text);
@@ -122,8 +177,14 @@ function numbers(text: string) {
 // Check explicit purpose phrases conservatively. This is not a general factuality check.
 function unsupportedPurpose(draft: string, source: string) {
   const words = new Set(source.toLowerCase().match(/[a-z]+/g));
-  for (const match of draft.matchAll(/\b(?:for (?:the|an?|their|its)|in order to|to(?= [a-z]+ (?:the|an?|their|its) )) ([a-z]+)(?: ([a-z]+))?/gi)) {
+  for (const match of draft.matchAll(
+    /\b(?:for (?:the|an?|their|its)|in order to|to(?= [a-z]+ (?:the|an?|their|its) )) ([a-z]+)(?: ([a-z]+))?/gi,
+  )) {
     const head = match[1]!.toLowerCase();
-    if (!words.has(head) && !/^(?:group|team|project|decision|issue|time|purpose|be|have|keep|make|use)$/.test(head)) return match[0];
+    if (
+      !words.has(head) &&
+      !/^(?:group|team|project|decision|issue|time|purpose|be|have|keep|make|use)$/.test(head)
+    )
+      return match[0];
   }
 }

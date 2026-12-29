@@ -51,7 +51,7 @@ import { HarnessStore, probeHarness } from "./harnesses.server.ts";
 import { HARNESS_SCHEMA, harnessViews, judgeHarness } from "./harnesses.ts";
 import { CONNECTION_CATALOG } from "./connections.ts";
 import { totalmem } from "node:os";
-import { localContextTokens, streamLocalChat } from "./ollama-local.server.ts";
+import { localContextTokens, localModelProblem, streamLocalChat } from "./ollama-local.server.ts";
 import { TokenUse, type TokenKind } from "./token-use.server.ts";
 import { availableMemoryBytes } from "./system-memory.server.ts";
 import { FAIRNESS_SETTING, ROUTING_PRIORITIES, admitStep, readFairness, validateFairness, type FairnessSettings, type RoutingPriority } from "./fairness.ts";
@@ -1204,6 +1204,10 @@ async function openHost(
 
   // Keep a length-constrained draft private until checked. Normal chat still streams
   // immediately. A retry uses the same selected model, permitted history and deadline.
+  type ChatAnswer = {
+    model?: string; message?: { content?: string; thinking?: string }; load_duration?: number;
+    prompt_eval_count?: number; eval_count?: number;
+  };
   async function completeChat(input: {
     base: string; model: string; think: boolean | string; context: number | null; signal: AbortSignal;
     system: string; history: {role: string; content: string}[]; question: string;
@@ -1211,6 +1215,7 @@ async function openHost(
   }) {
     let draft = "", feedback = "", promptTokens = 0, outputTokens = 0;
     const attempts = input.revision && input.here ? 4 : 1;
+    let nearest: { count: number; answer: ChatAnswer } | undefined;
     for (let attempt = 0; attempt < attempts; attempt++) {
       const extra = input.revision ? "\n\n" + input.revision.instruction : "";
       const messages = [{ role: "system", content: input.system }, ...input.history,
@@ -1229,12 +1234,9 @@ async function openHost(
           messages,
         }),
       });
-      if (!response.ok) throw new CodedRefusal("INFERENCE_FAILED", `Local model returned HTTP ${response.status}.`, 502);
-      const payload = await response.json() as {
-        model?: string; message?: { content?: string; thinking?: string }; load_duration?: number;
-        prompt_eval_count?: number; eval_count?: number; done_reason?: string; error?: string;
-      };
-      if (payload.error) throw new CodedRefusal("INFERENCE_FAILED", payload.error, 502);
+      if (!response.ok) throw new CodedRefusal("INFERENCE_FAILED", localModelProblem(await response.text().catch(() => "")) ?? `Local model returned HTTP ${response.status}.`, 502);
+      const payload = await response.json() as ChatAnswer & { done_reason?: string; error?: string };
+      if (payload.error) throw new CodedRefusal("INFERENCE_FAILED", localModelProblem(payload.error) ?? payload.error, 502);
       tokenUse.add("chat", payload.prompt_eval_count, payload.eval_count);
       promptTokens += payload.prompt_eval_count ?? 0;
       outputTokens += payload.eval_count ?? 0;
@@ -1243,8 +1245,15 @@ async function openHost(
         return { ...payload, prompt_eval_count: promptTokens, eval_count: outputTokens };
       }
       draft = payload.message?.content ?? "";
+      const trimmed = payload.done_reason === "length" ? undefined : input.revision?.withoutFiller?.(draft);
+      if (trimmed) return { ...payload, message: { ...payload.message, content: trimmed }, prompt_eval_count: promptTokens, eval_count: outputTokens };
+      const short = payload.done_reason === "length" ? undefined : input.revision?.shortfall?.(draft);
+      if (short && short.count > (nearest?.count ?? 0)) {
+        nearest = { count: short.count, answer: { ...payload, message: { ...payload.message, content: `${draft.trim()}\n\n${short.note}` } } };
+      }
       feedback = problem ?? "Finish the revision without truncation.";
     }
+    if (nearest) return { ...nearest.answer, prompt_eval_count: promptTokens, eval_count: outputTokens };
     throw new CodedRefusal("INFERENCE_FAILED", "Bunny could not produce a complete revision within the requested limits. Try a longer word limit.", 502);
   }
 
@@ -2162,7 +2171,7 @@ async function openHost(
             signal: AbortSignal.any([controller.signal, idle.signal]),
           });
           if (!chatRes.ok || !chatRes.body) {
-            emitLine({ type: "fallback", reason: `Ollama returned HTTP ${chatRes.status}` });
+            emitLine({ type: "fallback", reason: localModelProblem(await chatRes.text().catch(() => "")) ?? `Ollama returned HTTP ${chatRes.status}` });
             res.end();
             return;
           }
@@ -2185,7 +2194,7 @@ async function openHost(
                 error?: string;
               };
               if (part.error) {
-                emitLine({ type: "error", error: part.error });
+                emitLine({ type: "error", error: localModelProblem(part.error) ?? part.error });
                 return;
               }
               if (part.model) finalModel = part.model;
