@@ -2,10 +2,24 @@
 
 `BunnyA.app` is the native SwiftUI + AppKit workstation interface and floating **Glass Notch** for Bunny A on macOS 14+ (Apple Silicon).
 
+## Project layout preview
+
+Choose **View → Preview project layout** to try the new navigation. Turn it off in the same menu or choose **Use classic layout** from the top bar. Classic remains the default. The preview follows the Mac appearance. Your notch theme and commands stay in place.
+
+- **Projects** groups registered folders, Mission results, all SkyDrive files and work history. Use **Chat** beside a folder to select it. Open a verified result to have the Host recheck that revision. Unverified or unassigned results have no Open action.
+- **Work** (⌘3) and **Approvals** (⌘5) are accessible with the sidebar collapsed. Stop targets the named job. With several jobs the menu asks which to stop. Press ⌥⌘. to choose a job by name, or Escape to cancel.
+- Expand a mission in **Work** for its timeline, saved outputs, checks and unfinished steps. **Other work** shows the states observed for connected tasks, research, schedules and other engines. **Stop unconfirmed** means the client has no final result yet. Check the same item when the Host reconnects. Changes may already be on disk.
+- If a project file changes after a direct write preview, create a fresh plan and review the new proposal. An interrupted chat answer can be retried in the composer. If saving fails, keep the window open, free up space and choose **Retry save**.
+- Press ⌘K to focus sidebar search, even when collapsed. Enter a current or original tool name and press Return. **Files** is SkyDrive (⌘4). **Model briefing** is SkyDive. It uses the model’s knowledge without checking web sources. For source checks, use web research and review the questions before authorizing Claude. **Quick assistant** opens the Live Skydive HUD.
+- An empty chat reports the local model status. Press ⌘L to focus the message from any section. **Draft a project update** fills an editable example. Choose a project and review the draft before sending. Preparing the example does not approve work.
+- The [observation guide](../../docs/ux/phase2/observation.md) describes the unassisted comparison. Human acceptance is pending.
+
+Run the Mac UI suite with `bash native/macos/UITests/run-ui-tests.sh`. Use `node scripts/quality/mac-smoke.mjs native/macos/build/BunnyA.app --preview` to check a test build with an isolated Host and preview preferences.
+
 ## Architecture
 
 - **Workstation Client (`native/macos/BunnyA/`)**:
-  - Reads Host credentials on every request (`$BUNNY_HOST_CREDENTIALS_FILE` → `~/.local/state/Bunny-A/development/credentials.json` → `~/Library/Application Support/bunny-a/host-credentials.json` → `~/.bunny/host-credentials.json`).
+  - Reads Host credentials on every request. If set, `$BUNNY_HOST_CREDENTIALS_FILE` is the only location used. Otherwise it tries (`~/.local/state/Bunny-A/development/credentials.json` → `~/Library/Application Support/bunny-a/host-credentials.json` → `~/.bunny/host-credentials.json`).
   - Talks exclusively to `127.0.0.1` (`GET /state`, `GET /events` SSE stream, `POST /command` with `hostId`, `epoch`, and `operationId`).
   - Single-instance lock + Menu Bar status badge (`NSStatusItem`) + keyboard shortcuts (`⌘\`, `⌘N`, `⌥⌘I`, `⌘1`–`⌘7`, `⌘,`, `⌘G`, `⌘R`).
   - All workstation screens, including Chat (centered layout with `/every`, `/remind`, and `remind me` typed automation drafting and collapsible Activity inspector), top-level Visual Automations Studio (`Automations`, `⌘2`, also available under `Tasks > Automations`), Agent Dashboard with per-step Mission timeline, Projects & Team Requirements, Connected Tasks, Approval Center with `action.inspect`, Voice Studio with macOS Mic/Speech permission request, Task History with receipt-chain verification, Lotus Memory, UI Studio, Models & Apple M6 Local Ecosystem, Device Pairing, and Settings (including **Settings > General > Mac notifications**).

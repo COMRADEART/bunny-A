@@ -15,7 +15,30 @@ const PATIENCE = 30_000;
 
 const OPENS_A_QUESTION = /^(?:(?:what|why|how|who|which|where|when)(?:['’]?s| is| are| was| were| do| does| did| can| could| should| would| will| to| much| many| long| often| old| far| if)\b|(?:is|are|was|were|does|did|should)\b)/i;
 const ONLY_SOUNDS_LIKE_ONE = /^(?:why don['’]?t|are you able)\b/i;
-const MORE_THAN_A_QUESTION = /[.!?:;]\s+\S|\n\s*\S|(?:,|\band\b|\bthen\b)\s*(?:then\s+)?(?:fix|repair|build|make|create|change|add|write|save|delete|remove|install|update|rename)\b|\b(?:research|sources|studies|report)\b/i;
+const MULTIPLE_SENTENCES = /[.!?:;]\s+\S|\n\s*\S/;
+const ALSO_AN_ACTION = /(?:,|\band\b|\bthen\b)\s*(?:then\s+)?(?:(?:can|could|would) you\s+)?(?:apply|patch|fix|repair|build|make|create|change|add|write|save|delete|remove|install|update|rename)\b/i;
+const MAY_NEED_EVIDENCE = /\b(?:research|sources?|studies|reports?|citations|references|publications?|independent (?:reviews?|reviewers?|outlets|experts|newspapers)|according to|latest|newest|current|today|recent|online|official|web search)\b/i;
+// Narrow, explicit requests can be offered even if the local model is unavailable.
+// A mention in the middle of a sentence is not enough. Neither route grants permission.
+function explicitNeed(text: string): Need | undefined {
+  // An outline for the chat is a writing task. Leave requests for evidence or other actions to the sorter.
+  if (/^(?:please )?(?:outline\b|(?:draft|write|give me) an outline\b).*\b(?:without saving (?:anything|a file)|in (?:the )?chat only)[.!?]?$/i.test(text)
+      && !MULTIPLE_SENTENCES.test(text) && !ALSO_AN_ACTION.test(text)
+      && !MAY_NEED_EVIDENCE.test(text.replace(/\breport\b/i, "")) && !/\b(?:find|look up|search|cite|verify|investigate|links?)\b/i.test(text)) return "answer";
+  if ((!OPENS_A_QUESTION.test(text) && !/^what time\b/i.test(text)) || MULTIPLE_SENTENCES.test(text) || /\b(?:not|never|without|only explain|don['’]t|avoid)\b/i.test(text)) return;
+  // Public version and timetable questions go stale. Keep local artifacts and compound tasks out.
+  if (!ALSO_AN_ACTION.test(text) && !/\b(my|our|your|this file|that file|local|installed|workspace|offline|fictional|simulated|game|simulation)\b/i.test(text)) {
+    if (/^what(?:['’]s| is) (?:the )?(?:latest|newest|current) (?:stable )?(?:version|release) of (?!this\b|that\b|it\b).+/i.test(text)) return "research";
+    if (/^(?:when|what time) (?:is|does|will) (?:the )?(?:next|last|first) (?:bus|train|tram|ferry|flight|subway|coach)\b/i.test(text)
+        && /\b(?:from|to|at|leave|depart|arrive|today|tonight|tomorrow)\b/i.test(text)) return "research";
+  }
+  if (!ALSO_AN_ACTION.test(text) && /\b(weather|forecast|temperature|raining|snowing)\b/i.test(text)
+      && /\b(now|today|tomorrow|tonight|current(?:ly)?|this (?:morning|afternoon|evening|weekend))\b/i.test(text)
+      && !/^(?:how (?:do|does|can|to)|why)\b/i.test(text)) return "research";
+  if (/\band (?:please )?apply (?:the |this |that )?(?:patch|fix|diff)[.!?]*$/i.test(text)) return "work";
+  if (/\b(?:with (?:citations|references)|according to (?:\w+ )?independent (?:publications|reports|sources))[.!?]*$/i.test(text)) return "research";
+}
+
 const SMALL_TALK = /^(?:(?:ok(?:ay)?|thanks?|thank you|thx|that helped|great|nice|good|continue|go on|keep going|more|please|hello|hi|hey|bunny|morning|evening|night)[\s,.!]*)+$/i;
 const SAYS_SO = /\b(?:thanks?|thx|continue|go on|keep going|more|hello|hi|hey|morning|evening|night)\b/i;
 
@@ -23,7 +46,8 @@ const SAYS_SO = /\b(?:thanks?|thx|continue|go on|keep going|more|hello|hi|hey|mo
 export function needsNoModel(text: string): boolean {
   const said = text.trim();
   if (SMALL_TALK.test(said) && SAYS_SO.test(said)) return true;
-  return said.length <= 200 && OPENS_A_QUESTION.test(said) && !ONLY_SOUNDS_LIKE_ONE.test(said) && !MORE_THAN_A_QUESTION.test(said);
+  return said.length <= 200 && OPENS_A_QUESTION.test(said) && !ONLY_SOUNDS_LIKE_ONE.test(said) && !MULTIPLE_SENTENCES.test(said) &&
+    !ALSO_AN_ACTION.test(said) && !MAY_NEED_EVIDENCE.test(said);
 }
 
 /** "Make it blue", "the second one", "yes": words that point at the message before. As good as asking the model (21 of 22) and free. */
@@ -40,7 +64,14 @@ const RULES = `You sort requests to an assistant on the owner's computer. You ne
 - told: the owner only tells something and asks for nothing: a fact, a rule, a preference, a correction.
 - work: something on the owner's computer must be made or changed: files, code, apps, games, websites, 3D models, settings, folders; also something broken that should be repaired.
 - research: many sources must be read and compared, or the owner asks for sources, studies or a thorough report.
+A question asking for current facts from the web is research. A question that also asks you to make a change is work. Explaining how to make a change without doing it is an answer.
 If the owner agrees to work that was offered or described before ("yes, do it"), it is work.`;
+/** Resolve unambiguous wording before asking Ollama for its models and context size. */
+export function decisionFromWords(text: string, before: Exchange | null): Decision | null {
+  const needs = explicitNeed(text.trim()) ?? (needsNoModel(text) ? "answer" : null);
+  return needs ? { needs, by: "words", leans: !!before && leansOnChat(text) } : null;
+}
+
 const cut = (text: string) => (text.length > 600 ? `${text.slice(0, 300)} … ${text.slice(-300)}` : text);
 
 export interface LocalModel { base: string; model: string | null; context: number | null; signal: AbortSignal; patience?: number }
@@ -78,8 +109,10 @@ async function choose<T extends string>(input: Question, rules: string, field: s
  * only confused the model. Rejects only when `signal` stops it.
  */
 export async function decideNeed(input: Question): Promise<Decision> {
+  input.signal.throwIfAborted();
+  const direct = decisionFromWords(input.text, input.before);
+  if (direct) return direct;
   const leans = !!input.before && leansOnChat(input.text);
-  if (needsNoModel(input.text)) return { needs: "answer", by: "words", leans };
   const said = await choose(input, RULES, "needs", KINDS, leans), needs = said === "told" ? "answer" : said;
   return needs ? { needs, by: "model", leans } : { needs: "answer", by: "unsure", leans };
 }

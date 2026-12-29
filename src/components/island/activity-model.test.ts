@@ -1,6 +1,12 @@
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import { workTrail } from "../../lib/bunny-host/work-lifecycle.ts";
 import assert from "node:assert/strict";
-import { needsCanonicalResync, reconcileSnapshot, type SnapshotPosition } from "./activity-model.ts";
+import {
+  needsCanonicalResync,
+  reconcileSnapshot,
+  type SnapshotPosition,
+} from "./activity-model.ts";
 import { agentRows, progressFraction } from "./mission-model.ts";
 import type { HostEvent, HostSnapshot } from "../../lib/bunny-host/contracts.ts";
 import type { MissionStep, MissionView } from "../../lib/bunny-missions/types.ts";
@@ -97,9 +103,12 @@ test("T5: a new Host instance accepts reset cursor without reconstructing old wo
   );
   assert.deepEqual(next.fresh, []);
 });
-test("T5: a fast restart requests full canonical history even without connection loss",()=>{
-  assert.equal(needsCanonicalResync("old-host",snapshot(10,[event(10)],{instanceId:"new-host"}),90),true);
-  assert.equal(needsCanonicalResync("host",snapshot(10,[event(10)]),0),false);
+test("T5: a fast restart requests full canonical history even without connection loss", () => {
+  assert.equal(
+    needsCanonicalResync("old-host", snapshot(10, [event(10)], { instanceId: "new-host" }), 90),
+    true,
+  );
+  assert.equal(needsCanonicalResync("host", snapshot(10, [event(10)]), 0), false);
 });
 test("T5: full reconnect still detects a gap from the last known cursor", () => {
   const current = reconcileSnapshot(empty, snapshot(2, [event(1), event(2)]), 0)!;
@@ -225,4 +234,27 @@ test("T5: unknown Codex version is visibly Mission restricted", () => {
   } as ProviderLive;
   assert.equal(codexMissionStatus(provider), "Restricted");
   assert.equal(provider.availability, "ready");
+});
+
+test("shared work history follows the accepted snapshot and clears on legacy or restricted views", () => {
+  const fixture = JSON.parse(
+    readFileSync(
+      new URL("../../lib/bunny-host/work-lifecycle.fixture.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  const response = snapshot(19, []);
+  response.presentation!.work = fixture.presentation.work;
+  const first = reconcileSnapshot(empty, response, 0)!;
+  for (const c of fixture.cases) {
+    const row = first.workHistory.find((item) => item.kind === c.kind && item.id === c.id)!;
+    assert.equal(row.label, c.label);
+    assert.equal(workTrail(row), c.trail);
+  }
+  const restart = reconcileSnapshot(first, { ...response, instanceId: "new" }, 19)!;
+  assert.deepEqual(restart.workHistory, first.workHistory);
+  assert.deepEqual(
+    reconcileSnapshot(restart, snapshot(20, [], { instanceId: "new" }), 19)?.workHistory,
+    [],
+  );
 });

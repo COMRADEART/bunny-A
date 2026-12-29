@@ -24,8 +24,8 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         }
 
         NSApp.setActivationPolicy(.regular)
-        setupMainMenu()
         setupStatusBarItem()
+        setupMainMenu()
 
         // 1. Main Workstation Window (closing hides it; Glass Notch & Menu Bar stay alive)
         let rootView = WorkstationRootView(
@@ -121,8 +121,7 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
 
     func applicationWillTerminate(_ notification: Notification) {
         liveSkydive.removeSafetyMonitors()
-        store.saveCurrentChat()
-        UnsentText.keep(store.chatDraft)
+        store.keepActiveChat()
         store.stop()
     }
 
@@ -236,6 +235,15 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         let inspectorItem = NSMenuItem(title: "Toggle Activity", action: #selector(menuToggleInspector), keyEquivalent: "i")
         inspectorItem.keyEquivalentModifierMask = [.command, .option]
         viewMenu.addItem(inspectorItem)
+        viewMenu.addItem(withTitle: "Search sidebar", action: #selector(menuSearch), keyEquivalent: "k").target = self
+        viewMenu.addItem(withTitle: "Focus message", action: #selector(menuFocusMessage), keyEquivalent: "l").target = self
+        viewMenu.addItem(NSMenuItem.separator())
+        let preview = viewMenu.addItem(withTitle: "Preview project layout", action: #selector(menuPreview), keyEquivalent: "")
+        preview.target = self
+        preview.state = store.previewEnabled ? .on : .off
+        store.$config.sink { [weak preview] value in
+            preview?.state = value.workspacePreview ? .on : .off
+        }.store(in: &cancellables)
         viewItem.submenu = viewMenu
         mainMenu.addItem(viewItem)
 
@@ -259,10 +267,25 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
             item.tag = idx
             navMenu.addItem(item)
         }
+        let stop = navMenu.addItem(withTitle: "Choose work to stop…", action: #selector(menuChooseStop), keyEquivalent: ".")
+        stop.keyEquivalentModifierMask = [.option, .command]
+        stop.target = self
         navItem.submenu = navMenu
         mainMenu.addItem(navItem)
 
         NSApp.mainMenu = mainMenu
+        store.$config.map(\.workspacePreview).removeDuplicates().sink { [weak self] preview in
+            inspectorItem.title = preview ? "Toggle work details" : "Toggle Activity"
+            stop.isHidden = !preview
+            for item in navMenu.items where item.action == #selector(BunnyAppDelegate.menuSelectTab(_:)) {
+                let tab = mapped[item.tag].0
+                item.title = preview && tab == .tasks ? "Work" : preview && tab == .skydrive ? "Files" : tab.label
+            }
+            let title = preview ? "Toggle Quick assistant (⌃Space)" : "Toggle Live Skydive HUD (⌃Space)"
+            for menu in [appMenu, self?.statusItem?.menu] {
+                menu?.items.first { $0.action == #selector(BunnyAppDelegate.menuToggleLiveSkydive) }?.title = title
+            }
+        }.store(in: &cancellables)
     }
 
     @objc private func menuShowMain() { showMainWindow() }
@@ -274,6 +297,43 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         }
         showMainWindow()
     }
+    @objc private func menuSearch() {
+        if store.config.sidebarCollapsed { store.toggleSidebar() }
+        store.focusSearch = true
+        showMainWindow()
+    }
+
+    func stopChoices() -> NSMenu {
+        let menu = NSMenu(title: "Choose work to stop")
+        for job in store.workspaceJobs {
+            let item = menu.addItem(withTitle: "Stop " + String(job.title.prefix(72)) + " · " + job.target.prefix(8),
+                                    action: #selector(menuStopJob(_:)), keyEquivalent: "")
+            item.representedObject = job
+            item.target = self
+        }
+        return menu
+    }
+
+    @objc private func menuChooseStop() {
+        guard store.previewEnabled else { return }
+        showMainWindow()
+        let choices = stopChoices()
+        guard choices.numberOfItems > 0 else { store.showToast("No active work."); return }
+        guard let view = mainWindow.contentView else { return }
+        choices.popUp(positioning: nil, at: NSPoint(x: view.bounds.midX, y: view.bounds.midY), in: view)
+    }
+
+    @objc private func menuStopJob(_ sender: NSMenuItem) {
+        guard let job = sender.representedObject as? WorkspaceJob else { return }
+        Task { await store.stopJob(job) }
+    }
+
+    @objc private func menuFocusMessage() {
+        store.selectedTab = .chat
+        store.focusDraft = true
+        showMainWindow()
+    }
+    @objc private func menuPreview() { store.togglePreview() }
     @objc private func menuToggleSidebar() {
         store.toggleSidebar()
         showMainWindow()
@@ -294,6 +354,7 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     @objc private func menuSelectTab(_ sender: NSMenuItem) {
         let mapped: [WorkstationTab] = [.chat, .automations, .tasks, .skydrive, .approvals, .memory, .settings]
         if sender.tag >= 0 && sender.tag < mapped.count {
+            if store.previewEnabled && mapped[sender.tag] == .tasks { store.tasksSubTab = .agents }
             store.selectedTab = mapped[sender.tag]
             showMainWindow()
         }

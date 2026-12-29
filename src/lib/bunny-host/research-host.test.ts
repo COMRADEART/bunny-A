@@ -164,6 +164,16 @@ test("an earlier answer written with a private entry is not used to split a ques
     const asked = seen.filter((text) => /<question>/.test(text));
     assert.doesNotMatch(asked[0]!, /telescope/);
     assert.match(asked[1]!, /telescope or a globe/);
+    const saved = await h.ok("lotus.remember", { scope: "shared", key: "Gift", value: "A radio" });
+    const { id, revision } = saved.data.memory;
+    const before = { owner: "gift ideas", bunny: "A secret radio", notes: [{ id, revision }] };
+    await h.ok("lotus.private", { id, localOnly: true });
+    await h.ok("research.plan", { question: "compare those with sources", before });
+    await h.ok("lotus.forget", { id });
+    await h.ok("research.plan", { question: "compare those with sources", before });
+    const later = seen.filter(text => /<question>/.test(text)).slice(2);
+    assert.equal(later.length, 2);
+    assert.doesNotMatch(later.join(" "), /secret radio/);
   } finally { await h.close(); }
 });
 

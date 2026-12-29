@@ -1,3 +1,4 @@
+import { TaskStops } from "./task-stop.server.ts";
 import { isTrustedLocalActor } from "../bunny-missions/authorization.server.ts";
 import { workTitle } from "../orch/work-title.ts";
 import type { PersistentTaskRuntime } from "./ma4/task-runtime.server.ts";
@@ -2873,15 +2874,10 @@ export class TaskManager {
     );
   }
   /** Stops in flight, so Host shutdown can wait for their final accounting before the database closes. */
-  stopsInFlight = new Map<string, Promise<unknown>>();
-  async settleStops() { await Promise.allSettled([...this.stopsInFlight.values()]); }
+  private readonly taskStops = new TaskStops();
+  settleStops() { return this.taskStops.settle(); }
   async stop(id: string, detail = "User stopped the selected task.") {
-    const task = this.db.get(id);
-    if (!canTransition(task.state, "stopped")) throw new CommandRefusedError("Task has already ended.");
-    if (this.stopping.has(id)) throw new CommandRefusedError("Stop already in progress.");
-    const running = this.stopNow(id, detail);
-    this.stopsInFlight.set(id, running);
-    try { return await running; } finally { this.stopsInFlight.delete(id); }
+    return this.taskStops.run(this.db.get(id), this.stopping.has(id), () => this.stopNow(id, detail));
   }
   private async stopNow(id: string, detail: string) {
     this.stopping.add(id);

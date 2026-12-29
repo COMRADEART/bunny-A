@@ -58,6 +58,7 @@ export type TaskPresentation = {
   detail: string;
 };
 export type HostPresentation = {
+  work?: import("./work-lifecycle.ts").WorkRecord[];
   version: 1;
   revision: number;
   retainedFrom: number;

@@ -243,7 +243,27 @@ export const READ_ACTIONS = new Set([
 ]);
 export const isMutating = (action: string) => !READ_ACTIONS.has(action);
 
-export type Uncertain = { operationId: string; action: string; targetId: string | null; since: number; epoch: string | null };
+export type Uncertain = { hostId?: string; retryStop?: boolean; operationId: string; action: string; targetId: string | null; since: number; epoch: string | null };
+/** Only a new owner gesture can retry an unrecorded Stop on the same still-active task. */
+export function mayRetryStop(row: Uncertain, hostId: string | undefined, state: string | undefined) {
+  return row.action === "stop" && !!hostId && hostId === row.hostId &&
+    !!state && ["queued", "routing", "launching", "running", "verifying", "waiting_for_input", "waiting_for_agent_approval"].includes(state);
+}
+
+/** A lost Stop reply is settled by the target, even when a different operation won the race. */
+export function stopResolution(action: string, target: string | null,
+  work: readonly import("../../lib/bunny-host/work-lifecycle.ts").WorkRecord[],
+  rawState?: string): string | null {
+  const kind = action === "stop" ? "task" : action === "mission.stop" ? "mission" : action === "agent.stop" ? "agent" : null;
+  if (!kind || !target) return null;
+  const row = work.find(item => item.kind === kind && item.id === target);
+  const label = row?.label.toLowerCase() ?? rawState?.toLowerCase();
+  if (label === "stopped") return "Stopped. The Host confirmed the final state.";
+  if (label === "completed") return "The work completed before Stop took effect.";
+  if (label === "failed") return "The work failed. Review the result before retrying.";
+  return null;
+}
+
 /** How a reconciled uncertain operation reads to the user once the Host answers operation.status. */
 export function reconcileCaption(state: string, sameEpoch: boolean, refusal?: string | null) {
   if (!sameEpoch) return "Bunny on your PC restarted. Check the current state below before acting again.";

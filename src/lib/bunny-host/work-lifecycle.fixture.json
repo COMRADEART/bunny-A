@@ -1,0 +1,288 @@
+{
+  "cases": [
+    {
+      "kind": "mission",
+      "id": "cedar",
+      "state": "completed",
+      "events": [
+        "mission.created",
+        "mission.planning",
+        "mission.approval_required",
+        "mission.started",
+        "mission.verifying",
+        "mission.completed"
+      ],
+      "label": "Completed",
+      "trail": "Proposed → Waiting for approval → Running → Checking → Completed"
+    },
+    {
+      "kind": "task",
+      "id": "cedar",
+      "state": "stopped",
+      "uncertain": true,
+      "events": [
+        "task.created",
+        "task.running",
+        "agent.completed",
+        "task.stopped",
+        "task.uncertain"
+      ],
+      "label": "Needs review",
+      "trail": "Proposed → Running → Needs review"
+    },
+    {
+      "kind": "mission",
+      "id": "interrupted",
+      "state": "failed",
+      "uncertain": true,
+      "events": [
+        "mission.started",
+        "mission.step.failed",
+        "mission.waiting_for_user",
+        "mission.failed"
+      ],
+      "label": "Needs review",
+      "trail": "Running → Needs review"
+    },
+    {
+      "kind": "task",
+      "id": "check",
+      "state": "verifying",
+      "events": ["task.running", "agent.completed", "agent.verifying"],
+      "label": "Checking",
+      "trail": "Running → Checking"
+    },
+    {
+      "kind": "mission",
+      "id": "deny",
+      "state": "stopped",
+      "events": ["mission.approval_required", "mission.stopped"],
+      "label": "Stopped",
+      "trail": "Waiting for approval → Stopped"
+    },
+    {
+      "kind": "task",
+      "id": "failure",
+      "state": "failed",
+      "events": ["task.running", "task.failed"],
+      "label": "Failed",
+      "trail": "Running → Failed"
+    },
+    {
+      "kind": "mission",
+      "id": "review",
+      "state": "waiting_for_approval",
+      "events": ["mission.created", "mission.approval_required"],
+      "label": "Waiting for approval",
+      "trail": "Proposed → Waiting for approval"
+    },
+    {
+      "kind": "task",
+      "id": "provider",
+      "state": "running",
+      "events": ["task.created", "executor.starting", "agent.completed"],
+      "label": "Running",
+      "trail": "Proposed → Running"
+    },
+    {
+      "kind": "mission",
+      "id": "pending",
+      "state": "waiting_for_user",
+      "pending": true,
+      "events": ["mission.started", "mission.permission_required", "mission.waiting_for_user"],
+      "label": "Waiting for approval",
+      "trail": "Running → Waiting for approval"
+    },
+    {
+      "kind": "task",
+      "id": "old",
+      "state": "stopped",
+      "events": [],
+      "label": "Stopped",
+      "trail": "Stopped"
+    }
+  ],
+  "presentation": {
+    "work": [
+      {
+        "kind": "mission",
+        "id": "cedar",
+        "label": "Completed",
+        "timeline": [
+          {
+            "sequence": 1,
+            "at": 1700000000001,
+            "label": "Proposed"
+          },
+          {
+            "sequence": 3,
+            "at": 1700000000003,
+            "label": "Waiting for approval"
+          },
+          {
+            "sequence": 4,
+            "at": 1700000000004,
+            "label": "Running"
+          },
+          {
+            "sequence": 5,
+            "at": 1700000000005,
+            "label": "Checking"
+          },
+          {
+            "sequence": 6,
+            "at": 1700000000006,
+            "label": "Completed"
+          }
+        ]
+      },
+      {
+        "kind": "mission",
+        "id": "interrupted",
+        "label": "Needs review",
+        "timeline": [
+          {
+            "sequence": 12,
+            "at": 1700000000012,
+            "label": "Running"
+          },
+          {
+            "sequence": 14,
+            "at": 1700000000014,
+            "label": "Needs review"
+          }
+        ]
+      },
+      {
+        "kind": "mission",
+        "id": "deny",
+        "label": "Stopped",
+        "timeline": [
+          {
+            "sequence": 19,
+            "at": 1700000000019,
+            "label": "Waiting for approval"
+          },
+          {
+            "sequence": 20,
+            "at": 1700000000020,
+            "label": "Stopped"
+          }
+        ]
+      },
+      {
+        "kind": "mission",
+        "id": "review",
+        "label": "Waiting for approval",
+        "timeline": [
+          {
+            "sequence": 23,
+            "at": 1700000000023,
+            "label": "Proposed"
+          },
+          {
+            "sequence": 24,
+            "at": 1700000000024,
+            "label": "Waiting for approval"
+          }
+        ]
+      },
+      {
+        "kind": "mission",
+        "id": "pending",
+        "label": "Waiting for approval",
+        "timeline": [
+          {
+            "sequence": 28,
+            "at": 1700000000028,
+            "label": "Running"
+          },
+          {
+            "sequence": 29,
+            "at": 1700000000029,
+            "label": "Waiting for approval"
+          }
+        ]
+      },
+      {
+        "kind": "task",
+        "id": "cedar",
+        "label": "Needs review",
+        "timeline": [
+          {
+            "sequence": 7,
+            "at": 1700000000007,
+            "label": "Proposed"
+          },
+          {
+            "sequence": 8,
+            "at": 1700000000008,
+            "label": "Running"
+          },
+          {
+            "sequence": 11,
+            "at": 1700000000011,
+            "label": "Needs review"
+          }
+        ]
+      },
+      {
+        "kind": "task",
+        "id": "check",
+        "label": "Checking",
+        "timeline": [
+          {
+            "sequence": 16,
+            "at": 1700000000016,
+            "label": "Running"
+          },
+          {
+            "sequence": 18,
+            "at": 1700000000018,
+            "label": "Checking"
+          }
+        ]
+      },
+      {
+        "kind": "task",
+        "id": "failure",
+        "label": "Failed",
+        "timeline": [
+          {
+            "sequence": 21,
+            "at": 1700000000021,
+            "label": "Running"
+          },
+          {
+            "sequence": 22,
+            "at": 1700000000022,
+            "label": "Failed"
+          }
+        ]
+      },
+      {
+        "kind": "task",
+        "id": "provider",
+        "label": "Running",
+        "timeline": [
+          {
+            "sequence": 25,
+            "at": 1700000000025,
+            "label": "Proposed"
+          },
+          {
+            "sequence": 26,
+            "at": 1700000000026,
+            "label": "Running"
+          }
+        ]
+      },
+      {
+        "kind": "task",
+        "id": "old",
+        "label": "Stopped",
+        "timeline": []
+      }
+    ]
+  }
+}

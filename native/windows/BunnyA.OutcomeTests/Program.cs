@@ -84,7 +84,25 @@ namespace BunnyA.OutcomeTests
             try
             {
                 if (args.Length == 2 && args[0] == "--real-host") await RealHost(int.Parse(args[1]));
-                else await Scripted();
+                else
+                {
+                    await Scenario("Shared work history", log =>
+                    {
+                        using var fixture = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "work-lifecycle.fixture.json")));
+                        var root = fixture.RootElement;
+                        Check(root.JsonArr("cases").Any(), "Shared cases loaded", log);
+                        foreach (var c in root.JsonArr("cases"))
+                        {
+                            var kind = c.Json("kind")!;
+                            var id = c.Json("id")!;
+                            var work = WorkLifecycle.Find(root, kind, id);
+                            Check(work != null && work.Label == c.Json("label") && work.Trail == c.Json("trail"), $"{kind} {id}", log);
+                        }
+                        Check(WorkLifecycle.Find(default, "task", "old") == null, "Older Host has no lifecycle", log);
+                        return Task.CompletedTask;
+                    });
+                    await Scripted();
+                }
             }
             finally { File.Delete(credsPath); }
             Console.WriteLine($"OutcomeTests: {checks - failures}/{checks} checks passed, {failures} failed.");

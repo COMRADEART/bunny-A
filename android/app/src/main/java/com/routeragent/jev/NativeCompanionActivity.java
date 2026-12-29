@@ -21,6 +21,12 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.View;
+import android.view.Gravity;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.ImageButton;
+import android.widget.ImageView;
+import android.widget.Toast;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.os.Handler;
@@ -74,7 +80,7 @@ public final class NativeCompanionActivity extends Activity {
     private final PollPolicy policy=new PollPolicy();
     private int failures;
     private HostExchange.Failure lastFailure;
-    private long lastSyncAt, nextRetryAt;
+    private long lastSyncAt;
     private JSONObject snapshot;
     private String renderedSignature="";
     private TextView statusView;
@@ -84,13 +90,14 @@ public final class NativeCompanionActivity extends Activity {
     private static ChatTurn.Book chat;
     private SharedPreferences chatStore;
     private String chatDraft="";
+    private String pairingAddress="";
     private String skyDrivePath="";
     private String skyDriveSelectedFile="";
     private String skyDriveSelectedSha="";
     private String skyDriveFileContent="";
     private boolean skyDriveShowTrash=false;
     private JSONArray skyDriveEntries=new JSONArray();
-    private JSONArray skyDriveTrash=new JSONArray();
+
 
     private final Runnable poll=new Runnable() { @Override public void run() { pollNow(); } };
 
@@ -114,13 +121,19 @@ public final class NativeCompanionActivity extends Activity {
         });
         if(Build.VERSION.SDK_INT>=30) getWindow().setDecorFitsSystemWindows(false);
         setContentView(root);
+        Object retained=getLastNonConfigurationInstance();
         loading("Connecting securely to workstation…");
         reads.execute(() -> {
             try {
                 NativeSessionStore.Session saved=store.load();
-                post(() -> { session=saved; if(saved==null) pairing(null); else { schedulePoll(0); reconcileOpen(); } });
+                post(() -> { session=saved; if(saved==null) pairing(null); else {
+                    restoreFile(retained);
+                    schedulePoll(0);
+                    startEventStream();
+                    reconcileOpen();
+                } });
             } catch(Exception e) {
-                post(() -> pairing("This phone could not unlock its protected session (Android Keystore). Revoke the old device on Windows, then pair again."));
+                post(() -> pairing("This phone could not unlock its protected session (Android Keystore). Revoke the old device on your workstation, then pair again."));
             }
         });
     }
@@ -157,7 +170,13 @@ public final class NativeCompanionActivity extends Activity {
 
     /** "System" follows this phone's own dark mode; light and dark are explicit. */
     private boolean darkNow() {
-        return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        boolean systemDark=(getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES;
+        return appearance.isDark(systemDark);
+    }
+
+    private AlertDialog.Builder dialogBuilder() {
+        return new AlertDialog.Builder(this,darkNow() ? android.R.style.Theme_Material_Dialog_Alert
+                : android.R.style.Theme_Material_Light_Dialog_Alert);
     }
 
     private void applyAppearance() {
@@ -200,11 +219,11 @@ public final class NativeCompanionActivity extends Activity {
         looks.setOrientation(LinearLayout.VERTICAL);
         looks.setBackground(surface(PANEL, 10));
         looks.setPadding(dp(14), dp(12), dp(14), dp(14));
-        TextView heading=text("Appearance (this device)", 15, FG);
+        TextView heading=text("Appearance", 15, FG);
         heading.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         if(Build.VERSION.SDK_INT>=28) heading.setAccessibilityHeading(true);
         looks.addView(heading);
-        looks.addView(text("This phone's look, kept on this device. It never changes the workstation's theme.", 12, MUTED));
+        looks.addView(text("Only changes how Bunny looks on this phone.", 12, MUTED));
 
         LinearLayout variants=new LinearLayout(this);
         variants.setOrientation(LinearLayout.HORIZONTAL);
@@ -217,9 +236,11 @@ public final class NativeCompanionActivity extends Activity {
             choice.setText(labels[i]);
             choice.setAllCaps(false);
             choice.setMinHeight(dp(48));
+            choice.setPadding(dp(4),dp(8),dp(4),dp(8));
+            choice.setStateListAnimator(null);
             choice.setTextSize(13);
             choice.setTextColor(chosen?palette.onAccent:FG);
-            choice.setBackground(surface(chosen?ACCENT:Color.TRANSPARENT, 8));
+            choice.setBackground(interactiveSurface(chosen?ACCENT:Color.TRANSPARENT, 12));
             choice.setSelected(chosen);
             choice.setContentDescription("Appearance " + labels[i] + ("system".equals(name) ? ", follows this phone's dark mode" : "") + (chosen ? ", selected" : ""));
             choice.setOnClickListener(v -> {
@@ -232,10 +253,17 @@ public final class NativeCompanionActivity extends Activity {
         }
         add(looks, variants, 10);
 
-        TextView label=text("Glass intensity  ·  rim, panel clearness, reflection strength. It is not a blur control; blur is unchanged.", 12, FG);
-        add(looks, label, 12);
+        TextView label=text("Glass intensity", 12, FG);
+
         final TextView live=text(appearance.glassIntensity() + "%", 13, ACCENT);
+        LinearLayout intensity=horizontal();
+        intensity.addView(label,flex());
+        intensity.addView(live);
+        add(looks,intensity,16);
         SeekBar seek=new SeekBar(this);
+        seek.setThumbTintList(ColorStateList.valueOf(ACCENT));
+        seek.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        seek.setMinimumHeight(dp(48));
         seek.setMax(100);
         seek.setProgress(appearance.glassIntensity());
         seek.setContentDescription("Glass intensity " + appearance.glassIntensity() + " percent of 100");
@@ -256,7 +284,7 @@ public final class NativeCompanionActivity extends Activity {
             }
         });
         add(looks, seek, 6);
-        add(looks, live, 2);
+
         add(body, looks, 14);
     }
 
@@ -370,6 +398,7 @@ public final class NativeCompanionActivity extends Activity {
         if(recovered) reconcileOpen();
         renderCurrentTab(false);
         if(statusView!=null) statusView.setText(statusLine());
+        updateConnection();
         schedulePoll(pollInterval());
     }
 
@@ -385,8 +414,7 @@ public final class NativeCompanionActivity extends Activity {
         }
         failures++;
         long delay=PollPolicy.backoff(failures, lastFailure.kind==HostExchange.Failure.RATE_LIMITED ? lastFailure.retryAfterMs : 0);
-        nextRetryAt=System.currentTimeMillis()+delay;
-        if(snapshot==null) offline(); else renderCurrentTab(true);
+        if(snapshot==null) offline(); else renderCurrentTab(false);
         schedulePoll(delay);
     }
 
@@ -408,16 +436,17 @@ public final class NativeCompanionActivity extends Activity {
         commands.execute(() -> {
             try {
                 JSONObject result=client.command(asked,epoch,action,data,operationId);
-                post(() -> { if(done!=null) done.ok(result); schedulePoll(0); });
+                post(() -> { if(asked!=session) return; if(done!=null) done.ok(result); schedulePoll(0); });
             } catch(Exception e) {
                 post(() -> {
+                    if(asked!=session) return;
                     if(failed!=null) failed.failed(e);
                     if(e instanceof HostExchange.Failure && ((HostExchange.Failure) e).kind==HostExchange.Failure.AUTH) { lastFailure=(HostExchange.Failure) e; offline(); return; }
                     if(failed==null) {
                         int kind=e instanceof HostExchange.Failure ? ((HostExchange.Failure) e).kind : 0;
                         // Only a Host refusal or a send that never left the phone is "not done"; the rest stay open.
                         String title=kind==HostExchange.Failure.OUTCOME_UNKNOWN ? "Outcome unknown" : kind==HostExchange.Failure.FAILED ? "Failed, may have partly applied" : "Not done";
-                        new AlertDialog.Builder(this).setTitle(title).setMessage(e instanceof HostExchange.Failure ? e.getMessage() : "The request failed.").setPositiveButton("OK",null).show();
+                        dialogBuilder().setTitle(title).setMessage(e instanceof HostExchange.Failure ? e.getMessage() : "The request failed.").setPositiveButton("OK",null).show();
                     }
                     schedulePoll(0);
                 });
@@ -432,7 +461,7 @@ public final class NativeCompanionActivity extends Activity {
     private int dp(int value) {return Math.round(value*getResources().getDisplayMetrics().density);}
 
     private Drawable backdropDrawable() {
-        int topTint = darkNow() ? Color.argb(255, 13, 18, 32) : Color.argb(255, 234, 239, 248);
+        int topTint = darkNow() ? Color.rgb(16,23,43) : Color.rgb(234,239,248);
         int bottomTint = darkNow() ? Color.argb(255, 8, 12, 22) : BG;
         GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{ topTint, BG, bottomTint });
         return bg;
@@ -445,12 +474,15 @@ public final class NativeCompanionActivity extends Activity {
         base.setColor(color);
         base.setCornerRadius(r);
         // E3-A: the glass edge - a 1 dp rim whose strength is the intensity's own rim term. Never a blur change.
-        base.setStroke(dp(1), rimStroke);
+        if(color==PANEL || color==ELEVATED) {
+            int opacity=Color.alpha(rimStroke);
+            base.setStroke(Math.max(1,dp(1)/2),darkNow()?Color.argb(opacity/5,205,220,255):Color.argb(opacity/6,70,94,145));
+        }
 
-        if (color == Color.TRANSPARENT) return base;
+        if (color != PANEL) return base;
 
         // Top specular sheen layer for smoked liquid glass depth
-        int sheenAlpha = darkNow() ? 24 : 72;
+        int sheenAlpha = darkNow() ? 9 : 55;
         GradientDrawable sheen = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{ Color.argb(sheenAlpha, 255, 255, 255), Color.TRANSPARENT, Color.TRANSPARENT }
@@ -539,12 +571,6 @@ public final class NativeCompanionActivity extends Activity {
         return v;
     }
 
-    private TextView monoText(String value, int size, int color) {
-        TextView v = text(value, size, color);
-        v.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        return v;
-    }
-
     private void add(LinearLayout parent,View child,int top) {
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);
         p.topMargin=dp(top);
@@ -556,11 +582,14 @@ public final class NativeCompanionActivity extends Activity {
         b.setText(label);
         b.setAllCaps(false);
         b.setMinHeight(dp(48));
+        b.setMinimumHeight(dp(48));
+        b.setPadding(dp(12),dp(9),dp(12),dp(9));
+        b.setStateListAnimator(null);
         b.setTextSize(15);
         b.setTypeface(Typeface.DEFAULT, primary ? Typeface.BOLD : Typeface.NORMAL);
         b.setTextColor(primary?palette.onAccent:FG);
         b.setBackground(interactiveSurface(primary?ACCENT:PANEL, 12));
-        if (Build.VERSION.SDK_INT >= 21) b.setElevation(primary ? dp(3) : dp(1));
+
         b.setOnClickListener(action);
         return b;
     }
@@ -571,64 +600,165 @@ public final class NativeCompanionActivity extends Activity {
 
     private ScrollView scroll;
 
-    private LinearLayout page(String heading) {
+    private Drawable icon(int resource,int color,int size) {
+        Drawable image=getDrawable(resource).mutate();
+        image.setTint(color);
+        image.setBounds(0,0,dp(size),dp(size));
+        return image;
+    }
+
+    private ImageButton iconButton(int resource,String label,View.OnClickListener action) {
+        ImageButton b=new ImageButton(this);
+        b.setImageDrawable(icon(resource,ACCENT,22));
+        b.setBackground(interactiveSurface(Color.TRANSPARENT,24));
+        b.setContentDescription(label);
+        b.setOnClickListener(action);
+        b.setMinimumHeight(dp(48));
+        b.setMinimumWidth(dp(48));
+        return b;
+    }
+
+    private LinearLayout horizontal() {
+        LinearLayout line=new LinearLayout(this);
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        return line;
+    }
+
+    private LinearLayout.LayoutParams flex() {
+        return new LinearLayout.LayoutParams(0,-2,1);
+    }
+
+    private TextView heading(String value,int size) {
+        TextView title=text(value,size,FG);
+        title.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
+        if(Build.VERSION.SDK_INT>=28) title.setAccessibilityHeading(true);
+        return title;
+    }
+
+    private LinearLayout panel() {
+        LinearLayout card=new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(16),dp(16),dp(16),dp(16));
+        card.setBackground(surface(PANEL,18));
+        return card;
+    }
+
+    private void centered(LinearLayout parent,TextView child,int margin) {
+        child.setGravity(Gravity.CENTER);
+        add(parent,child,margin);
+    }
+
+    private void changeTab(int next) {
+        if(next==activeTab) { scroll.smoothScrollTo(0,0); return; }
+        if(next==2 && skyDriveSelectedFile.isEmpty() && !filesLoading) filesLoaded=false;
+        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(),0);
+        activeTab=next;
+        renderCurrentTab(true);
+        schedulePoll(0);
+    }
+
+    private TextView connection;
+    private boolean onTab;
+    private final int[] offsets=new int[4];
+    private int lastTab=-1;
+
+    private void updateConnection() {
+        if(connection==null) return;
+        connection.setText(lastFailure==null ? "Connected" : "Offline");
+        int tint=lastFailure==null ? SUCCESS : WARN;
+        connection.setTextColor(tint);
+        GradientDrawable dot=new GradientDrawable();
+        dot.setShape(GradientDrawable.OVAL);
+        dot.setColor(tint);
+        dot.setBounds(0,0,dp(7),dp(7));
+        connection.setCompoundDrawablesRelative(dot,null,null,null);
+        connection.setCompoundDrawablePadding(dp(6));
+    }
+
+    private LinearLayout page(String name) { return page(name,false); }
+
+    private LinearLayout page(String name, boolean tab) {
+        if(lastTab>=0 && scroll!=null) offsets[lastTab]=scroll.getScrollY();
+        lastTab=tab ? activeTab : -1;
+        onTab=tab;
+        if(!tab || activeTab!=1) chatInput=null;
         root.removeAllViews();
         root.setBackground(backdropDrawable());
+        getWindow().getDecorView().setSystemUiVisibility(darkNow() ? 0 :
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(navBg);
         statusView=null;
+        connection=null;
         scroll=new ScrollView(this);
         scroll.setFillViewport(true);
         LinearLayout body=new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(20),dp(24),dp(20),dp(24));
-
-        add(body,monoText("BUNNY A  ·  COMPANION INSTRUMENT",10,MUTED),0);
-        TextView title=text(heading,26,FG);
-        title.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
-        if(Build.VERSION.SDK_INT>=28) title.setAccessibilityHeading(true);
-        add(body,title,10);
-
+        int margin=dp(Math.max(18,(getResources().getConfiguration().screenWidthDp-560)/2));
+        body.setPadding(margin,dp(12),margin,dp(24));
+        LinearLayout brand=horizontal();
+        ImageView mark=new ImageView(this);
+        mark.setImageResource(R.drawable.jev_icon);
+        brand.addView(mark,dp(32),dp(32));
+        TextView word=text("Bunny",19,FG);
+        word.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
+        word.setPadding(dp(9),0,0,0);
+        brand.addView(word,flex());
+        if(tab) {
+            connection=text("",13,MUTED);
+            connection.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            brand.addView(connection);
+            updateConnection();
+            brand.addView(iconButton(R.drawable.ic_refresh,"Refresh "+name,v -> {
+                if(activeTab==2 && skyDriveSelectedFile.isEmpty()) reloadFiles();
+                else {
+                    schedulePoll(0);
+                    Toast.makeText(this,"Checking workstation…",Toast.LENGTH_SHORT).show();
+                }
+            }),dp(48),dp(48));
+        }
+        add(body,brand,0);
+        if(!name.isEmpty()) add(body,heading(name,30),tab ? 12 : 24);
+        if(tab && lastFailure!=null) banner(body,"Showing saved data",statusLine(),WARN,washWarn);
         scroll.addView(body);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1f));
-        if(session!=null && snapshot!=null) root.addView(createBottomNavigation(), new LinearLayout.LayoutParams(-1, -2));
+        if(tab) {
+            root.addView(createBottomNavigation(),new LinearLayout.LayoutParams(-1,-2));
+            ScrollView target=scroll;
+            int y=offsets[activeTab];
+            if(y>0) target.post(() -> target.scrollTo(0,y));
+        }
         return body;
     }
 
     private View createBottomNavigation() {
-        LinearLayout outer = new LinearLayout(this);
-        outer.setOrientation(LinearLayout.VERTICAL);
-        outer.setPadding(dp(12), dp(8), dp(12), dp(10));
-        outer.setBackgroundColor(Color.TRANSPARENT);
-
-        LinearLayout nav=new LinearLayout(this);
-        nav.setOrientation(LinearLayout.HORIZONTAL);
-        nav.setBackground(surface(navBg, 18));
-        nav.setPadding(dp(6), dp(6), dp(6), dp(6));
-        if (Build.VERSION.SDK_INT >= 21) nav.setElevation(dp(8));
-        nav.addView(createNavItem("Tasks", "Tasks", 0), new LinearLayout.LayoutParams(0, dp(48), 1f));
-        nav.addView(createNavItem("Chat", "Chat", 1), new LinearLayout.LayoutParams(0, dp(48), 1f));
-        nav.addView(createNavItem("Drive", "SkyDrive", 2), new LinearLayout.LayoutParams(0, dp(48), 1f));
-        nav.addView(createNavItem("System", "System", 3), new LinearLayout.LayoutParams(0, dp(48), 1f));
-        outer.addView(nav, new LinearLayout.LayoutParams(-1, -2));
-        return outer;
-    }
-
-    private Button createNavItem(String label, String name, int index) {
-        Button b=new Button(this);
-        boolean selected=activeTab==index;
-        b.setText(selected ? "● " + label : label);
-        b.setAllCaps(false);
-        b.setTextSize(13);
-        b.setTypeface(Typeface.DEFAULT, selected ? Typeface.BOLD : Typeface.NORMAL);
-        b.setTextColor(selected ? FG : MUTED);
-        b.setBackground(interactiveSurface(selected ? washAccent : Color.TRANSPARENT, 13));
-        b.setSelected(selected);
-        b.setContentDescription(name + " tab" + (selected ? ", selected" : ""));
-        b.setOnClickListener(v -> { activeTab=index; renderCurrentTab(true); schedulePoll(0); });
-        return b;
+        LinearLayout nav=horizontal();
+        nav.setBackgroundColor(navBg);
+        nav.setPadding(dp(6),dp(6),dp(6),dp(6));
+        nav.setElevation(dp(5));
+        String[] names={"Work","Chat","Files","Settings"};
+        int[] icons={R.drawable.ic_work,R.drawable.ic_chat,R.drawable.ic_folder,R.drawable.ic_settings};
+        for(int i=0;i<names.length;i++) {
+            final int index=i;
+            boolean selected=activeTab==i;
+            Button item=button(names[i],false,v -> changeTab(index));
+            int color=selected ? ACCENT : MUTED;
+            item.setTextColor(color);
+            item.setTypeface(Typeface.DEFAULT,selected ? Typeface.BOLD : Typeface.NORMAL);
+            item.setTextSize(12);
+            item.setPadding(dp(1),dp(7),dp(1),dp(6));
+            item.setCompoundDrawables(null,icon(icons[i],color,22),null,null);
+            item.setCompoundDrawablePadding(dp(4));
+            item.setBackground(interactiveSurface(selected ? washAccent : Color.TRANSPARENT,16));
+            item.setSelected(selected);
+            item.setContentDescription(names[i]+" tab");
+            nav.addView(item,flex());
+        }
+        return nav;
     }
 
     private void loading(String message) {
-        LinearLayout body=page("Bunny A");
+        LinearLayout body=page("");
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(android.view.Gravity.CENTER_VERTICAL);
@@ -655,9 +785,14 @@ public final class NativeCompanionActivity extends Activity {
         main.removeCallbacks(poll);
         stopEventStream();
         snapshot=null;
+        fileGeneration++;
+        filesLoaded=filesLoading=saving=skyDriveShowTrash=false;
+        skyDriveEntries=new JSONArray();
+        skyDrivePath=skyDriveSelectedFile=skyDriveFileContent=skyDriveSelectedSha=fileDraft="";
+        java.util.Arrays.fill(offsets,0);
         secure(true);
-        LinearLayout body=page("Pair with Workstation");
-        add(body,text("Enter the HTTPS address and one-time code from Bunny on your computer, or paste an invite. Scanning the QR code opens your browser and pairs the browser, not this app. Credentials stay protected in Android Keystore.",14,MUTED),10);
+        LinearLayout body=page("Pair your phone");
+        add(body,text("Open Bunny on your computer. Paste its invite or enter the address and code below.",15,MUTED),8);
         if(error!=null) banner(body,"Pairing notice",error,WARN,washWarn);
 
         final TextView inviteBanner=text("",12,SUCCESS);
@@ -670,29 +805,30 @@ public final class NativeCompanionActivity extends Activity {
         formCard.setBackground(surface(PANEL,14));
         formCard.setPadding(dp(14),dp(14),dp(14),dp(14));
 
-        formCard.addView(text("Workstation HTTPS Gateway Address",13,FG));
+        formCard.addView(heading("Workstation address",14));
         EditText address=new EditText(this);
         address.setSingleLine(true);
         address.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
         address.setTextColor(FG);
         address.setHintTextColor(MUTED);
-        address.setHint("https://your-workstation.example");
+        address.setHint("https://your-computer");
+        address.setImeOptions(EditorInfo.IME_ACTION_NEXT);
         address.setPadding(dp(14),dp(12),dp(14),dp(12));
         address.setMinHeight(dp(48));
         address.setBackground(surface(ELEVATED,10));
         address.setContentDescription("Workstation HTTPS address");
         // The WebView build saved this address; reuse it once so an upgraded phone does not retype it.
-        address.setText(getSharedPreferences("MainActivity",MODE_PRIVATE).getString("server_url",""));
+        address.setText(!pairingAddress.isEmpty() ? pairingAddress : getSharedPreferences("MainActivity",MODE_PRIVATE).getString("server_url",""));
         add(formCard,address,6);
 
-        add(formCard,text("One-Time 10-Minute Pairing Code",13,FG),16);
+        add(formCard,heading("Pairing code",14),16);
         EditText code=new EditText(this);
         code.setSingleLine(true);
         code.setSaveEnabled(false);
         code.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS|InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         code.setTextColor(FG);
         code.setHintTextColor(MUTED);
-        code.setHint("Code shown on Workstation");
+        code.setHint("Valid for 10 minutes");
         code.setPadding(dp(14),dp(12),dp(14),dp(12));
         code.setMinHeight(dp(48));
         code.setBackground(surface(ELEVATED,10));
@@ -714,7 +850,8 @@ public final class NativeCompanionActivity extends Activity {
                         address.setText(parsed.origin);
                         address.setSelection(parsed.origin.length());
                         code.setText(parsed.code);
-                        inviteBanner.setText("Invite loaded for " + parsed.origin + " — review and tap Pair Securely.");
+                        inviteBanner.setTextColor(SUCCESS);
+                        inviteBanner.setText("Invite loaded. Check the address before pairing.");
                         inviteBanner.setVisibility(View.VISIBLE);
                         applyingInvite[0]=false;
                     }
@@ -722,7 +859,7 @@ public final class NativeCompanionActivity extends Activity {
             }
         });
 
-        add(body,button("Paste Pairing Invite",false,v -> {
+        Button paste=button("Paste invite",false,v -> {
             ClipboardManager cm=(ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             ClipData clip=cm==null ? null : cm.getPrimaryClip();
             if(clip==null || clip.getItemCount()==0) {
@@ -744,30 +881,38 @@ public final class NativeCompanionActivity extends Activity {
             code.setText(parsed.code);
             applyingInvite[0]=false;
             inviteBanner.setTextColor(SUCCESS);
-            inviteBanner.setText("Invite loaded for " + parsed.origin + " — review and tap Pair Securely.");
+            inviteBanner.setText("Invite loaded. Check the address before pairing.");
             inviteBanner.setVisibility(View.VISIBLE);
-        }),14);
+        });
+        paste.setCompoundDrawablesRelative(icon(R.drawable.ic_clipboard,ACCENT,20),null,null,null);
+        paste.setTextColor(ACCENT);
+        paste.setBackground(interactiveSurface(washAccent,14));
+        add(body,paste,20);
         add(body,inviteBanner,10);
         add(body,formCard,14);
 
-        add(body,button("Pair Securely",true,v -> {
+        Button pair=button("Pair securely",true,v -> {
             final String origin=address.getText().toString(), pairingCode=code.getText().toString().trim();
             if(pairingCode.isEmpty()){code.setError("Enter the one-time pairing code.");return;}
             try {ServerAddress.normalize(origin);} catch(IllegalArgumentException ex){address.setError(ex.getMessage());return;}
-            loading("Verifying pairing with workstation…");
+            pairingAddress=ServerAddress.normalize(origin);
+            loading("Pairing with your workstation…");
             reads.execute(() -> {
                 try {
                     NativeSessionStore.Session paired=client.pair(origin,pairingCode,"Bunny Android Native Companion");
                     store.save(paired);
-                    post(() -> { secure(false); session=paired; activeTab=0; schedulePoll(0); startEventStream(); loading("Paired. Loading workstation state…"); });
+                    post(() -> { secure(false); pairingAddress=""; session=paired; activeTab=0; schedulePoll(0); startEventStream(); loading("Paired. Loading workstation state…"); });
                 } catch(HostExchange.Failure f) {
                     post(() -> pairing(f.kind==HostExchange.Failure.NETWORK ? "The workstation could not be reached. Check the address and that it is running." : f.getMessage()));
                 } catch(Exception ex){
                     post(() -> pairing("Pairing failed. Check the address, that the workstation is running, and that the code is fresh."));
                 }
             });
-        }),18);
-        add(body,button("Close",false,v -> finish()),12);
+        });
+        add(body,pair,18);
+        code.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        code.setOnEditorActionListener((view,action,event) -> action==EditorInfo.IME_ACTION_DONE && pair.performClick());
+        centered(body,text("Android Keystore protects your sign-in. The QR code pairs a browser only.",13,MUTED),18);
     }
 
     // ==========================================
@@ -776,13 +921,12 @@ public final class NativeCompanionActivity extends Activity {
 
     private String transportLabel() {
         if(lastFailure!=null) return "Reconnecting";
-        return streamLive ? "Live SSE" : "HTTPS Poll";
+        return streamLive ? "Live" : "HTTPS";
     }
 
     private String statusLine() {
         if(lastFailure!=null) {
-            long wait=Math.max(0,(nextRetryAt-System.currentTimeMillis())/1000);
-            return "[Offline] " + lastFailure.getMessage() + " Data from " + DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(lastSyncAt)) + "; retrying in " + wait + " s.";
+            return lastFailure.getMessage()+" Last updated "+DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(lastSyncAt))+". Retrying automatically.";
         }
         String lat=lastLatencyMs>=0 ? " · " + lastLatencyMs + " ms" : "";
         return transportLabel() + lat + " · Updated " + DateFormat.getTimeInstance(DateFormat.MEDIUM).format(new Date(lastSyncAt));
@@ -791,9 +935,15 @@ public final class NativeCompanionActivity extends Activity {
     /** Rebuilds the tab only when what it shows changed, so polling does not reset scrolling or typing. */
     private void renderCurrentTab(boolean force) {
         if(snapshot==null) { if(session!=null) loading("Connecting securely to workstation…"); return; }
-        String signature=activeTab + "|" + (lastFailure==null ? "" : lastFailure.getMessage()) + "|" + chat.signature().hashCode() + "|" +
-                (activeTab==1 ? "" : (String.valueOf(snapshot.optJSONObject("persistentTasks")) + snapshot.optJSONObject("missions") + snapshot.optJSONObject("hostIdentity") + snapshot.optJSONArray("tasks")).hashCode());
-        if(!force && signature.equals(renderedSignature)) return;
+        String signature=activeTab+"|"+(lastFailure==null ? "" : lastFailure.getMessage())+"|";
+        switch(activeTab) {
+            case 0: signature+=String.valueOf(snapshot.optJSONObject("persistentTasks"))+snapshot.optJSONObject("missions")
+                    +snapshot.optJSONArray("tasks")+snapshot.optJSONObject("skydive"); break;
+            case 1: signature+=chat.signature(); break;
+            case 2: break; // File operations own this view. Polling must never reset the editor.
+            default: signature+=String.valueOf(snapshot.optJSONObject("hostIdentity"))+snapshot.optJSONObject("freeMesh")+streamLive;
+        }
+        if(!force && onTab && signature.equals(renderedSignature)) return;
         renderedSignature=signature;
         secure(false);
         switch (activeTab) {
@@ -820,6 +970,9 @@ public final class NativeCompanionActivity extends Activity {
         b.setAllCaps(false);
         b.setTextSize(13);
         b.setMinHeight(dp(48));
+        b.setMinimumHeight(dp(48));
+        b.setPadding(dp(12),dp(9),dp(12),dp(9));
+        b.setStateListAnimator(null);
         b.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         b.setTextColor(color);
         int bg = (color == DANGER) ? washDanger : (color == WARN ? washWarn : washAccent);
@@ -829,17 +982,36 @@ public final class NativeCompanionActivity extends Activity {
     }
 
     private void confirmStop(String title, String action, JSONObject data) {
-        new AlertDialog.Builder(this).setTitle("Stop “" + title + "”?").setMessage("The workstation stops this work. It cannot be resumed from the phone.")
+        dialogBuilder().setTitle("Stop “" + title + "”?").setMessage("The workstation stops this work. It cannot be resumed from the phone.")
                 .setNegativeButton("Keep running", null).setPositiveButton("Stop", (d, w) -> runCommand(action, data, null)).show();
     }
 
-    private void showTasksTab() {
-        LinearLayout body=page("Supervised Work");
-        statusView=monoText(statusLine(), 11, lastFailure==null ? MUTED : WARN);
-        add(body, statusView, 6);
-        banner(body, "WORKSTATION AUTHORITY", "Approvals, file changes and tools are decided on your desktop workstation. This phone can watch and stop work.", WARN, washWarn);
-        showFreeMesh(body);
+    private void briefingDialog() {
+        EditText input=new EditText(this);
+        input.setTextColor(FG);
+        input.setHintTextColor(MUTED);
+        input.setHint("Briefing topic");
+        input.setPadding(dp(20),dp(10),dp(20),dp(10));
+        input.setSingleLine();
+        input.setMinHeight(dp(52));
+        AlertDialog dialog=dialogBuilder().setTitle("Model briefing")
+                .setMessage("Bunny uses a local model without web sources and saves the result in Files.")
+                .setView(input).setNegativeButton("Cancel",null).setPositiveButton("Start",null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String topic=input.getText().toString().trim();
+            if(topic.isEmpty()) { input.setError("Enter a topic"); return; }
+            try {
+                runCommand("skydive.start",new JSONObject().put("topic",topic).put("preset","research")
+                        .put("localOnly",true).put("saveToSkyDrive",true),r -> schedulePoll(0));
+                dialog.dismiss();
+            } catch(org.json.JSONException e) { input.setError("Check the topic"); }
+        });
+    }
 
+    private void showTasksTab() {
+        LinearLayout body=page("Work",true);
+        LinearLayout list=new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
         int approvals=0;
         JSONArray missions=snapshot.optJSONObject("missions")==null ? null : snapshot.optJSONObject("missions").optJSONArray("missions");
         JSONArray tasks=snapshot.optJSONObject("persistentTasks")==null ? null : snapshot.optJSONObject("persistentTasks").optJSONArray("tasks");
@@ -850,7 +1022,7 @@ public final class NativeCompanionActivity extends Activity {
             String state=m.optString("state","unknown");
             if("waiting_for_approval".equals(state)) approvals++;
             JSONObject progress=m.optJSONObject("progress");
-            String detail="Mission · " + state.replace('_',' ') + (progress!=null ? " · " + progress.optInt("completed") + "/" + progress.optInt("total") + " steps done" : "");
+            String detail="Mission · " + CompanionUi.state(state) + (progress!=null ? " · " + progress.optInt("completed") + "/" + progress.optInt("total") + " steps done" : "");
             boolean stoppable="planning".equals(state) || "running".equals(state) || "ready".equals(state) || "waiting_for_user".equals(state) || "verifying".equals(state) || "waiting_for_approval".equals(state);
             addCard(body, m.optString("title","Mission"), detail, stoppable ? "mission.stop" : null, m.optString("id"));
             shown++;
@@ -858,11 +1030,11 @@ public final class NativeCompanionActivity extends Activity {
         for(int i=0; tasks!=null && i<Math.min(tasks.length(),30); i++) {
             JSONObject t=tasks.optJSONObject(i);
             if(t==null) continue;
-            if(t.optBoolean("corrupt")) { addCard(body, "Unreadable task record", "Needs attention on Windows", null, null); shown++; continue; }
+            if(t.optBoolean("corrupt")) { addCard(body, "Unreadable task record", "Needs attention on your workstation", null, null); shown++; continue; }
             String state=t.optString("state","UNKNOWN");
-            if(t.optJSONObject("pendingAction")!=null) approvals++;
+            if(t.optJSONObject("pendingAction")!=null || "AWAITING_APPROVAL".equals(state)) approvals++;
             JSONObject progress=t.optJSONObject("progress");
-            String detail="Task · " + t.optString("truthState", state) + (progress!=null ? " · " + progress.optInt("done") + "/" + progress.optInt("total") + " steps" : "");
+            String detail="Task · " + CompanionUi.state(t.optString("truthState", state)) + (progress!=null ? " · " + progress.optInt("done") + "/" + progress.optInt("total") + " steps" : "");
             boolean stoppable="VALIDATED".equals(state) || "QUEUED".equals(state) || "RUNNING".equals(state) || "PAUSED".equals(state) || "RESUMING".equals(state) || "AWAITING_APPROVAL".equals(state);
             addCard(body, t.optString("title","Task"), detail, stoppable ? "ptask.cancel" : null, t.optString("id"));
             shown++;
@@ -875,7 +1047,7 @@ public final class NativeCompanionActivity extends Activity {
             String state=t.optString("state","unknown");
             if("waiting_for_approval".equals(state)) approvals++;
             String prompt=t.optString("prompt","Chat");
-            String detail="Chat · " + state.replace('_',' ') + " · " + t.optString("provider","?") + " · " + t.optString("model","?") + " · " + DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(t.optLong("createdAt")));
+            String detail="Chat · " + CompanionUi.state(state) + " · " + t.optString("provider","?") + " · " + t.optString("model","?") + " · " + DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(t.optLong("createdAt")));
             boolean stoppable=!"completed".equals(state) && !"failed".equals(state) && !"stopped".equals(state);
             addCard(body, prompt.length()>80 ? prompt.substring(0,80) + "…" : prompt, detail, stoppable ? "stop" : null, t.optString("id"));
             shown++;
@@ -883,43 +1055,38 @@ public final class NativeCompanionActivity extends Activity {
         // Bunny SkyDive quick launcher + active dives
         JSONObject sdObj = snapshot == null ? null : snapshot.optJSONObject("skydive");
         JSONArray dives = sdObj == null ? null : sdObj.optJSONArray("dives");
-        LinearLayout diveBox = new LinearLayout(this);
-        diveBox.setOrientation(LinearLayout.VERTICAL);
-        diveBox.setBackground(surface(PANEL, 10));
-        diveBox.setPadding(dp(12), dp(10), dp(12), dp(10));
-        diveBox.addView(monoText("BUNNY SKYDIVE  ·  30K FT → 0 FT", 11, ACCENT));
-        EditText diveInput = new EditText(this);
-        diveInput.setSingleLine(true);
-        diveInput.setTextColor(FG);
-        diveInput.setHintTextColor(MUTED);
-        diveInput.setHint("Topic to SkyDive into…");
-        diveInput.setPadding(dp(10), dp(8), dp(10), dp(8));
-        diveBox.addView(diveInput);
-        diveBox.addView(smallButton("Launch SkyDive", ACCENT, v -> {
-            String t = diveInput.getText().toString().trim();
-            if (t.isEmpty()) return;
-            try {
-                runCommand("skydive.start", new JSONObject().put("topic", t).put("preset", "research").put("localOnly", true).put("saveToSkyDrive", true), r -> schedulePoll(0));
-                diveInput.setText("");
-            } catch (Exception ignored) {}
-        }));
-        add(body, diveBox, 10);
         for (int i = 0; dives != null && i < Math.min(dives.length(), 4); i++) {
             JSONObject d = dives.optJSONObject(i);
             if (d == null) continue;
             String st = d.optString("status", "unknown");
-            String det = "SkyDive · " + d.optInt("altitude", 30000) + " ft · " + st.toUpperCase()
-                    + " · " + d.optInt("completedTracks", 0) + "/" + d.optInt("trackCount", 0) + " tracks";
-            addCard(body, "🪂 " + d.optString("topic", "SkyDive"), det, "running".equals(st) ? "skydive.cancel" : null, d.optString("id"));
+            String det="Model briefing · "+CompanionUi.state(st)+" · "+d.optInt("completedTracks",0)+"/"+d.optInt("trackCount",0)+" tracks";
+            addCard(list,d.optString("topic","Model briefing"),det,"running".equals(st) ? "skydive.cancel" : null,d.optString("id"));
             shown++;
         }
 
-        if(approvals>0) banner(body, "⚖️ " + approvals + " waiting for approval", "Open Bunny A on Windows to review and decide.", ACCENT, washAccent);
-        if(shown==0) add(body, text("No missions or tasks on the workstation.", 14, FG), 20);
-        add(body, button("Refresh Now", true, v -> schedulePoll(0)), 20);
+        if(approvals>0) banner(body,approvals+" waiting for approval","Review these requests on your workstation.",WARN,washWarn);
+        if(shown==0 && lastFailure!=null) {
+            add(body,text("Waiting for updated work from your computer.",15,MUTED),20);
+        } else if(shown==0) {
+            LinearLayout empty=panel();
+            empty.addView(new BunnyScene(this,darkNow(),false),-1,dp(156));
+            centered(empty,heading("All caught up",22),8);
+            centered(empty,text("Tasks and conversations from your workstation will appear here.",14,MUTED),6);
+            add(empty,button("Start a chat",true,v -> changeTab(1)),20);
+            add(body,empty,18);
+        } else {
+            add(body,text("Track work and stop running tasks here. Review approvals on your workstation.",14,MUTED),5);
+        }
+        Button brief=button("Model briefing",false,v -> briefingDialog());
+        brief.setCompoundDrawablesRelative(icon(R.drawable.ic_spark,ACCENT,22),null,icon(R.drawable.ic_plus,ACCENT,20),null);
+        brief.setTextColor(ACCENT);
+        brief.setBackground(interactiveSurface(washAccent,14));
+        add(body,brief,14);
+        brief.setEnabled(lastFailure==null);
+        if(shown>0) add(body,list,6);
     }
 
-    /** FreeMesh zero-cost status (read-only; confirmations and AUTO_FREE are owner actions on Windows). */
+    /** FreeMesh zero-cost status (read-only; confirmations and AUTO_FREE are owner actions on your workstation). */
     private void showFreeMesh(LinearLayout body) {
         JSONObject mesh=snapshot.optJSONObject("freeMesh");
         if(mesh==null) return;
@@ -932,7 +1099,7 @@ public final class NativeCompanionActivity extends Activity {
             if(!"BLOCKED".equals(e.optString("zeroCost"))) usable++;
         }
         JSONObject totals=mesh.optJSONObject("totals");
-        banner(body, "🆓 FreeMesh", FreeMeshSummary.summary(usable, total, "ready".equals(mesh.optString("localFallback")), totals==null ? 0 : totals.optLong("requestsToday")), MUTED, washAccent);
+        banner(body, "FreeMesh", FreeMeshSummary.summary(usable, total, "ready".equals(mesh.optString("localFallback")), totals==null ? 0 : totals.optLong("requestsToday")), MUTED, washAccent);
         for(int i=0; endpoints!=null && i<Math.min(endpoints.length(),12); i++) {
             JSONObject e=endpoints.optJSONObject(i);
             if(e==null || e.optString("model","").isEmpty()) continue;
@@ -949,10 +1116,10 @@ public final class NativeCompanionActivity extends Activity {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(surface(PANEL, 10));
         card.setPadding(dp(14), dp(12), dp(14), dp(12));
-        TextView titleView=text(title, 15, FG);
+        TextView titleView=text(title, 16, FG);
         titleView.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         card.addView(titleView);
-        card.addView(text(detail, 12, MUTED));
+        add(card,text(detail, 14, MUTED),5);
         if(stopAction!=null && id!=null && !id.isEmpty()) {
             Button stop=smallButton("Stop", DANGER, v -> { try { confirmStop(title, stopAction, new JSONObject().put("id", id)); } catch(Exception ignored) {} });
             stop.setContentDescription("Stop " + title);
@@ -972,7 +1139,7 @@ public final class NativeCompanionActivity extends Activity {
 
     private void chatChanged() {
         saveChat();
-        if(activeTab==1) renderCurrentTab(false);
+        if(activeTab==1 && onTab) renderCurrentTab(false);
     }
 
     private static String str(JSONObject o, String key) { return o==null || o.isNull(key) ? null : o.optString(key, null); }
@@ -995,7 +1162,7 @@ public final class NativeCompanionActivity extends Activity {
         if(!before.equals(chat.signature())) saveChat();
     }
 
-    /** The Host lets a phone launch only local, tool-free inference; anything else waits for Windows. Asked once per message. */
+    /** The Host lets a phone launch only local, tool-free inference; anything else waits for the workstation. Asked once per message. */
     private void approveOnce(ChatTurn turn, String taskState) {
         if(!"waiting_for_approval".equals(taskState) || turn.approveRequested || turn.taskId==null) return;
         turn.approveRequested=true;
@@ -1022,7 +1189,7 @@ public final class NativeCompanionActivity extends Activity {
             chatChanged();
             if(turn.state==ChatTurn.State.OUTCOME_UNKNOWN) reconcile(turn);
             // The dialog repeats the message's own line; closing it changes nothing.
-            if(kindOf(e)!=HostExchange.Failure.AUTH) new AlertDialog.Builder(this).setTitle(turn.label()).setMessage(turn.text()).setPositiveButton("OK",null).show();
+            if(kindOf(e)!=HostExchange.Failure.AUTH) dialogBuilder().setTitle(turn.label()).setMessage(turn.text()).setPositiveButton("OK",null).show();
         });
     }
 
@@ -1066,13 +1233,13 @@ public final class NativeCompanionActivity extends Activity {
     private LinearLayout bubble(String sender, String body, boolean user, String label, int labelColor) {
         LinearLayout bubble=new LinearLayout(this);
         bubble.setOrientation(LinearLayout.VERTICAL);
-        bubble.setBackground(surface(user ? ELEVATED : PANEL, 8));
+        bubble.setBackground(surface(user ? washAccent : PANEL, 16));
         bubble.setPadding(dp(12), dp(8), dp(12), dp(8));
-        TextView from=text(sender, 11, user ? ACCENT : SUCCESS);
+        TextView from=text(sender, 13, user ? ACCENT : SUCCESS);
         from.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         bubble.addView(from);
         if(label!=null) bubble.addView(text(label, 12, labelColor));
-        TextView content=text(body, 14, FG);
+        TextView content=text(body, 16, FG);
         content.setTextIsSelectable(true);
         bubble.addView(content);
         bubble.setContentDescription(sender + ": " + (label==null ? "" : label + ". ") + body);
@@ -1088,9 +1255,9 @@ public final class NativeCompanionActivity extends Activity {
             check.setEnabled(!turn.checking);
             add(row, check, 8);
         }
-        add(row, button("View workstation tasks", false, v -> { activeTab=0; renderCurrentTab(true); schedulePoll(0); }), 8);
+        add(row, button("View workstation tasks", false, v -> changeTab(0)), 8);
         if(turn.state==ChatTurn.State.OUTCOME_UNKNOWN && !turn.released)
-            add(row, button("Send a new message anyway…", false, v -> new AlertDialog.Builder(this)
+            add(row, button("Send a new message anyway…", false, v -> dialogBuilder()
                     .setTitle("Send a new message?")
                     .setMessage("The earlier message may already have run on the workstation. Bunny A could not confirm it and did not send it again. A new message is a separate request: if the earlier one ran, both will have run.")
                     .setNegativeButton("Keep waiting", null)
@@ -1100,17 +1267,35 @@ public final class NativeCompanionActivity extends Activity {
 
     private ChatTurn followed() { for(ChatTurn t : chat.turns) if(t.following()) return t; return null; }
 
+    private EditText chatInput;
     private void showChatTab() {
-        LinearLayout body=page("Companion Chat");
-        statusView=text(statusLine(), 12, lastFailure==null ? MUTED : WARN);
-        add(body, statusView, 6);
-        banner(body, "🛡️ Workstation authority", "The phone can ask for local, tool-free answers and stop them. Files, shell and approvals stay on Windows.", ACCENT, washAccent);
-
+        boolean reading=chatInput!=null && chatInput.isAttachedToWindow();
+        boolean focused=reading && chatInput.hasFocus();
+        int selection=focused ? chatInput.getSelectionStart() : chatDraft.length();
+        boolean atEnd=!reading || !scroll.canScrollVertically(1);
+        LinearLayout body=page("Chat",true);
+        add(body,text("Local replies only. Tools and approvals stay on your workstation.",14,MUTED),5);
         LinearLayout chatBox=new LinearLayout(this);
         chatBox.setOrientation(LinearLayout.VERTICAL);
-        chatBox.setBackground(surface(PANEL, 10));
-        chatBox.setPadding(dp(12), dp(12), dp(12), dp(12));
-        if(chat.turns.isEmpty()) chatBox.addView(text("No messages yet.", 13, MUTED));
+        if(chat.turns.isEmpty()) {
+            chatBox.addView(new BunnyScene(this,darkNow(),true),-1,dp(145));
+            centered(chatBox,heading("What’s on your mind?",21),10);
+            centered(chatBox,text("Try a starting point or write your own.",14,MUTED),5);
+            String[] starters={"Help me plan my day","Draft a short reply","Explain a concept"};
+            for(String prompt:starters) {
+                Button suggestion=button(prompt,false,v -> {
+                    if(chatDraft.trim().isEmpty()) {
+                        chatInput.setText(prompt+" ");
+                        chatInput.setSelection(chatInput.length());
+                    }
+                    chatInput.requestFocus();
+                    getSystemService(InputMethodManager.class).showSoftInput(chatInput,InputMethodManager.SHOW_IMPLICIT);
+                });
+                suggestion.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+                suggestion.setCompoundDrawablesRelative(null,null,icon(R.drawable.ic_plus,ACCENT,18),null);
+                add(chatBox,suggestion,10);
+            }
+        }
         for(ChatTurn turn : chat.turns) {
             String said=turn.prompt!=null ? turn.prompt : "Message sent at " + DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(turn.sentAt)) + ". Its text is not kept on this phone after Bunny A restarts.";
             add(chatBox, bubble("You", said, true, null, MUTED), 6);
@@ -1121,197 +1306,331 @@ public final class NativeCompanionActivity extends Activity {
         add(body, chatBox, 14);
 
         EditText input=new EditText(this);
-        input.setHint("Ask the workstation…");
+        chatInput=input;
+        input.setHint("Message Bunny");
         input.setContentDescription("Message");
         input.setTextColor(FG);
         input.setHintTextColor(MUTED);
-        input.setBackground(surface(ELEVATED, 8));
-        input.setPadding(dp(14), dp(12), dp(14), dp(12));
+        input.setBackground(null);
+        input.setTextSize(16);
+        input.setPadding(dp(10),dp(9),dp(10),dp(9));
         input.setMinHeight(dp(48));
+        input.setMaxLines(4);
         input.setText(chatDraft);
-        input.setSelection(chatDraft.length());
+        input.setSelection(Math.max(0,Math.min(selection,chatDraft.length())));
+        LinearLayout actions=horizontal();
+        actions.setBackground(surface(ELEVATED,24));
+        actions.setPadding(dp(6),dp(5),dp(6),dp(5));
+        actions.addView(input,flex());
+        ChatTurn open=chat.blocking();
+        ImageButton send=iconButton(R.drawable.ic_send,"Send message",v -> sendChat(chatDraft.trim()));
+        send.setBackground(interactiveSurface(ACCENT,24));
+        send.setImageDrawable(icon(R.drawable.ic_send,palette.onAccent,22));
+        Runnable enabled=() -> {
+            boolean ready=open==null && lastFailure==null && !chatDraft.trim().isEmpty();
+            send.setEnabled(ready);
+            send.setAlpha(ready ? 1f : .42f);
+        };
+        enabled.run();
         input.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void afterTextChanged(Editable s) { chatDraft=s.toString(); }
+            @Override public void beforeTextChanged(CharSequence s,int a,int b,int c) {}
+            @Override public void onTextChanged(CharSequence s,int a,int b,int c) {}
+            @Override public void afterTextChanged(Editable s) { chatDraft=s.toString(); enabled.run(); }
         });
-        add(body, input, 12);
-
-        LinearLayout actions=new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        ChatTurn open=chat.blocking(), followed=followed();
-        Button sendBtn=button(open==null ? "Send" : open.state==ChatTurn.State.OUTCOME_UNKNOWN ? "Resolve above first" : "Waiting…", true, v -> sendChat(chatDraft.trim()));
-        sendBtn.setEnabled(open==null && lastFailure==null);
-        Button stopBtn=button("Stop", false, v -> {
-            ChatTurn t=followed();
-            if(t==null) return;
-            try { runCommand("stop", new JSONObject().put("id", t.taskId), null); } catch(Exception ignored) {}
-        });
-        stopBtn.setEnabled(followed!=null);
-        actions.addView(sendBtn, new LinearLayout.LayoutParams(0, -2, 2f));
-        LinearLayout.LayoutParams stopParams=new LinearLayout.LayoutParams(0, -2, 1f);
-        stopParams.leftMargin=dp(8);
-        actions.addView(stopBtn, stopParams);
-        add(body, actions, 10);
-        // Newest message and the input stay in view after each update.
-        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+        if(followed()!=null) {
+            actions.addView(smallButton("Stop",DANGER,v -> {
+                ChatTurn t=followed();
+                if(t==null) return;
+                try { runCommand("stop",new JSONObject().put("id",t.taskId),null); } catch(org.json.JSONException ignored) {}
+            }));
+        } else actions.addView(send,dp(48),dp(48));
+        LinearLayout.LayoutParams dock=new LinearLayout.LayoutParams(-1,-2);
+        dock.setMargins(dp(16),dp(6),dp(16),dp(10));
+        root.addView(actions,root.getChildCount()-1,dock);
+        if(focused) input.requestFocus();
+        if(!chat.turns.isEmpty() && atEnd) {
+            ScrollView target=scroll;
+            target.post(() -> target.scrollTo(0,target.getChildAt(0).getHeight()));
+        }
     }
 
     // ==========================================
     // BUNNY SKYDRIVE (LOCAL-FIRST PRIVATE CLOUD)
     // ==========================================
 
+    private boolean filesLoaded, filesLoading, saving, editable;
+    private String fileDraft="", fileError="";
+
+    // Hold editor text only across configuration changes, never in persisted instance state.
+    private static final class OpenFile {
+        final String host,folder,path,version,original,draft;
+        OpenFile(NativeCompanionActivity a) {
+            host=a.session.hostId;
+            folder=a.skyDrivePath;
+            path=a.skyDriveSelectedFile;
+            version=a.skyDriveSelectedSha;
+            original=a.skyDriveFileContent;
+            draft=a.fileDraft;
+        }
+    }
+
+    @Override public Object onRetainNonConfigurationInstance() {
+        return session!=null && editable && !skyDriveSelectedFile.isEmpty() ? new OpenFile(this) : null;
+    }
+
+    private void restoreFile(Object prior) {
+        if(!(prior instanceof OpenFile)) return;
+        OpenFile file=(OpenFile)prior;
+        if(!session.hostId.equals(file.host)) return;
+        skyDrivePath=file.folder;
+        skyDriveSelectedFile=file.path;
+        skyDriveSelectedSha=file.version;
+        skyDriveFileContent=file.original;
+        fileDraft=file.draft;
+        editable=true;
+    }
+
+    private int fileGeneration;
+
+    private void reloadFiles() {
+        filesLoaded=false;
+        if(onTab && activeTab==2) renderCurrentTab(true);
+    }
+
     private void loadSkyDrive(String path) {
-        skyDrivePath = path == null ? "" : path;
+        if(filesLoading || session==null) return;
+        skyDrivePath=path;
+        filesLoading=true;
+        fileError="";
+        final int generation=++fileGeneration;
+        final boolean trash=skyDriveShowTrash;
+        JSONObject args=new JSONObject();
+        try { if(!trash) args.put("path",path); }
+        catch(org.json.JSONException e) { throw new IllegalStateException(e); }
+        runCommand(trash ? "skydrive.trash.list" : "skydrive.list",args,UUID.randomUUID().toString(),epoch(),r -> {
+            if(generation!=fileGeneration) return;
+            JSONObject data=r.optJSONObject("data");
+            JSONArray items=(data==null ? r : data).optJSONArray(trash ? "items" : "entries");
+            skyDriveEntries=items==null ? new JSONArray() : items;
+            fileError=items==null ? "The workstation returned an incomplete list." : "";
+            finishList();
+        },e -> {
+            if(generation!=fileGeneration) return;
+            fileError=e instanceof HostExchange.Failure ? e.getMessage() : "Couldn’t load files.";
+            finishList();
+        });
+    }
+
+    private void finishList() {
+        filesLoading=false;
+        filesLoaded=true;
+        if(onTab && activeTab==2) renderCurrentTab(true);
+    }
+
+    private void browse(String path,boolean trash) {
+        fileGeneration++;
+        filesLoading=false;
+        skyDrivePath=path;
+        skyDriveShowTrash=trash;
+        skyDriveSelectedFile="";
+        skyDriveSelectedSha="";
+        skyDriveFileContent="";
+        fileDraft="";
+        if(scroll!=null) scroll.scrollTo(0,0);
+        reloadFiles();
+    }
+
+    private void createItem(boolean folder) {
+        final String path=skyDrivePath;
+        EditText name=new EditText(this);
+        name.setSingleLine();
+        name.setTextColor(FG);
+        name.setHintTextColor(MUTED);
+        name.setHint(folder ? "Folder name" : "Note name");
+        name.setMinHeight(dp(52));
+        name.setPadding(dp(20),dp(10),dp(20),dp(10));
+        AlertDialog dialog=dialogBuilder().setTitle(folder ? "New folder" : "New note")
+                .setView(name).setNegativeButton("Cancel",null).setPositiveButton("Create",null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String n=name.getText().toString().trim();
+            if(!CompanionUi.validName(n)) { name.setError("Enter one name without slashes"); return; }
+            if(!folder && !n.contains(".")) n+=".md";
+            for(int i=0;i<skyDriveEntries.length();i++) {
+                JSONObject item=skyDriveEntries.optJSONObject(i);
+                if(item!=null && n.equalsIgnoreCase(item.optString("name"))) {
+                    name.setError("This name is already in use");
+                    return;
+                }
+            }
+            String target=path.isEmpty() ? n : path+"/"+n;
+            try {
+                JSONObject data=new JSONObject().put("path",target);
+                if(!folder) data.put("content","# "+n+"\n\n").put("encoding","utf8");
+                runCommand(folder ? "skydrive.mkdir" : "skydrive.write",data,r -> reloadFiles());
+                dialog.dismiss();
+            } catch(org.json.JSONException e) { name.setError("Check the name"); }
+        });
+    }
+
+    private void openFile(String path) {
+        int generation=++fileGeneration;
         try {
-            runCommand("skydrive.list", new JSONObject().put("path", skyDrivePath), res -> {
-                JSONObject d = res.optJSONObject("data");
-                if (d == null) d = res;
-                skyDriveEntries = d.optJSONArray("entries");
-                if (skyDriveEntries == null) skyDriveEntries = new JSONArray();
-                runCommand("skydrive.trash.list", new JSONObject(), tRes -> {
-                    JSONObject td = tRes.optJSONObject("data");
-                    if (td == null) td = tRes;
-                    skyDriveTrash = td.optJSONArray("items");
-                    if (skyDriveTrash == null) skyDriveTrash = new JSONArray();
-                    renderCurrentTab(true);
-                });
+            runCommand("skydrive.read",new JSONObject().put("path",path),res -> {
+                if(generation!=fileGeneration || !onTab || activeTab!=2) return;
+                JSONObject d=res.optJSONObject("data");
+                if(d==null) d=res;
+                skyDriveSelectedFile=path;
+                skyDriveSelectedSha=d.optString("sha256","");
+                editable=CompanionUi.canEdit(d.optString("encoding"),skyDriveSelectedSha,d.opt("content") instanceof String);
+                skyDriveFileContent=editable ? d.optString("content") : "";
+                fileDraft=skyDriveFileContent;
+                scroll.scrollTo(0,0);
+                renderCurrentTab(true);
             });
-        } catch (Exception ignored) {}
+        } catch(org.json.JSONException e) { throw new IllegalStateException(e); }
+    }
+
+    private void closeFile() {
+        if(saving) return;
+        if(fileDraft.equals(skyDriveFileContent)) browse(skyDrivePath,false);
+        else dialogBuilder().setTitle("Discard your edits?")
+                .setMessage("This version hasn’t been saved to your workstation.")
+                .setNegativeButton("Keep editing",null)
+                .setPositiveButton("Discard",(d,w) -> browse(skyDrivePath,false)).show();
+    }
+
+    private void showFile(LinearLayout body) {
+        String path=skyDriveSelectedFile;
+        Button back=button("Back to files",false,v -> closeFile());
+        back.setCompoundDrawablesRelative(icon(R.drawable.ic_back,ACCENT,20),null,null,null);
+        add(body,back,10);
+        add(body,heading(path,17),16);
+        if(editable) {
+            EditText editor=new EditText(this);
+            editor.setTextColor(FG);
+            editor.setBackground(surface(ELEVATED));
+            editor.setPadding(dp(14),dp(14),dp(14),dp(14));
+            editor.setGravity(Gravity.TOP|Gravity.START);
+            editor.setMinLines(5);
+            editor.setContentDescription("Edit "+path);
+            editor.setText(fileDraft);
+            editor.setEnabled(!saving);
+            add(body,editor,12);
+            Button save=button(saving ? "Saving…" : "Save version",true,v -> {
+                if(saving || fileDraft.equals(skyDriveFileContent)) return;
+                saving=true;
+                editor.setEnabled(false);
+                v.setEnabled(false);
+                ((Button)v).setText("Saving…");
+                try {
+                    JSONObject payload=new JSONObject().put("path",path).put("content",fileDraft)
+                            .put("encoding","utf8").put("expectedSha256",skyDriveSelectedSha);
+                    runCommand("skydrive.write",payload,UUID.randomUUID().toString(),epoch(),r -> {
+                        saving=false;
+                        skyDriveSelectedFile="";
+                        fileDraft=skyDriveFileContent=skyDriveSelectedSha="";
+                        Toast.makeText(this,"Version saved",Toast.LENGTH_SHORT).show();
+                        reloadFiles();
+                    },e -> {
+                        saving=false;
+                        if(onTab && activeTab==2) renderCurrentTab(true);
+                        if(kindOf(e)!=HostExchange.Failure.AUTH)
+                            dialogBuilder().setTitle("Save not confirmed").setMessage(e.getMessage())
+                                    .setPositiveButton("OK",null).show();
+                    });
+                } catch(org.json.JSONException e) { throw new IllegalStateException(e); }
+            });
+            Runnable update=() -> {
+                save.setEnabled(!saving && !fileDraft.equals(skyDriveFileContent));
+                save.setAlpha(save.isEnabled()?1f:.5f);
+            };
+            editor.addTextChangedListener(new TextWatcher() {
+                public void beforeTextChanged(CharSequence s,int a,int b,int c) {}
+                public void onTextChanged(CharSequence s,int a,int b,int c) {}
+                public void afterTextChanged(Editable s) { fileDraft=s.toString(); update.run(); }
+            });
+            update.run();
+            add(body,save,12);
+        } else add(body,text("Open this file on your workstation. Only versioned text files can be edited here.",15,MUTED),14);
+        Button trash=smallButton("Move to trash",DANGER,v -> {
+            if(saving) return;
+            dialogBuilder().setTitle("Move to trash?")
+                    .setMessage(path+" will move to trash. Any unsaved edits will be lost.")
+                    .setNegativeButton("Cancel",null).setPositiveButton("Move to trash",(d,w) -> {
+                        try { runCommand("skydrive.delete",new JSONObject().put("path",path),r -> browse(skyDrivePath,false)); }
+                        catch(org.json.JSONException e) { throw new IllegalStateException(e); }
+                    }).show();
+        });
+        trash.setEnabled(!saving);
+        add(body,trash,10);
     }
 
     private void showSkyDriveTab() {
-        LinearLayout body = page("Bunny SkyDrive");
-        JSONObject sd = snapshot == null ? null : snapshot.optJSONObject("skydrive");
-        String stats = sd == null
-                ? "Private cloud vault hosted on your workstation"
-                : sd.optInt("fileCount", 0) + " files · " + sd.optInt("folderCount", 0) + " folders · "
-                  + sd.optInt("trashCount", 0) + " trash · sync " + sd.optString("syncCursor", "");
-        add(body, text(stats, 12, MUTED), 6);
-
-        LinearLayout topActions = new LinearLayout(this);
-        topActions.setOrientation(LinearLayout.HORIZONTAL);
-        topActions.addView(smallButton("Refresh", ACCENT, v -> loadSkyDrive(skyDrivePath)));
-        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-2, -2);
-        tp.leftMargin = dp(8);
-        topActions.addView(smallButton(skyDriveShowTrash ? "Browse" : "Trash (" + skyDriveTrash.length() + ")", MUTED, v -> {
-            skyDriveShowTrash = !skyDriveShowTrash;
-            loadSkyDrive(skyDrivePath);
-        }), tp);
-        if (!skyDriveShowTrash && !skyDrivePath.isEmpty()) {
-            topActions.addView(smallButton("↑ Up", MUTED, v -> {
-                int idx = skyDrivePath.lastIndexOf('/');
-                loadSkyDrive(idx > 0 ? skyDrivePath.substring(0, idx) : "");
-            }), tp);
+        LinearLayout body=page(skyDriveShowTrash ? "Trash" : "Files",true);
+        if(!skyDriveSelectedFile.isEmpty()) { showFile(body); return; }
+        if(!filesLoaded && !filesLoading && lastFailure==null) loadSkyDrive(skyDrivePath);
+        if(!skyDriveShowTrash) {
+            add(body,text(skyDrivePath.isEmpty() ? "On your workstation" : "/"+skyDrivePath,14,MUTED),4);
         }
-        add(body, topActions, 10);
-
-        EditText nameInput = new EditText(this);
-        nameInput.setSingleLine(true);
-        nameInput.setTextColor(FG);
-        nameInput.setHintTextColor(MUTED);
-        nameInput.setHint("New folder or note.md…");
-        nameInput.setBackground(surface(PANEL));
-        nameInput.setPadding(dp(12), dp(10), dp(12), dp(10));
-        add(body, nameInput, 10);
-
-        LinearLayout createRow = new LinearLayout(this);
-        createRow.setOrientation(LinearLayout.HORIZONTAL);
-        createRow.addView(smallButton("+ Folder", ACCENT, v -> {
-            String n = nameInput.getText().toString().trim();
-            if (n.isEmpty()) return;
-            String target = skyDrivePath.isEmpty() ? n : skyDrivePath + "/" + n;
-            try { runCommand("skydrive.mkdir", new JSONObject().put("path", target), r -> loadSkyDrive(skyDrivePath)); } catch (Exception ignored) {}
-        }));
-        createRow.addView(smallButton("+ Note", SUCCESS, v -> {
-            String n = nameInput.getText().toString().trim();
-            if (n.isEmpty()) return;
-            if (!n.contains(".")) n += ".md";
-            String target = skyDrivePath.isEmpty() ? n : skyDrivePath + "/" + n;
-            try {
-                runCommand("skydrive.write", new JSONObject().put("path", target).put("content", "# " + n + "\n\n").put("encoding", "utf8"), r -> loadSkyDrive(skyDrivePath));
-            } catch (Exception ignored) {}
-        }), tp);
-        add(body, createRow, 8);
-
-        add(body, text(skyDriveShowTrash ? "Trash" : "/" + skyDrivePath, 13, ACCENT), 12);
-
-        if (skyDriveShowTrash) {
-            if (skyDriveTrash.length() == 0) add(body, text("Trash is empty.", 13, MUTED), 8);
-            for (int i = 0; i < skyDriveTrash.length(); i++) {
-                JSONObject item = skyDriveTrash.optJSONObject(i);
-                if (item == null) continue;
-                String tid = item.optString("id", "");
-                LinearLayout row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.VERTICAL);
-                row.setBackground(surface(PANEL, 8));
-                row.setPadding(dp(12), dp(10), dp(12), dp(10));
-                row.addView(text("[Trash] " + item.optString("originalPath", tid), 13, FG));
-                row.addView(smallButton("Restore", SUCCESS, v -> {
-                    try { runCommand("skydrive.trash.restore", new JSONObject().put("trashId", tid), r -> loadSkyDrive(skyDrivePath)); } catch (Exception ignored) {}
-                }));
-                add(body, row, 8);
-            }
-        } else {
-            if (skyDriveEntries.length() == 0) add(body, text("Tap Refresh to load SkyDrive files or create a note above.", 13, MUTED), 8);
-            for (int i = 0; i < skyDriveEntries.length(); i++) {
-                JSONObject e = skyDriveEntries.optJSONObject(i);
-                if (e == null) continue;
-                String ep = e.optString("path", "");
-                boolean isDir = "folder".equals(e.optString("kind"));
-                Button itemBtn = button((isDir ? "[Folder] " : "[File] ") + e.optString("name", ep) + (isDir ? "" : " (" + e.optLong("size", 0) + " B)"), false, v -> {
-                    if (isDir) {
-                        loadSkyDrive(ep);
-                    } else {
-                        try {
-                            runCommand("skydrive.read", new JSONObject().put("path", ep), res -> {
-                                JSONObject d = res.optJSONObject("data");
-                                if (d == null) d = res;
-                                skyDriveSelectedFile = ep;
-                                skyDriveSelectedSha = d.optString("sha256", "");
-                                skyDriveFileContent = "utf8".equals(d.optString("encoding", "utf8")) ? d.optString("content", "") : "[Binary file]";
-                                renderCurrentTab(true);
-                            });
-                        } catch (Exception ignored) {}
-                    }
-                });
-                add(body, itemBtn, 6);
-            }
+        LinearLayout actions=horizontal();
+        if(!skyDriveShowTrash && !skyDrivePath.isEmpty()) {
+            actions.addView(iconButton(R.drawable.ic_back,"Parent folder",v -> browse(CompanionUi.parent(skyDrivePath),false)),dp(48),dp(48));
         }
-
-        if (!skyDriveSelectedFile.isEmpty()) {
-            add(body, text("Editing /" + skyDriveSelectedFile, 13, ACCENT), 14);
-            EditText editor = new EditText(this);
-            editor.setTextColor(FG);
-            editor.setBackground(surface(PANEL));
-            editor.setPadding(dp(12), dp(10), dp(12), dp(10));
-            editor.setMinLines(4);
-            editor.setText(skyDriveFileContent);
-            add(body, editor, 6);
-
-            LinearLayout fileActs = new LinearLayout(this);
-            fileActs.setOrientation(LinearLayout.HORIZONTAL);
-            fileActs.addView(smallButton("Save Version", SUCCESS, v -> {
-                try {
-                    JSONObject payload = new JSONObject()
-                            .put("path", skyDriveSelectedFile)
-                            .put("content", editor.getText().toString())
-                            .put("encoding", "utf8");
-                    if (!skyDriveSelectedSha.isEmpty()) payload.put("expectedSha256", skyDriveSelectedSha);
-                    runCommand("skydrive.write", payload, r -> loadSkyDrive(skyDrivePath));
-                } catch (Exception ignored) {}
-            }));
-            fileActs.addView(smallButton("Trash", DANGER, v -> {
-                String del = skyDriveSelectedFile;
-                try {
-                    runCommand("skydrive.delete", new JSONObject().put("path", del), r -> {
-                        skyDriveSelectedFile = "";
-                        skyDriveFileContent = "";
-                        loadSkyDrive(skyDrivePath);
-                    });
-                } catch (Exception ignored) {}
-            }), tp);
-            add(body, fileActs, 8);
+        if(!skyDriveShowTrash) {
+            Button create=button("New",true,v -> dialogBuilder().setTitle("Create in Files")
+                    .setItems(new String[]{"Folder","Note"},(d,w) -> createItem(w==0)).show());
+            create.setEnabled(lastFailure==null && filesLoaded && !filesLoading && fileError.isEmpty());
+            create.setCompoundDrawablesRelative(icon(R.drawable.ic_plus,palette.onAccent,18),null,null,null);
+            actions.addView(create,flex());
+        }
+        LinearLayout.LayoutParams tp=flex();
+        if(!skyDriveShowTrash) tp.setMarginStart(dp(10));
+        actions.addView(button(skyDriveShowTrash ? "Back to files" : "Trash",false,
+                v -> browse(skyDrivePath,!skyDriveShowTrash)),tp);
+        add(body,actions,16);
+        if(!filesLoaded && lastFailure!=null) return;
+        if(filesLoading) { add(body,text("Loading…",15,MUTED),20); return; }
+        if(!fileError.isEmpty()) {
+            banner(body,"Couldn’t load files",fileError,WARN,washWarn);
+            add(body,button("Try again",false,v -> reloadFiles()),10);
+            return;
+        }
+        if(skyDriveEntries.length()==0) {
+            LinearLayout empty=panel();
+            ImageView folder=new ImageView(this);
+            folder.setImageDrawable(icon(R.drawable.ic_folder,ACCENT,40));
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(56),dp(56));
+            lp.gravity=Gravity.CENTER_HORIZONTAL;
+            empty.addView(folder,lp);
+            centered(empty,heading(skyDriveShowTrash ? "Trash is empty" : "No files yet",19),8);
+            if(!skyDriveShowTrash) centered(empty,text("Use New to create a folder or note.",14,MUTED),6);
+            add(body,empty,18);
+            return;
+        }
+        add(body,text(CompanionUi.count(skyDriveEntries.length(),"item"),14,MUTED),18);
+        for(int i=0;i<skyDriveEntries.length();i++) {
+            JSONObject e=skyDriveEntries.optJSONObject(i);
+            if(e==null) continue;
+            if(skyDriveShowTrash) {
+                LinearLayout row=panel();
+                row.addView(text(e.optString("originalPath"),15,FG));
+                add(row,smallButton("Restore",SUCCESS,v -> {
+                    try { runCommand("skydrive.trash.restore",new JSONObject().put("trashId",e.optString("id")),r -> reloadFiles()); }
+                    catch(org.json.JSONException ex) { throw new IllegalStateException(ex); }
+                }),8);
+                add(body,row,8);
+                continue;
+            }
+            String path=e.optString("path");
+            boolean dir="folder".equals(e.optString("kind"));
+            Button item=button(e.optString("name",path)+(dir ? "" : "   ·   "+CompanionUi.size(e.optLong("size"))),false,v -> {
+                if(dir) browse(path,false); else openFile(path);
+            });
+            item.setCompoundDrawablesRelative(icon(dir?R.drawable.ic_folder:R.drawable.ic_note,ACCENT,22),null,null,null);
+            item.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
+            item.setCompoundDrawablePadding(dp(12));
+            item.setMinHeight(dp(60));
+            add(body,item,8);
         }
     }
 
@@ -1327,30 +1646,45 @@ public final class NativeCompanionActivity extends Activity {
         card.addView(text(value, 13, color));
     }
 
+    private boolean detailsVisible, modelsVisible;
     private void showSystemTab() {
-        LinearLayout body=page("Workstation Connection");
+        LinearLayout body=page("Settings",true);
+        LinearLayout card=panel();
+        TextView computer=heading("Workstation",17);
+        computer.setCompoundDrawablesRelative(icon(R.drawable.ic_computer,ACCENT,22),null,null,null);
+        computer.setCompoundDrawablePadding(dp(9));
+        card.addView(computer);
+        add(card,text(session.origin,14,FG),10);
+        statusView=text(statusLine(),13,lastFailure==null ? MUTED : WARN);
+        add(card,statusView,4);
+        add(card,smallButton(detailsVisible ? "Hide connection details" : "Connection details",ACCENT,v -> {
+            detailsVisible=!detailsVisible;
+            renderCurrentTab(true);
+        }),14);
+        if(detailsVisible) {
+            row(card,"Pinned workstation identity",session.hostId,FG);
+            JSONObject identity=snapshot.optJSONObject("hostIdentity");
+            row(card,"Session after last restart",identity==null ? "Unknown" : identity.optString("epoch","Unknown"),FG);
+            row(card,"Updates",streamLive ? "Live events with a state check every 25 seconds." :
+                    "Checking regularly over HTTPS while reconnecting to live updates.",MUTED);
+            row(card,"Permissions","Bunny requests internet access. Android manages local network access separately.",MUTED);
+            add(card,button("Test connection",false,v -> {
+                schedulePoll(0);
+                if(!streamLive) { stopEventStream(); streamFailures=0; startEventStream(); }
+                statusView.setText("Checking workstation…");
+            }),12);
+        }
+        add(body,card,14);
         appearanceSection(body);
-        LinearLayout card=new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(surface(PANEL, 12));
-        card.setPadding(dp(14), dp(4), dp(14), dp(14));
-        row(card, "Status", statusLine(), lastFailure==null ? SUCCESS : WARN);
-        row(card, "Transport", transportLabel() + (lastLatencyMs>=0 ? " (" + lastLatencyMs + " ms round-trip)" : ""), streamLive ? SUCCESS : MUTED);
-        row(card, "HTTPS origin", session.origin, FG);
-        row(card, "Pinned workstation identity", session.hostId, ACCENT);
-        JSONObject identity=snapshot.optJSONObject("hostIdentity");
-        row(card, "Host epoch (changes when the Host restarts)", identity==null ? "unknown" : identity.optString("epoch","unknown"), FG);
-        row(card, "Sync strategy", streamLive
-                ? "Real-time HTTPS SSE push invalidation active with a 25 s canonical safety poll."
-                : "Automatic HTTPS polling fallback active while attempting to restore Live SSE.", MUTED);
-        row(card, "Permissions", "INTERNET only. Zero background telemetry, zero extra permissions.", MUTED);
-        add(body, card, 14);
-
-        add(body, button("Test & Sync Now", true, v -> {
-            schedulePoll(0);
-            if(!streamLive) { stopEventStream(); streamFailures=0; startEventStream(); }
-        }), 20);
-        add(body, button("Unpair & Revoke This Phone", false, v -> new AlertDialog.Builder(this)
+        if(snapshot.optJSONObject("freeMesh")!=null) {
+            Button models=button(modelsVisible ? "Hide model availability" : "Model availability",false,v -> {
+                modelsVisible=!modelsVisible;
+                renderCurrentTab(true);
+            });
+            add(body,models,14);
+            if(modelsVisible) showFreeMesh(body);
+        }
+        add(body, smallButton("Unpair this phone", DANGER, v -> dialogBuilder()
                 .setTitle("Revoke this phone?")
                 .setMessage("The workstation invalidates this phone's credential now, and the phone erases its Android Keystore key.")
                 .setNegativeButton("Cancel", null)
@@ -1361,7 +1695,7 @@ public final class NativeCompanionActivity extends Activity {
     private void forgetLocally() {
         stopEventStream();
         boolean cleared=store.clear();
-        session=null; snapshot=null; lastFailure=null; chat.turns.clear(); saveChat();
+        session=null; snapshot=null; lastFailure=null; chatDraft=""; chat.turns.clear(); saveChat();
         pairing(cleared ? null : "This phone could not confirm erasing its local key. Clear Bunny A's app data in Android Settings to finish.");
     }
 
@@ -1371,13 +1705,13 @@ public final class NativeCompanionActivity extends Activity {
         secure(false);
         int kind=lastFailure==null ? HostExchange.Failure.NETWORK : lastFailure.kind;
         boolean terminal=kind==HostExchange.Failure.AUTH || kind==HostExchange.Failure.IDENTITY;
-        LinearLayout body=page(kind==HostExchange.Failure.AUTH ? "Pair Again" : kind==HostExchange.Failure.IDENTITY ? "Workstation Changed" : "Connection Unavailable");
+        LinearLayout body=page(kind==HostExchange.Failure.AUTH ? "Pair again" : kind==HostExchange.Failure.IDENTITY ? "Workstation changed" : "Connection unavailable");
         add(body, text(lastFailure==null ? "The workstation could not be reached." : lastFailure.getMessage(), 15, terminal ? WARN : MUTED), 16);
-        if(!terminal) add(body, text("Retrying automatically in " + Math.max(0,(nextRetryAt-System.currentTimeMillis())/1000) + " s.", 13, MUTED), 8);
-        add(body, button("Try Again Now", !terminal, v -> { lastFailure=null; streamFailures=0; loading("Connecting securely to workstation…"); schedulePoll(0); startEventStream(); }), 24);
-        add(body, button("Forget Locally & Re-Pair", terminal, v -> new AlertDialog.Builder(this)
+        if(!terminal) add(body,text("Bunny will reconnect automatically.",14,MUTED),8);
+        add(body, button("Retry now", !terminal, v -> { lastFailure=null; streamFailures=0; loading("Connecting securely to workstation…"); schedulePoll(0); startEventStream(); }), 24);
+        add(body, button("Forget this connection", terminal, v -> dialogBuilder()
                 .setTitle("Forget this pairing?")
-                .setMessage("Removes this phone's credential and its Android Keystore key. Revoke the device on Windows too if it is still listed.")
+                .setMessage("Removes this phone's credential and its Android Keystore key. Revoke the device on your workstation too if it is still listed.")
                 .setNegativeButton("Keep", null).setPositiveButton("Forget", (dialog, which) -> forgetLocally()).show()), 12);
     }
 
@@ -1392,7 +1726,7 @@ public final class NativeCompanionActivity extends Activity {
                 client.revoke(current);
                 post(() -> {
                     boolean cleared=store.clear();
-                    session=null; snapshot=null; lastFailure=null; chat.turns.clear(); saveChat();
+                    session=null; snapshot=null; lastFailure=null; chatDraft=""; chat.turns.clear(); saveChat();
                     pairing(cleared ? "This phone was revoked and its local key erased." : "Revoked on the workstation, but this phone could not confirm erasing its local key. Clear Bunny A's app data in Android Settings.");
                 });
             } catch(Exception ex){
@@ -1410,9 +1744,11 @@ public final class NativeCompanionActivity extends Activity {
 
     /** Back from another tab returns to the first one; from the first tab it leaves the app as the system would. */
     private void handleBack() {
-        if(session!=null && snapshot!=null && activeTab!=0) {
-            activeTab=0;
-            renderCurrentTab(true);
+        if(onTab && activeTab==2 && !skyDriveSelectedFile.isEmpty()) closeFile();
+        else if(onTab && activeTab==2 && skyDriveShowTrash) browse(skyDrivePath,false);
+        else if(onTab && activeTab==2 && !skyDrivePath.isEmpty()) browse(CompanionUi.parent(skyDrivePath),false);
+        else if(onTab && activeTab!=0) {
+            changeTab(0);
         } else if(Build.VERSION.SDK_INT>=33) {
             // The registered callback replaces the system's default, so do what it does: a task root goes to the background.
             if(isTaskRoot()) moveTaskToBack(false); else finish();

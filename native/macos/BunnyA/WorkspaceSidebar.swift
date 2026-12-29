@@ -64,7 +64,15 @@ extension AppStore {
     }
 
     func openProjectInChat(_ projectId: String) {
-        composerProjectId = projectId
+        guard !chatSending else { showToast("Wait for this answer or press Stop before switching projects."); return }
+        if composerProjectId != projectId {
+            if !chatMessages.isEmpty || !composerProjectId.isEmpty {
+                guard saveCurrentChat() else { return }
+                savedChats = ChatArchive.list()
+                resetForProject()
+            }
+            composerProjectId = projectId
+        }
         selectedTab = .chat
     }
 }
@@ -77,7 +85,8 @@ struct WorkspaceSidebar: View {
     let onToggleLiveSkydive: () -> Void
     let onQuit: () -> Void
 
-    private let primaryTabs: [(tab: WorkstationTab, title: String, shortcut: String)] = [
+    @FocusState private var searching: Bool
+    private let classicTabs: [(tab: WorkstationTab, title: String, shortcut: String)] = [
         (.chat, "Chat", "1"),
         (.automations, "Automations", "2"),
         (.tasks, "Tasks & Agents", "3"),
@@ -85,6 +94,10 @@ struct WorkspaceSidebar: View {
         (.approvals, "Approvals", "5"),
         (.memory, "Memory", "6"),
     ]
+
+    private var primaryTabs: [(tab: WorkstationTab, title: String, shortcut: String)] {
+        store.previewEnabled ? [(.chat, "Chat", "1"), (.tasks, "Projects", ""), (.automations, "Automations", "2"), (.memory, "Memory", "6")] : classicTabs
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -101,7 +114,20 @@ struct WorkspaceSidebar: View {
 
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 14) {
-                    if !store.projects.isEmpty {
+                    if store.previewEnabled && !store.chatSearchQuery.isEmpty {
+                        ForEach(WorkspaceTool.matches(store.chatSearchQuery)) { tool in
+                            Button {
+                                store.openTool(tool, assistant: onToggleLiveSkydive)
+                            } label: {
+                                HStack {
+                                    Text(tool.rawValue)
+                                    Spacer()
+                                    Image(systemName: "arrow.up.right").accessibilityHidden(true)
+                                }.contentShape(Rectangle()).padding(.horizontal, 8)
+                            }
+                            .buttonStyle(.plain).font(.callout)
+                        }
+                    } else if !store.projects.isEmpty {
                         projectsSection
                     }
                     recentChatsSection
@@ -229,7 +255,27 @@ struct WorkspaceSidebar: View {
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundColor(BunnyPalette.muted)
                 .accessibilityHidden(true)
-            TextField("Search chats", text: $store.chatSearchQuery)
+            TextField(store.previewEnabled ? "Search chats and tools" : "Search chats", text: $store.chatSearchQuery)
+                .focused($searching)
+                .onChange(of: store.focusSearch, initial: true) {
+                    if store.focusSearch {
+                        searching = true
+                        store.focusSearch = false
+                    }
+                }
+                .onSubmit {
+                    guard store.previewEnabled, let tool = WorkspaceTool.destination(store.chatSearchQuery) else { return }
+                    searching = false
+                    store.openTool(tool, assistant: onToggleLiveSkydive)
+                }
+                .onKeyPress(.tab) {
+                    guard store.previewEnabled, store.selectedTab == .chat, searching,
+                          !NSApp.isFullKeyboardAccessEnabled, !NSWorkspace.shared.isVoiceOverEnabled else { return .ignored }
+                    searching = false
+                    store.focusDraft = true
+                    return .handled
+                }
+                .help(store.previewEnabled ? "Search chats and tools (⌘K). Return opens a matching tool." : "Search chats (⌘K)")
                 .textFieldStyle(.plain)
                 .font(.system(size: 12))
                 .foregroundColor(BunnyPalette.text)
@@ -265,12 +311,14 @@ struct WorkspaceSidebar: View {
 
         return VStack(alignment: .leading, spacing: 2) {
             ForEach(primaryTabs, id: \.tab) { item in
-                let selected = store.selectedTab == item.tab
+                let project = store.previewEnabled && item.tab == .tasks
+                let selected = project ? store.viewingProjects : store.selectedTab == item.tab
                 Button {
-                    store.selectedTab = item.tab
+                    if project { store.openTool(.projects, assistant: onToggleLiveSkydive) }
+                    else { store.selectedTab = item.tab }
                 } label: {
                     HStack(spacing: 9) {
-                        Image(systemName: item.tab.icon)
+                        Image(systemName: project ? "folder.fill" : item.tab.icon)
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundColor(selected ? BunnyPalette.glow : BunnyPalette.muted)
                             .frame(width: 17, alignment: .center)
@@ -300,7 +348,7 @@ struct WorkspaceSidebar: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("\(item.title) ⌘\(item.shortcut)")
+                .help(project ? item.title : "\(item.title) ⌘\(item.shortcut)")
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
@@ -328,8 +376,7 @@ struct WorkspaceSidebar: View {
                     .foregroundColor(BunnyPalette.muted)
                 Spacer()
                 Button("See all") {
-                    store.tasksSubTab = .projects
-                    store.selectedTab = .tasks
+                    store.openTool(.projects, assistant: onToggleLiveSkydive)
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 10.5, weight: .medium))
@@ -588,8 +635,8 @@ struct WorkspaceSidebar: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Live Skydive HUD · Control Space")
-                .accessibilityLabel("Toggle Live Skydive HUD")
+                .help(store.previewEnabled ? "Quick assistant · Control Space" : "Live Skydive HUD · Control Space")
+                .accessibilityLabel(store.previewEnabled ? "Quick assistant" : "Toggle Live Skydive HUD")
 
                 Menu {
                     Button(store.notchVisible ? "Hide Glass Notch" : "Show Glass Notch", action: onToggleNotch)

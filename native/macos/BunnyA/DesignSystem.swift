@@ -13,6 +13,8 @@ enum BeautifulShadowLevel {
 
 struct BeautifulShadowModifier: ViewModifier {
     let level: BeautifulShadowLevel
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
 
     private var highContrast: Bool {
         NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
@@ -20,8 +22,10 @@ struct BeautifulShadowModifier: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if highContrast || level == .none {
+        if highContrast || contrast == .increased || level == .none {
             content
+        } else if scheme == .light {
+            content.shadow(color: Color.black.opacity(0.09), radius: level == .sm ? 3 : 10, x: 0, y: 3)
         } else {
             switch level {
             case .sm:
@@ -264,7 +268,7 @@ struct AtmosphericWorkspaceBackdrop: View {
         ZStack {
             BunnyPalette.bg
             if !NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
-                RadialGradient(colors: [Color(hex: "#1A2540")!, .clear],
+                RadialGradient(colors: [Color(hex: "#1A2540", light: "#E3E8F1")!, .clear],
                                center: UnitPoint(x: 0.43, y: 0), startRadius: 0, endRadius: 620)
             }
         }
@@ -288,13 +292,24 @@ enum BunnyOrbSize: CGFloat {
     case hero64 = 64
 }
 
+private struct WorkspaceMotionKey: EnvironmentKey {
+    static let defaultValue = false
+}
+extension EnvironmentValues {
+    var workspaceMotionOff: Bool {
+        get { self[WorkspaceMotionKey.self] }
+        set { self[WorkspaceMotionKey.self] = newValue }
+    }
+}
+
 struct ThinkingOrbView: View {
+    @Environment(\.workspaceMotionOff) private var motionOff
     let state: BunnyOrbState
     var size: BunnyOrbSize = .compact20
     var paused: Bool = false
 
     private var isStatic: Bool {
-        paused || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        paused || motionOff || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
     var body: some View {
@@ -700,7 +715,7 @@ struct GlassDangerButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 12, weight: .semibold))
-            .foregroundColor(Color(red: 255/255, green: 176/255, blue: 180/255))
+            .foregroundColor(BunnyPalette.negative)
             .padding(.horizontal, 12)
             .padding(.vertical, 6.5)
             .background(

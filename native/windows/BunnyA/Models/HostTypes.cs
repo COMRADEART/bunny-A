@@ -33,11 +33,12 @@ public sealed record TaskRow(
     string? Progress = null,
     // MA5-S2: a team Mission's Coordinator Agent (from the Host's teamView), which owns its start/pause/stop/approval.
     string? CoordinatorId = null,
-    bool CanStartTeam = false
+    bool CanStartTeam = false,
+    BunnyA.Services.WorkLifecycle? Lifecycle = null
 )
 {
     public override string ToString() =>
-        $"{Title} · {State}{(Progress is { Length: > 0 } ? $" · {Progress}" : "")}{(Model is { Length: > 0 } ? $" · {Model}" : "")}{(Error is { Length: > 0 } ? $" · {Error}" : "")}";
+        $"{Title} · {Lifecycle?.Label ?? State}{(Progress is { Length: > 0 } ? $" · {Progress}" : "")}{(Model is { Length: > 0 } ? $" · {Model}" : "")}{(Error is { Length: > 0 } ? $" · {Error}" : "")}";
 }
 
 public sealed record StepRow(

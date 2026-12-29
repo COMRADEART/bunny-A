@@ -1,7 +1,22 @@
 # Bunny A: what is open, and what was decided
 
 The one list for `bunny-A`. How to use Bunny is in [docs/GUIDE.md](docs/GUIDE.md); what was changed is in the pull requests.
-Last checked on 2026-12-25.
+Phase 1 checks updated on 2026-12-27. See the [baseline, failures and rerun instructions](scripts/quality/README.md).
+
+## Phase 5 platform checks · 2026-12-28
+
+See the [verification instructions](scripts/quality/README.md#phase-5-platform-verification). The Apple Silicon development build passed local installation, upgrade, recovery and rollback. Chromium, an Android emulator and a physical Samsung on Android 17 over USB passed pairing and revocation with isolated test Hosts. The iOS core passed its checks. Windows testing was excluded from this round.
+
+- [ ] E2 · Verify the Android app over private Wi-Fi, the iPhone app and mobile browsers. Require the Xcode app build before claiming iOS readiness.
+- [ ] E3 · Verify microphone capture, interruption, stop and playback with a consenting tester.
+- [x] E4 · The eight-hour run exited 0 with 24 completed tasks, 48 model calls and zero unfinished. After cycle four the heap grew 2.17 MiB and resident memory grew 2.25 MiB.
+
+## Phase 6 · Mac pilot and decision
+
+- [ ] F1 · Recruit ten consenting first-time users and observe their first project update without coaching. Collect voluntary feedback for 14 days.
+- [ ] F2 · Keep the Mac candidate frozen, record test evidence and retest after any allowed fix.
+- [ ] F3 · Decide from measured use, failed tasks, hardware coverage and rollback evidence. Keep pilot data local.
+- [ ] Phase 7 · After the pilot decision, prioritize the biggest observed issues and verify fixes with the affected users.
 
 ## Open
 
@@ -18,7 +33,7 @@ Bunny's code:
   the web pages is gone. The build still reads `.grok/app-env.json`, so one at a time.
 - [ ] **Split the largest files**, one at a time.
 - [ ] **One engine for running work** instead of several. Last, because everything depends on it.
-- [ ] **Goals:** a grades page ran out of time in its last review and has not been repeated on the current code.
+- [ ] **Goals:** the original grades-page review timed out. Its prompt and trace are missing. A [replacement grades workload](scripts/quality/README.md) passed three consecutive browser checks, including edit and reload. The original timeout remains unexplained.
 - [ ] **iPhone app:** its tests pass, but the app itself has to be built with Xcode, which is not on this Mac.
 
 ## Decided

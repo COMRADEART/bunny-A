@@ -35,6 +35,10 @@ public final class CompanionAppearance {
     /** The factory default: follow the OS, default intensity. */
     public static final CompanionAppearance DEFAULT = new CompanionAppearance("system", DEFAULT_GLASS_INTENSITY);
 
+    public boolean isDark(boolean systemDark) {
+        return "system".equals(variant) ? systemDark : "dark".equals(variant);
+    }
+
     public String variant() { return variant; }
     public int glassIntensity() { return glassIntensity; }
 

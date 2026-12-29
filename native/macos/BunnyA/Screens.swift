@@ -26,7 +26,9 @@ struct WorkstationRootView: View {
             }
 
             VStack(spacing: 0) {
-                if store.config.sidebarCollapsed && store.selectedTab != .chat {
+                if store.previewEnabled {
+                    WorkspaceBar(store: store, assistant: onToggleLiveSkydive)
+                } else if store.config.sidebarCollapsed && store.selectedTab != .chat {
                     collapsedTopStrip
                     Rectangle().fill(BunnyPalette.border).frame(height: 1)
                 }
@@ -78,7 +80,9 @@ struct WorkstationRootView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(store.previewEnabled ? nil : .dark)
+        .environment(\.workspaceMotionOff, store.config.reducedMotion)
+        .transaction { if store.config.reducedMotion { $0.disablesAnimations = true } }
         .tint(BunnyPalette.action)
         .foregroundStyle(BunnyPalette.text)
         .frame(minWidth: 820, minHeight: 560)
@@ -169,8 +173,10 @@ struct WorkstationRootView: View {
         switch store.selectedTab {
         case .chat: ChatScreen(store: store)
         case .automations: AutomationsScreen(store: store)
-        case .tasks: TasksHubScreen(store: store, onToggleLiveSkydive: onToggleLiveSkydive)
-        case .skydrive: SkyDriveScreen(store: store)
+        case .tasks, .skydrive:
+            if store.previewEnabled && store.viewingProjects { ProjectHub(store: store) }
+            else if store.selectedTab == .skydrive { SkyDriveScreen(store: store) }
+            else { TasksHubScreen(store: store, onToggleLiveSkydive: onToggleLiveSkydive) }
         case .approvals:
             VStack(spacing: 0) {
                 OrbitSummary(items: [("Review queue", String(store.pendingApprovals.count)),
@@ -204,7 +210,7 @@ struct TasksHubScreen: View {
                                 .tracking(0.8)
                                 .foregroundColor(BunnyPalette.muted)
                         }
-                        Text("Tasks & Agents")
+                        Text(store.previewEnabled ? "Work" : "Tasks & Agents")
                             .font(.system(size: 18, weight: .semibold))
                             .tracking(-0.3)
                             .foregroundColor(BunnyPalette.text)
@@ -213,7 +219,7 @@ struct TasksHubScreen: View {
                     Button {
                         onToggleLiveSkydive()
                     } label: {
-                        Label("Live Skydive HUD", systemImage: "eye.circle.fill")
+                        Label(store.previewEnabled ? "Quick assistant" : "Live Skydive HUD", systemImage: "eye.circle.fill")
                             .font(.system(size: 11.5, weight: .semibold))
                     }
                     .buttonStyle(GlassPrimaryButtonStyle(tint: BunnyPalette.action))
@@ -221,9 +227,9 @@ struct TasksHubScreen: View {
             } trailing: {
                 HStack(spacing: 12) {
                     SegmentedFieldDock(
-                        options: TasksSubTab.allCases,
+                        options: store.previewEnabled ? [.agents, .skydive, .noca, .connected] : TasksSubTab.allCases,
                         selection: $store.tasksSubTab,
-                        label: { $0.rawValue }
+                        label: { store.previewEnabled && $0 == .skydive ? WorkspaceTool.briefing.rawValue : $0.rawValue }
                     )
                 }
             }
@@ -232,6 +238,7 @@ struct TasksHubScreen: View {
             .background(BunnyPalette.field.opacity(0.76))
             Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
 
+            EngineHistory(store: store)
             switch store.tasksSubTab {
             case .agents: AgentsScreen(store: store)
             case .skydive: SkyDiveScreen(store: store)
@@ -257,7 +264,7 @@ struct SkyDiveScreen: View {
             GlassCard {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Label("Bunny SkyDive · Multi-Altitude Deep-Dive Swarm", systemImage: "paperplane.circle.fill")
+                        Label(store.previewEnabled ? "Model briefing · No web sources" : "Bunny SkyDive · Multi-Altitude Deep-Dive Swarm", systemImage: "paperplane.circle.fill")
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundColor(BunnyPalette.text)
                         Spacer()
@@ -267,11 +274,11 @@ struct SkyDiveScreen: View {
                     }
 
                     HStack(spacing: 8) {
-                        TextField("Topic or question to SkyDive into…", text: $store.skyDiveTopic)
+                        TextField(store.previewEnabled ? "Briefing topic or question…" : "Topic or question to SkyDive into…", text: $store.skyDiveTopic)
                             .glassInputWell()
                             .onSubmit { launchDive() }
                         Picker("Preset", selection: $store.skyDivePreset) {
-                            Text("Research").tag("research")
+                            Text(store.previewEnabled ? "Overview" : "Research").tag("research")
                             Text("Codebase").tag("codebase")
                             Text("Strategy").tag("strategy")
                             Text("Technical Audit").tag("audit")
@@ -279,7 +286,7 @@ struct SkyDiveScreen: View {
                         .labelsHidden()
                         .frame(width: 140)
                         Button { launchDive() } label: {
-                            Label("Launch SkyDive", systemImage: "scope")
+                            Label(store.previewEnabled ? "Start briefing" : "Launch SkyDive", systemImage: "scope")
                                 .font(.system(size: 12, weight: .semibold))
                         }
                             .buttonStyle(GlassPrimaryButtonStyle())
@@ -295,7 +302,7 @@ struct SkyDiveScreen: View {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("Dives (\(dives.count))").font(.headline)
+                        Text("\(store.previewEnabled ? "Briefings" : "Dives") (\(dives.count))").font(.headline)
                         Spacer()
                         Button("Refresh") {
                             Task {
@@ -308,7 +315,7 @@ struct SkyDiveScreen: View {
                         VStack(spacing: 6) {
                             if dives.isEmpty {
                                 GlassCard {
-                                    Text("No SkyDives yet. Enter any topic above to get a briefing in four steps. It is written from the model's memory; no sources are read.")
+                                    Text(store.previewEnabled ? "No briefings yet. Choose a topic to get a model summary without checking web sources." : "No SkyDives yet. Enter any topic above to get a briefing in four steps. It is written from the model's memory; no sources are read.")
                                         .font(.system(size: 12)).foregroundColor(BunnyPalette.muted)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
@@ -374,7 +381,7 @@ struct SkyDiveScreen: View {
                                         }
                                         Spacer()
                                         if status == "running" {
-                                            Button("Abort Dive") {
+                                            Button(store.previewEnabled ? "Stop briefing" : "Abort Dive") {
                                                 Task {
                                                     _ = await store.sendCommand("skydive.cancel", data: ["id": did])
                                                     await store.refreshState()
@@ -384,7 +391,7 @@ struct SkyDiveScreen: View {
                                             .buttonStyle(GlassDangerButtonStyle())
                                         }
                                         if !savedPath.isEmpty {
-                                            Button("Open in SkyDrive") {
+                                            Button(store.previewEnabled ? "Open in Files" : "Open in SkyDrive") {
                                                 store.selectedTab = .skydrive
                                                 Task { await store.openSkyDriveFile(savedPath) }
                                             }
@@ -415,7 +422,7 @@ struct SkyDiveScreen: View {
                         }
                     } else {
                         GlassCard {
-                            Text("Select a SkyDive on the left to inspect all 4 altitude layers (30,000 ft → 15,000 ft → 5,000 ft → 0 ft Touchdown).")
+                            Text(store.previewEnabled ? "Choose a model briefing to read it." : "Select a SkyDive on the left to inspect all 4 altitude layers (30,000 ft → 15,000 ft → 5,000 ft → 0 ft Touchdown).")
                                 .foregroundColor(BunnyPalette.muted)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -482,11 +489,11 @@ struct SkyDiveScreen: View {
                 let d = jsonDict(res.data, "data") ?? res.data
                 let dive = jsonDict(d, "dive") ?? [:]
                 let did = jsonStr(dive, "id")
-                store.showToast("SkyDive launched at 30,000 ft")
+                store.showToast(store.previewEnabled ? "Model briefing started" : "SkyDive launched at 30,000 ft")
                 await store.refreshState()
                 if !did.isEmpty { await store.loadSkyDiveDetail(did) }
             } else {
-                store.showToast("SkyDive failed: \(res.error ?? "error")")
+                store.showToast("\(store.modeName(.skydive)) failed: \(res.error ?? "error")")
             }
         }
     }
@@ -516,7 +523,7 @@ struct SkyDriveScreen: View {
                             .font(.system(size: 16))
                             .foregroundColor(BunnyPalette.glow)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("Bunny SkyDrive · Private Local Cloud")
+                            Text(store.previewEnabled ? "Files on this Mac" : "Bunny SkyDrive · Private Local Cloud")
                                 .font(.system(size: 14, weight: .bold))
                             Text("\(rootPath) · \(versionCount) versions · sync \(syncCursor.prefix(8))")
                                 .font(.system(size: 10.5, design: .monospaced))
@@ -538,27 +545,32 @@ struct SkyDriveScreen: View {
                             .buttonStyle(GlassSecondaryButtonStyle())
                     }
 
-                    HStack(spacing: 8) {
-                        TextField("Search filenames or text content…", text: $store.skyDriveSearchQuery)
-                            .glassInputWell()
-                            .onSubmit { runSearch() }
-                        Button("Search") { runSearch() }
-                            .buttonStyle(GlassSecondaryButtonStyle())
-                            .disabled(store.skyDriveSearchQuery.trimmingCharacters(in: .whitespaces).isEmpty)
-                        if !store.skyDriveSearchHits.isEmpty {
-                            Button("Clear") { store.skyDriveSearchHits = []; store.skyDriveSearchQuery = "" }
+                    AdaptiveToolbar(spacing: 8) {
+                        HStack(spacing: 8) {
+                            TextField("Search files…", text: $store.skyDriveSearchQuery)
+                                .frame(minWidth: 135)
+                                .glassInputWell()
+                                .onSubmit { runSearch() }
+                            Button("Search") { runSearch() }
                                 .buttonStyle(GlassSecondaryButtonStyle())
+                                .disabled(store.skyDriveSearchQuery.trimmingCharacters(in: .whitespaces).isEmpty)
+                            if !store.skyDriveSearchHits.isEmpty {
+                                Button("Clear") { store.skyDriveSearchHits = []; store.skyDriveSearchQuery = "" }
+                                    .buttonStyle(GlassSecondaryButtonStyle())
+                            }
                         }
-                        Divider().frame(height: 18)
-                        TextField("New folder or note.md…", text: $store.skyDriveNewName)
-                            .glassInputWell()
-                            .frame(width: 190)
-                        Button("+ Folder") { createFolder() }
-                            .buttonStyle(GlassSecondaryButtonStyle())
-                            .disabled(store.skyDriveNewName.trimmingCharacters(in: .whitespaces).isEmpty)
-                        Button("+ Note") { createNote() }
-                            .buttonStyle(GlassPrimaryButtonStyle())
-                            .disabled(store.skyDriveNewName.trimmingCharacters(in: .whitespaces).isEmpty)
+                    } trailing: {
+                        HStack(spacing: 8) {
+                            TextField("New folder or note.md…", text: $store.skyDriveNewName)
+                                .glassInputWell()
+                                .frame(width: 190)
+                            Button("+ Folder") { createFolder() }
+                                .buttonStyle(GlassSecondaryButtonStyle())
+                                .disabled(store.skyDriveNewName.trimmingCharacters(in: .whitespaces).isEmpty)
+                            Button("+ Note") { createNote() }
+                                .buttonStyle(GlassPrimaryButtonStyle())
+                                .disabled(store.skyDriveNewName.trimmingCharacters(in: .whitespaces).isEmpty)
+                        }
                     }
                 }
             }
@@ -654,7 +666,7 @@ struct SkyDriveScreen: View {
                             } else {
                                 if store.skyDriveEntries.isEmpty {
                                     GlassCard {
-                                        Text("This folder is empty. Click Upload… or + Note above to add files to your private SkyDrive.")
+                                        Text(store.previewEnabled ? "This folder is empty. Upload a file or create a note." : "This folder is empty. Click Upload… or + Note above to add files to your private SkyDrive.")
                                             .font(.system(size: 12))
                                             .foregroundColor(BunnyPalette.muted)
                                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -672,7 +684,7 @@ struct SkyDriveScreen: View {
                                             Image(systemName: isDir ? "folder.fill" : "doc.text.fill")
                                                 .foregroundColor(isDir ? BunnyPalette.glow : BunnyPalette.text)
                                             VStack(alignment: .leading, spacing: 2) {
-                                                Text(jsonStr(entry, "name")).font(.system(size: 12.5, weight: .semibold)).foregroundColor(BunnyPalette.text)
+                                                Text(jsonStr(entry, "name")).font(.system(size: 12.5, weight: .semibold)).foregroundColor(BunnyPalette.text).lineLimit(1).truncationMode(.middle).help(jsonStr(entry, "name"))
                                                 Text(isDir ? "Folder" : "\(formatBytes(jsonInt(entry, "size"))) · v\(jsonInt(entry, "versionCount") + 1)")
                                                     .font(.system(size: 10, design: .monospaced))
                                                     .foregroundColor(BunnyPalette.muted)
@@ -698,7 +710,7 @@ struct SkyDriveScreen: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text("/\(store.skyDriveSelectedPath)").font(.system(size: 13.5, weight: .bold, design: .monospaced))
+                                        Text("/\(store.skyDriveSelectedPath)").font(.system(size: 13.5, weight: .bold, design: .monospaced)).lineLimit(1).truncationMode(.middle).help(store.skyDriveSelectedPath)
                                         if !store.skyDriveFileSha256.isEmpty {
                                             Text("SHA-256: \(store.skyDriveFileSha256.prefix(16))…")
                                                 .font(.system(size: 10, design: .monospaced))
@@ -803,7 +815,7 @@ struct SkyDriveScreen: View {
                     } else {
                         GlassCard {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("Select a file from Bunny SkyDrive").font(.headline)
+                                Text(store.previewEnabled ? "Select a file" : "Select a file from Bunny SkyDrive").font(.headline)
                                 Text("Files stored here stay on your workstation, sync over your paired HTTPS/Tailscale bridge to iOS & Android, and auto-snapshot SHA-256 versions on every save.")
                                     .font(.system(size: 12)).foregroundColor(BunnyPalette.muted)
                             }.frame(maxWidth: .infinity, alignment: .leading)
@@ -1034,6 +1046,7 @@ struct AgentsScreen: View {
                                 let state = jsonStr(m, "state")
                                 let steps = jsonArray(m, "steps")
                                 let isSelected = store.selectedMissionId == mid
+                                let lifecycle = WorkLifecycle(store.snapshot, kind: "mission", id: mid)
                                 VStack(alignment: .leading, spacing: 6) {
                                     HStack {
                                         Button {
@@ -1041,7 +1054,7 @@ struct AgentsScreen: View {
                                         } label: {
                                             VStack(alignment: .leading, spacing: 2) {
                                                 Text(title).font(.system(size: 13, weight: .semibold)).foregroundColor(BunnyPalette.text)
-                                                Text("ID \(mid.prefix(8)) · State: \(MissionWords.state(m)) · Steps: \(steps.count)")
+                                                Text("ID \(mid.prefix(8)) · State: \(lifecycle?.label ?? MissionWords.state(m)) · Steps: \(steps.count)")
                                                     .font(.system(size: 11, design: .monospaced))
                                                     .foregroundColor(BunnyPalette.muted)
                                             }
@@ -1052,6 +1065,7 @@ struct AgentsScreen: View {
                                         }
                                         MissionButtons(mission: m, store: store)
                                     }
+                                    if isSelected, let lifecycle { WorkTrail(work: lifecycle) }
                                     MissionWhy(mission: m, store: store)
                                     if isSelected && !steps.isEmpty {
                                         Divider().background(BunnyPalette.border)
@@ -1150,7 +1164,7 @@ struct ProjectsScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Projects & Tasks").font(.system(size: 24, weight: .bold))
+                if !store.previewEnabled { Text("Projects & Tasks").font(.system(size: 24, weight: .bold)) }
                 OrbitSummary(items: [("Projects", String(store.projects.count)), ("Agent slots", String(store.personalAgentSlots.count)), ("Missions", String(store.missions.count))], available: store.connected)
 
                 GlassCard {
@@ -1195,6 +1209,10 @@ struct ProjectsScreen: View {
                                     Text(jsonStr(p, "path")).font(.system(size: 11, design: .monospaced)).foregroundColor(BunnyPalette.muted)
                                 }
                                 Spacer()
+                                if store.previewEnabled {
+                                    Button("Chat") { store.openProjectInChat(pid) }
+                                        .accessibilityLabel("Chat in " + jsonStr(p, "name"))
+                                }
                                 Button(store.selectedProjectId == pid ? "Selected" : "Use") { store.selectedProjectId = pid }
                             }
                             .padding(8).background(BunnyPalette.field).cornerRadius(8)
@@ -1598,32 +1616,46 @@ struct HistoryScreen: View {
                         ForEach(Array(doneMissions.prefix(20).enumerated()), id: \.offset) { _, m in
                             let id = jsonStr(m, "id")
                             Button {
+                                let request = UUID()
+                                store.historyRequest = request
+                                store.selectedWork = ("mission", id)
                                 store.selectedUncertainPtaskId = nil
+                                store.historyReceiptChain = ""
+                                store.historyDetailText = "Loading mission…"
                                 Task {
                                     let res = await store.sendCommand("mission.get", data: ["id": id])
-                                    store.historyDetailText = prettyJSON(res.data)
+                                    guard store.historyRequest == request else { return }
+                                    store.historyDetailText = res.ok ? prettyJSON(res.data) : (res.error ?? "Could not load the mission.")
                                 }
                             } label: {
-                                historyRow(title: "Mission: \(jsonStr(m, "title", default: id))", meta: jsonStr(m, "state"))
+                                historyRow(title: "Mission: \(jsonStr(m, "title", default: id))", meta: WorkLifecycle(store.snapshot, kind: "mission", id: id)?.label ?? MissionWords.state(m))
                             }.buttonStyle(.plain)
                         }
                         ForEach(Array(doneTasks.prefix(30).enumerated()), id: \.offset) { _, t in
                             Button {
                                 store.selectedUncertainPtaskId = nil
+                                store.historyRequest = UUID()
+                                store.selectedWork = ("task", jsonStr(t, "id"))
+                                store.historyReceiptChain = ""
                                 store.historyDetailText = prettyJSON(t)
                             } label: {
-                                historyRow(title: String(jsonStr(t, "prompt", default: "Task").prefix(60)), meta: "\(jsonStr(t, "state")) · \(jsonStr(t, "model"))")
+                                historyRow(title: String(jsonStr(t, "prompt", default: "Task").prefix(60)), meta: "\(WorkLifecycle(store.snapshot, kind: "task", id: jsonStr(t, "id"))?.label ?? jsonStr(t, "state")) · \(jsonStr(t, "model"))")
                             }.buttonStyle(.plain)
                         }
                         ForEach(Array(store.persistentTasks.prefix(20).enumerated()), id: \.offset) { _, pt in
                             let pid = jsonStr(pt, "id")
                             let st = jsonStr(pt, "state")
                             Button {
+                                let request = UUID()
+                                store.historyRequest = request
+                                store.selectedWork = nil
+                                store.historyDetailText = "Loading connected task…"
                                 store.selectedUncertainPtaskId = (st == "UNCERTAIN") ? pid : nil
                                 store.historyReceiptChain = ""
                                 Task {
                                     let res = await store.sendCommand("ptask.get", data: ["id": pid])
                                     let rec = await store.sendCommand("action.receipts", data: ["id": pid])
+                                    guard store.historyRequest == request else { return }
                                     if rec.ok {
                                         let ch = jsonDict(jsonDict(rec.data, "data") ?? rec.data, "chain") ?? [:]
                                         let ok = jsonBool(ch, "ok", default: true)
@@ -1641,6 +1673,10 @@ struct HistoryScreen: View {
             }.frame(width: 330)
 
             VStack(alignment: .leading, spacing: 10) {
+                if let selectedWork = store.selectedWork, let work = WorkLifecycle(store.snapshot, kind: selectedWork.kind, id: selectedWork.id) {
+                    Text(work.label).font(.headline)
+                    WorkTrail(work: work)
+                }
                 if let uid = store.selectedUncertainPtaskId {
                     GlassCard {
                         HStack {
@@ -1682,6 +1718,17 @@ struct HistoryScreen: View {
 }
 
 // MARK: - 7. Lotus Memory Screen
+
+struct NoteExclusionButton: View {
+    @ObservedObject var store: AppStore
+    let id: String
+
+    var body: some View {
+        Button(store.excludedMemoryIds.contains(id) ? "Include in this chat" : "Exclude from this chat") {
+            store.toggleNote(id)
+        }.disabled(store.chatSending).controlSize(.small)
+    }
+}
 
 struct LotusScreen: View {
     @ObservedObject var store: AppStore
@@ -1768,12 +1815,30 @@ struct LotusScreen: View {
                 GlassCard {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(store.lotusLayer == "shared" ? "What every agent knows" : "What only this agent knows").frame(maxWidth: .infinity, alignment: .leading).font(.headline)
+                        Text("Forgetting stops future retrieval. Previous messages and their note labels stay in saved chats. Exclusions apply only to this chat, not to separate tasks.")
+                            .font(.caption).foregroundColor(BunnyPalette.muted)
                         ForEach(Array(store.lotusMemories.enumerated()), id: \.offset) { _, m in
                             let mid = jsonStr(m, "id"), stays = jsonBool(m, "localOnly")
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(jsonStr(m, "key") + (stays ? " · stays on this Mac" : "")).font(.system(size: 12.5, weight: .semibold))
-                                    Text(jsonStr(m, "value")).font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted)
+                                    Text(verbatim: NoteReference(m).origin).font(.caption).foregroundColor(BunnyPalette.muted)
+                                    if store.editingMemoryId == mid {
+                                        TextField("Note", text: $store.memoryEditText, axis: .vertical)
+                                        HStack {
+                                            Button("Save") {
+                                                let value = store.memoryEditText
+                                                Task { await store.changeNote("lotus.correct", id: mid, fields: ["value": value]) }
+                                            }.disabled(store.memoryEditText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                            Button("Cancel") { store.editingMemoryId = nil; store.memoryEditText = "" }
+                                        }
+                                    } else {
+                                        Text(verbatim: jsonStr(m, "value")).font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted)
+                                        HStack {
+                                            Button("Edit") { store.editingMemoryId = mid; store.memoryEditText = jsonStr(m, "value") }
+                                            if store.lotusLayer == "shared" { NoteExclusionButton(store: store, id: mid) }
+                                        }.controlSize(.small)
+                                    }
                                 }
                                 Spacer()
                                 if store.lotusLayer == "shared" {
@@ -1786,11 +1851,11 @@ struct LotusScreen: View {
                                         }.labelsHidden().frame(width: 130)
                                     }
                                     Button(stays ? "Let cloud models read it" : "Keep on this Mac") {
-                                        Task { _ = await store.sendCommand("lotus.private", data: ["id": mid, "localOnly": !stays]); await store.refreshState() }
+                                        Task { await store.changeNote("lotus.private", id: mid, fields: ["localOnly": !stays]) }
                                     }
                                 }
                                 Button("Forget") {
-                                    Task { _ = await store.sendCommand("lotus.forget", data: ["id": mid]); await store.refreshState() }
+                                    Task { await store.changeNote("lotus.forget", id: mid) }
                                 }.tint(BunnyPalette.negative)
                             }
                             .padding(8).background(BunnyPalette.field).cornerRadius(8)
@@ -1937,7 +2002,7 @@ struct ModelsScreen: View {
                                 Text(pid.uppercased()).font(.headline)
                                 Text("\(kind) · \(avail)")
                                     .font(.system(size: 11, design: .monospaced))
-                                    .foregroundColor(avail == "available" ? BunnyPalette.positive : BunnyPalette.muted)
+                                    .foregroundColor(avail == "ready" ? BunnyPalette.positive : BunnyPalette.muted)
                             }
                             if models.isEmpty {
                                 Text("No models reported").font(.caption).foregroundColor(BunnyPalette.subtle)

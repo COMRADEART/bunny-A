@@ -18,6 +18,18 @@ run PollPolicyTest $SRC/PollPolicy.java
 run HostExchangeTest $SRC/HostExchange.java
 run ChatTurnTest $SRC/HostExchange.java $SRC/ChatTurn.java tests/HostExchangeTest.java
 run ManifestLauncherTest -- app/src/main/AndroidManifest.xml
+run FreeMeshSummaryTest $SRC/FreeMeshSummary.java
 run CompanionAppearanceTest $SRC/CompanionAppearance.java
+run CompanionUiTest $SRC/CompanionUi.java
 run PairingInviteTest $SRC/ServerAddress.java $SRC/PairingInvite.java
 run SseLineParserTest $SRC/SseLineParser.java
+
+# Every test has its own source dependencies. Catch new suites missing from the list.
+for suite in tests/*Test.java; do
+  name="${suite##*/}"
+  name="${name%.java}"
+  if [[ ! -f "$OUT/$name/com/routeragent/jev/$name.class" ]]; then
+    echo "Missing Android test registration: $name" >&2
+    exit 1
+  fi
+done

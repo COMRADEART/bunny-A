@@ -31,10 +31,43 @@ struct InlineResearchCard: View {
     static func count(_ number: Int, _ word: String) -> String { "\(number) \(word)\(number == 1 ? "" : "s")" }
 
     static func detail(_ row: [String: Any]) -> String {
-        if jsonStr(row, "status") == "planned" { return "Claude looks this up on the web, which uses your Claude allowance. Bunny then checks every quote on its page." }
+        if jsonStr(row, "status") == "planned" { return "Claude receives your question and selected parts, uses your plan and searches the web. Attachments stay here. Bunny checks quotes against the pages." }
         let start = jsonInt(row, "startedAt"), end = jsonInt(row, "finishedAt"), tokens = jsonInt(row, "tokens")
         let seconds = (end - start) / 1_000
         return [start > 0 && end >= start ? (seconds < 100 ? "\(seconds) s" : "\(seconds / 60) min") : "", tokens > 0 ? "\(TokenWords.short(tokens)) tokens" : ""].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    static func passages(_ row: [String: Any], at index: Int) -> [[String: Any]] {
+        let claims = jsonArray(row, "answer"), evidence = jsonArray(row, "evidence")
+        guard claims.indices.contains(index) else { return [] }
+        let related = evidence.indices.contains(index) ? evidence[index]["related"] as? [Int] ?? [] : []
+        let ids = Set((claims[index]["sources"] as? [Int] ?? []) + related)
+        return jsonArray(row, "findings").filter { jsonBool($0, "checked") && ids.contains(jsonInt($0, "n")) }
+    }
+
+    private var evidenceDetails: some View {
+        let evidence = jsonArray(row, "evidence")
+        return DisclosureGroup("Check claims and passages") {
+            ForEach(Array(jsonArray(row, "answer").enumerated()), id: \.offset) { i, claim in
+                let passages = Self.passages(row, at: i)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(verbatim: jsonStr(claim, "text")).bold()
+                    if passages.isEmpty { Text("No checked passage").foregroundColor(BunnyPalette.warning) }
+                    if evidence.indices.contains(i) {
+                        if jsonStr(evidence[i], "kind") == "interpretation" { Text("Model interpretation") }
+                        ForEach(evidence[i]["warnings"] as? [String] ?? [], id: \.self) { warning in
+                            Text(verbatim: warning).foregroundColor(BunnyPalette.warning)
+                        }
+                    }
+                    ForEach(Array(passages.enumerated()), id: \.offset) { _, passage in
+                        let site = URL(string: jsonStr(passage, "url"))?.host ?? "Source"
+                        let day = jsonStr(passage, "published")
+                        Text(verbatim: "[\(jsonInt(passage, "n"))] \(site) · \(day.isEmpty ? "Date unknown" : day)").foregroundColor(BunnyPalette.muted)
+                        Text(verbatim: jsonStr(passage, "quote")).textSelection(.enabled)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
+            }
+        }.font(.system(size: 12))
     }
 
     var body: some View {
@@ -49,8 +82,15 @@ struct InlineResearchCard: View {
                     if !Self.detail(row).isEmpty { Text(Self.detail(row)).font(.system(size: 11)).foregroundColor(BunnyPalette.muted).fixedSize(horizontal: false, vertical: true) }
                 }
                 Spacer()
+                if working, jsonInt(row, "startedAt") > 0 {
+                    TimelineView(.periodic(from: .now, by: 1)) { tick in
+                        let seconds = max(0, Int(tick.date.timeIntervalSince1970 - Double(jsonInt(row, "startedAt")) / 1000))
+                        Text("\(seconds) s").monospacedDigit().accessibilityLabel("\(seconds) seconds elapsed")
+                    }
+                }
                 if working { Button("Stop") { Task { await store.researchCommand("research.stop", id) } }.tint(BunnyPalette.negative).controlSize(.small) }
             }
+            if status == "completed", !jsonArray(row, "answer").isEmpty { evidenceDetails }
             if status != "completed" {
                 ForEach(Array(parts.enumerated()), id: \.offset) { place, part in
                     if planned && parts.count > 1 {
@@ -72,7 +112,8 @@ struct InlineResearchCard: View {
                             .buttonStyle(GlassPrimaryButtonStyle())
                             .disabled(!parts.isEmpty && left.count >= parts.count)
                     }
-                    if newest { Button("Just answer") { Task { await store.justAnswer(message) } }.buttonStyle(GlassSecondaryButtonStyle()).help("Answers from the model's memory, without sources") }
+                    if newest { Button("Make it a Mission") { Task { await store.correct(message, to: .work) } }.buttonStyle(GlassSecondaryButtonStyle()) }
+                    if newest { Button("Just answer") { Task { await store.correct(message, to: .answer) } }.buttonStyle(GlassSecondaryButtonStyle()).help("Answers from the model's memory, without sources") }
                 }
                 .controlSize(.small)
             }

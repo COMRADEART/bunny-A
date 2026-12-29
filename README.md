@@ -2,8 +2,8 @@
 
 A local-first AI workstation for Mac and Windows, with companions for Android, iPhone and any phone browser.
 
-- **Runs on your computer.** Local models through Ollama; cloud models only if you add a key. No telemetry leaves the device.
-- **You approve what matters.** Consequential actions wait in the Approval Center with exact grants, side effects and recovery rules.
+- **Runs on your computer.** Local models run through Ollama. Hosted models can use an API key or a signed-in provider account. Choose **Local only** to keep model requests on your computer.
+- **You approve what matters.** Review proposed Missions before they run. Mac web research waits for **Search the web** before sending questions to Claude and using your plan.
 - **Works for hours on its own.** Give it a goal: it plans, writes, opens the result in a locked-down browser, and repairs what is wrong.
 - **Your phone as a remote.** Pair with a one-time code to follow work and send prompts over HTTPS.
 

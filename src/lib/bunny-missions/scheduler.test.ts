@@ -520,3 +520,33 @@ test("T13.3 N-C final check: a displaced child (older than a sibling, never in a
     await env.cleanup();
   }
 });
+
+test("work recovery: Stop during a write reports landed bytes and leaves later steps untouched", async () => {
+  class HoldReceipt extends FilesystemCapability {
+    landed = false;
+    override async execute(...args: Parameters<FilesystemCapability["execute"]>) {
+      const result = await super.execute(...args);
+      if (args[0] === "filesystem.write") {
+        this.landed = true;
+        await new Promise<void>(resolve => args[2].signal.addEventListener("abort", () => resolve(), { once: true }));
+      }
+      return result;
+    }
+  }
+  const fs = new HoldReceipt();
+  const env = await setup([], fs);
+  try {
+    const view = env.missions.create({ objective: "Two files", mode: "fast", origin: "workstation", steps: [
+      writeStep({ path: "one.txt", content: "saved" }),
+      { ...writeStep({ path: "two.txt", content: "pending" }), role: "Second", dependsOn: [0] },
+    ] });
+    env.missions.approve(view.id, "workstation");
+    await until(() => fs.landed, "first write");
+    const stopped = await env.missions.stop(view.id, "workstation");
+    assert.equal(stopped.state, "stopped");
+    assert.equal(stopped.steps[0]!.stoppedWrite, "Intended bytes present");
+    assert.equal(stopped.steps[1]!.attempts.length, 0);
+    assert.equal(readFileSync(join(env.root, "one.txt"), "utf8"), "saved");
+    assert.throws(() => readFileSync(join(env.root, "two.txt")), { code: "ENOENT" });
+  } finally { await env.cleanup(); }
+});

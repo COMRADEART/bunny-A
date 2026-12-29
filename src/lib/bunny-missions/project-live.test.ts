@@ -2,7 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { fork, execFileSync } from "node:child_process";
 import { createServer } from "node:net";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  realpathSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { evidenceDir } from "../bunny-host/test-evidence.ts";
 import { tmpdir } from "node:os";
@@ -106,11 +114,11 @@ const step = (
 });
 
 test(
-  "T7 P04/P22/P41/P42/P43/P44/P45/P46/P59: real Project Mission and fresh Windows Host preserve identities and verified effects",
+  "T7 P04/P22/P41/P42/P43/P44/P45/P46/P59: real Project Mission and fresh desktop Host preserve identities and verified effects",
   { timeout: 120000 },
   async () => {
-    assert.equal(process.platform, "win32");
-    const parent = mkdtempSync(join(tmpdir(), "bunny-t7-live-"));
+    assert.ok(["darwin", "win32"].includes(process.platform));
+    const parent = mkdtempSync(join(realpathSync(tmpdir()), "bunny-t7-live-"));
     const data = join(parent, "state"),
       workspace = join(parent, "workspace"),
       a = join(parent, "project-a"),
@@ -322,7 +330,91 @@ test(
     } finally {
       save("live-attempt.json", { completed, output: host.output() });
       await host.stop();
-      assert.ok(contained(resolve(tmpdir()), parent) && parent.includes("bunny-t7-live-"));
+      assert.ok(contained(realpathSync(tmpdir()), parent) && parent.includes("bunny-t7-live-"));
+      rmSync(parent, { recursive: true, force: true });
+    }
+  },
+);
+
+// A deterministic replay of the Cedar document, separate from the live model evaluation.
+// Read the project file directly, even if the Mission reports success.
+test(
+  "Cedar: declining leaves no file, each revision requires approval and survives a fresh Host",
+  { timeout: 120000 },
+  async () => {
+    const parent = mkdtempSync(join(realpathSync(tmpdir()), "bunny-cedar-"));
+    const data = join(parent, "state"),
+      workspace = join(parent, "workspace"),
+      project = join(parent, "cedar");
+    for (const dir of [data, workspace, project]) mkdirSync(dir);
+    const file = join(project, "update.md");
+    const first =
+      "# Project Cedar Update\n\n## Decisions\n1. Use SQLite.\n2. Use navy for the header.\n3. Support PDF export.\n4. Pilot with 12 teachers.\n5. Keep the app offline.\n\n## Open questions\n1. Who owns onboarding?\n2. When will the pilot start? No dates have been agreed.\n";
+    const shorter =
+      "Cedar: offline SQLite, navy header, PDF export, 12-teacher pilot.\nOpen questions: onboarding owner and pilot date.\n";
+    let host = await start(data, workspace);
+    try {
+      const { id: projectId } = (await host.api("project.add", { name: "Cedar", path: project }))
+        .data as RegisteredProject;
+      await host.api("mission.configure", { enabled: true });
+      async function propose(name: string, content: string, overwrite: boolean) {
+        const created = await host.api("agent.create", {
+          projectId,
+          name,
+          objective: "Save " + name,
+          steps: [
+            step("Save", "filesystem.write", { path: "update.md", content, overwrite }, 0, [
+              compare("update.md", content),
+            ]),
+          ],
+        });
+        const { id } = created.agents!.agents.find((agent) => agent.name === name)!;
+        const proposed = await host.api("agent.authorization.propose", { id });
+        const revision = proposed.agents!.agents.find((agent) => agent.id === id)!.authorization!
+          .revision;
+        return { id, revision };
+      }
+      async function approve(offer: { id: string; revision: number }, expected: string) {
+        await host.api("agent.authorization.approve", offer);
+        const until = Date.now() + 20000;
+        while (Date.now() < until) {
+          const agent = (await host.state()).agents.agents.find((agent) => agent.id === offer.id);
+          if (agent?.state === "FAILED") assert.fail("Cedar write failed");
+          if (agent?.state === "COMPLETED") {
+            assert.equal(readFileSync(file, "utf8"), expected);
+            return;
+          }
+          await new Promise((done) => setTimeout(done, 75));
+        }
+        assert.fail("Cedar approval timed out");
+      }
+      const denied = await propose("Discarded draft", "Do not write", false);
+      assert.equal(existsSync(file), false);
+      await host.api("agent.authorization.deny", denied);
+      await host.api("agent.authorization.approve", denied, 400);
+      assert.equal(existsSync(file), false);
+      const initial = await propose("Project update", first, false);
+      assert.equal(existsSync(file), false);
+      await approve(initial, first);
+      const revision = await propose("Shorter update", shorter, true);
+      assert.equal(readFileSync(file, "utf8"), first);
+      await approve(revision, shorter);
+      await host.stop();
+      host = await start(data, workspace);
+      await host.api("agent.authorization.approve", revision, 400);
+      assert.equal(readFileSync(file, "utf8"), shorter);
+      const db = new DatabaseSync(join(data, "host.sqlite"), { readOnly: true });
+      try {
+        const rows = db.prepare("SELECT record FROM capability_runs").all() as { record: string }[];
+        assert.equal(
+          rows.filter(({ record }) => JSON.parse(record).action === "filesystem.write").length,
+          2,
+        );
+      } finally {
+        db.close();
+      }
+    } finally {
+      await host.stop();
       rmSync(parent, { recursive: true, force: true });
     }
   },

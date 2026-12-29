@@ -55,9 +55,11 @@ test("parts are searched at the same time, quotes are checked, and one run witho
   h.runs[1]!.finish(`I looked around.\n\`\`\`json\n${found(SYNC, ["PouchDB is 90% faster.", "https://pouch.example/", "PouchDB is 90% faster than all others"])}\n\`\`\``);
   h.runs[0]!.finish(found(FAST));
   await h.until("writing");
+  assert.ok(h.desk.get(plan.id)!.verificationMs! >= 0);
   const writer = h.runs[2]!;
   assert.equal(writer.tools, "none");
   assert.match(writer.prompt, /35% faster/);
+  assert.doesNotMatch(writer.prompt, /SQLite is faster than files for small blobs/, "an interpretation is not a source");
   assert.doesNotMatch(writer.prompt, /90% faster/, "a statement that was not checked never reaches the writer");
   writer.finish(JSON.stringify({ answer: [{ text: "Use SQLite on the device.", sources: [1] }, { text: "Add PouchDB for syncing.", sources: [2, 99] }, { text: "I like blue.", sources: [] }] }));
   const done = await h.until("completed");
@@ -92,12 +94,16 @@ test("one failed search does not stop the others; when all fail, it says the rea
   assert.match(h.runs[2]!.prompt, /no result[\s\S]*\ba\b/i);
   h.runs[2]!.finish("I would rather write prose.");
   const done = await h.until("completed");
-  assert.deepEqual(done.answer, [{ text: FAST[0], sources: [1] }], "without a usable text the checked statements themselves are the answer");
+  assert.deepEqual(done.answer, [{ text: done.findings[0]!.quote, sources: [1] }], "without a usable answer only the exact passage is safe");
   assert.equal(done.parts[0]!.state, "failed");
   const all = desk();
   all.desk.start(all.desk.plan("q", ["a", "b"]).id);
   for (const run of all.runs) run.finish("", { ok: false, error: "usage limit reached" });
-  assert.match((await all.until("failed")).error!, /usage limit reached/);
+  const unavailable = await all.until("failed");
+  assert.match(unavailable.error!, /usage limit reached/);
+  assert.deepEqual(unavailable.findings, []);
+  assert.deepEqual(unavailable.answer, []);
+  assert.equal(all.runs.length, 2, "no fallback model or writer after both searches failed");
 });
 
 test("Stop ends every stage at once, and a stopped research stays stopped", async () => {
@@ -263,7 +269,7 @@ test("a quote that starts too late or leaves something out cannot turn a page ar
   h.runs[0]!.finish(found(["The treatment lowers the risk of death.", study, "reduce the risk of death"], ["It works.", study, "The treatment does … reduce the risk of death"]));
   await h.until("writing");
   assert.match(h.runs[1]!.prompt, /"The treatment does not reduce the risk of death\."/, "the writer reads the whole sentence");
-  assert.match(h.runs[1]!.prompt, /go by the quote/);
+  assert.doesNotMatch(h.runs[1]!.prompt, /lowers the risk|It works/, "the false interpretation never reaches the writer");
   h.runs[1]!.finish(JSON.stringify({ answer: [{ text: "It does not help.", sources: [1] }] }));
   const done = await h.until("completed");
   assert.deepEqual(done.findings.map((row) => [row.quote, row.checked]), [["The treatment does not reduce the risk of death.", true], ["The treatment does … reduce the risk of death", false]]);
@@ -303,4 +309,63 @@ test("closing waits until the browser is closed", async () => {
   await h.desk.close();
   assert.equal(h.closed(), 1);
   await h.desk.close();
+});
+
+test("a failed writer can quote a page but cannot promote a searcher's reversed interpretation", async () => {
+  const quote = "The Cedar trial did not improve battery life.";
+  const h = desk({ "https://paper.example/": quote });
+  h.desk.start(h.desk.plan("Cedar battery life", ["Cedar battery life"]).id);
+  h.runs[0]!.finish(found(["Cedar improved battery life.", "https://paper.example/", "did not improve battery life"]));
+  await h.until("writing");
+  h.runs[1]!.finish("", { ok: false, error: "offline" });
+  const done = await h.until("completed");
+  assert.deepEqual(done.answer, [{ text: quote, sources: [1] }]);
+  assert.doesNotMatch(researchText(done), /Cedar improved/);
+  assert.match(researchText(done), /partial answer/i);
+});
+
+test("opposing sources remain visible even if the answer cites only one", async () => {
+  const yes = "The Cedar trial improved battery life by ten hours.";
+  const no = "The Cedar trial did not improve battery life by ten hours.";
+  const h = desk({ "https://yes.example/": yes, "https://no.example/": no });
+  h.desk.start(h.desk.plan("Cedar battery life", ["Cedar battery life"]).id);
+  h.runs[0]!.finish(found([yes, "https://yes.example/", yes], [no, "https://no.example/", no]));
+  await h.until("writing");
+  h.runs[1]!.finish(JSON.stringify({ answer: [{ text: yes, sources: [1] }] }));
+  const text = researchText(await h.until("completed"));
+  assert.match(text, /possible conflict/i);
+  assert.ok(text.includes(yes) && text.includes(no));
+});
+
+import { evidenceFor, publicationDay } from "./research-evidence.ts";
+test("dates, topic, figures and polarity are checked separately from quote matching", () => {
+  assert.equal(publicationDay("2026-02-29"), undefined);
+  assert.equal(publicationDay("2024-02-29T23:55:00-08:00"), "2024-02-29");
+  const quote = "The bridge did not reopen after 10 days.";
+  const assess = (text: string, question = "When did the bridge reopen?", published?: string) => evidenceFor({
+    question, createdAt: Date.UTC(2026, 5, 2), answer: [{ text, sources: [1] }],
+    findings: [{ n: 1, statement: "", url: "https://example.org/", title: "", quote, checked: true, why: null, published }],
+  })[0]!;
+  assert.equal(assess(quote).kind, "passage");
+  assert.equal(assess("The bridge did not reopen.").kind, "interpretation");
+  assert.equal(assess("The bridge did reopen after 10 days.").kind, "review");
+  assert.match(assess("The bridge did not reopen after 12 days.").warnings.join(), /number/);
+  assert.match(assess(quote, "Current bridge status?").warnings.join(), /unknown/);
+  assert.match(assess(quote, "Which airport closed?").warnings.join(), /relevance/);
+  assert.match(assess(quote, "Bridge?", "2027-01-01").warnings.join(), /future/);
+});
+
+
+test("citations and publication metadata do not count as missing measurements and weekday conflicts remain visible", () => {
+  const rows = ["Monday", "Tuesday"].map((day, index) => ({
+    n: index + 1, checked: true, quote: "The town pool opens on " + day + " for 30 visitors.",
+    url: "https://pool.example/" + day, title: day, statement: "", why: null, published: "2026-02-01",
+  }));
+  const assess = (text: string, findings = rows.slice(0, 1)) => evidenceFor({
+    question: "When does the pool open?", findings, createdAt: Date.UTC(2026, 5, 2), answer: [{ text, sources: [1] }],
+  })[0]!;
+  assert.deepEqual(assess("The pool opens on Monday for 30 visitors per source 1 published 2026-02-01.").warnings, []);
+  assert.match(assess("The pool opens for 31 visitors per source 1.").warnings.join(), /number/);
+  assert.match(assess("The pool opens on 2026-03-02.").warnings.join(), /number/);
+  assert.deepEqual(assess(rows[0]!.quote, rows).related, [2]);
 });

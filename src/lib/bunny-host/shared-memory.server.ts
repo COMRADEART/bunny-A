@@ -5,7 +5,7 @@ import { rank, render, withoutOverruled, words, type LotusMemory } from "./lotus
 
 /** One vector per text, or null when this computer cannot make them right now. */
 export type Embed = (texts: string[], timeoutMs: number) => Promise<number[][] | null>;
-export type Destination = { /** The model that will read the entries runs on this computer. */ here: boolean; /** Work, not a question: rules that fit only loosely matter too. */ work?: boolean; /** Entries of the work's category: they come first, at most eight. */ first?: ReadonlySet<string> };
+export type Destination = { exclude?: ReadonlySet<string>; /** The model that will read the entries runs on this computer. */ here: boolean; /** Work, not a question: rules that fit only loosely matter too. */ work?: boolean; /** Entries of the work's category: they come first, at most eight. */ first?: ReadonlySet<string> };
 
 /**
  * Measured with nomic-embed-text: at 0.50 a question gets 50 of 53 right notes, and about four it does not need. A missed
@@ -82,8 +82,8 @@ export class SharedMemory {
   /** `prepare` or `index` where nobody waits. */
   later(text?: string) { (text === undefined ? this.index() : this.prepare(text)).catch(() => undefined); }
 
-  now(text: string, { here, work, first }: Destination, most = work ? MOST_WORK : MOST): LotusMemory[] {
-    const all = withoutOverruled(this.lotus.list(["shared"])).filter((memory) => here || !memory.localOnly);
+  now(text: string, { here, work, first, exclude }: Destination, most = work ? MOST_WORK : MOST): LotusMemory[] {
+    const all = withoutOverruled(this.lotus.list(["shared"])).filter((memory) => !exclude?.has(memory.id) && (here || !memory.localOnly));
     if (first?.size) {
       const own = this.fitting(all.filter((memory) => first.has(memory.id)), text, true);
       const chosen = [...own, ...all.filter((memory) => first.has(memory.id) && !own.includes(memory))].slice(0, MOST_WORK);

@@ -28,7 +28,7 @@ test("a request that only starts like a question is read by the model", () => {
 });
 
 test("a follow-up is told from a request that stands on its own", () => {
-  for (const text of ["build the second one", "yes do it", "make it blue instead", "ok build", "do the same for the other scripts", "fix that"]) assert.equal(leansOnChat(text), true, text);
+  for (const text of ["make it shorter", "use the second one", "same format for another project", "build the second one", "yes do it", "make it blue instead", "ok build", "do the same for the other scripts", "fix that"]) assert.equal(leansOnChat(text), true, text);
   for (const text of ["build a snake game for the browser", "write an email to my landlord about the heating", "create a landing page for a dentist"]) assert.equal(leansOnChat(text), false, text);
 });
 
@@ -70,4 +70,78 @@ test("a stopped request does not turn into an answer", async () => {
     setTimeout(() => stop.abort(), 30);
     await assert.rejects(pending);
   } finally { env.close(); }
+});
+
+test("explicit source and patch requests survive without a local sorter, without treating explanations as actions", async () => {
+  const ask = (text: string) => decideNeed({ text, before: null, base: "http://127.0.0.1:9", model: null, context: null, signal });
+  for (const [text, expected] of [
+    ["What are the latest React releases with citations?", "research"],
+    ["What is the latest price of gold according to three independent publications?", "research"],
+    ["How do I fix this bug and apply the patch?", "work"],
+    ["Explain what a citation is", "answer"],
+    ["Explain the patch without changing files.", "answer"],
+    ["What does apply the patch mean?", "answer"],
+    ["How do I apply the patch?", "answer"],
+    ["Explain how to fix it and apply the patch without changing any files.", "answer"],
+    ["What are the differences between papers with citations and papers without them?", "answer"],
+  ]) assert.equal((await ask(text!)).needs, expected, text);
+});
+
+test("ambiguous freshness and compound requests reach a local model, including follow-ups", async () => {
+  const env = await ollama(() => '{"needs":"research"}');
+  try {
+    for (const text of ["How much does it cost today according to its official site?", "Why is it broken and can you repair it?", "What are today's headlines?", "What are the newest versions?", "What do three independent reviewers say about the camera?"]) {
+      const result = await decideNeed({ text, before: shop, base: env.base, model: "m", context: null, signal });
+      assert.equal(result.by, "model", text);
+    }
+    assert.match(JSON.stringify(env.asked[0]!.messages), /Shall I build it/);
+  } finally { env.close(); }
+});
+
+test("even an instant decision respects Stop", async () => {
+  await assert.rejects(decideNeed({ text: "What are the latest results with citations?", before: null, base: "", model: null, context: null, signal: AbortSignal.abort() }));
+});
+
+test("current weather questions require evidence, including with no model available", async () => {
+  for (const text of ["What is the weather like in Lisbon right now?", "Is it raining in Tokyo right now?", "What's the forecast for tomorrow in Oslo?"]) {
+    assert.equal((await decideNeed({text, before:null, model:null, context:null, base:"", signal})).needs, "research", text);
+  }
+  for (const text of ["How does a weather forecast work?", "What is the difference between climate and weather?", "How do I turn on the lights right now?"]) {
+    assert.equal(needsNoModel(text), true, text);
+  }
+});
+
+test("explicit version lookups and public departures need evidence before consulting the model", async () => {
+  for (const text of [
+    "What is the latest version of the Go programming language?",
+    "What's the current stable release of Ruby?",
+    "When does the next bus leave from central Tallinn to the airport today?",
+    "What time is the next train from Leeds to York?",
+    "When is the last ferry to Staten Island tonight?",
+  ]) {
+    const result = await decideNeed({text, before:null, base:"", model:null, context:null, signal});
+    assert.deepEqual([result.needs, result.by], ["research","words"], text);
+  }
+  for (const text of [
+    "What is the latest version of my local app?",
+    "What is the latest version of this file?",
+    "What does the latest version of a document mean?",
+    "When does a bus usually arrive?",
+    "When is the next training day?",
+    "What is the latest version of Ruby and install it?",
+    "What is the latest version of Ruby without searching?",
+    "When does the next bus leave in my game?",
+  ]) {
+    assert.notEqual((await decideNeed({text, before:null, base:"", model:null, context:null, signal})).needs,"research",text);
+  }
+});
+
+test("an outline explicitly confined to chat needs no research or file writes", async () => {
+  const input = {before:null, base:"", model:null, context:null, signal};
+  for (const text of ["Outline a report about indoor gardening without saving anything.", "Draft an outline for our workshop in chat only."]) {
+    assert.deepEqual(await decideNeed({...input,text}), {needs:"answer",by:"words",leans:false});
+  }
+  for (const text of ["Outline a report with sources without saving anything.", "Outline the latest findings in chat only.", "Outline a report and create slides in chat only."]) {
+    assert.notEqual((await decideNeed({...input,text})).by,"words");
+  }
 });

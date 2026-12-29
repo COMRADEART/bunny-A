@@ -31,6 +31,7 @@ struct AppConfiguration: Codable {
     var macNotices: Bool = false
     var sidebarCollapsed: Bool = false
     var inspectorOpen: Bool = false
+    var workspacePreview = false
     /// The time of the newest crash of this app that the Host knows of, in milliseconds; nil before the first start.
     var crashesToldAt: Double? = nil
 
@@ -76,6 +77,7 @@ extension AppConfiguration {
                   macNotices: read(.macNotices, standard.macNotices),
                   sidebarCollapsed: read(.sidebarCollapsed, standard.sidebarCollapsed),
                   inspectorOpen: read(.inspectorOpen, standard.inspectorOpen),
+                  workspacePreview: read(.workspacePreview, standard.workspacePreview),
                   crashesToldAt: read(.crashesToldAt, standard.crashesToldAt))
     }
 }
@@ -123,6 +125,17 @@ extension Color {
         let g = Double((val >> 8) & 0xFF) / 255.0
         let b = Double(val & 0xFF) / 255.0
         self.init(red: r, green: g, blue: b)
+    }
+}
+
+// Resolve the shared glass colours for the appearance of the individual window.
+extension Color {
+    init?(hex: String, light: String) {
+        guard let night = Color(hex: hex), let day = Color(hex: light) else { return nil }
+        let darkInk = NSColor(night), lightInk = NSColor(day)
+        self.init(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua ? lightInk : darkInk
+        })
     }
 }
 
@@ -500,6 +513,46 @@ enum RequestNeed: String, Codable {
     var mode: ComposerMode { self == .work ? .build : .ask }
 }
 
+/// Keep a correction tied to the original project and task spec, independent of the next draft.
+struct TurnContext: Codable {
+    let projectId: String
+    let localOnly: Bool
+    let criteria: [String]
+    let verify: String
+}
+
+struct NoteReference: Identifiable, Codable {
+    let id: String
+    let key: String
+    let source: String
+    let revision: Int
+    let localOnly: Bool
+    let inherited: Bool
+
+    init(_ note: [String: Any], inherited: Bool = false) {
+        id = jsonStr(note, "id")
+        key = jsonStr(note, "key")
+        source = jsonStr(note, "provenance")
+        revision = jsonInt(note, "revision")
+        localOnly = jsonBool(note, "localOnly")
+        self.inherited = inherited
+    }
+
+    var origin: String {
+        switch source {
+        case "user:studio": return "Saved by you"
+        case "user:pasted-web": return "Pasted web text"
+        case "user:pasted-repository": return "Pasted repository text"
+        case "user:correction": return "Edited by you"
+        case "user:kept-suggestion": return "Suggestion you saved"
+        case "host:summary": return "Bunny summary"
+        case "": return "Source unavailable"
+        default: return source
+        }
+    }
+    var audience: String { localOnly ? "All agents on this Mac" : "All agents, including cloud models" }
+}
+
 struct ChatMessage: Identifiable, Codable {
     var id = UUID()
     let speaker: String
@@ -519,14 +572,17 @@ struct ChatMessage: Identifiable, Codable {
     var showsSecurity: Bool? = nil
     var linkedSecurityId: String? = nil
     var isStreaming: Bool = false
+    var retryableReply: Bool? = nil
     var canPromoteToMission: Bool = false
     /// What Bunny decided a request typed in Auto needs, and the owner's words, so that one tap can go the other way.
     var decided: RequestNeed? = nil
     var asked: String? = nil
+    var turnContext: TurnContext? = nil
     /// Shown small under an answer, for example that no sources were read.
     var note: String? = nil
     /// Written with an entry that stays on this Mac: not sent on to a cloud model with the rest of the chat.
     var usedPrivateNotes: Bool? = nil
+    var notesUsed: [NoteReference]? = nil
     /// An automation the owner typed: first a draft, then the running one.
     var automation: AutomationDraft? = nil
     var timestamp = Date()
@@ -556,23 +612,59 @@ enum AnswerEnd {
     }
 }
 
+/// Unsent input belongs to a single chat, including the permissions and project it was typed with.
+struct SavedComposer: Codable {
+    let project: String
+    let localOnly: Bool
+    let text: String
+    let attachments: [String]
+    let criteria: String
+    let verify: String
+    let mode: ComposerMode
+    let savedAt: Date
+    var excludedMemoryIds: [String]? = nil
+
+    var hasDraft: Bool {
+        !text.isEmpty || !attachments.isEmpty || !criteria.isEmpty || !verify.isEmpty || excludedMemoryIds?.isEmpty == false
+    }
+}
+
 /// One conversation as kept on this Mac.
 struct SavedChat: Identifiable, Codable {
     let id: UUID
     var messages: [ChatMessage]
+    var composer: SavedComposer? = nil
+
+    var project: String {
+        composer?.project ?? messages.last(where: { $0.isUser && $0.turnContext != nil })?.turnContext?.projectId ?? ""
+    }
 
     var title: String {
-        let first = messages.first(where: { $0.isUser })?.text ?? messages.first?.text ?? ""
+        let first = messages.first(where: { $0.isUser })?.text ?? messages.first?.text ?? "Draft"
         let line = first.split(whereSeparator: \.isNewline).first.map(String.init) ?? "Chat"
         return line.count > 80 ? String(line.prefix(80)) + "…" : line
     }
-    var updatedAt: Date { messages.last?.timestamp ?? .distantPast }
+    var updatedAt: Date { messages.last?.timestamp ?? composer?.savedAt ?? .distantPast }
 }
 
 /// Past chats: one private file each, beside the app's settings. Nothing here is sent anywhere.
 enum ChatArchive {
     static var folder: URL { AppConfiguration.configURL.deletingLastPathComponent().appendingPathComponent("chats", isDirectory: true) }
     private static func file(_ id: UUID) -> URL { folder.appendingPathComponent("\(id.uuidString).json") }
+
+    // Resume only the chat that was open at quit, never an unrelated older draft.
+    private static var resumeFile: URL { folder.appendingPathComponent("resume") }
+
+    static func markForResume(_ id: UUID?) {
+        guard let id else { try? FileManager.default.removeItem(at: resumeFile); return }
+        try? Data(id.uuidString.utf8).write(to: resumeFile, options: .atomic)
+    }
+
+    static func takeResumeId() -> UUID? {
+        defer { markForResume(nil) }
+        guard let value = try? String(contentsOf: resumeFile, encoding: .utf8) else { return nil }
+        return UUID(uuidString: value)
+    }
 
     static func save(_ chat: SavedChat) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -586,7 +678,7 @@ enum ChatArchive {
         let urls = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         return urls.filter { $0.pathExtension == "json" }
             .compactMap { url in (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(SavedChat.self, from: $0) } }
-            .filter { !$0.messages.isEmpty }
+            .filter { !$0.messages.isEmpty || $0.composer?.hasDraft == true }
             .sorted { $0.updatedAt > $1.updatedAt }
     }
 
@@ -640,21 +732,21 @@ struct ModelOption: Identifiable, Hashable {
 
 enum BunnyPalette {
     // The glass theme of src/lib/bunny-host/ui-theme.ts, dark. native-palette.test.ts fails when the two drift apart.
-    static let bg = Color(hex: "#0B0D12")!
-    static let sidebar = Color(hex: "#141824")!
-    static let elevated = Color(hex: "#22273A")!
-    static let field = Color(hex: "#0A0D16")!
-    static let border = Color(red: 160/255, green: 175/255, blue: 230/255).opacity(0.16)
+    static let bg = Color(hex: "#0B0D12", light: "#F3F5F9")!
+    static let sidebar = Color(hex: "#141824", light: "#F6F7FB")!
+    static let elevated = Color(hex: "#22273A", light: "#FFFFFF")!
+    static let field = Color(hex: "#0A0D16", light: "#FFFFFF")!
+    static let border = Color(hex: "#A0AFE6", light: "#1E2850")!.opacity(0.18)
     static let glassEdge = Color.white.opacity(0.14)
-    static let text = Color(hex: "#EEF1FA")!
-    static let muted = Color(hex: "#A6AFC3")!
-    static let subtle = Color(hex: "#A6AFC3")!
-    static let action = Color(hex: "#9AB6FF")!
-    static let actionInk = Color(hex: "#0B0D12")!
-    static let glow = Color(hex: "#B8CCFF")!
-    static let positive = Color(hex: "#8FD7B0")!
-    static let negative = Color(hex: "#FFB4B0")!
-    static let warning = Color(hex: "#F0CF8F")!
+    static let text = Color(hex: "#EEF1FA", light: "#121726")!
+    static let muted = Color(hex: "#A6AFC3", light: "#4B5468")!
+    static let subtle = Color(hex: "#A6AFC3", light: "#4B5468")!
+    static let action = Color(hex: "#9AB6FF", light: "#2A56C6")!
+    static let actionInk = Color(hex: "#0B0D12", light: "#FFFFFF")!
+    static let glow = Color(hex: "#B8CCFF", light: "#2448B0")!
+    static let positive = Color(hex: "#8FD7B0", light: "#1A6E44")!
+    static let negative = Color(hex: "#FFB4B0", light: "#B42335")!
+    static let warning = Color(hex: "#F0CF8F", light: "#8A5A00")!
 }
 
 // MARK: - Bundled Character Art Loader

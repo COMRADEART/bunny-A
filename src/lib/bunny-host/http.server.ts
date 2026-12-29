@@ -1,3 +1,5 @@
+import { revisionLimit } from "./revision-limit.ts";
+import { stopTaskCommand } from "./task-stop.server.ts";
 import { redactReviewListing } from "../bunny-missions/authorization.server.ts";
 import { DATA_CATEGORIES, ROUTING_MODES } from "./ma4/hybrid.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -25,6 +27,7 @@ import type { ProviderAdapter, HostEvent } from "./contracts.ts";
 import type { HostSample } from "../orch/types.ts";
 import type { EventEmitter } from "node:events";
 import { stopOwnedChildren } from "./owned-processes.server.ts";
+import { workReader } from "./work-lifecycle.server.ts";
 import { dashboardSnapshot, publicEventDetail, projectHostActivity } from "./presentation.ts";
 import { ErrorReports, isCommandName, wordsOf } from "./error-reports.server.ts";
 import { releaseIdentity } from "./release-identity.server.ts";
@@ -89,7 +92,7 @@ import { NocaStaleStateError } from "./noca/observations.server.ts";
 import { NocaError, NocaRuntime } from "./noca/runtime.server.ts";
 import type { NocaProfile } from "./noca/types.ts";
 import { COMPOSER_COMMANDS, prepareComposerPrompt, type ComposerMode } from "./composer.server.ts";
-import { chooseCategory, decideNeed, leansOnChat, readExchange, type LocalModel } from "./request-need.server.ts";
+import { chooseCategory, decideNeed, decisionFromWords, leansOnChat, readExchange, type LocalModel } from "./request-need.server.ts";
 import { eligibility as providerProblem } from "./router.ts";
 import { pageReader, type PageReader } from "./quote-check.server.ts";
 import { ResearchDesk, researchText, splitQuestion, type ResearchRun } from "./research.server.ts";
@@ -1175,8 +1178,92 @@ async function openHost(
       ? null
       : { text: mission.objective, allHere: envelope.providers.localOnly };
   };
-  /** An answer written with an entry that stays on this computer is not sent on to a hosted model with the rest of the chat. */
-  const historyFor = (here: boolean, history: readonly { role: string; content: string; private: boolean }[]) => history.filter((row) => !row.private || here).map(({ role, content }) => ({ role, content }));
+  const exclusions = (ids: unknown) => new Set(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : []);
+  const noteRef = ({ id, key, scope, provenance, revision, localOnly }: LotusMemory) =>
+    ({ id, key, scope, provenance, revision, ...(localOnly ? { localOnly } : {}) });
+
+  // Recheck the original note versions right before inference, including dependencies inherited from earlier turns.
+  function usableNotes(raw: unknown, here: boolean, exclude: Set<string>): LotusMemory[] | null {
+    if (raw == null) return [];
+    if (!Array.isArray(raw) || raw.length > 256) return null;
+    const notes: LotusMemory[] = [];
+    for (const ref of raw) {
+      if (typeof ref?.id !== "string" || exclude.has(ref.id)) return null;
+      const note = lotus.get(ref.id);
+      if (!note || note.scope !== "shared" || note.revision !== ref.revision || (note.localOnly && !here)) return null;
+      notes.push(note);
+    }
+    return notes;
+  }
+
+  function currentExchange(raw: unknown, here: boolean) {
+    const exchange = readExchange(raw, here);
+    if (!exchange || !raw || typeof raw !== "object") return null;
+    return usableNotes("notes" in raw ? raw.notes : undefined, here, new Set()) ? exchange : null;
+  }
+
+  // Keep a length-constrained draft private until checked. Normal chat still streams
+  // immediately. A retry uses the same selected model, permitted history and deadline.
+  async function completeChat(input: {
+    base: string; model: string; think: boolean | string; context: number | null; signal: AbortSignal;
+    system: string; history: {role: string; content: string}[]; question: string;
+    mode: ComposerMode; here: boolean; revision: ReturnType<typeof revisionLimit>;
+  }) {
+    let draft = "", feedback = "", promptTokens = 0, outputTokens = 0;
+    const attempts = input.revision && input.here ? 4 : 1;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      const extra = input.revision ? "\n\n" + input.revision.instruction : "";
+      const messages = [{ role: "system", content: input.system }, ...input.history,
+        { role: "user", content: input.question + extra }];
+      // A correction must see the actual draft, but never crowd the original out of context.
+      if (draft && messages.reduce((n, m) => n + m.content.length, draft.length + feedback.length) < (input.context ?? 2048)) {
+        messages.push({role: "assistant", content: draft}, {role:"user", content: feedback + " Return only the corrected text."});
+      } else if (feedback) {
+        messages.at(-1)!.content += " " + feedback;
+      }
+      const response = await fetch(`${input.base}/api/chat`, {
+        method: "POST", headers: { "content-type": "application/json" }, signal: input.signal,
+        body: JSON.stringify({
+          model: input.model, stream: false, think: input.think,
+          options: { temperature: input.revision ? (attempt ? 0.5 : 0) : input.mode === "plan" ? 0.25 : 0.35, ...(input.context ? { num_ctx: input.context } : {}) },
+          messages,
+        }),
+      });
+      if (!response.ok) throw new CodedRefusal("INFERENCE_FAILED", `Local model returned HTTP ${response.status}.`, 502);
+      const payload = await response.json() as {
+        model?: string; message?: { content?: string; thinking?: string }; load_duration?: number;
+        prompt_eval_count?: number; eval_count?: number; done_reason?: string; error?: string;
+      };
+      if (payload.error) throw new CodedRefusal("INFERENCE_FAILED", payload.error, 502);
+      tokenUse.add("chat", payload.prompt_eval_count, payload.eval_count);
+      promptTokens += payload.prompt_eval_count ?? 0;
+      outputTokens += payload.eval_count ?? 0;
+      const problem = input.revision?.problem(payload.message?.content ?? "");
+      if (!problem && (!input.revision || payload.done_reason !== "length")) {
+        return { ...payload, prompt_eval_count: promptTokens, eval_count: outputTokens };
+      }
+      draft = payload.message?.content ?? "";
+      feedback = problem ?? "Finish the revision without truncation.";
+    }
+    throw new CodedRefusal("INFERENCE_FAILED", "Bunny could not produce a complete revision within the requested limits. Try a longer word limit.", 502);
+  }
+
+  function chatHistory(raw: unknown, here: boolean, exclude: Set<string>, room: number, owner: boolean) {
+    const rows = (Array.isArray(raw) ? raw : []).slice(-12).flatMap(row => {
+      if (typeof row?.content !== "string" || !row.content.trim() || (row.private && !here)) return [];
+      if (!owner && row.notes != null) return [];
+      const notes = usableNotes(row.notes, here, exclude);
+      if (!notes) return [];
+      return [{ role: row.role === "assistant" ? "assistant" : "user", content: String(row.content), private: row.private === true, notes }];
+    });
+    const kept = fitHistory(rows, room);
+    const inherited = new Map(kept.flatMap(row => row.notes).map(note => [note.id, noteRef(note)]));
+    return {
+      messages: kept.map(({ role, content }) => ({ role, content })),
+      historyMemory: [...inherited.values()],
+      privateContext: kept.some(row => row.private || row.notes.some(note => note.localOnly)),
+    };
+  }
   /**
    * Looks for something worth remembering after the answer or the work is there. One at a time, behind every question that
    * waits for the local model; what cannot be looked at soon is left out.
@@ -1304,6 +1391,7 @@ async function openHost(
   const deviceCommands = new WindowLimiter(60, 60_000);
   const deviceReads = new WindowLimiter(300, 60_000);
   const deviceStreamOpens = new WindowLimiter(30, 60_000);
+  const readWork = workReader(db.db);
   let presentationRevision = 0;
   const installedIdentity = releaseIdentity();
   const snapshot = (after: number): HostSnapshot => {
@@ -1839,6 +1927,10 @@ async function openHost(
       const slots = device.personalAgents.slots.map((slot) => (slot.agent && !listed.has(slot.agent.id) ? { ...slot, agent: null } : slot));
       return { ...device, personalAgents: { ...device.personalAgents, slots, bindable: [] } };
     }
+    // Work history is for the workstation only. Never add task IDs to a paired device's view.
+    if (withVerdicts.presentation) {
+      withVerdicts.presentation.work = readWork(base.tasks, base.missions?.missions ?? [], withVerdicts);
+    }
     return { ...withVerdicts, voice: voice.snapshot() };
   };
   manager.remoteConfigured = !!process.env.BUNNY_REMOTE_ORIGIN || existsSync(paths.remote);
@@ -1882,10 +1974,12 @@ async function openHost(
       const reject=(status:number,error:string)=>{clientAttempts.fail(key,now);globalAttempts.fail("*",now);return json(res,{error},status);};
       try {
         const input=await body(req);
-        if(!pairing || pairing.expiresAt<now || !equal(hash(text(input.code,100)),pairing.codeHash)) return reject(403,"Invalid or expired pairing code.");
+        // The request body may finish after the code expires. Check at redemption.
+        const redeemedAt = Date.now();
+        if(!pairing || pairing.expiresAt <= redeemedAt || !equal(hash(text(input.code,100)),pairing.codeHash)) return reject(403,"Invalid or expired pairing code.");
         const deviceToken=randomBytes(32).toString("base64url");const id=randomUUID();
         registerDiagnosticSecret(deviceToken);
-        db.db.prepare("INSERT INTO devices VALUES(?,?,?,?,NULL)").run(id,text(input.name,100),hash(deviceToken),now);
+        db.db.prepare("INSERT INTO devices VALUES(?,?,?,?,NULL)").run(id,text(input.name,100),hash(deviceToken),redeemedAt);
         pairing=null;clientAttempts.succeed(key);manager.emit(db.event("device.paired",null,`Paired device ${id}`));
         return json(res, { token: deviceToken, deviceId: id, hostId: hostIdentity.hostId });
       } catch {
@@ -1976,12 +2070,7 @@ async function openHost(
         const ollamaBase = ollamaBaseUrl();
         const requestedModel = typeof input.model === "string" && input.model.trim() && input.model !== "auto" ? input.model.trim() : null;
         const thinkEnabled = input.think === true;
-        const historyRaw = Array.isArray(input.history) ? input.history : [];
-        const boundedHistory = historyRaw
-          .filter((h): h is { role?: unknown; content?: unknown; private?: unknown } => !!h && typeof h === "object")
-          .slice(-12)
-          .map((h) => ({ role: h.role === "assistant" ? "assistant" : "user", content: typeof h.content === "string" ? h.content : "", private: h.private === true }))
-          .filter((h) => h.content.trim().length > 0);
+        const exclude = exclusions(input.excludedMemoryIds);
 
         const controller = new AbortController();
         const idle = idleAbort(options.chatIdleMs ?? CHAT_IDLE_MS);
@@ -1998,12 +2087,23 @@ async function openHost(
           const finalSystemPrompt = speakerPersona
             ? `${prepared.systemPrompt}\n\n${speakerPersona}`
             : prepared.systemPrompt;
-          const here = await runsOnThisMachine(ollamaBase, chosenModel, controller.signal);
-          const remembered = await sharedMemory.find(rawText, { here });
+          const selectedAt = Date.now();
+          const [here, context, think, preparationMs] = await Promise.all([
+            runsOnThisMachine(ollamaBase, chosenModel, controller.signal),
+            localContextTokens(ollamaBase, chosenModel, controller.signal),
+            thinkEnabled || leastThinking(ollamaBase, chosenModel, controller.signal).then(result => result.think),
+            sharedMemory.prepare(rawText).then(() => Date.now() - selectedAt),
+          ]);
+          const rankingAt = Date.now();
+          const remembered = sharedMemory.now(rawText, { here, exclude });
+          const retrievalMs = preparationMs + Date.now() - rankingAt;
           const question = withMemory(remembered, prepared.enrichedPrompt);
+          const history = chatHistory(input.history, here, exclude, historyRoom(context, finalSystemPrompt.length + question.length), true);
           emitLine({
             type: "meta",
-            memory: remembered.map(({ id, key, localOnly }) => ({ id, key, ...(localOnly ? { localOnly } : {}) })),
+            memory: remembered.map(noteRef),
+            historyMemory: history.historyMemory,
+            privateContext: history.privateContext,
             mode: prepared.mode,
             slashCommand: prepared.slashCommand,
             model: chosenModel,
@@ -2020,19 +2120,42 @@ async function openHost(
               error: a.error,
             })),
           });
-          const context = await localContextTokens(ollamaBase, chosenModel, controller.signal);
+          const providerAt = Date.now();
+          let firstTokenAt: number | null = null;
+          let loadMs: number | null = null;
           idle.touch();
+          const revision = prepared.mode === "ask" && !prepared.attachments.length ? revisionLimit(rawText, history.messages) : undefined;
+          if (revision) {
+            const answer = await completeChat({
+              base: ollamaBase, model: chosenModel, think, context, system: finalSystemPrompt,
+              history: history.messages, question, mode: prepared.mode, here, revision,
+              signal: AbortSignal.any([controller.signal, idle.signal]),
+            });
+            const visible = Date.now();
+            if (thinkEnabled && answer.message?.thinking) emitLine({type:"thinking", delta:answer.message.thinking});
+            emitLine({ type: "delta", delta: answer.message!.content!.trim() });
+            emitLine({
+              type: "done", model: answer.model ?? chosenModel, provider: "ollama",
+              timing: { selectionMs: selectedAt - startedAt, retrievalMs,
+                loadMs: answer.load_duration == null ? null : answer.load_duration / 1e6,
+                providerWaitMs: visible - providerAt, firstTokenMs: visible - startedAt },
+              durationMs: visible - startedAt, inputTokens: answer.prompt_eval_count, outputTokens: answer.eval_count,
+            });
+            res.end();
+            learnFromChat(rawText, input.localOnly === true);
+            return;
+          }
           const chatRes = await fetch(`${ollamaBase}/api/chat`, {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({
               model: chosenModel,
               stream: true,
-              think: thinkEnabled || (await leastThinking(ollamaBase, chosenModel, controller.signal)).think,
+              think,
               options: { temperature: prepared.mode === "plan" ? 0.25 : 0.35, ...(context ? { num_ctx: context } : {}) },
               messages: [
                 { role: "system", content: finalSystemPrompt },
-                ...fitHistory(historyFor(here, boundedHistory), historyRoom(context, finalSystemPrompt.length + question.length)),
+                ...history.messages,
                 { role: "user", content: question },
               ],
             }),
@@ -2056,6 +2179,7 @@ async function openHost(
                 model?: string;
                 message?: { content?: string; thinking?: string };
                 done?: boolean;
+                load_duration?: number;
                 prompt_eval_count?: number;
                 eval_count?: number;
                 error?: string;
@@ -2065,6 +2189,8 @@ async function openHost(
                 return;
               }
               if (part.model) finalModel = part.model;
+              if (part.message?.content) firstTokenAt ??= Date.now();
+              if (typeof part.load_duration === "number") loadMs = part.load_duration / 1e6;
               if (part.message?.thinking && thinkEnabled) emitLine({ type: "thinking", delta: part.message.thinking });
               if (part.message?.content) emitLine({ type: "delta", delta: part.message.content });
               if (part.done) {
@@ -2097,6 +2223,11 @@ async function openHost(
             type: "done",
             model: finalModel,
             provider: "ollama",
+            timing: {
+              selectionMs: selectedAt - startedAt, retrievalMs, loadMs,
+              providerWaitMs: firstTokenAt === null ? null : firstTokenAt - providerAt,
+              firstTokenMs: firstTokenAt === null ? null : firstTokenAt - startedAt,
+            },
             durationMs: Date.now() - startedAt,
             inputTokens,
             outputTokens,
@@ -2164,7 +2295,7 @@ async function openHost(
       let task: OrchTask | undefined;
       let pairCode: string | undefined;
       let session: AgentSession | undefined;
-      let extra: { mission?: unknown; data?: unknown; agents?: unknown; agent?: unknown; voice?: VoiceSnapshot } = {};
+      let extra: { timing?: { classificationMs: number }; mission?: unknown; data?: unknown; agents?: unknown; agent?: unknown; voice?: VoiceSnapshot } = {};
       const safeActions = new Set([
         "stop",
         "mission.stop",
@@ -2368,8 +2499,8 @@ async function openHost(
               finally { res.off("close", onClose); }
             }
             // The owner must see, at approval time, that a phone queued this and not they themselves.
-            if (local) await sharedMemory.prepare(submitted.prompt);
-            task = manager.submit({ ...submitted, decisionAssistance, ...(device ? { submittedBy: { deviceId: device.id, name: device.name } } : { memory: true }) });
+            if (local && data.withoutMemory !== true) await sharedMemory.prepare(submitted.prompt);
+            task = manager.submit({ ...submitted, decisionAssistance, ...(device ? { submittedBy: { deviceId: device.id, name: device.name } } : data.withoutMemory === true ? {} : { memory: true }) });
             break;
           }
           case "freemesh.configure":
@@ -2470,7 +2601,7 @@ async function openHost(
             break;
           }
           case "stop":
-            task = await manager.stop(text(data.id, 200));
+            task = await stopTaskCommand(data, text, manager);
             break;
           case "retarget":
             task = missions.retargetTask(
@@ -3258,8 +3389,14 @@ async function openHost(
             const wanted = typeof data.model === "string" ? data.model.trim() : "";
             const stopped = new AbortController();
             res.once("close", () => stopped.abort());
-            const chosen = wanted && (await runsOnThisMachine(ollamaBaseUrl(), wanted, stopped.signal)) ? wanted : null;
-            extra = { data: await decideNeed({ text: input, before: readExchange(data.before, true), ...(await sorter(chosen, stopped.signal)) }) };
+            const classificationAt = Date.now();
+            const before = currentExchange(data.before, true);
+            let decision = decisionFromWords(input, before);
+            if (!decision) {
+              const chosen = wanted && (await runsOnThisMachine(ollamaBaseUrl(), wanted, stopped.signal)) ? wanted : null;
+              decision = await decideNeed({ text: input, before, ...(await sorter(chosen, stopped.signal)) });
+            }
+            extra = { data: decision, timing: { classificationMs: Date.now() - classificationAt } };
             break;
           }
           case "research.plan": {
@@ -3271,7 +3408,7 @@ async function openHost(
             const stopped = new AbortController();
             res.once("close", () => stopped.abort());
             // Split on this computer. An exchange written with a private entry is left out, because the parts go to the web.
-            const parts = await splitQuestion({ question, before: leansOnChat(question) ? readExchange(data.before, false) : null, ...(await sorter(null, stopped.signal)) });
+            const parts = await splitQuestion({ question, before: leansOnChat(question) ? currentExchange(data.before, false) : null, ...(await sorter(null, stopped.signal)) });
             extra = { data: { research: research.plan(question, parts), unavailable: null } };
             break;
           }
@@ -3302,13 +3439,13 @@ async function openHost(
               extraRefs: Array.isArray(data.attachments) ? data.attachments.filter((x): x is string => typeof x === "string") : [],
               acceptanceCriteria: Array.isArray(data.acceptanceCriteria) ? data.acceptanceCriteria.filter((x): x is string => typeof x === "string") : [],
               verifyCommand: typeof data.verifyCommand === "string" ? data.verifyCommand : null,
-              before: data.useBefore === true || leansOnChat(rawText) ? readExchange(data.before, data.localOnly === true) : null,
+              before: data.useBefore === true || leansOnChat(rawText) ? currentExchange(data.before, data.localOnly === true) : null,
               projects,
               skyDrive,
             });
             // The category is found on this computer, so it may read the chat that only sometimes goes along with the work.
             const list = local && prepared.mode === "build" ? categories.list() : [];
-            const chosen = list.length ? await chooseCategory({ text: prepared.cleanPrompt, before: readExchange(data.before, true), categories: list, ...(await sorter(null, AbortSignal.timeout(30_000))) }).catch(() => null) : null;
+            const chosen = list.length ? await chooseCategory({ text: prepared.cleanPrompt, before: currentExchange(data.before, true), categories: list, ...(await sorter(null, AbortSignal.timeout(30_000))) }).catch(() => null) : null;
             const found = list.find((row) => row.id === chosen), owner = found?.slot ? manager.personalAgents.slots.find((row) => row.slot === found.slot) : undefined;
             const category = found ? { id: found.id, name: found.name, slot: found.slot, agent: owner ? personalAgentName(owner.weapon, owner.displayName) : null } : null;
             extra = {
@@ -3340,12 +3477,7 @@ async function openHost(
             const ollamaBase = ollamaBaseUrl();
             const requestedModel = typeof data.model === "string" && data.model.trim() && data.model !== "auto" ? data.model.trim() : null;
             const thinkEnabled = data.think === true;
-            const historyRaw = Array.isArray(data.history) ? data.history : [];
-            const boundedHistory = historyRaw
-              .filter((h): h is { role?: unknown; content?: unknown; private?: unknown } => !!h && typeof h === "object")
-              .slice(-12)
-              .map((h) => ({ role: h.role === "assistant" ? "assistant" : "user", content: typeof h.content === "string" ? h.content : "", private: h.private === true }))
-              .filter((h) => h.content.trim().length > 0);
+            const exclude = exclusions(data.excludedMemoryIds);
             const startedAt = Date.now();
             // A paired phone only ever reaches models on this computer (deviceMayLaunch), whatever it asks for.
             const { model: chosenModel, refusal } = await selectOllamaModel({ base: ollamaBase, requested: requestedModel, localOnly: !local || data.localOnly === true, signal: AbortSignal.timeout(180_000) });
@@ -3353,32 +3485,15 @@ async function openHost(
             if (!chosenModel) throw new CodedRefusal("MODEL_UNAVAILABLE", "No local Ollama model is available.", 503);
             const context = await localContextTokens(ollamaBase, chosenModel, AbortSignal.timeout(10_000));
             const here = await runsOnThisMachine(ollamaBase, chosenModel, AbortSignal.timeout(10_000));
-            const remembered = local ? await sharedMemory.find(rawText, { here }) : [];
+            const remembered = local ? await sharedMemory.find(rawText, { here, exclude }) : [];
             const question = withMemory(remembered, prepared.enrichedPrompt);
-            const chatRes = await fetch(`${ollamaBase}/api/chat`, {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({
-                model: chosenModel,
-                stream: false,
-                think: thinkEnabled || (await leastThinking(ollamaBase, chosenModel, AbortSignal.timeout(10_000))).think,
-                options: { temperature: prepared.mode === "plan" ? 0.25 : 0.35, ...(context ? { num_ctx: context } : {}) },
-                messages: [
-                  { role: "system", content: prepared.systemPrompt },
-                  ...fitHistory(historyFor(here, boundedHistory), historyRoom(context, prepared.systemPrompt.length + question.length)),
-                  { role: "user", content: question },
-                ],
-              }),
-              signal: AbortSignal.timeout(180_000),
+            const history = chatHistory(data.history, here, exclude, historyRoom(context, prepared.systemPrompt.length + question.length), local);
+            const payload = await completeChat({
+              base: ollamaBase, model: chosenModel, context, mode: prepared.mode,
+              think: thinkEnabled || (await leastThinking(ollamaBase, chosenModel, AbortSignal.timeout(10_000))).think,
+              system: prepared.systemPrompt, history: history.messages, question, here, signal: AbortSignal.timeout(180_000),
+              revision: prepared.mode === "ask" && !prepared.attachments.length ? revisionLimit(rawText, history.messages) : undefined,
             });
-            if (!chatRes.ok) throw new CodedRefusal("INFERENCE_FAILED", `Local model returned HTTP ${chatRes.status}.`, 502);
-            const payload = (await chatRes.json()) as {
-              model?: string;
-              message?: { content?: string; thinking?: string };
-              prompt_eval_count?: number;
-              eval_count?: number;
-            };
-            tokenUse.add("chat", payload.prompt_eval_count, payload.eval_count);
             extra = {
               data: {
                 content: (payload.message?.content ?? "").trim(),

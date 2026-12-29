@@ -23,10 +23,12 @@ async function boot() {
   const root = join(directory, "project");
   mkdirSync(root, { recursive: true });
   const asked: Body[] = [];
+  const requests: string[] = [];
   const ollama = createServer((req, res) => {
     let text = "";
     req.on("data", (chunk) => (text += chunk));
     req.on("end", () => {
+      requests.push(req.url ?? "");
       if (req.url === "/api/tags") return res.end(JSON.stringify({ models: [{ name: LOCAL }, { name: HOSTED, remote_host: "https://ollama.com" }] }));
       if (req.url !== "/api/chat") return res.end("{}");
       asked.push(JSON.parse(text) as Body);
@@ -50,7 +52,7 @@ async function boot() {
   const command = async (action: string, data: unknown = {}, token = host.token) => { const r = await post("/command", { action, data }, token); return { status: r.status, body: (await r.json()) as Body }; };
   const ok = async (action: string, data: unknown = {}) => { const r = await command(action, data); assert.equal(r.status, 200, `${action}: ${JSON.stringify(r.body)}`); return (r.body.data ?? r.body) as Body; };
   return {
-    asked, command, ok,
+    asked, requests, command, ok,
     pair: async () => ((await (await post("/pair", { code: (await ok("pairing.create")).pairCode, name: "Phone" })).json()) as { token: string }).token,
     close: async () => {
       await host.close(); ollama.closeAllConnections(); ollama.close();
@@ -69,8 +71,11 @@ test("a model on this Mac decides, also when a cloud model is chosen for the cha
       assert.equal(h.asked.at(-1)!.model, LOCAL, String(model));
     }
     const calls = h.asked.length;
+    const probes = h.requests.length;
     assert.equal((await h.ok("chat.decide", { input: "why is the sky blue" })).by, "words");
     assert.equal(h.asked.length, calls);
+    assert.ok(((await h.command("chat.decide", { input: "why is the sky blue" })).body.timing as { classificationMs: number }).classificationMs >= 0);
+    assert.deepEqual(h.requests.slice(probes), [], "plain questions skip all model probes");
     assert.equal((await h.command("chat.decide", { input: "  " })).status, 400);
     const phone = await h.command("chat.decide", { input: "build a game" }, await h.pair());
     assert.notEqual(phone.status, 200);
@@ -95,5 +100,18 @@ test("a follow-up takes the last exchange along; an answer written with a privat
     const alone = { input: "write a menu for the shop", before };
     assert.equal((await prepare(alone)).withChat, false, "a request that stands on its own takes nothing along");
     assert.equal((await prepare({ ...alone, useBefore: true })).withChat, true, "the owner turned the answer itself into work");
+  } finally { await h.close(); }
+});
+
+test("chat.decide recognizes direct evidence requests and combined patch requests without running work", async () => {
+  const h = await boot();
+  try {
+    for (const [input, needs] of [
+      ["What are the latest React releases with citations?", "research"],
+      ["What is the latest price of gold according to three independent publications?", "research"],
+      ["How do I fix this bug and apply the patch?", "work"],
+      ["What is a citation?", "answer"],
+    ]) assert.equal((await h.ok("chat.decide", { input, model: HOSTED })).needs, needs, input);
+    assert.equal(h.asked.length, 0);
   } finally { await h.close(); }
 });

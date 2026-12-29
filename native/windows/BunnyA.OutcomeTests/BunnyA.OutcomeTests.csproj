@@ -10,5 +10,7 @@
   <ItemGroup>
     <Compile Include="..\BunnyA\Services\HostClient.cs" Link="HostClient.cs" />
     <Compile Include="..\BunnyA\Services\JsonRead.cs" Link="JsonRead.cs" />
+    <Compile Include="..\BunnyA\Services\WorkLifecycle.cs" Link="WorkLifecycle.cs" />
+    <None Include="..\..\..\src\lib\bunny-host\work-lifecycle.fixture.json" Link="work-lifecycle.fixture.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -16,6 +16,9 @@ Native SwiftUI companion app for iPhone and iPad (iOS 16+), matching the securit
 # Run Swift security & protocol test suite right now (works with Command Line Tools alone)
 ./scripts/test-ios.sh
 
+# Require an unsigned simulator build for app verification (exit 3 if SDK unavailable)
+./scripts/test-ios.sh --require-app
+
 # Open in Xcode to run on iPhone, iPad, or iOS Simulator
 open ios/BunnyACompanion.xcodeproj
 ```

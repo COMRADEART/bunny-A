@@ -34,7 +34,7 @@ struct NocaScreen: View {
                             .onSubmit { Task { await store.planNocaRun() } }
 
                         Picker("Project", selection: $store.nocaProjectId) {
-                            Text("SkyDrive Root").tag("")
+                            Text(store.previewEnabled ? "Files" : "SkyDrive Root").tag("")
                             ForEach(Array(store.projects.enumerated()), id: \.offset) { _, p in
                                 let pid = jsonStr(p, "id")
                                 let name = jsonStr(p, "name", default: pid)

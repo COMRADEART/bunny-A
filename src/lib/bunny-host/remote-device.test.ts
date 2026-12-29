@@ -132,6 +132,8 @@ test("T9 F01/F02/F05/F11: device identity is per credential, projected, and neve
     const owner = await f.state();
     assert.equal(owner.body.viewer.kind, "workstation");
     assert.equal(owner.body.devices.length, 2);
+    assert.ok(Array.isArray((owner.body.presentation as { work?: unknown }).work));
+    assert.equal((view.body.presentation as { work?: unknown }).work, undefined, "the workstation timeline must not leak work IDs");
     // F02: unknown, empty and malformed credentials.
     for (const token of ["not-a-device", "", a.token + "x"]) {
       const response = await f.state(token);
@@ -734,4 +736,111 @@ test("damaged state: one unreadable task row is reported and skipped; a damaged 
   } finally {
     rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
+});
+
+test("work recovery: direct stop and approval replays preserve a single dispatch", async () => {
+  const f = await fixture();
+  try {
+    const submit = async () => {
+      const result = await f.api("submit", { prompt: "Edit files", mode: "fast", override: "claude" });
+      assert.equal(result.body.task?.state, "waiting_for_approval");
+      return result.body.task!.id;
+    };
+    const once = async (action: string, id: string) => {
+      const operationId = "recovery-" + action;
+      for (const replayed of [false, true]) {
+        const result = await f.api(action, { id }, f.host.token, { operationId });
+        assert.equal(result.status, 200, result.body.error);
+        assert.deepEqual(result.body.operation, { id: operationId, state: "applied", replayed });
+        if (!replayed) {
+          assert.equal(result.body.task?.id, id);
+          if (action === "stop") assert.equal(result.body.task?.state, "stopped");
+        }
+      }
+    };
+    const declined = await submit();
+    await once("stop", declined);
+    assert.equal((await f.api("approve", { id: declined })).status, 400);
+    const accepted = await submit();
+    assert.equal(f.claude.launched.length, 0);
+    await once("approve", accepted);
+    await until(async () => (await f.state()).body.tasks.find(t => t.id === accepted)?.state === "completed", "completion");
+    assert.equal(f.claude.launched.length, 1);
+    assert.equal((await f.state()).body.tasks.find(t => t.id === declined)?.state, "stopped");
+  } finally { await f.close(); }
+});
+
+test("work recovery: an external edit requires a fresh project preview and approval", async () => {
+  const f = await fixture({ agentic: true });
+  try {
+    await f.api("mission.configure", { enabled: true });
+    const project = await f.api("project.add", { name: "Review", path: f.root });
+    assert.equal(project.status, 200, project.body.error);
+    const path = join(f.root, "seed.txt");
+    const plan = async () => {
+      const proposal = await f.api("mission.create", {
+        objective: "Update the project note", mode: "fast", projectId: project.body.data!.id,
+        steps: [op("Write", "filesystem.write", { path: "seed.txt", content: "approved", overwrite: true })],
+      });
+      assert.equal(proposal.status, 200, proposal.body.error);
+      const id = (proposal.body.mission as { id: string }).id;
+      const view = (await f.state()).body as unknown as { missions: { missions: { id: string; planReference: string }[] } };
+      const ref = view.missions.missions.find(m => m.id === id)?.planReference;
+      assert.ok(ref);
+      return { id, plan: ref, start: true };
+    };
+    const old = await plan();
+    writeFileSync(path, "external");
+    const stale = await f.api("mission.approve", old);
+    assert.equal(stale.status, 400, stale.body.error);
+    assert.match(stale.body.error!, /changed.*fresh/i);
+    assert.equal(readFileSync(path, "utf8"), "external");
+    await f.api("mission.stop", { id: old.id });
+    const delayed = await plan();
+    assert.equal((await f.api("mission.approve", { ...delayed, start: false })).status, 200);
+    writeFileSync(path, "changed after consent");
+    const started = await f.api("mission.start", { id: delayed.id });
+    assert.equal(started.status, 200);
+    await until(async () => {
+      const view = (await f.state()).body as unknown as { missions: { missions: { id: string; state: string }[] } };
+      const state = view.missions.missions.find(m => m.id === delayed.id)?.state;
+      return state === "failed" || state === "waiting_for_user";
+    }, "write refused after approval", 5000);
+    assert.equal(readFileSync(path, "utf8"), "changed after consent");
+    await f.api("mission.stop", { id: delayed.id });
+    const fresh = await plan();
+    assert.equal(readFileSync(path, "utf8"), "changed after consent");
+    const accepted = await f.api("mission.approve", fresh);
+    assert.equal(accepted.status, 200, accepted.body.error);
+    await until(async () => readFileSync(path, "utf8") === "approved", "approved write", 3000);
+  } finally { await f.close(); }
+});
+
+test("pairing grants exactly one device and expires at ten minutes, including time spent receiving the request", async (t) => {
+  const f = await fixture();
+  const issued = Date.now();
+  let now = issued;
+  const clock = t.mock.method(Date, "now", () => now);
+  const pair = async (code: string | undefined) => {
+    assert.ok(code);
+    const res = await fetch(f.base + "/pair", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code, name: "Fixture phone" }) });
+    await res.arrayBuffer();
+    return res.status;
+  };
+  try {
+    const code = (await f.api("pairing.create")).body.pairCode;
+    now = issued + 599_999;
+    assert.deepEqual((await Promise.all([pair(code), pair(code)])).sort(), [200, 403]);
+    const expired = (await f.api("pairing.create")).body.pairCode;
+    now += 600_000;
+    assert.equal(await pair(expired), 403, "the advertised expiry is exclusive");
+    const pending = (await f.api("pairing.create")).body.pairCode;
+    // Registered after the Host handler, before its await body() can finish.
+    f.host.server.once("request", () => { now += 600_001; });
+    assert.equal(await pair(pending), 403, "validate at redemption");
+    const replaced = (await f.api("pairing.create")).body.pairCode;
+    const latest = (await f.api("pairing.create")).body.pairCode;
+    assert.equal(await pair(replaced), 403);
+    assert.equal(await pair(latest), 200);
+  } finally { clock.mock.restore(); await f.close(); }
 });
