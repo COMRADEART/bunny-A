@@ -645,6 +645,7 @@ extension Test {
     wait { await s.stopActive() }
     precondition(s.toastMessage == "It could not be stopped: The Host is busy.", s.toastMessage ?? "nothing")
     precondition(revokeProblem(FakeHost.no("This phone is locked out now, but")) == "This phone is locked out now, but" && revokeProblem(FakeHost.no("x")) == "Revoke failed: x")
+    precondition(shownText("a\r\nb") == "a\nb")
     precondition(shownText("rm\u{202E} a\nb") == "rm\\u{202e} a\nb", shownText("rm\u{202E} a\nb"))
 
     // What the owner is asked names what is touched.
@@ -663,6 +664,21 @@ extension Test {
     }
     wait { await s.saveSkyDriveFile() }
     precondition(s.skyDriveFileSha256 == "s2" && s.skyDriveFileContent == "new and more" && s.skyDriveUnsaved && s.skyDrivePendingOpen == nil)
+
+    // One form is one order, also when the first answer never came; a one-time reminder is not skipped.
+    var orders: [String] = []
+    s.standIn = HostStandIn(command: { action, _, order in if action == "schedule.create" { orders.append(order); return CommandResult(ok: false, data: [:], error: "The request timed out.", uncertain: true, operationId: order) }; return FakeHost.ok([:]) }, state: { host.state })
+    var once = AutomationStudioForm(); once.title = "Rent"; once.prompt = "Pay"; once.triggerKind = .once; once.onceDate = String(ISO8601DateFormatter().string(from: Date().addingTimeInterval(3 * 86_400)).prefix(10))
+    s.automationEditingId = nil; s.automationStudioForm = once
+    wait { await s.saveAutomationStudio(); await s.saveAutomationStudio(); s.automationStudioForm.prompt = "Pay it"; await s.saveAutomationStudio() }
+    precondition(orders.count == 3 && orders[0] == orders[1] && orders[1] != orders[2], "\(orders)")
+    if case .success(let spec) = AutomationSpecBuilder.buildSpec(from: once, now: Date()) { precondition(spec["missedPolicy"] as? String == "run_once") } else { preconditionFailure("once") }
+    s.closeAutomationStudio(); s.automationOrder = nil; s.standIn = host.standIn
+
+    // A damaged chat is counted, not silently gone.
+    try! FileManager.default.createDirectory(at: ChatArchive.folder, withIntermediateDirectories: true)
+    let broken = ChatArchive.folder.appendingPathComponent("broken.json"); try! Data("{".utf8).write(to: broken)
+    _ = ChatArchive.list(); precondition(ChatArchive.unreadable == 1); try! FileManager.default.removeItem(at: broken); _ = ChatArchive.list()
 
     // A refused save keeps the owner's text, and another file is not opened over it.
     host.answer = { action, data in

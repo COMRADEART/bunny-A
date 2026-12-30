@@ -327,14 +327,17 @@ const cardNumber = (text: string) =>
   });
 /** The same in a file. Code and manuals are full of places for keys, so here a key needs its long random part. */
 const FILE_KEYS: readonly RegExp[] = [
-  /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----\s+[\w+/=:-]{16,}/,
+  /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----(?:\s|\\[nr])+[\w+/=:-]{16,}/,
   /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/, /\bgh[pousr]_[A-Za-z0-9]{30,}/, /\bgithub_pat_[A-Za-z0-9_]{30,}/, /\bglpat-(?=[\w-]*\d)[\w-]{20,}/, /\bxox[abprs]-(?=[\w-]*\d)[\w-]{20,}/,
-  /\bAIza[0-9A-Za-z_-]{30,}/, /\b[sr]k_live_[A-Za-z0-9]{16,}/, /\bxai-(?=\w*\d)[A-Za-z0-9]{20,}/, /\btskey-(?=[\w-]*\d)[\w-]{20,}/, /\bsk-(?=[\w-]*\d)(?=[\w-]*[A-Z])[\w-]{20,}/,
+  /\bAIza[0-9A-Za-z_-]{30,}/, /\b[sr]k_live_[A-Za-z0-9]{16,}/, /\bxai-(?=\w*\d)[A-Za-z0-9]{20,}/, /\btskey-(?=[\w-]*\d)[\w-]{20,}/, /\bsk-(?=[\w-]*\d)(?=[\w-]*[A-Z])[\w-]{20,}/, /\bsk-(?:or-v1-)?[0-9a-f]{32,}/,
+  /\bnpm_[A-Za-z0-9]{36}/, /\bhf_[A-Za-z0-9]{30,}/, /\bhooks\.slack\.com\/services\/\w+\/\w+\/\w{16,}/,
+  // An address with a name and a password in it, unless it is an example or this computer.
+  /:\/\/[^\s:/@'"`<>{}$]{1,100}:(?!(?:password|passwd|pass|pwd|secret|token|changeme|example|x+)@)[^\s:/@'"`<>{}$*]{4,200}@(?!localhost\b|127\.0\.0\.1\b|host\b|example\.)/i,
   /\bBearer\s+(?=[\w.~+/-]*\d)(?=[\w.~+/-]*[A-Za-z])[\w.~+/-]{24,}/, /\beyJ[\w-]{16,}\.[\w-]{16,}\.[\w-]{16,}/,
 ];
 export const holdsKey = (text: string) => FILE_KEYS.some((pattern) => pattern.test(text));
 /** Speaks of a password or a code without being clearly one: such a note is kept, but only on this computer. */
-export const speaksOfSecret = (text: string) => /\b(?:pass(?:word|code|phrase|wort|wörter|words)|kennwort|cvc|cvv|(?:my|mein|meine|card|bank|sim|phone|door) pin|pin(?=[ -]?(?:code|number|nummer)\b|\s*[:=]|\s+(?:is|ist|for|für|\d))|api[ _-]?keys?|(?:secret|private|access)[ _-]?(?:access )?keys?|(?:recovery|seed) (?:phrase|code|words)|(?:alarm|door|gate|entry|access|security|lock)[ -]?code)\b/i.test(text);
+export const speaksOfSecret = (text: string) => /\b(?:pass(?:word|code|phrase|wort|wörter|words)|kennwort|cvc|cvv|(?:my|mein|meine|card|bank|sim|phone|door) pin|pin(?=[^\n]*\b\d{3,8}\b)|\d{3,8}\b[^\n]*\bpin|pwd(?=\s*[:=]|\s+(?:is|ist)\b|\s+\S*\d)|pin(?=[ -]?(?:code|number|nummer)\b|\s*[:=]|\s+(?:is|ist|for|für|\d))|api[ _-]?keys?|(?:secret|private|access)[ _-]?(?:access )?keys?|(?:recovery|seed) (?:phrase|code|words)|(?:alarm|door|gate|entry|access|security|lock)[ -]?code)\b/i.test(text);
 export const looksSecret = (text: string) => SECRET_PATTERNS.some((pattern) => pattern.test(text)) || cardNumber(text);
 
 /**

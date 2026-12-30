@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 /** What the owner reads before allowing an action: the exact thing it touches, made by the Host from what will run. */
 
-const MOST = 600;
+const MOST = 4_000;
 /** Characters nobody can see, or that turn the reading direction around, are shown by their number. */
 export const visible = (text: string) =>
   text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|\p{Variation_Selector}|[\u00a0\u115f\u1160\u2800\u3164\uffa0]/gu, (char) => (char === "\n" ? "\u23ce" : char === "\t" ? "\u21e5" : `\\u{${char.codePointAt(0)!.toString(16)}}`));
@@ -38,7 +38,7 @@ export function requestTarget(action: string, params: Record<string, unknown>, s
   } else if (said("command")) target = [said("command")!, ...(Array.isArray(params.args) ? params.args : [])].map(word).join(" ");
   else {
     const places = ["path", "from", "source", "to", "destination", "target", "url", "app", "branch", "name", "title"].map((key) => said(key)).filter((one): one is string => !!one).map((one) => (one.includes("\u2192") ? JSON.stringify(one) : one));
-    if (places.length) target = [...new Set(places)].join(" \u2192 ");
+    if (places.length) target = `${action === "computer.type" ? `${(said("text") ?? "").length} characters into ` : ""}${[...new Set(places)].join(" \u2192 ")}`;
   }
   // Nothing known to name: what the action was given, rather than no word about it.
   if (!target && !action.startsWith("browser.")) { const given = Object.entries(params).filter(([key, value]) => key !== "cwd" && value !== undefined && value !== null && value !== ""); if (given.length) target = given.map(([key, value]) => `${key}: ${typeof value === "string" ? value : JSON.stringify(value)}`).join(", "); }

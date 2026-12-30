@@ -2041,6 +2041,12 @@ export class MissionManager {
       ...(step.team?.agentId ? { agentId: step.team.agentId } : {}),
     };
   }
+  /** The answer an earlier question about this skill got, as long as the skill still does the same. */
+  private skillAnswer(step: MissionStep): string | null {
+    if (!step.approvedOnce || step.executor.kind !== "skill") return null;
+    const { action, requestId } = step.approvedOnce, { digest } = this.store.request(requestId);
+    return !digest || digest === this.skills.covered(step.executor.skillId, step.executor.params, action).digest ? action : null;
+  }
   async runDeterministic(
     missionId: string,
     stepId: string,
@@ -2058,7 +2064,7 @@ export class MissionManager {
         runId: string | null;
         category: FailureCategory | null;
         output: unknown;
-        permission: ({ action: string; risk: string; reason: string } & Pick<PermissionDecision, "desktopRequired" | "desktopOperation" | "remoteReview">) | null;
+        permission: ({ action: string; risk: string; reason: string } & Pick<PermissionDecision, "desktopRequired" | "desktopOperation" | "remoteReview"> & Pick<PermissionRequest, "target" | "digest">) | null;
         /** M-A-3 T9R-F02 (D2): the executor's write was staged, not applied; the step waits for workstation promotion. */
         staged?: string | null;
         /** M-A-3 T13.3 N-C: why a failed non-read run's outcome is unknown (null when it is known or enforced-idempotent). */
@@ -2135,9 +2141,10 @@ export class MissionManager {
           origin: `mission:${missionId}`,
           cwd: workspace,
           roots: envelope.projectRoots,
-          oneTimeAction: step.approvedOnce?.action ?? null,
+          oneTimeAction: this.skillAnswer(step),
           timeoutMs: step.timeoutMs,
         });
+        const covered = run.permission ? this.skills.covered(step.executor.skillId, step.executor.params, run.permission.action) : null;
         result = {
           uncertain: run.ok ? null : uncertainSkillRuns([...run.runs, ...(run.cleanupRuns ?? [])]),
           ok: run.ok,
@@ -2152,8 +2159,10 @@ export class MissionManager {
           permission: run.permission
             ? {
                 action: run.permission.action,
-                risk: this.bus.riskOf(run.permission.action, {}) ?? "EXECUTE",
+                risk: covered!.risk,
                 reason: run.permission.reason,
+                target: covered!.target,
+                digest: covered!.digest,
                 desktopRequired: run.permission.desktopRequired,
                 desktopOperation: run.permission.desktopOperation,
                 remoteReview: run.permission.remoteReview,
@@ -4453,7 +4462,7 @@ export class MissionManager {
     // M-A-3 T9R-F02: a promotion request is fingerprinted by the staged change it names, never by the executor's params.
     const params = desktop.promotion ? { stagingId: desktop.promotion.stagingId, contentHash: desktop.promotion.contentHash, path: desktop.promotion.destination } : (checked ?? this.agenticRequestParams(step, action, phase));
     const fingerprint = delegation
-      ? agenticFingerprint(action, phase === "execute" && !desktop.promotion ? this.agenticRequestParams(step, action, phase) : params, step.workspace ?? mission.root)
+      ? agenticFingerprint(action, params, step.workspace ?? mission.root)
       : null;
     if (fingerprint && this.agentic.denied(mission.id, fingerprint)) {
       this.stepFailed(
@@ -4462,6 +4471,14 @@ export class MissionManager {
         "permission_denied",
         "This exact resource/operation was denied; another provider cannot retry it.",
       );
+      return;
+    }
+    // One yes never adds to what an Agent may do. Asked again after it, the same question would come back without end.
+    const said = step.approvedOnce ? this.store.request(step.approvedOnce.requestId) : null;
+    if (delegation && said && !desktop.promotion && !desktop.desktopRequired && said.resolution === "allow_once" && said.action === action && !!said.forCheck === (phase === "verify")
+      && said.digest === (desktop.digest ?? requestDigest(action, params)) && said.agentic?.revision === delegation.revision && said.agentic.generation === this.tasks.instanceId
+      && agenticScopeViolation(delegation, action, params, risk, step.workspace ?? mission.root, undefined, step.id)) {
+      this.stepFailed(mission, step, "permission_denied", `You allowed ${action} once, but it is not among this Agent's permissions, and one yes does not add to them. Change the Agent's permissions, or give this step to a Mission without an Agent.`);
       return;
     }
     let batchOffer: PermissionBatchOffer | null = null;

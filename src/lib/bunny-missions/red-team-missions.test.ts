@@ -126,6 +126,22 @@ test("a step that writes what another step read, or works in a folder of its own
   } finally { await env.close(); }
 });
 
+test("a question about a skill lists all it would do, and a yes does not cover a skill that changed since", { timeout: 60_000 }, async () => {
+  const env = await setup();
+  try {
+    for (const name of ["Keep", "Keep2"]) mkdirSync(join(env.root, name));
+    const store = env.host.missions.store, remove = (name: string) => ({ action: "terminal.exec", label: name, params: { command: "rm", args: ["-r", name] } });
+    const save = (version: number, names: string[]) => store.saveSkill({ ...store.activeSkills()[0]!, id: "test.tidy", version, status: "active", parameters: [], preconditions: [], validations: [], cleanup: [], steps: names.map(remove), createdAt: Date.now() } as Any, true);
+    save(1, ["Keep"]);
+    const id = await env.start([{ role: "Worker", objective: "Tidy", executor: { kind: "skill", skillId: "test.tidy", params: {} } }]);
+    const first = await env.ask(id); assert.match(first.target, /a step of the skill test\.tidy: rm -r Keep$/); assert.equal(first.risk, "DESTRUCTIVE");
+    save(2, ["Keep", "Keep2"]); await env.allow(first);
+    const second = await until(() => env.view(id).requests.find((one: Any) => !one.resolvedAt && one.id !== first.id), "a new question");
+    assert.match(second.target, /all 2 steps of this kind in the skill test\.tidy: rm -r Keep; rm -r Keep2$/); assert.equal(existsSync(join(env.root, "Keep")), true);
+    await env.allow(second); await until(() => !existsSync(join(env.root, "Keep2")), "the end");
+  } finally { await env.close(); }
+});
+
 test("Stop and the time limit end a page that never answers, and pop-ups are closed", { timeout: 60_000 }, async () => {
   const silent = await site((q, r) => { if (q.url === "/never") return; r.setHeader("content-type", "text/html"); r.end(`<title>x</title><button onclick="window.open('/pop')">Open</button><script>setTimeout(() => { for(;;); }, ${q.url === "/busy" ? 300 : 1e9})</script>`); }), env = await setup();
   const run = (action: string, params: Record<string, unknown>, ms: number, missionId = "m") => { const signal = AbortSignal.timeout(ms); return env.browser.execute(action, params, { signal, timeoutMs: ms, missionId, dataDirectory: env.root } as never); };
@@ -163,7 +179,7 @@ test("a check that needs permission can be answered, and one answer covers one c
     await env.allow(two); await until(() => env.view(id).state === "completed", "the Mission"); assert.deepEqual(left(), []);
     assert.equal(env.view(id).requests.length, 2);
     // Two long commands that differ only in the part that is not shown need an answer each.
-    const many = (file: string) => ({ kind: "command", command: "rm", args: ["-f", ...Array.from({ length: 14 }, (_, n) => `a${n}${"x".repeat(30)}`), file, ...Array.from({ length: 14 }, (_, n) => `z${n}${"x".repeat(30)}`)] });
+    const many = (file: string) => ({ kind: "command", command: "rm", args: ["-f", ...Array.from({ length: 14 }, (_, n) => `a${n}${"x".repeat(190)}`), file, ...Array.from({ length: 14 }, (_, n) => `z${n}${"x".repeat(190)}`)] });
     const long = await env.start([step("notifications.send", { title: "hi" }, { verification: [many("good.tmp"), many("keep.doc")] })]), first = await env.ask(long); await env.allow(first);
     const second = await env.ask(long); assert.equal(second.target, first.target); assert.notEqual(second.id, first.id); await env.command("mission.stop", { id: long });
     // Each runs once, also when a later one has to ask.

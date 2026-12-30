@@ -2083,7 +2083,8 @@ async function openHost(
       const wait = limiter.take(device.id);
       if (wait !== null)
         return json(res, { error: "Too many requests from this device. Try again shortly.", code: "RATE_LIMITED", retryAfterMs: wait }, 429, { "retry-after": String(Math.max(1, Math.ceil(wait / 1000))) });
-      presence.touch(device.id, path.pathname);
+      // Paused, the Host no longer waits for the database at every request.
+      if (!presence.touch(device.id, path.pathname)) containment.pause();
     }
     let action = "";
     let operationId: string | null = null;

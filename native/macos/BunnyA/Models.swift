@@ -96,7 +96,7 @@ func plainLine(_ text: String) -> String {
 }
 /// The whole of a text that waits for a yes: what cannot be seen, or turns the reading direction around, is shown by its number.
 func shownText(_ text: String) -> String {
-    text.unicodeScalars.map { char in
+    text.replacingOccurrences(of: "\r\n", with: "\n").unicodeScalars.map { char in
         let hidden = [.control, .format, .lineSeparator, .paragraphSeparator].contains(char.properties.generalCategory) && !"\n\t\u{200D}".unicodeScalars.contains(char)
         return hidden || ["\u{115F}", "\u{1160}", "\u{2800}", "\u{3164}", "\u{FFA0}"].contains(char) ? "\\u{\(String(char.value, radix: 16))}" : String(char)
     }.joined()
@@ -690,11 +690,16 @@ enum ChatArchive {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
-    /// Newest first. A file that cannot be read is left alone and not listed.
+    /// How many files the last look could not read.
+    static private(set) var unreadable = 0
+
+    /// Newest first. A file that cannot be read is left alone and counted.
     static func list() -> [SavedChat] {
         let urls = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        return urls.filter { $0.pathExtension == "json" }
-            .compactMap { url in (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(SavedChat.self, from: $0) } }
+        let files = urls.filter { $0.pathExtension == "json" }
+        let chats = files.compactMap { url in (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(SavedChat.self, from: $0) } }
+        unreadable = files.count - chats.count
+        return chats
             .filter { !$0.messages.isEmpty || $0.composer?.hasDraft == true }
             .sorted { $0.updatedAt > $1.updatedAt }
     }

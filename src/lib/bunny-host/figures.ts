@@ -46,7 +46,7 @@ function figuresOf(text: string, source = false): Figure[] {
   const found: Figure[] = [];
   const clean = text.replace(/\b([ap])\.\s?m\b\.?/gi, "$1m").replace(/^[^\S\n]*\d{1,2}[.)][^\S\n]+/gm, "").replace(/\b(\d{1,2}):00\b/g, "$1")
     .replace(/([$€£]\d+(?:[.,]\d+)*)(m|bn|k)\b/g, (_whole, sum: string, size: string) => `${sum} ${size === "m" ? "million" : size === "bn" ? "billion" : "thousand"}`)
-    .replace(source ? /\btwice\b/gi : /(?!)/, "2 times")
+    .replace(source ? /\btwice\b/gi : /(?!)/, "2 times").replace(source ? /\btwo(?= (?:tablet|pill|capsule|drop|time)s\b)/gi : /(?!)/, "2")
     .replace(/([$€£])(\d+(?:[.,]\d+)*)(\s+(?:thousand|million|billion|trillion)\b)?/gi, (_whole, money: string, raw: string, size = "") => `${raw}${size} ${unitOf(money)}`)
     .replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, (whole, year: string, month: string, day: string) => (MONTHS[Number(month) - 1] ? `${MONTHS[Number(month) - 1]} ${day}, ${year}` : whole))
     .replace(/\b(\p{L}+)(?=[ -](\p{L}+))/gu, (word, _same: string, next: string) => (COUNTED.has(word.toLowerCase()) && unitOf(next) ? String(COUNTED.get(word.toLowerCase())) : word));

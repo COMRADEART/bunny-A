@@ -138,6 +138,7 @@ final class AppStore: ObservableObject {
     @Published var automationStudioPreview: [String: Any]? = nil
     @Published var automationStudioPreviewBusy = false
     @Published var automationStudioError: String? = nil
+    var automationOrder: (form: AutomationStudioForm, id: String)? = nil
 
     var standIn: HostStandIn? = nil
     /// Tests put a faster clock and a shorter pause here.
@@ -216,6 +217,7 @@ final class AppStore: ObservableObject {
     /// Another file the owner wants to open while this one is not saved.
     @Published var skyDrivePendingOpen: String? = nil
     @Published var skyDriveTrashAsked = false
+    private var skyDriveSaving = false
     var skyDriveUnsaved: Bool { !skyDriveSelectedPath.isEmpty && skyDriveFileEncoding == "utf8" && skyDriveFileContent != skyDriveSavedContent }
     @Published var skyDriveFileSha256: String = ""
     @Published var skyDriveFileEncoding: String = "utf8"
@@ -1090,16 +1092,20 @@ final class AppStore: ObservableObject {
     /// Unsaved text would be gone with the file, also when it comes back from the Trash: that is asked first.
     func trashSkyDriveFile(discard: Bool = false) async {
         if skyDriveUnsaved && !discard { skyDriveTrashAsked = true; return }
-        let target = skyDriveSelectedPath
+        let target = skyDriveSelectedPath, text = skyDriveFileContent
         let res = await sendCommand("skydrive.delete", data: ["path": target])
         guard res.ok else { showToast("Not moved to Trash: \(res.error ?? "Bunny did not say why.")"); return }
-        if skyDriveSelectedPath == target { skyDriveSelectedPath = ""; skyDriveFileContent = ""; skyDriveFileVersions = [] }
+        // Typed meanwhile: that text stays, and can still be saved as a copy.
+        if skyDriveSelectedPath == target && skyDriveFileContent == text { skyDriveSelectedPath = ""; skyDriveFileContent = ""; skyDriveFileVersions = [] }
         showToast("Moved /\(target) to Trash")
         await loadSkyDrive()
         await refreshState()
     }
     /// Saves the open file. When the Host refuses, the owner's text stays in the editor.
     func saveSkyDriveFile() async {
+        guard !skyDriveSaving else { return }
+        skyDriveSaving = true
+        defer { skyDriveSaving = false }
         let path = skyDriveSelectedPath, text = skyDriveFileContent
         var payload: [String: Any] = ["path": path, "content": text, "encoding": "utf8"]
         if !skyDriveFileSha256.isEmpty { payload["expectedSha256"] = skyDriveFileSha256 }

@@ -96,8 +96,10 @@ const isSecretFile = (path: string) => {
 };
 const SETTINGS_FILE = /\.(?:json|ya?ml|toml|ini|env|conf|cfg|properties|xml)$/i;
 /** Settings with a value behind the name of a key: letters and digits mixed, and not the number of a version. In code such names are everywhere and mean nothing. */
-const KEY_LINE = /(?:^|[{,])[^\S\n]*["'<]?[\w.-]{0,60}(?:password|passwd|secret|token|api[_-]?key|private[_-]?key)["']?[^\S\n]*[:=>][^\S\n]*["']?(?![\^~>=v]*\d+\.\d)(?=[^\s"']*\d)(?=[^\s"']*[a-z])[^\s"'<>{}$*]{6,}/im;
-const holdsKeys = (path: string, text: string) => holdsKey(text) || (SETTINGS_FILE.test(path) && KEY_LINE.test(text));
+const KEY_LINE = /(?:^|[{,;])[^\S\n]*(?:- +)?["'<]?[\w.-]{0,60}(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?key)["']?[^\S\n]*[:=>][^\S\n]*["']?(?![\^~>=v]*\d+\.\d)(?=[^\s"']*\d)(?=[^\s"']*[a-z])[^\s"'<>{}$*]{6,}/im;
+/** A password can also be a plain word or number. A translation of the word itself, or the type of a field, is none. */
+const PASSWORD_LINE = /(?:^|[{,;])[^\S\n]*(?:- +)?["'<]?[\w.-]{0,60}(?:password|passwd)["']?[^\S\n]*[:=>][^\S\n]*["']?(?![^\s"']*(?:pass|kennw|contrase|wachtw|senha|parola|heslo|salasana|adgangsk|l.senord))(?!(?:string|boolean|number|integer|required|optional|undefined|object|secret|hidden|disabled|enabled|varchar|unknown)\b)[^\s"'<>{}$*,;]{6,}["']?[^\S\n]*(?:[,;}<]|$)/im;
+const holdsKeys = (path: string, text: string) => holdsKey(text) || (SETTINGS_FILE.test(path) && (KEY_LINE.test(text) || PASSWORD_LINE.test(text)));
 const BLOCKED_EXTENSIONS = new Set([".pem", ".key", ".p12", ".pfx", ".jks", ".sqlite", ".db", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov", ".zip", ".dmg", ".exe", ".dll", ".dylib", ".bin"]);
 const IGNORED_DIRS = new Set([".git", "node_modules", "dist", "build", ".next", "target", "__pycache__", ".venv", ".idea"]);
 

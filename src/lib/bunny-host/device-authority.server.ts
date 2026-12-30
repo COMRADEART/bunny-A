@@ -290,9 +290,10 @@ export class DevicePresence {
     this.db = db;
     this.intervalMs = intervalMs;
   }
-  touch(deviceId: string, action: string, now = Date.now()) {
+  /** False when it could not be saved just now. */
+  touch(deviceId: string, action: string, now = Date.now()): boolean {
     const last = this.written.get(deviceId) ?? 0;
-    if (now - last < this.intervalMs) return;
+    if (now - last < this.intervalMs) return true;
     this.written.delete(deviceId);
     this.written.set(deviceId, now);
     if (this.written.size > 1000) this.written.delete(this.written.keys().next().value!);
@@ -305,8 +306,9 @@ export class DevicePresence {
     } catch (error) {
       // When it was last seen is not worth refusing what a phone asks, least of all its sign-out.
       if (!passingFault(error)) throw error;
-      this.written.delete(deviceId);
+      return false;
     }
+    return true;
   }
   lastSeen(deviceId: string): number | null {
     const row = this.db.prepare("SELECT last_seen_at AS at FROM device_presence WHERE device_id=?").get(deviceId) as

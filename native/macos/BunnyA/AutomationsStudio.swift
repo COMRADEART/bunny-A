@@ -117,6 +117,8 @@ struct AutomationStudioForm: Equatable {
     var onceDate: String = AutomationStudioForm.defaultOnceDate()
     var projectId: String = "personal"
     var timeZone: String = TimeZone.current.identifier
+    /// What an automation being changed was started with; the Studio does not show it.
+    var missedPolicy: String? = nil
 
     static let goalHourOptions: [(hours: Double, label: String)] = [
         (0.5, "30 min"),
@@ -449,7 +451,8 @@ enum AutomationSpecBuilder {
             "goal": NSNull(),
             "trigger": trigger,
             "action": action,
-            "missedPolicy": "skip",
+            // A one-time reminder that the Mac slept through still comes.
+            "missedPolicy": form.missedPolicy ?? (form.triggerKind == .once ? "run_once" : "skip"),
             "maxRunsPerDay": maxRunsPerDay,
             "expiresAt": expiresAt,
         ]
@@ -466,6 +469,7 @@ enum AutomationSpecBuilder {
         var result = AutomationStudioForm()
         result.title = jsonStr(row, "title")
         result.projectId = jsonStr(row, "projectId", default: "personal")
+        result.missedPolicy = summary["missedPolicy"] as? String
 
         switch actionType {
         case "remind":

@@ -1,9 +1,10 @@
+import { requestDigest, requestTarget, visible } from "./request-target.ts";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import type { CapabilityBus, CapabilityRequest } from "./capabilities/bus.server.ts";
+import { RANK, type CapabilityBus, type CapabilityRequest } from "./capabilities/bus.server.ts";
 import type { MissionStore } from "./store.server.ts";
-import type { CapabilityRun, PermissionDecision, Skill, SkillStep, SkillValidation } from "./types.ts";
+import type { CapabilityRun, PermissionDecision, RiskClass, Skill, SkillStep, SkillValidation } from "./types.ts";
 
 const builtin = (skill: Omit<Skill, "version" | "provenance" | "status" | "previousVersion" | "reliability" | "createdAt">): Skill => ({ ...skill, version: 1, provenance: "builtin", status: "active", previousVersion: null, reliability: { runs: 0, successes: 0, lastSuccessAt: null, lastFailureAt: null }, createdAt: 0 });
 export const BUILTIN_SKILLS: Skill[] = [
@@ -86,6 +87,18 @@ export class SkillLibrary {
       if (condition.kind === "capability_available" && !["available", "degraded"].includes(this.bus.availability(condition.action))) return `${condition.action} is ${this.bus.availability(condition.action)}.`;
     }
     return null;
+  }
+  /** Everything a yes to `action` covers in one run: every step and clean-up of that kind, as it will run. */
+  covered(id: string, input: Record<string, unknown>, action: string): { target: string; digest: string; risk: RiskClass } {
+    const skill = this.get(id), params = this.params(skill, input);
+    const all = [...skill.steps, ...skill.cleanup].filter((step) => step.action === action).map((step) => fill(step.params, params) as Record<string, unknown>);
+    const risks = all.map((one) => this.bus.riskOf(action, one) ?? "DESTRUCTIVE");
+    const names = all.map((one) => requestTarget(action, one, null) ?? action);
+    return {
+      target: `${names.length > 1 ? `all ${names.length} steps of this kind in` : "a step of"} the skill ${visible(skill.id)}: ${names.join("; ")}`,
+      digest: requestDigest(action, { skill: id, version: skill.version, steps: all }),
+      risk: risks.sort((one, two) => RANK.indexOf(two) - RANK.indexOf(one))[0] ?? "DESTRUCTIVE",
+    };
   }
   /** Runs the active (or a given) version. `request` supplies the mission context for every action. */
   async run(id: string, input: Record<string, unknown>, request: Omit<CapabilityRequest, "action" | "params">, version?: number): Promise<SkillRunResult> {

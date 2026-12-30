@@ -73,7 +73,7 @@ export type CapabilityRequest = {
 };
 export type CapabilityOutcome = { decision: PermissionDecision; run: CapabilityRun | null; result: CapabilityResult | null; artifactIds: string[] };
 
-const RANK: RiskClass[] = ["READ", "WRITE", "EXECUTE", "EXTERNAL_SIDE_EFFECT", "DESTRUCTIVE"];
+export const RANK: RiskClass[] = ["READ", "WRITE", "EXECUTE", "EXTERNAL_SIDE_EFFECT", "DESTRUCTIVE"];
 /** Actions that change project files (or what a running program would load). */
 const MUTATIONS = new Set(["filesystem.write", "filesystem.delete", "git.commit", "git.merge", "git.worktree_add", "git.worktree_remove", "browser.download"]);
 const STATUS_FOR: Record<Exclude<CapabilityAvailability, "available" | "degraded">, CapabilityResult["status"]> = { unavailable: "unavailable", unconfigured: "unconfigured", unsupported: "unsupported" };
