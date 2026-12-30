@@ -174,7 +174,19 @@ function withoutOptions(command: string, args: string[]): string[] | null {
   }
   return args.slice(at);
 }
-const DESTRUCTIVE_GIT = [/^reset$/, /^clean$/, /^push$/, /^rebase$/, /^checkout$/, /^restore$/, /^branch$/, /^filter-branch$/, /^update-ref$/, /^gc$/, /^prune$/];
+/** What git and npm do without asking again. Everything else asks: a list of the harmful ones always misses some. */
+const PLAIN_GIT = new Set("status diff log show blame grep ls-files ls-tree rev-parse rev-list describe cat-file shortlog name-rev merge-base diff-tree for-each-ref count-objects version help add commit init mv fetch clone merge".split(" "));
+const PLAIN_NPM = new Set("run run-script test t start ls list ll view info show outdated pack help why explain root prefix version".split(" "));
+function gitAsks([sub, ...rest]: string[], given: string[]): boolean {
+  if (!sub) return false;
+  // "-c alias.x=!rm" and the like make git start any program.
+  if (given.some((arg, at) => (arg === "-c" && !/^user\.(?:name|email)=/.test(given[at + 1] ?? "") && at < given.indexOf(sub)) || /^--(?:config-env|exec-path|output|upload-pack|ext-diff)\b/.test(arg))) return true;
+  if (sub === "worktree") return !["list", "add"].includes(rest[0] ?? "");
+  if (sub === "stash") return !["list", "show"].includes(rest[0] ?? "");
+  if (sub === "tag") return rest.length > 0 && !["-l", "--list"].includes(rest[0]!);
+  if (sub === "remote") return rest.length > 0 && rest[0] !== "-v";
+  return !PLAIN_GIT.has(sub);
+}
 export class TerminalCapability implements CapabilityAdapter {
   manifest = {
     id: "terminal", version: "1.0.0", description: "Run one executable with an argument list (no shell) inside an approved folder.", locality: "local" as const, platforms: "any" as const,
@@ -194,12 +206,16 @@ export class TerminalCapability implements CapabilityAdapter {
     if (!args) return "DESTRUCTIVE";
     if (/^(?:ba|z|da|k|fi|c|tc)?sh$|^(?:cmd|powershell|pwsh)$/.test(command) && given.some((arg) => /^[-/]\w*c/i.test(arg))) return "DESTRUCTIVE";
     if (command === "find" && given.some((arg) => /^-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)$/.test(arg))) return "DESTRUCTIVE";
-    if (["env", "xargs", "sudo", "nohup", "nice", "time", "command"].includes(command) && given.length) return "DESTRUCTIVE";
-    if (command.endsWith("git") && args.length && DESTRUCTIVE_GIT.some((pattern) => pattern.test(args[0]))) return "DESTRUCTIVE";
-    if (command.endsWith("git") && args[0] === "push") return "EXTERNAL_SIDE_EFFECT";
-    if (/(^|[\\/])(rm|rmdir|del|format|shutdown|reg|diskpart|takeown|icacls|sc|bcdedit|cipher)$/.test(command)) return "DESTRUCTIVE";
-    if (["npm", "npx"].includes(command) && ["publish", "unpublish", "login", "adduser", "token", "deprecate", "owner"].includes(args[0] ?? "")) return "EXTERNAL_SIDE_EFFECT";
-    if (["npm", "npx"].includes(command) && ["install", "i", "uninstall", "ci", "update"].includes(args[0] ?? "")) return "EXTERNAL_SIDE_EFFECT";
+    if (["env", "xargs", "sudo", "doas", "nohup", "nice", "time", "command", "timeout", "gtimeout", "caffeinate", "stdbuf", "setsid", "chroot", "script", "unbuffer"].includes(command) && given.length) return "DESTRUCTIVE";
+    if (command.endsWith("git") && gitAsks(args, given)) return "DESTRUCTIVE";
+    if (command === "rsync" && given.some((arg) => /^--(?:del|remove-source)/.test(arg))) return "DESTRUCTIVE";
+    if (/(^|[\\/])(rm|rmdir|unlink|shred|truncate|dd|trash|del|format|shutdown|reg|diskpart|takeown|icacls|sc|bcdedit|cipher)$/.test(command)) return "DESTRUCTIVE";
+    if (command === "npm" && args.length && (!PLAIN_NPM.has(args[0]!) || (args[0] === "version" && args.length > 1))) return "EXTERNAL_SIDE_EFFECT";
+    // npx, bunx and uvx fetch a program from the internet when it is not there.
+    if ((command === "npx" && !given.some((arg) => /^--no(?:-install)?$/.test(arg)) && args.length) || ["bunx", "uvx", "pnpx"].includes(command)) return "EXTERNAL_SIDE_EFFECT";
+    if (["yarn", "pnpm", "bun"].includes(command) && /^(?:$|-|publish|unpublish|add|install|i$|remove|rm$|dlx|x$|create|npm|login|logout|up|update|upgrade|link|import|exec|global|config|set)/.test(given[0] ?? "")) return "EXTERNAL_SIDE_EFFECT";
+    if (["ssh", "scp", "sftp"].includes(command)) return "EXTERNAL_SIDE_EFFECT";
+    if (command === "gh" && !["view", "list", "status", "diff", "checks"].includes(given[1] ?? "") && given[0] !== "--version") return "EXTERNAL_SIDE_EFFECT";
     return null;
   }
   async execute(_action: string, params: Record<string, unknown>, context: ExecutionContext): Promise<CapabilityResult> {

@@ -289,6 +289,8 @@ export type PermissionRequest = {
   resolution: "allow_once" | "allow_batch" | "deny" | null;
   /** Host-made: what exactly the action would touch, with invisible characters shown. */
   target?: string;
+  /** SHA-256 of the whole action: `target` is shortened for reading, this is not. */
+  digest?: string;
   /** Asked by a check after the work: the answer then covers this one check only. */
   forCheck?: true;
   resolvedBy: string | null;

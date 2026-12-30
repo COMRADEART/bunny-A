@@ -5,6 +5,7 @@ import type { CapabilityAdapter, ExecutionContext } from "./bus.server.ts";
 import { approvedOrigin, blockedHost, checkingProxy, safeUrl, type NetworkOptions } from "./browser-network.server.ts";
 import { operationContract } from "../cross-app.ts";
 import { locatorOf } from "../request-target.ts";
+import { before as stepsBefore, stillNeeded, type PlanStep } from "./browser-tabs.ts";
 import { HostContainment, type SafeError } from "../../bunny-host/failure.server.ts";
 import type { BrowserLive, LiveOwner, LivePage } from "./browser-live.server.ts";
 export { blockedHost, safeUrl } from "./browser-network.server.ts";
@@ -18,6 +19,7 @@ type PwPage = {
   waitForLoadState(state: string, options: { timeout: number }): Promise<void>;
   waitForEvent(event: "download", options: { timeout: number }): Promise<PwDownload>;
   on(event: "download", handler: (download: PwDownload) => void): void;
+  opener(): Promise<PwPage | null>;
 };
 type PwHandle = { evaluate<T>(fn: (node: Element) => T): Promise<T>; click(options: { timeout: number }): Promise<void>; fill(text: string, options: { timeout: number }): Promise<void>; press(key: string, options: { timeout: number }): Promise<void> };
 type PwDownload = { suggestedFilename(): string; saveAs(path: string): Promise<void>; cancel(): Promise<void>; url(): string };
@@ -64,6 +66,11 @@ export class BrowserCapability implements CapabilityAdapter {
   private wanted = new Set<PwPage>();
   /** Whether one of these Missions waits for an answer: its page then stays open. */
   asked: ((missionIds: string[]) => boolean) | null = null;
+  /** The steps of a Mission, to tell which tab belongs to which branch of its plan. */
+  plan: ((missionId: string) => PlanStep[]) | null = null;
+  private users = new Map<string, Set<string>>();
+  /** Clicks under way: the first page that a site opens because of one belongs to it. */
+  private clicks = new Map<PwPage, { who: string; stepId: string | null; opened: (page: PwPage) => void; taken: boolean; closed: number }>();
   /** Pages that Bunny opened. Any other one was opened by a website. */
   private opened = new WeakSet<PwPage>();
   /** The owner's view of the work, and whose work it is when no Mission is named. */
@@ -130,7 +137,7 @@ export class BrowserCapability implements CapabilityAdapter {
           });
           for (const page of context.pages()) await page.close().catch(() => {});
           // Pages that a site opens by itself are in no step and no list, and would go on working unseen.
-          context.on("page", (page) => { void Promise.allSettled([...this.acquiring]).then(() => { if (!this.opened.has(page)) return page.close(); }).catch(() => undefined); });
+          context.on("page", (page) => { void Promise.allSettled([...this.acquiring]).then(() => this.unasked(page)).catch(() => undefined); });
           this.context = context; return context;
         } catch (error) {
           // A browser may have launched before route setup failed; do not lose ownership of it.
@@ -144,18 +151,46 @@ export class BrowserCapability implements CapabilityAdapter {
     return this.starting;
   }
   keepAlive() { if (this.idle) clearTimeout(this.idle); this.idle = setTimeout(() => this.asked?.([...new Set(this.owners.values())]) ? this.keepAlive() : this.containment.background({subsystem:"browser"},()=>this.close(),undefined,"SUBSYSTEM_FAILURE"), 5 * 60_000); this.idle.unref?.(); }
-  page(tabId?: unknown, who = "", fresh = false): Promise<{ id: string; page: PwPage }> {
+  /** A page that a site opened: the first one after a click of Bunny is where the site went on, any other is closed. */
+  private async unasked(page: PwPage): Promise<void> {
+    if (this.opened.has(page)) return;
+    const from = await page.opener().catch(() => null); // unknown for links with "noopener"
+    const click = from ? this.clicks.get(from) : this.clicks.size === 1 ? [...this.clicks.values()][0] : undefined;
+    if (!click || click.taken || this.network.allowedOrigins) { if (click) click.closed++; return page.close(); }
+    click.taken = true; this.opened.add(page); click.opened(page);
+  }
+  private add(page: PwPage, who: string, stepId: string | null): string {
+    const id = crypto.randomUUID().slice(0, 8);
+    // A file that no step asked for is not taken.
+    page.on("download", (download) => { if (!this.wanted.has(page)) void download.cancel().catch(() => undefined); });
+    this.tabs.set(id, page); this.owners.set(id, who); this.use(id, who, stepId);
+    return id;
+  }
+  private use(id: string, who: string, stepId: string | null) {
+    this.current = id; this.own.set(who, id);
+    // The newest last: a step that went on to another page works there.
+    if (stepId) { const users = this.users.get(id) ?? new Set<string>(); users.delete(stepId); users.add(stepId); this.users.delete(id); this.users.set(id, users); }
+  }
+  /** The tab of this step: its own, else that of the nearest step before it. To open an address, only one nobody else counts on. */
+  private tabOf(who: string, stepId: string | null, opening = false): string | null {
+    const plan = stepId && !this.network.allowedOrigins ? this.plan?.(who) ?? [] : [];
+    if (!stepId || !plan.some((step) => step.id === stepId)) return this.own.get(who) ?? null;
+    const mine = [...this.tabs].filter(([id, page]) => this.owners.get(id) === who && !page.isClosed()).map(([id]) => id).reverse();
+    const order = [...this.users.keys()].reverse();
+    let found: string | null = null;
+    for (const one of [stepId, ...stepsBefore(plan, stepId)]) { found = order.find((id) => mine.includes(id) && this.users.get(id)!.has(one)) ?? null; if (found) break; }
+    if (!opening) return found ?? (mine.length === 1 ? mine[0]! : null);
+    return [found, ...mine].find((id) => id && !stillNeeded(plan, this.users.get(id) ?? new Set(), stepId)) ?? null;
+  }
+  page(tabId?: unknown, who = "", fresh = false, stepId: string | null = null, opening = false): Promise<{ id: string; page: PwPage }> {
     const acquiring = (async () => {
       const context = await this.ensure();
-      const id = fresh ? null : typeof tabId === "string" && tabId ? tabId : this.own.get(who);
-      if (id && this.owners.get(id) === who && this.tabs.has(id) && !this.tabs.get(id)!.isClosed()) { this.current = id; this.own.set(who, id); return { id, page: this.tabs.get(id)! }; }
+      const id = fresh ? null : typeof tabId === "string" && tabId ? tabId : this.tabOf(who, stepId, opening);
+      if (id && this.owners.get(id) === who && this.tabs.has(id) && !this.tabs.get(id)!.isClosed()) { this.use(id, who, stepId); return { id, page: this.tabs.get(id)! }; }
       if (typeof tabId === "string" && tabId) throw new Error(`Unknown or closed tab ${tabId}.`);
       if (this.network.allowedOrigins && this.tabs.size >= 3) throw new Error("Mission tab limit reached.");
       const page = await this.newPage(context);
-      const created = crypto.randomUUID().slice(0, 8);
-      // A file that no step asked for is not taken.
-      page.on("download", (download) => { if (!this.wanted.has(page)) void download.cancel().catch(() => undefined); });
-      this.tabs.set(created, page); this.owners.set(created, who); this.own.set(who, created); this.current = created; return { id: created, page };
+      return { id: this.add(page, who, stepId), page };
     })();
     this.acquiring.add(acquiring);
     void acquiring.then(() => this.acquiring.delete(acquiring), () => this.acquiring.delete(acquiring));
@@ -175,7 +210,7 @@ export class BrowserCapability implements CapabilityAdapter {
   }
   private forget(id: string) {
     const who = this.owners.get(id);
-    this.tabs.delete(id); this.owners.delete(id); this.sites.delete(id);
+    this.tabs.delete(id); this.owners.delete(id); this.sites.delete(id); this.users.delete(id);
     if (who !== undefined && this.own.get(who) === id) this.own.delete(who);
     if (this.current === id) this.current = null;
   }
@@ -188,8 +223,11 @@ export class BrowserCapability implements CapabilityAdapter {
     catch { void this.close().catch(() => undefined); }
   }
   /** Where a click or text of this Mission would go, for the question to the owner. */
-  siteFor(missionId: string): string | null {
-    const id = this.own.get(missionId) ?? this.sessions.get(missionId)?.current ?? "";
+  siteFor(missionId: string, stepId: string | null = null, asking = false): string | null {
+    const id = this.tabOf(missionId, stepId) ?? this.sessions.get(missionId)?.current ?? "";
+    // The question names the site the page is on now, and from then on only that one counts.
+    const now = asking ? siteOf(this.tabs.get(id)?.url() ?? "") : "";
+    if (now) this.sites.set(id, now);
     return this.sites.get(id) ?? this.sessions.get(missionId)?.sites.get(id) ?? null;
   }
   /**
@@ -197,15 +235,16 @@ export class BrowserCapability implements CapabilityAdapter {
    * cannot receive the click or the text. A page that left by itself for another site gets neither.
    */
   private async on(id: string, locator: PwLocator, timeout: number, act: (element: PwHandle) => Promise<void>): Promise<void> {
+    // Taken before the wait: a page that leaves while Bunny looks for the element does not count as the right one.
+    const site = this.sites.get(id);
     for (let left = 3; ; left--) {
-      try { return await act(await this.hold(id, locator, timeout)); }
+      try { return await act(await this.hold(id, locator, timeout, site)); }
       // The page drew the element anew before anything happened to it: look for it again.
       catch (error) { if (left <= 1 || !/not attached|detached from/i.test(error instanceof Error ? error.message : "")) throw error; }
     }
   }
-  private async hold(id: string, locator: PwLocator, timeout: number): Promise<PwHandle> {
+  private async hold(id: string, locator: PwLocator, timeout: number, before = this.sites.get(id)): Promise<PwHandle> {
     const handle = await locator.elementHandle({ timeout });
-    const before = this.sites.get(id);
     const now = siteOf(await handle.evaluate((node) => (node.ownerDocument.defaultView ?? window).location.href));
     if (!this.network.allowedOrigins && before && !sameSite(before, now)) throw new Error(`The page went from ${before} to ${now || "another place"} by itself, so nothing was clicked or typed. Open the right address in a step of its own.`);
     return handle;
@@ -287,14 +326,30 @@ export class BrowserCapability implements CapabilityAdapter {
   }
   private async run(action: string, params: Record<string, unknown>, context: ExecutionContext, shows?: (page: LivePage, browser: string) => void): Promise<CapabilityResult> {
     const who = context.missionId ?? "";
-    const acquire = async (tabId?: unknown, fresh = false) => { const got = await this.page(tabId, who, fresh); context.signal.throwIfAborted(); shows?.(got.page as unknown as LivePage, this.channel ?? ""); return got; };
+    const acquire = async (tabId?: unknown, fresh = false, opening = false) => { const got = await this.page(tabId, who, fresh, context.stepId, opening); context.signal.throwIfAborted(); shows?.(got.page as unknown as LivePage, this.channel ?? ""); return got; };
     context.signal.throwIfAborted();
     this.keepAlive();
     const timeout = Math.min(context.timeoutMs, 60_000);
     /** Bunny itself brought the tab here. */
     const arrived = (id: string, page: PwPage) => { const site = siteOf(page.url()); if (site) this.sites.set(id, site); };
-    if (NEEDS_PAGE.has(action) && !params.tabId && !this.tabs.has(this.own.get(who) ?? "")) throw new Error("No page is open. Open an address first.");
+    if (NEEDS_PAGE.has(action) && !params.tabId && !this.tabs.has(this.tabOf(who, context.stepId) ?? "")) throw new Error([...this.owners.values()].filter((one) => one === who).length > 1 ? "Several pages are open. Make this step depend on the step that opened its page." : "No page is open. Open an address first.");
     const evidenceOf = async (page: PwPage) => ({ url: page.url(), title: await page.title().catch(() => ""), retrievedAt: new Date().toISOString() });
+    /** Clicks, and goes on in the page the site opened for it, if it opened one. */
+    const clicking = async (id: string, page: PwPage, act: () => Promise<void>) => {
+      let opened!: (page: PwPage) => void; const other = new Promise<PwPage>((done) => { opened = done; });
+      const click = { who, stepId: context.stepId, opened, taken: false, closed: 0 };
+      this.clicks.set(page, click);
+      let next: PwPage | null = null;
+      try { await act(); next = await Promise.race([other, new Promise<null>((done) => setTimeout(done, 400, null))]); }
+      finally { this.clicks.delete(page); if (!next && click.taken) void other.then((late) => late.close()).catch(() => undefined); }
+      context.signal.throwIfAborted();
+      const at = next ?? page, tab = next ? this.add(next, who, context.stepId) : id;
+      if (next) shows?.(next as unknown as LivePage, this.channel ?? "");
+      await at.waitForLoadState("domcontentloaded", { timeout: 10_000 }).catch(() => {});
+      if (!next) safeUrl(at.url(), this.allowLoopback);
+      arrived(tab, at);
+      return { tab, at, note: `${next ? " The site opened a new page; the next steps work there." : ""}${click.closed ? ` Bunny closed ${click.closed} more page${click.closed > 1 ? "s" : ""} that the site opened.` : ""}` };
+    };
     if (action === "browser.tabs") {
       const op = params.op;
       if (op === "new") { const { id, page } = await acquire(undefined, true); return { ok: true, status: "succeeded", summary: `Opened tab ${id}.`, output: { tabs: [{ id, url: page.url(), title: "" }] }, evidence: [`tab ${id}`] }; }
@@ -308,7 +363,7 @@ export class BrowserCapability implements CapabilityAdapter {
         ? safeUrl(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(String(params.query ?? "").slice(0, 300))}`)
         : safeUrl(String(params.url ?? ""), this.allowLoopback);
       if (action === "browser.search" && !String(params.query ?? "").trim()) throw new Error("query is required.");
-      const { id, page } = await acquire(params.tabId);
+      const { id, page } = await acquire(params.tabId, false, true);
       context.signal.throwIfAborted();
       const response = await page.goto(target.toString(), { waitUntil: "domcontentloaded", timeout });
       if (await response?.headerValue("x-bunny-browser-blocked")) throw new Error("Bunny Browser blocked a private DNS destination or redirect before connection.");
@@ -346,18 +401,17 @@ export class BrowserCapability implements CapabilityAdapter {
     }
     if (action === "browser.click") {
       const { locator, how } = this.locate(page, action, params);
-      await this.on(id, locator, Math.min(timeout, 15_000), (element) => element.click({ timeout: Math.min(timeout, 15_000) }));
-      await page.waitForLoadState("domcontentloaded", { timeout: 10_000 }).catch(() => {});
-      safeUrl(page.url(), this.allowLoopback);
-      arrived(id, page);
-      return { ok: true, status: "succeeded", summary: `Clicked ${how}.`, output: { tabId: id, url: page.url(), title: await page.title().catch(() => "") }, evidence: [`click ${how} → ${page.url()}`] };
+      const { tab, at, note } = await clicking(id, page, () => this.on(id, locator, Math.min(timeout, 15_000), (element) => element.click({ timeout: Math.min(timeout, 15_000) })));
+      return { ok: true, status: "succeeded", summary: `Clicked ${how}.${note}`, output: { tabId: tab, url: at.url(), title: await at.title().catch(() => "") }, evidence: [`click ${how} → ${at.url()}`] };
     }
     if (action === "browser.type") {
       const text = typeof params.text === "string" ? params.text : null; if (text === null) throw new Error("text is required.");
       const { locator, how } = this.locate(page, action, params);
+      const site = this.sites.get(id);
       await this.on(id, locator, Math.min(timeout, 15_000), (field) => field.fill(text, { timeout: Math.min(timeout, 15_000) }));
-      if (params.submit === true) { await (await this.hold(id, locator, 5_000)).press("Enter", { timeout: 5_000 }); await page.waitForLoadState("domcontentloaded", { timeout: 10_000 }).catch(() => {}); arrived(id, page); }
-      return { ok: true, status: "succeeded", summary: `Filled ${how} (${text.length} characters)${params.submit === true ? " and pressed Enter" : ""}.`, output: { tabId: id, url: page.url() }, evidence: [`fill ${how}`] };
+      let tab = id, at = page, note = "";
+      if (params.submit === true) ({ tab, at, note } = await clicking(id, page, async () => (await this.hold(id, locator, 5_000, site)).press("Enter", { timeout: 5_000 })));
+      return { ok: true, status: "succeeded", summary: `Filled ${how} (${text.length} characters)${params.submit === true ? " and pressed Enter" : ""}.${note}`, output: { tabId: tab, url: at.url() }, evidence: [`fill ${how}`] };
     }
     if (action === "browser.wait") {
       if (typeof params.selector === "string" && params.selector) await page.locator(params.selector).first().waitFor({ timeout, state: "visible" });

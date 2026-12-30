@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
+
 /** What the owner reads before allowing an action: the exact thing it touches, made by the Host from what will run. */
 
 const MOST = 600;
 /** Characters nobody can see, or that turn the reading direction around, are shown by their number. */
 export const visible = (text: string) =>
-  text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|\p{Variation_Selector}/gu, (char) => (char === "\n" ? "\u23ce" : char === "\t" ? "\u21e5" : `\\u{${char.codePointAt(0)!.toString(16)}}`));
+  text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|\p{Variation_Selector}|[\u00a0\u115f\u1160\u2800\u3164\uffa0]/gu, (char) => (char === "\n" ? "\u23ce" : char === "\t" ? "\u21e5" : `\\u{${char.codePointAt(0)!.toString(16)}}`));
 /** The start and the end stay, and what is left out in between is said. */
 const short = (text: string) => (text.length <= MOST ? text : `${text.slice(0, MOST - 200)} \u2026 [${text.length - MOST + 50} characters not shown] \u2026 ${text.slice(-150)}`);
 const word = (value: unknown) => { const text = String(value); return /^[\w@%+=:,./-]+$/.test(text) ? text : JSON.stringify(text); };
@@ -35,8 +37,15 @@ export function requestTarget(action: string, params: Record<string, unknown>, s
     target = address ?? `${typed}${element(locatorOf(action, params))} on ${site ?? "a page that is not open yet"}${action === "browser.type" && params.submit === true ? ", then Enter" : ""}`;
   } else if (said("command")) target = [said("command")!, ...(Array.isArray(params.args) ? params.args : [])].map(word).join(" ");
   else {
-    const places = ["path", "from", "source", "to", "destination", "target", "url", "app", "branch", "name", "title"].map((key) => said(key)).filter((one): one is string => !!one);
+    const places = ["path", "from", "source", "to", "destination", "target", "url", "app", "branch", "name", "title"].map((key) => said(key)).filter((one): one is string => !!one).map((one) => (one.includes("\u2192") ? JSON.stringify(one) : one));
     if (places.length) target = [...new Set(places)].join(" \u2192 ");
   }
-  return target ? short(visible(target)) : undefined;
+  // Nothing known to name: what the action was given, rather than no word about it.
+  if (!target && !action.startsWith("browser.")) { const given = Object.entries(params).filter(([key, value]) => key !== "cwd" && value !== undefined && value !== null && value !== ""); if (given.length) target = given.map(([key, value]) => `${key}: ${typeof value === "string" ? value : JSON.stringify(value)}`).join(", "); }
+  const folder = !action.startsWith("browser.") && said("cwd") ? ` in the folder ${word(said("cwd"))}` : "";
+  return target || folder ? short(visible(`${folder && !target ? action : target}${folder}`)) : undefined;
 }
+
+const sorted = (value: unknown): unknown => (Array.isArray(value) ? value.map(sorted) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, one]) => [key, sorted(one)])) : value);
+/** The whole action, for comparing it with an answer. */
+export const requestDigest = (action: string, params: Record<string, unknown>) => createHash("sha256").update(JSON.stringify([action, sorted(params)])).digest("hex");
