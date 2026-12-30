@@ -1,3 +1,4 @@
+import { visible } from "../bunny-missions/request-target.ts";
 import { revisionLimit } from "./revision-limit.ts";
 import { stopTaskCommand } from "./task-stop.server.ts";
 import { redactReviewListing } from "../bunny-missions/authorization.server.ts";
@@ -121,7 +122,7 @@ import type { MissionState } from "../bunny-missions/types.ts";
 import { ProjectService } from "./project-service.server.ts";
 import { BOX_ACTIONS, BoxManager, type BoxAction, type BoxDeps } from "./ma4/box-manager.server.ts";
 import {
-  actorOf, APPROVAL_ON_HOST, assertDeviceAction, authenticateDevice, CodedRefusal, deviceArtifactRead, deviceExpiresAt, DEVICE_SESSION_MS,
+  actorOf, APPROVAL_ON_HOST, assertDeviceAction, authenticateDevice, lockedOut, CodedRefusal, deviceArtifactRead, deviceExpiresAt, DEVICE_SESSION_MS,
   deviceMayLaunch, DevicePresence, deviceSnapshot, deviceStillValid, DeviceStreams, ensureDeviceSchema,
   hidePaths, hostId as stableHostId, mutating, OPERATION_ID, liveSkydiveForDevice, longTaskReplyFor, modelsStoredHere, NOCA_DEVICE_LABEL, nocaForDevice, OperationLedger, readStoredModels, taskFor, viewerOf, WindowLimiter, withOwnAnswers,
   WorkstationRequiredError, type DevicePrincipal, type OperationState, type Principal,
@@ -155,7 +156,7 @@ const PROVIDERS: ProviderId[]=["codex","claude","ollama","opencode","cline","cur
 function record(value: unknown): Record<string,unknown> {if(!value || typeof value!=="object" || Array.isArray(value)) throw new CommandRefusedError("Expected an object.");return value as Record<string,unknown>;}
 /** A phone says its own name, and the owner reads it next to an approval: one plain line, without hidden or turning characters. */
 function deviceName(value: unknown): string {
-  return text(text(value, 100).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").replace(/\s+/g, " ").trim() || "Phone", 100);
+  return text(visible(text(value, 100)).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").replace(/\s+/g, " ").trim() || "Phone", 100);
 }
 /** An answer of a model server, up to a size that no real one reaches: a broken server cannot fill the memory. */
 async function boundedJson(response: Response, most = 16_000_000): Promise<unknown> {
@@ -1451,7 +1452,7 @@ async function openHost(
   missions.deviceActive = (actor) => {
     if (!actor.startsWith("device:")) return true;
     const row = db.db.prepare("SELECT d.created_at AS createdAt, d.revoked_at AS revokedAt, p.last_seen_at AS lastSeenAt FROM devices d LEFT JOIN device_presence p ON p.device_id=d.id WHERE d.id=?").get(actor.slice("device:".length)) as { createdAt: number; revokedAt: number | null; lastSeenAt: number | null } | undefined;
-    return !!row && row.revokedAt === null && row.createdAt + DEVICE_SESSION_MS > Date.now() && deviceExpiresAt(row.createdAt, row.lastSeenAt ?? null) > Date.now();
+    return !!row && row.revokedAt === null && !lockedOut(db.db).has(actor.slice("device:".length)) && row.createdAt + DEVICE_SESSION_MS > Date.now() && deviceExpiresAt(row.createdAt, row.lastSeenAt ?? null) > Date.now();
   };
   // M-A-3 T9: one stable installation identity (persisted) plus this boot's epoch; a phone pins the first and
   // refuses to act on a view from another Host or an earlier epoch.
@@ -3985,11 +3986,12 @@ async function openHost(
             const id = data.id === undefined && device ? device.id : text(data.id, 200);
             if (device && id !== device.id)
               throw new WorkstationRequiredError("Revoking another device requires workstation access on the Windows Host.");
-            const changed = Number(
-              db.db.prepare("UPDATE devices SET revoked_at=? WHERE id=? AND revoked_at IS NULL").run(Date.now(), id).changes,
-            );
-            if (!changed) throw new CommandRefusedError("Unknown or already revoked device.");
+            if (!db.db.prepare("SELECT 1 FROM devices WHERE id=? AND revoked_at IS NULL").get(id)) throw new CommandRefusedError("Unknown or already revoked device.");
+            // Out first, saved second: a lost phone must not stay in because the disk is full.
+            lockedOut(db.db).add(id);
             const closed = deviceStreams.closeDevice(id);
+            const write = () => { db.db.prepare("UPDATE devices SET revoked_at=? WHERE id=? AND revoked_at IS NULL").run(Date.now(), id); };
+            const finish = async () => {
             // M-A-3 T9R-F02 (D5): sign-out and revocation both end the device's FUTURE authority at once: unused one-time
             // answers, staged changes awaiting promotion, batches it created, Agentic consent and Mission envelopes it
             // granted. History, completed work and independent workstation approvals are kept. Only a workstation
@@ -4003,6 +4005,13 @@ async function openHost(
                 `Device credential revoked: ${id} by ${local ? "the workstation" : "the device itself (sign out)"}; ${closed} open stream(s) closed; ${ended.answers} unused one-time answer(s), ${ended.staged} staged change(s), ${ended.batches} batch(es), ${ended.delegations} Agentic consent(s) and ${ended.approvals} Mission approval(s) it granted ended${ended.unstopped ? `; ${ended.unstopped} Mission(s) could not be stopped and need Stop on the workstation` : ""}.`,
               ),
             );
+            };
+            try { write(); } catch (error) {
+              if (!passingFault(error)) throw error;
+              containment.background({ subsystem: "persistence" }, async () => { await containment.save(write); await finish(); });
+              throw new CodedRefusal("NOT_SAVED_YET", "This phone is locked out now, but that could not be saved yet. Bunny saves it as soon as it can. If Bunny restarts before that, revoke the phone again.", 503);
+            }
+            await finish();
             break;
           }
           case "resume":

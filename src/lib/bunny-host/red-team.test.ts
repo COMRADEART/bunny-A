@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
@@ -138,4 +139,34 @@ test("other accounts on the computer cannot open the data folder", { skip: proce
       assert.equal(statSync(dataDirectory).mode & 0o777, 0o700, dataDirectory);
     }
   } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("a Mission without a name does not show a phone the first words of what was asked", async () => {
+  const v = await victim();
+  try {
+    const phone = await v.phone(), folder = join(v.host.directory, "P"); mkdirSync(folder);
+    const project = (await v.send(v.token, "project.add", { path: folder, name: "P" })).body.data;
+    const made = await v.send(v.token, "mission.create", { objective: "CANARY-ASK write to the doctor", projectId: project.id, mode: "fast" });
+    assert.equal(made.status, 200, made.text);
+    await v.send(v.token, "agent.create", { name: "Helper", objective: "CANARY-AGENT call the lawyer", projectId: project.id });
+    assert.deepEqual(leaks(await v.state(phone), /CANARY/), []);
+    for (const [action, id] of [["mission.get", made.body.mission.id], ["project.get", project.id]] as const) assert.deepEqual(leaks((await v.send(phone, action, { id })).text, /CANARY/), [], action);
+    assert.match(await v.state(v.token), /CANARY-ASK/);
+  } finally { await v.host.close(); }
+});
+
+test("while another program holds the database the state is readable, and a revoked phone is out at once and stays out", { timeout: 60_000 }, async () => {
+  const v = await victim(); let holder: DatabaseSync | undefined;
+  try {
+    const phone = await v.phone(), id = JSON.parse(await v.state(v.token)).devices[0].id;
+    holder = new DatabaseSync(join(v.host.directory, "host.sqlite")); holder.exec("BEGIN IMMEDIATE");
+    const revoked = await v.send(v.token, "device.revoke", { id });
+    assert.equal(revoked.status, 503); assert.match(revoked.text, /locked out now/);
+    assert.equal((await v.send(phone, "mission.get", { id: "x" })).status, 401);
+    assert.equal(JSON.parse(await v.state(v.token)).devices.length, 1);
+    holder.exec("ROLLBACK");
+    let saved = false;
+    for (let i = 0; i < 100 && !saved; i++) { await new Promise((done) => setTimeout(done, 100)); saved = JSON.parse(await v.state(v.token)).devices[0].revoked; }
+    assert.equal(saved, true); assert.equal((await v.send(phone, "mission.get", { id: "x" })).status, 401);
+  } finally { holder?.close(); await v.host.close(); }
 });

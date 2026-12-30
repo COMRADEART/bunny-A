@@ -1,3 +1,4 @@
+import { workTitle } from "../orch/work-title.ts";
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -210,6 +211,8 @@ export class ProjectService {
       project,
       missions: missions.map((m) => ({
         ...m,
+        // The request is left out here, so say whether the name was made from it: a phone must not read it then.
+        unnamed: m.title === workTitle(m.objective),
         request: "[Retained on Host]",
         objective: "[Retained on Host]",
         result: null,

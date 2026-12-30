@@ -14,6 +14,8 @@ test("desktop runtime refuses unknown hosts and cross-site writes", () => {
   // A link in a mail opens the page, and nothing else.
   const link = { host: "127.0.0.1:8082", "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
   assert.deepEqual([["GET", "/chat"], ["GET", "/api/state"], ["POST", "/"]].map(([method, path]) => requestAllowed(link, method, origins, path)), [true, false, false]);
+  for (const path of ["//api/x", "/%61pi/x", "/./api/x", "/x/../api/x", "/API/x", "/api", "/api?x=1", "http://127.0.0.1:8082/api/x"]) assert.equal(requestAllowed(link, "GET", origins, path), false, path);
+  assert.equal(requestAllowed(link, "GET", origins, "/?tab=chat"), true);
   assert.equal(requestAllowed({ ...link, "sec-fetch-dest": "iframe" }, "GET", origins, "/"), false);
 });
 test("remote runtime accepts only an explicitly configured HTTPS origin", () => {

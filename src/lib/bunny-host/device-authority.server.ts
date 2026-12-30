@@ -1,3 +1,4 @@
+import { workTitle } from "../orch/work-title.ts";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
@@ -236,6 +237,13 @@ export function hostId(db: DatabaseSync): string {
  * absolute lifetime and not idle beyond DEVICE_IDLE_MS (measured from the last authenticated use, or
  * from pairing when the device was never seen). The expiry is the earlier of the two bounds.
  */
+const LOCKED_OUT = new WeakMap<DatabaseSync, Set<string>>();
+/** Phones revoked while nothing could be saved: refused from that moment on, and not only once it is written. */
+export function lockedOut(db: DatabaseSync): Set<string> {
+  let set = LOCKED_OUT.get(db);
+  if (!set) LOCKED_OUT.set(db, (set = new Set()));
+  return set;
+}
 export function authenticateDevice(
   db: DatabaseSync,
   tokenHash: string,
@@ -252,7 +260,7 @@ export function authenticateDevice(
     | { id: string; name: string; createdAt: number; revokedAt: number | null; lastSeenAt: number | null }
     | undefined;
   if (!row) return { ok: false, code: "AUTH_REQUIRED" };
-  if (row.revokedAt !== null) return { ok: false, code: "DEVICE_REVOKED" };
+  if (row.revokedAt !== null || lockedOut(db).has(row.id)) return { ok: false, code: "DEVICE_REVOKED" };
   const expiresAt = deviceExpiresAt(row.createdAt, row.lastSeenAt, sessionMs, idleMs);
   if (expiresAt <= now) return { ok: false, code: "DEVICE_EXPIRED" };
   return { ok: true, device: { kind: "device", id: row.id, name: row.name, pairedAt: row.createdAt, expiresAt } };
@@ -530,7 +538,7 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
               .filter((agent) => FINISHED_AGENT.has(agent.state))
               .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
               .slice(0, DEVICE_AGENT_HISTORY),
-          ].map((agent) => ({ ...agent, authorization: agent.authorization ? { ...agent.authorization, roots: agent.authorization.roots.map(() => "[Project folder on the Windows Host]"), commands: agent.authorization.commands.map((command) => ({ ...command, cwd: "[Project folder on the Windows Host]" })) } : agent.authorization })),
+          ].map((agent) => ({ ...agent, objective: OTHER_MISSION_LABEL, authorization: agent.authorization ? { ...agent.authorization, roots: agent.authorization.roots.map(() => "[Project folder on the Windows Host]"), commands: agent.authorization.commands.map((command) => ({ ...command, cwd: "[Project folder on the Windows Host]" })) } : agent.authorization })),
         }
       : snapshot.agents,
     // MA4-S2-T1: codes and states reach the phone; free-text failure details (which may quote executor errors) stay on the PC.
@@ -611,12 +619,13 @@ function deviceTeamMission<T extends Pick<SnapshotMission, "root" | "requestedSc
   };
 }
 
+export const UNNAMED_MISSION = "Mission from the computer";
 export const OTHER_MISSION_LABEL = "What was asked stays on the workstation.";
 const ON_WORKSTATION = "Details are on the workstation.";
 export const isOwnMission = (mission: { origin: string }, deviceId: string) => mission.origin === `device:${deviceId}`;
 const ownMissionIds = (missions: readonly { id: string; origin: string }[], deviceId: string) =>
   new Set(missions.filter((mission) => isOwnMission(mission, deviceId)).map((mission) => mission.id));
-type DeviceMission = Parameters<typeof deviceTeamMission>[0] & Pick<SnapshotMission, "origin" | "objective" | "request" | "planning" | "result" | "failure"> & Partial<Pick<SnapshotMission, "steps">>;
+type DeviceMission = Parameters<typeof deviceTeamMission>[0] & Pick<SnapshotMission, "origin" | "title" | "objective" | "request" | "planning" | "result" | "failure"> & Partial<Pick<SnapshotMission, "steps">>;
 /**
  * A Mission as a paired device may see it. The request of a Mission built on the workstation can carry attached files
  * and the chat before it, and its results are answers, so a device reads the words of its own Missions only. Of any
@@ -627,6 +636,8 @@ export function missionFor<T extends DeviceMission>(mission: T, deviceId: string
   if (isOwnMission(mission, deviceId)) return shown;
   return {
     ...shown,
+    // Without a name of its own a Mission is called by the first words of what was asked, and those stay here too.
+    title: (mission as { unnamed?: boolean }).unnamed || mission.title === workTitle(mission.objective) ? UNNAMED_MISSION : mission.title,
     objective: OTHER_MISSION_LABEL,
     request: OTHER_MISSION_LABEL,
     planning: { ...shown.planning, rationale: [ON_WORKSTATION] },
@@ -664,7 +675,7 @@ export function deviceProjectDetail(detail: ProjectDetail, deviceId: string): Pr
     project: { ...detail.project, path: folder },
     missions: detail.missions.map((mission) => missionFor(mission, deviceId)),
     tasks: detail.tasks.map((task) => publicTask(taskFor(task, deviceId, ownMissions))),
-    agents: detail.agents.map((agent) => ({ ...agent, authorization: agent.authorization ? { ...agent.authorization, roots: agent.authorization.roots.map(() => folder), commands: agent.authorization.commands.map((command) => ({ ...command, cwd: folder })) } : agent.authorization })),
+    agents: detail.agents.map((agent) => ({ ...agent, objective: OTHER_MISSION_LABEL, authorization: agent.authorization ? { ...agent.authorization, roots: agent.authorization.roots.map(() => folder), commands: agent.authorization.commands.map((command) => ({ ...command, cwd: folder })) } : agent.authorization })),
     workspaces: detail.workspaces.map((workspace) => ({ ...workspace, root: { ...workspace.root, path: folder }, scratch: { ...workspace.scratch, path: folder }, workspaceRoot: { ...workspace.workspaceRoot, path: folder }, ownershipMarker: "[Ownership evidence on the Windows Host]" })),
     artifacts: detail.artifacts.map((artifact) => ({ ...artifact, location: { kind: artifact.location.kind, mediaType: artifact.location.mediaType } as typeof artifact.location })),
   };

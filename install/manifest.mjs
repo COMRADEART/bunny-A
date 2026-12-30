@@ -43,7 +43,7 @@ export function requestAllowed(headers, method, origins, path = "/") {
   if (headers["x-forwarded-host"] && !hosts.has(headers["x-forwarded-host"])) return false;
   if (!["GET", "HEAD", "OPTIONS"].includes(method) && headers.origin && !origins.has(headers.origin)) return false;
   // Opening the page itself from a link in a mail or chat is fine: it carries no cookie and can do nothing yet.
-  const opening = method === "GET" && headers["sec-fetch-mode"] === "navigate" && headers["sec-fetch-dest"] === "document" && !path.startsWith("/api");
+  const opening = method === "GET" && headers["sec-fetch-mode"] === "navigate" && headers["sec-fetch-dest"] === "document" && /^\/(?!api(?![a-z0-9-]))[a-z0-9-]*(?:[?#]|$)/.test(path);
   if (headers["sec-fetch-site"] === "cross-site" && !opening) return false;
   return true;
 }
