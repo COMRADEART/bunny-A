@@ -1,6 +1,6 @@
 import type { Mode, ProviderId } from "../orch/types.ts";
 import { NewPlanNeeded, type MissionManager } from "./manager.server.ts";
-import type { GrantPolicy, SkillStep, SkillValidation } from "./types.ts";
+import type { ApprovalMode, GrantPolicy, SkillStep, SkillValidation } from "./types.ts";
 import { isAbsolute } from "node:path";
 import { statSync } from "node:fs";
 import { scopedPath } from "./paths.server.ts";
@@ -15,7 +15,7 @@ function id(value: unknown): string { const out = text(value, 200); if (!/^[A-Za
 function object(value: unknown): Record<string, unknown> { if (value === undefined) return {}; if (!value || typeof value !== "object" || Array.isArray(value)) throw new CommandRefusedError("Expected an object."); return value as Record<string, unknown>; }
 
 export const MISSION_ACTIONS = new Set([
-  "mission.create", "mission.plan", "mission.replan", "mission.approve", "mission.start", "mission.stop", "mission.retry", "mission.respond", "mission.get", "mission.configure", "mission.revoke_batch", "mission.reconcile",
+  "mission.create", "mission.approvals", "mission.plan", "mission.replan", "mission.approve", "mission.start", "mission.stop", "mission.retry", "mission.respond", "mission.get", "mission.configure", "mission.revoke_batch", "mission.reconcile",
   "mission.staging.list", "mission.staging.inspect",
   "inbox.ack", "capability.run", "capability.grant", "capability.revoke_grant", "capability.refresh",
   "skill.run", "skill.versions", "skill.repair", "skill.verify", "skill.record",
@@ -33,6 +33,12 @@ function teamRoute(missions: MissionManager, value: unknown) {
   let team = false;
   try { team = !!missions.mission(String(value ?? "")).team; } catch { team = false; }
   if (team) throw new CommandRefusedError("A team Mission is approved, started and replanned through its Coordinator Agent (agent.team.approve / agent.team.revise).");
+}
+/** "ask" and nothing at all mean the same: the owner is asked. */
+export function approvalMode(value: unknown): ApprovalMode | null {
+  if (value === undefined || value === "ask") return null;
+  if (value !== "bypass" && value !== "auto") throw new CommandRefusedError("Unknown approval mode.");
+  return value;
 }
 export async function missionCommand(missions: MissionManager, action: string, data: Record<string, unknown>, access: { local: boolean; actor: string }): Promise<{ mission?: unknown; data?: unknown }> {
   if (!access.local && !REMOTE.has(action)) throw new WorkstationRequiredError(`${action} requires workstation access.`);
@@ -53,8 +59,13 @@ export async function missionCommand(missions: MissionManager, action: string, d
       let providers: ProviderId[] | null = null;
       if (data.providers !== undefined) { if (!Array.isArray(data.providers) || data.providers.some((p) => !PROVIDERS.includes(p as ProviderId))) throw new CommandRefusedError("Invalid provider list."); providers = data.providers as ProviderId[]; }
       if (data.localOnly !== undefined && typeof data.localOnly !== "boolean") throw new CommandRefusedError("localOnly must be true or false.");
-      return { mission: missions.create({ objective: text(data.objective), title: data.title === undefined ? undefined : text(data.title, 200), mode: mode as Mode, projectId: data.projectId == null ? null : id(data.projectId), steps: data.steps, localOnly: data.localOnly === true, providers, origin: access.actor, ...(data.modelSelection === undefined ? {} : { modelSelection: SelectionSchema.parse(data.modelSelection) }) }) };
+      const approvals = approvalMode(data.approvals);
+      if (approvals && !access.local) throw new WorkstationRequiredError("Only the computer decides how work is approved.");
+      const made = missions.create({ objective: text(data.objective), title: data.title === undefined ? undefined : text(data.title, 200), mode: mode as Mode, projectId: data.projectId == null ? null : id(data.projectId), steps: data.steps, localOnly: data.localOnly === true, providers, origin: access.actor, ...(data.modelSelection === undefined ? {} : { modelSelection: SelectionSchema.parse(data.modelSelection) }) });
+      return { mission: approvals ? missions.startByMode(made.id, approvals, access.actor) : made };
     }
+    // Chosen in the chat on this computer. Only a stricter choice changes work under way.
+    case "mission.approvals": return { data: { changed: missions.tightenApprovals(approvalMode(data.mode) ?? "ask") } };
     case "mission.plan": case "mission.replan":
       teamRoute(missions, data.id);
       return { mission: await missions.replan(id(data.id), access.actor, data.steps, data.objective === undefined ? undefined : text(data.objective)) };
@@ -81,7 +92,8 @@ export async function missionCommand(missions: MissionManager, action: string, d
         // A plan made here knows neither the limits an agent works under nor what is still being asked; it would replace both.
         if (missions.agentic.exists(mission.id) || mission.origin.startsWith("personal-agent:")) throw new CommandRefusedError("This work belongs to an agent and can no longer go on under its approval. Give the agent the work again.");
         if (missions.store.requests(mission.id).some((request) => !request.resolvedAt)) throw new CommandRefusedError("Bunny still asks for your permission in this mission. Answer that under Approvals first.");
-        return { mission: await missions.replan(mission.id, access.actor) };
+        const planned = await missions.replan(mission.id, access.actor);
+        return { mission: mission.approvals ? missions.startByMode(mission.id, mission.approvals, access.actor) : planned };
       }
     // M-A-3 T13.3 N-C: never in REMOTE; only the workstation reconciles an uncertain outcome.
     case "mission.reconcile": return { mission: await missions.reconcile(id(data.id), id(data.stepId), data.resolution, access.actor) };

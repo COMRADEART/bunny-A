@@ -79,8 +79,9 @@ async function setup(options: { providers?: ProviderId[]; adapters?: CapabilityA
 type Env = Awaited<ReturnType<typeof setup>>;
 const model = (role: string, objective: string, extra: Record<string, unknown> = {}) => ({ role, objective, dependsOn: [], executor: { kind: "model" }, ...extra });
 const capability = (role: string, action: string, params: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ role, objective: `${role} step`, dependsOn: [], executor: { kind: "capability", action, params }, ...extra });
-const phoneApprove = (env: Env, id: string, start = true, plan?: string) =>
-  missionCommand(env.missions, "mission.approve", { id, start, ...(plan ? { plan } : {}) }, { local: false, actor: PHONE });
+/** A phone approves only what it asked for itself. */
+const phoneApprove = (env: Env, id: string, start = true, plan?: string) => (env.missions.store.saveMission({ ...env.missions.store.mission(id), origin: PHONE }),
+  missionCommand(env.missions, "mission.approve", { id, start, ...(plan ? { plan } : {}) }, { local: false, actor: PHONE }));
 const phoneRespond = (env: Env, requestId: string, decision: "allow_once" | "allow_batch" | "deny") =>
   missionCommand(env.missions, "mission.respond", { requestId, decision }, { local: false, actor: PHONE });
 const pending = (env: Env, missionId: string) => env.missions.store.requests(missionId).find((request) => !request.resolvedAt);
@@ -440,7 +441,8 @@ async function hostFixture() {
   const mission = async (steps: unknown[]) => (await api("mission.create", { objective: "F01", mode: "fast", steps })).body.mission as { id: string };
   const get = async (id: string) => { const data = (await api("mission.get", { id })).body.data as Record<string, any>; return { ...data.mission, authorization: data.authorization } as Record<string, any>; };
   const close = async () => { await host.close(); rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); };
-  return { host, base, api, pair, mission, get, close, launched };
+  const askedBy = (phone: { deviceId: string }, ...ids: string[]) => { for (const id of ids) host.missions.store.saveMission({ ...host.missions.store.mission(id), origin: `device:${phone.deviceId}` }); };
+  return { host, base, api, pair, mission, get, close, launched, askedBy };
 }
 const pollUntil = async (check: () => Promise<boolean>, label: string) => { const start = Date.now(); while (!(await check())) { if (Date.now() - start > 15_000) throw new Error(`Timed out waiting for ${label}`); await new Promise((r) => setTimeout(r, 25)); } };
 
@@ -454,6 +456,7 @@ test("F01-7: workstation revocation of a device ends every outstanding approval 
       const phone = await f.pair();
       const waiting = await f.mission(writeStep);
       const ready = await f.mission([{ role: "Reader", objective: "Read", access: "read", executor: { kind: "model" } }]);
+      f.askedBy(phone, waiting.id, ready.id);
       assert.equal((await f.api("mission.approve", { id: waiting.id }, phone.token)).status, 200);
       assert.equal((await f.api("mission.approve", { id: ready.id, start: false }, phone.token)).status, 200);
       await pollUntil(async () => (await f.get(waiting.id)).requests.some((r: { resolvedAt: number | null; desktopRequired?: boolean }) => !r.resolvedAt && r.desktopRequired), "desktop ask");
@@ -478,6 +481,7 @@ test("F01-11: a forged desktop-origin claim on a remote transport is denied (Hos
   try {
     const phone = await f.pair();
     const m = await f.mission([{ role: "Coder", objective: "Edit", access: "write", maxRetries: 0, executor: { kind: "model" } }]);
+    f.askedBy(phone, m.id);
     assert.equal((await f.api("mission.approve", { id: m.id }, phone.token)).status, 200);
     await pollUntil(async () => (await f.get(m.id)).requests.some((r: { resolvedAt: number | null }) => !r.resolvedAt), "ask");
     const ask = (await f.get(m.id)).requests.find((r: { resolvedAt: number | null }) => !r.resolvedAt);
@@ -1559,6 +1563,7 @@ test("F01-R50 (MEDIUM): no Host response to a paired device carries the review l
     const phone = await f.pair();
     const sentinel = "SENTINEL-REVIEW-CONTENT-50";
     const write = await f.mission([{ role: "Write", objective: "Write", dependsOn: [], executor: { kind: "capability", action: "filesystem.write", params: { path: "note.txt", content: sentinel, overwrite: true } } }]);
+    f.askedBy(phone, write.id);
     assert.equal((await f.api("mission.approve", { id: write.id, start: true }, phone.token)).status, 200);
     // F02: the phone's write is staged; the workstation's promotion prompt is the review listing that carries the content.
     await pollUntil(async () => (await f.get(write.id)).requests.some((r: { resolvedAt: number | null; action: string }) => !r.resolvedAt && r.action === "filesystem.promote"), "promotion review");

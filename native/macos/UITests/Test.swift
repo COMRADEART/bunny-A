@@ -36,6 +36,9 @@ import SwiftUI
       }
     }
     precondition(icons > 50, "only \(icons) icon names found")
+    // Work from the chat needs no click unless the owner wants that; the checks below are about the clicks.
+    precondition(s.config.approvalMode == .bypass && ApprovalMode.allCases.map(\.label) == ["Bypass", "Auto-approve", "Ask me"])
+    s.config.approvalMode = .ask; s.config.save()
     let untouched = s.snapshot
     s.snapshot["providers"] = [["id": "ollama", "local_or_cloud": "local", "models": ["bge-m3:latest", "qwen3.5:9b"]]]
     precondition(s.modelOptions.compactMap(\.model) == ["qwen3.5:9b"], "the picker offers only models that can answer")
@@ -706,6 +709,28 @@ extension Test {
     precondition(jsonInt(["n": 1e300], "n") == 0 && jsonInt(["n": -1e300], "n", default: 7) == 7 && jsonInt(["n": 3.9], "n") == 3)
     precondition(plainLine("a\u{202E}exe.txt\nb") == "aexe.txt b")
   }
+  /// The mode goes along with new work; only a stricter one is told to the Host for work under way.
+  @MainActor static func checkApprovalModes(_ s: AppStore, _ host: FakeHost, wait: Waiting) {
+    let answer = host.answer, before = s.chatMessages, mode = s.composerMode, files = s.composerAttachments, criteria = s.composerAcceptanceCriteria, verify = s.composerVerifyCommand
+    host.answer = { action, data in
+      switch action {
+      case "composer.prepare": return FakeHost.ok(["enrichedPrompt": "prepared"])
+      case "mission.create": return FakeHost.ok(["mission": ["id": "m9", "title": "Tests", "state": jsonStr(data, "approvals") == "ask" ? "waiting_for_approval" : "running"]])
+      case "mission.approvals": return FakeHost.ok(["data": ["changed": 1]])
+      default: return FakeHost.no("Offline")
+      }
+    }
+    for (next, words, told) in [(ApprovalMode.bypass, "without asking you", 0), (.auto, "before risky steps", 1), (.ask, "approve", 2)] {
+      wait { await s.chooseApprovals(next) }
+      precondition(AppConfiguration.load().approvalMode == next && host.count("mission.approvals") == told)
+      s.composerMode = .build
+      wait { await s.sendChat(prompt: "write tests") }
+      precondition(jsonStr(host.sent.last { $0.action == "mission.create" }!.data, "approvals") == next.rawValue && s.chatMessages.last!.text.contains(words), s.chatMessages.last!.text)
+      wait { await s.promotePlanToMission(planText: "a plan") }
+      precondition(jsonStr(host.sent.last { $0.action == "mission.create" }!.data, "approvals") == next.rawValue && s.chatMessages.last!.text.contains(words), s.chatMessages.last!.text)
+    }
+    host.answer = answer; host.sent = []; s.chatMessages = before; s.composerMode = mode; s.composerAttachments = files; s.composerAcceptanceCriteria = criteria; s.composerVerifyCommand = verify
+  }
   @MainActor static func checkNotices(_ s: AppStore, wait: @escaping Waiting, capture: (String) -> Void) {
     // A config.json from before this setting keeps everything the owner chose, and one odd value costs only itself.
     let file = AppConfiguration.configURL, kept = s.config
@@ -715,7 +740,8 @@ extension Test {
     precondition(old.edge == .left && old.notchOffsetRatio == 0.25 && old.notchCollapsed && old.reducedMotion && old.notchTheme == "Dark" && old.pinnedModel == "a:9b" && !old.macNotices && !old.sidebarCollapsed && !old.inspectorOpen, "an old config.json lost settings")
     let odd = load(#"{"notchEdge":"Left","notchTheme":7,"macNotices":true,"later":1}"#)
     precondition(odd.edge == .left && odd.notchTheme == "Orbit" && odd.macNotices)
-    precondition(load("not json").edge == .top)
+    precondition(load("not json").edge == .top && load("not json").approvalMode == .ask)
+    precondition(load(#"{"approvalMode":"later"}"#).approvalMode == .ask && load(#"{"approvalMode":"auto"}"#).approvalMode == .auto && old.approvalMode == .bypass)
     var on = AppConfiguration(); on.macNotices = true; on.save()
     precondition(AppConfiguration.load().macNotices)
     kept.save()
@@ -1761,6 +1787,7 @@ extension Test {
       default: return FakeHost.no("Offline")
       }
     }
+    checkApprovalModes(s, host, wait: wait)
     let question = "What is the weather?"
     wait { await s.sendChat(prompt: question) }
     let first = s.chatMessages.last!

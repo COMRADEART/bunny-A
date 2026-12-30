@@ -50,7 +50,7 @@ export type SkillRunResult = {
   ok: boolean; skill: string; version: number; runs: CapabilityRun[]; outputs: unknown[]; artifactIds: string[];
   failure: { step: number; label: string; status: string; summary: string } | null;
   /** Set when the skill reached a step that needs the user's permission; nothing after it ran. */
-  permission: ({ step: number; action: string; reason: string } & Partial<Pick<PermissionDecision, "risk" | "desktopRequired" | "desktopOperation" | "remoteReview">>) | null;
+  permission: ({ step: number; action: string; reason: string } & Partial<Pick<PermissionDecision, "risk" | "desktopRequired" | "desktopOperation" | "remoteReview" | "unexpected">>) | null;
   repairNeeded: boolean;
   /** T13.3 N-C: the cleanup actions a failing run executed; they count toward whether a retry could repeat a change. */
   cleanupRuns?: CapabilityRun[];
@@ -122,11 +122,11 @@ export class SkillLibrary {
     // repeats a write that already landed.
     for (const [index, step] of skill.steps.entries()) {
       const ask = this.bus.preflight(asked(step));
-      if (ask) return { ...base, runs: [], outputs, artifactIds, permission: { step: index, action: step.action, reason: ask.reason, risk: ask.risk, desktopRequired: ask.desktopRequired, desktopOperation: ask.desktopOperation, remoteReview: ask.remoteReview } };
+      if (ask) return { ...base, runs: [], outputs, artifactIds, permission: { step: index, action: step.action, reason: ask.reason, risk: ask.risk, desktopRequired: ask.desktopRequired, unexpected: ask.unexpected, desktopOperation: ask.desktopOperation, remoteReview: ask.remoteReview } };
     }
     for (const [index, step] of skill.steps.entries()) {
       const outcome = await this.bus.request(asked(step));
-      if (outcome.decision.decision === "ask") return { ...base, runs: runs.filter(Boolean) as CapabilityRun[], outputs, artifactIds, permission: { step: index, action: step.action, reason: outcome.decision.reason, risk: outcome.decision.risk, desktopRequired: outcome.decision.desktopRequired, desktopOperation: outcome.decision.desktopOperation, remoteReview: outcome.decision.remoteReview } };
+      if (outcome.decision.decision === "ask") return { ...base, runs: runs.filter(Boolean) as CapabilityRun[], outputs, artifactIds, permission: { step: index, action: step.action, reason: outcome.decision.reason, risk: outcome.decision.risk, desktopRequired: outcome.decision.desktopRequired, unexpected: outcome.decision.unexpected, desktopOperation: outcome.decision.desktopOperation, remoteReview: outcome.decision.remoteReview } };
       runs.push(outcome.run); outputs.push(outcome.result?.output ?? null); artifactIds.push(...outcome.artifactIds);
       if (!outcome.run || outcome.run.status !== "succeeded") {
         // Unsafe continuation stops here: later steps assumed this one worked.

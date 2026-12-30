@@ -1399,6 +1399,19 @@ final class AppStore: ObservableObject {
         }
     }
 
+    private func startedByMode(_ title: String) -> String {
+        "I started this as work: **\(title)**. " + (config.approvalMode == .bypass ? "It runs without asking you; press Stop to end it." : "I ask you before risky steps.")
+    }
+    /// A stricter choice also counts for work under way; the Host leaves everything else as it is.
+    func chooseApprovals(_ mode: ApprovalMode) async {
+        guard mode != config.approvalMode else { return }
+        config.approvalMode = mode
+        config.save()
+        guard mode != .bypass else { return }
+        let res = await sendCommand("mission.approvals", data: ["mode": mode.rawValue])
+        if !res.ok { showToast("New work asks you now. Work that already runs may go on as before: \(res.error ?? "Bunny did not say why.")", seconds: 10) }
+    }
+
     func promotePlanToMission(planText: String) async {
         let trimmed = planText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -1406,6 +1419,7 @@ final class AppStore: ObservableObject {
             "objective": "Execute this approved plan:\n\n\(trimmed)",
             "mode": "fast",
             "localOnly": localOnly,
+            "approvals": config.approvalMode.rawValue,
         ]
         if !composerProjectId.isEmpty { payload["projectId"] = composerProjectId }
         let chat = currentChatId
@@ -1418,7 +1432,7 @@ final class AppStore: ObservableObject {
             if chat == currentChatId { chatMessages.append(ChatMessage(
                 speaker: "Agent Coordinator",
                 isUser: false,
-                text: "Mission **\(mTitle)** drafted from your plan. Review and approve it below or in the Approval Center.",
+                text: jsonStr(mObj, "state", default: "waiting_for_approval") == "waiting_for_approval" ? "Mission **\(mTitle)** drafted from your plan. Review and approve it below or in the Approval Center." : startedByMode(mTitle),
                 meta: "Mission · \(jsonStr(mObj, "state", default: "waiting_for_approval"))",
                 mode: .build,
                 linkedMissionId: mid.isEmpty ? nil : mid
@@ -1667,7 +1681,7 @@ final class AppStore: ObservableObject {
     // MARK: Research on the web
 
     private enum ResearchPlan { case offered, stopped, unavailable(String) }
-    /// Splits the question on this Mac and shows the parts. Nothing is looked up before the owner taps "Search the web".
+    /// Splits the question on this Mac and shows the parts. With "Ask me", nothing is looked up before the owner taps "Search the web".
     private func planResearch(_ question: String, asked: String, before: [String: Any]?, localOnly: Bool) async -> ResearchPlan {
         var data: [String: Any] = ["question": question, "localOnly": localOnly]
         if let before { data["before"] = before }
@@ -1677,6 +1691,7 @@ final class AppStore: ObservableObject {
         researchRuns[jsonStr(row, "id")] = row
         chatMessages.append(ChatMessage(speaker: "Bunny Research", isUser: false, text: "", meta: "Research", linkedResearchId: jsonStr(row, "id"), asked: asked))
         await refreshState()
+        if config.approvalMode != .ask { await researchCommand("research.start", jsonStr(row, "id")) }
         return .offered
     }
     func leaveOut(_ part: Int, of id: String, _ out: Bool) {
@@ -2022,6 +2037,7 @@ final class AppStore: ObservableObject {
                 "objective": enrichedObjective,
                 "mode": "fast",
                 "localOnly": localOnly,
+                "approvals": config.approvalMode.rawValue,
             ]
             if !projectId.isEmpty { missionPayload["projectId"] = projectId }
             if !category.isEmpty { missionPayload["categoryId"] = jsonStr(category, "id") }
@@ -2035,7 +2051,7 @@ final class AppStore: ObservableObject {
                 chatMessages.append(ChatMessage(
                     speaker: "Agent Coordinator",
                     isUser: false,
-                    text: inAuto || repeated ? "I prepared this as work: **\(mTitle)**. Nothing runs before you approve it." : "Structured Mission **\(mTitle)** created with \(currentCriteria.count) acceptance criteria\(currentVerify.isEmpty ? "" : " and verify check `\(currentVerify)`"). Review & approve before execution.",
+                    text: mState != "waiting_for_approval" ? startedByMode(mTitle) : inAuto || repeated ? "I prepared this as work: **\(mTitle)**. Nothing runs before you approve it." : "Structured Mission **\(mTitle)** created with \(currentCriteria.count) acceptance criteria\(currentVerify.isEmpty ? "" : " and verify check `\(currentVerify)`"). Review & approve before execution.",
                     meta: "Build · \(mState)",
                     mode: .build,
                     attachments: resolvedRefs,
@@ -2292,7 +2308,7 @@ final class AppStore: ObservableObject {
 
         let isLocalLaunch = (provider == "ollama" && !model.contains(":cloud") && !model.contains("-cloud"))
         var waitsForOwner = state == "waiting_for_approval"
-        if !stopEarly && waitsForOwner && isLocalLaunch { waitsForOwner = !(await sendCommand("approve", data: ["id": taskId])).ok }
+        if !stopEarly && waitsForOwner && (isLocalLaunch || config.approvalMode != .ask) { waitsForOwner = !(await sendCommand("approve", data: ["id": taskId])).ok }
 
         let answer = ChatMessage(
             speaker: "Bunny",

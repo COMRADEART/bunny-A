@@ -918,6 +918,22 @@ struct ChatScreen: View {
                         .help(store.statusText)
                     }
 
+                    Menu {
+                        Picker("Approvals", selection: Binding(get: { store.config.approvalMode }, set: { mode in Task { await store.chooseApprovals(mode) } })) {
+                            ForEach(ApprovalMode.allCases, id: \.self) { Text($0.label).tag($0) }
+                        }
+                        .pickerStyle(.inline)
+                        Text(store.config.approvalMode.explanation)
+                    } label: {
+                        Text(store.config.approvalMode.label)
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundColor(store.config.approvalMode == .bypass ? BunnyPalette.warning : BunnyPalette.text)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help(store.config.approvalMode.explanation)
+                    .accessibilityLabel("Approvals for work from the chat: \(store.config.approvalMode.label)")
+
                     GlassCapabilityToggle(label: "Local only", isOn: $store.localOnly)
 
                     Button {
@@ -971,7 +987,7 @@ struct ChatScreen: View {
                                 FirstSession(store: store, compact: compact)
                                     .frame(minHeight: compact ? 0 : 274)
                             } else {
-                                OrbitWelcome(compact: compact)
+                                OrbitWelcome(compact: compact, asksFirst: store.config.approvalMode == .ask)
                                     .containerRelativeFrame(.vertical, alignment: .center)
                             }
                         }
@@ -1757,6 +1773,7 @@ struct ChatScreen: View {
 
 private struct OrbitWelcome: View {
     let compact: Bool
+    let asksFirst: Bool
 
     var body: some View {
         VStack(spacing: compact ? 6 : 14) {
@@ -1793,7 +1810,7 @@ private struct OrbitWelcome: View {
             .frame(height: compact ? 110 : 180)
             Text("What are we building?")
                 .font(.system(size: compact ? 25 : 36, weight: .semibold)).tracking(-1)
-            Text("Local only keeps model requests on this Mac. Web research uses Claude after you approve it.")
+            Text("Local only keeps model requests on this Mac. Web research uses Claude\(asksFirst ? " after you approve it" : "").")
                 .multilineTextAlignment(.center)
                 .font(.system(size: 14)).foregroundColor(BunnyPalette.muted)
         }

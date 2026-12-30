@@ -302,6 +302,8 @@ test("Host HTTP: snapshot stays backward compatible, mission commands are valida
     const desktopMission = (await command("mission.create", { objective: "Desktop scope", mode: "fast", steps: modelPlan })).body.mission;
     const phoneMission = (await command("mission.create", { objective: "Phone scope", mode: "fast", steps: modelPlan })).body.mission;
     // Serialize through the actual HTTP boundary, without starting any model session.
+    assert.match((await command("mission.approve", { id: phoneMission.id, start: false }, device.token)).body.error, /asked for on this phone/);
+    host.missions.store.saveMission({ ...host.missions.store.mission(phoneMission.id), origin: `device:${device.deviceId}` });
     const desktopApproval = await command("mission.approve", { id: desktopMission.id, start: false });
     const phoneApproval = await command("mission.approve", { id: phoneMission.id, start: false, providers: { execution: true, sessions: { maxSessions: 999 } }, projectRoots: ["/"] }, device.token);
     assert.equal(desktopApproval.status, 200); assert.equal(phoneApproval.status, 200);
