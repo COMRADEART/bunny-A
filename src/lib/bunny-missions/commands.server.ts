@@ -5,7 +5,7 @@ import { isAbsolute } from "node:path";
 import { statSync } from "node:fs";
 import { scopedPath } from "./paths.server.ts";
 import { CommandRefusedError } from "../bunny-host/failure.server.ts";
-import { WorkstationRequiredError } from "../bunny-host/device-authority.server.ts";
+import { isOwnMission, missionFor, WorkstationRequiredError } from "../bunny-host/device-authority.server.ts";
 import { SelectionSchema } from "../bunny-host/ma4/selection.ts";
 
 const PROVIDERS: ProviderId[] = ["codex", "claude", "ollama", "opencode", "cline", "cursor", "openrouter"];
@@ -104,7 +104,11 @@ export async function missionCommand(missions: MissionManager, action: string, d
       const view = missions.get(id(data.id));
       if (!access.local && view.mission.team)
         throw new WorkstationRequiredError("Detailed team working material is available on the Windows Host; use the phone's team overview to supervise it.");
-      return { data: access.local ? view : missions.deviceMissionData(view) };
+      if (access.local) return { data: view };
+      const shown = missions.deviceMissionData(view), device = access.actor.replace(/^device:/, "");
+      const mission = missionFor(shown.mission, device);
+      // The memory, runs and events of a Mission carry its files and answers.
+      return { data: isOwnMission(mission, device) ? { ...shown, mission } : { ...shown, mission, events: [], memory: [], authorization: null, runs: [] } };
     }
     case "mission.revoke_batch": return { mission: missions.revokeBatch(id(data.missionId), id(data.batchId), access.actor) };
     // M-A-3 T9R-F02 (D2): staged paired-device changes are reviewed on the Windows Host only (never in REMOTE).

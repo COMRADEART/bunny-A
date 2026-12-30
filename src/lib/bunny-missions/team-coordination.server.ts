@@ -55,7 +55,7 @@ export function ownerHold(m: MissionManager, step: MissionStep, includePause = t
   const owner = ownerRow(m, step.team.agentId);
   if (!owner || owner.missionId !== step.missionId) return "TEAM_OWNER: the owning Agent identity is missing or belongs to another Mission.";
   if (owner.stopped) return `TEAM_OWNER: the ${roleLabel(step.team.role)} Agent was stopped; its work is never admitted again.`;
-  if (includePause && owner.paused) return `TEAM_OWNER: the ${roleLabel(step.team.role)} Agent is paused.`;
+  if (includePause && (owner.paused || m.agentHeld?.(owner.id))) return `TEAM_OWNER: the ${roleLabel(step.team.role)} Agent is paused.`;
   return null;
 }
 

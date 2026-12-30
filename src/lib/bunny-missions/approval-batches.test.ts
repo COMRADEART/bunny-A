@@ -348,7 +348,7 @@ test("T9 scope escapes fail closed with a live batch: foreign pid, other app, sh
     const { view: grantedView } = await grantBatch(env, view.id);
     await until(() => env.missions.store.requests(view.id).length === 2, "mission paused with a live batch");
     assert.equal(grantedView.batch?.status, "active");
-    assert.equal(env.missions.mission(view.id).state, "waiting_for_user");
+    await until(() => env.missions.mission(view.id).state === "waiting_for_user", "the Mission waits"); // written just after the question
     const envelope = envelopeOf(env, view.id);
     const stepIds = plannedStepIds(env, view.id);
     const decisionFor = (action: string, params: Record<string, unknown>, stepId = stepIds[0]) => decisionProbe(env, view.id, action, params, stepId, envelope).decision;
@@ -484,6 +484,7 @@ test("T9 stop: ending a mission ends its batch; the concurrent mission's batch a
     await grantBatch(env, a.id);
     await grantBatch(env, b.id);
     await until(() => env.missions.store.requests(a.id).length === 2 && env.missions.store.requests(b.id).length === 2, "both missions paused with live batches");
+    await until(() => env.missions.mission(b.id).state === "waiting_for_user", "B waits");
     await env.missions.stop(a.id, "workstation");
     assert.equal(batchRow(env, a.id).endReason, "mission_ended", "Stop ends A's batch");
     assert.equal(batchRow(env, a.id).status, "ended");
@@ -616,7 +617,7 @@ test("T9 ask_every_time refuses batching: ask again forever, no rescue, no batch
     assert.equal(typeRequest.batchOffer, null, "the standing rule also suppresses any batch button on its asks");
     await assert.rejects(env.missions.respond(typeRequest.id, "allow_batch", "workstation"), /does not offer/, "the standing rule outranks batching");
     assert.ok(!typeRequest.resolvedAt, "the step stays paused until the user's own rule is honored");
-    assert.equal(env.missions.mission(view.id).state, "waiting_for_user");
+    await until(() => env.missions.mission(view.id).state === "waiting_for_user", "the Mission waits"); // written just after the question
     const denied = env.missions.create({ objective: "Denied batch", mode: "fast", origin: "workstation", steps: calculatorFlow() });
     env.missions.approve(denied.id, "workstation");
     await until(() => env.missions.store.requests(denied.id).length === 1, "the open ask");

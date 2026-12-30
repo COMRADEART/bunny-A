@@ -28,7 +28,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { canTransition } from "../orch/machine.ts";
 import type { Mode, OrchTask, Project, ProviderId, ProviderLive, TaskState, HostSample, TaskProgress, TokenUsage, ProcessInfo, ProviderExecutionScope, TaskConstraints, RouteDecision ,
 } from "../orch/types.ts";
-import { HostDatabase } from "./persistence.server.ts";
+import { HostDatabase, passingFault, storageFault } from "./persistence.server.ts";
 import { MODEL_SOURCE_PROVIDERS, ModelCapabilityRegistry, type ModelCapabilityOptions } from "./model-capability.server.ts";
 import { bunnyRoute, eligibility, inferredConstraints, preferenceUnavailable, runsLocally } from "./router.ts";
 import { defaultAdapters } from "./adapters.server.ts";
@@ -333,7 +333,7 @@ export class TaskManager {
     const savedThermal = db.db
       .prepare("SELECT value FROM settings WHERE key='thermal_policy'")
       .get() as { value: string } | undefined;
-    if (savedThermal) this.thermal = JSON.parse(savedThermal.value);
+    if (savedThermal) try { this.thermal = JSON.parse(savedThermal.value) ?? this.thermal; } catch { /* the usual limits stay */ }
     const savedPersonalAgents = db.db
       .prepare("SELECT value FROM settings WHERE key=?")
       .get(PERSONAL_AGENTS_SETTING) as { value: string } | undefined;
@@ -346,8 +346,10 @@ export class TaskManager {
     const loaded = db.tasks();
     // The row stays in the database for inspection; it is named here so the loss is never silent.
     for (const id of db.unreadableTasks) this.emit(db.event("state.task_unreadable", null, `Task row ${id.slice(0, 80)} holds no readable task record and was left out. The row is kept in the Host database.`));
-    for (const task of loaded)
-      if (
+    for (const { table, rows } of db.damaged) this.emit(db.event("state.records_unreadable", null, `${rows} unreadable record(s) in ${table} were left out. They are kept in the Host database under damaged_records.`));
+    for (const task of loaded) try {
+      if (task.state === "queued") this.update(task, { state: "failed", error: "Bunny stopped before this task was started. Nothing of it ran; send it again.", finishedAt: Date.now() }, "task.failed", "Host restarted before the task was started.");
+      else if (
         [
           "launching",
           "running",
@@ -373,6 +375,11 @@ export class TaskManager {
           "Host restarted; session recovery unsupported.",
         );
       }
+    } catch (error) {
+      // One task never keeps Bunny from starting. A fault of the storage itself still does.
+      if (storageFault(error)) throw error;
+      this.emit(db.event("state.task_unreadable", null, `Task ${task.id.slice(0, 80)} could not be closed after the restart and stays as it was.`));
+    }
     if (this.dataDirectory) {
       let found: ReturnType<typeof readProviderSessions> = { records: [], unreadable: [] };
       try { found = readProviderSessions(this.dataDirectory, this.instanceId); } catch { found = { records: [], unreadable: [FOLDER_UNREADABLE] }; }
@@ -836,7 +843,7 @@ export class TaskManager {
       app: "Bunny-A",
       instanceId: this.instanceId,
       health: this.containment.snapshot(),
-      tasks: this.db.tasks(),
+      tasks: this.db.recentTasks(),
       projects: this.projects.list({ limit: 100 }).projects,
       providers: this.live(),
       samples: this.samples,
@@ -2205,7 +2212,7 @@ export class TaskManager {
       const current = this.db.get(id);
       if (TERMINAL.includes(current.state)) return;
       const line = lastLine(text);
-      this.update(
+      try { this.update(
         current,
         {
           output: (current.output + text).slice(-2_000_000),
@@ -2214,7 +2221,13 @@ export class TaskManager {
         "agent.output",
         `${text.length} characters of output`,
         true,
-      );
+      ); } catch (error) {
+        // A full disk or a held database passes: the text waits for the next try instead of ending the work.
+        if (!passingFault(error)) throw error;
+        pending = text + pending;
+        flushTimer ??= setTimeout(this.containment.guard({ subsystem: "task", taskId: id }, () => { flushTimer = null; flush(); }), 2_000);
+        flushTimer.unref?.();
+      }
     };
     this.flushers.set(id, flush);
     const record = this.transcript(id);
@@ -2455,6 +2468,9 @@ export class TaskManager {
         }[] = [];
         for (;;) {
           const result = await session.done;
+          // The limit is for the work. How long it takes until the result can be saved is not the work's fault.
+          this.clearRuntimeLimit(id);
+          await this.containment.saveable();
           if (reportedUsage && reportedUsage !== countedUsage) this.onTokens(countedUsage = reportedUsage, this.db.get(id));
           if(connectionReservation!==null){
             this.connections.settle(connectionReservation,result.ok);
@@ -2505,6 +2521,7 @@ export class TaskManager {
             );
             // M-A-3 T9R-F01: a Python check is a code run; it never starts over unreviewed paired-device changes.
             const held = spec.kind === "python" ? this.codeRunGate?.() ?? null : null;
+            this.armRuntimeLimit(verifying);
             verification = held ? { passed: false, detail: held } : await verifySpec(verifying, spec);
             this.update(
               this.db.get(id),
@@ -2521,6 +2538,8 @@ export class TaskManager {
               error = `Bunny-A verification failed: ${verification.detail}`;
             }
           }
+          this.clearRuntimeLimit(id);
+          await this.containment.saveable();
           const latest = this.db.get(id);
           if (TERMINAL.includes(latest.state) || this.stopping.has(id) || this.shutdownState !== "open") return;
           if (["draining", "fatal"].includes(this.containment.health.operationalState)) {
@@ -2674,7 +2693,7 @@ export class TaskManager {
               }
             }
           }
-          const finished = this.update(
+          const finished = await this.containment.save(() => this.update(
             latest,
             {
               state,
@@ -2698,7 +2717,7 @@ export class TaskManager {
             },
             `task.${state}`,
             detail,
-          );
+          ));
           if (finished.provider === "codex")
             this.containment.background({ subsystem: "provider-usage" }, async () => {
               await this.registry.refreshUsage("codex");

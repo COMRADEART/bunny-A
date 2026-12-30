@@ -102,7 +102,8 @@ export class TaskStore {
   private tx<T>(work: () => T): T {
     this.db.exec("BEGIN IMMEDIATE");
     try { const result = work(); this.db.exec("COMMIT"); return result; }
-    catch (error) { try { this.db.exec("ROLLBACK"); } catch (rollback) { throw new AggregateError([error, rollback], "Task store transaction and rollback failed."); } throw error; }
+    catch (error) { // A full disk makes SQLite take everything back by itself.
+      if (this.db.isTransaction) try { this.db.exec("ROLLBACK"); } catch (rollback) { throw new AggregateError([error, rollback], "Task store transaction and rollback failed."); } throw error; }
   }
   private row(id: string): Row | undefined { return this.db.prepare("SELECT id,state,version,fence,lease_holder,lease_expires,record,record_sha256 FROM ma4_tasks WHERE id=?").get(id) as Row | undefined; }
 

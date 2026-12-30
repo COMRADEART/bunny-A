@@ -87,7 +87,7 @@ Type `/` in the input box to see them.
 ### `@` Context Attachments (Type `@` or click **Attach**)
 - `@skydrive:<path>` — Inline a text/Markdown file from your Bunny SkyDrive vault (e.g., `@skydrive:Research/chatgpt-skydive-2026-dossier.md`).
 - `@project:<name>` — Attach a registered project's directory structure and `package.json` scripts.
-- `@file:<relpath>` — Attach a specific file inside the selected registered project (strictly confined to the project root; `..`, symlinks escaping root, binaries, and `.env`/secret files are blocked).
+- `@file:<relpath>` — Attach a specific file inside the selected registered project (strictly confined to the project root; `..`, symlinks escaping root, binaries, and files made to hold keys, such as `.env`, `.npmrc` or anything in `.ssh`, and files in which Bunny sees a key, or settings with a password in them, are blocked).
 
 ### Model & Reasoning Controls
 - **Model Picker:** Leave on **`Auto (Host Router)`** (picks `qwen3.5:9b` automatically) or choose any installed chat model. Embedding-only models (`nomic-embed-text`) are automatically filtered out.
@@ -240,6 +240,7 @@ Open **Tasks & Agents (`⌘3`)** to supervise autonomous work:
 ## Approvals (`⌘5`)
 
 Review Mission plans and pending actions in **Approvals (`⌘5`)**. The Mac research card has its own approval button, **Search the web**. It authorizes the selected searches and the final Claude summary.
+A question names exactly what would be touched: the file, the command, or the field and website. If nothing is selected, choose a request first.
 
 1. Select a pending item to inspect its exact scope, target digest/SHA-256, and diff.
 2. For persistent-task actions, click **Inspect** first to load the Host's exact grant details.
@@ -264,7 +265,7 @@ Your private local-first file vault stored at **`~/BunnySkyDrive/`** (synced acr
 
 One shared memory for the chat, every task, every Mission, Goals, and all four agents. What you tell Bunny once, they all know.
 
-- **Add something:** type `/remember Export: always GLB` in the chat, or fill in a name and a text under Memory. Passwords and keys are refused.
+- **Add something:** type `/remember Export: always GLB` in the chat, or fill in a name and a text under Memory. Passwords, PINs, card numbers and keys are refused when Bunny recognises them. A note that only speaks of a password or a code is marked "Stays on this Mac", so no cloud model gets it. Better do not write passwords here at all.
 - **How it is used:** before a request starts, Bunny looks for entries that fit its meaning and adds at most six of them. It prefers one note too many to a missed one. A Mission gets the eight closest, because a rule can matter for work that hardly mentions it. The chat shows them as `Memory: …`. A request that needs none stays as you typed it.
 - **Stays on this Mac:** an entry with this mark is only given to models that run on this computer, never to Claude, Codex or another cloud model. Bunny also does not pass on an answer that a local model wrote with it. Text that you copy yourself, or a plan that you turn into a Mission, does go along.
 - **Only for one agent:** choose an agent instead of *Every agent*. Only that agent is given the note, also when Claude or Codex does its work.
@@ -275,7 +276,7 @@ One shared memory for the chat, every task, every Mission, Goals, and all four a
   - The same name again changes a category, `/category` lists them, `/category forget 3D` removes one. Its notes stay in the memory.
   - A model on this Mac sorts, never a cloud model. It is sometimes wrong (3 of 26 requests and 4 of 47 notes when we measured it); then a Mission only gets fewer fitting notes or another agent.
   - Work that an agent does can be approved on the Mac only, not on a phone.
-- **Find, forget:** *Find* shows what an agent would be given for a question. *Forget* deletes an entry for good.
+- **Find, forget:** *Find* shows what an agent would be given for a question. *Forget* deletes an entry for good, also from the database file. Backups you made keep it.
 - **Search by meaning** needs the small model `nomic-embed-text` (`ollama pull nomic-embed-text`). Without it Bunny only finds entries that share words with the request.
 
 Phones cannot see or use the memory. Team Missions and workers do not read it yet.
@@ -348,7 +349,8 @@ stay on your computer.
 The answer to a chat you started on a phone also appears on that phone, when a model stored on your computer wrote it. The answers to your
 chats on the computer, to chats of other phones and to research stay on the computer. A paired phone can follow and stop those too, but it does not see
 what was asked in them. It does see the names of your Missions with
-their steps and agents, and of goals, schedules and monitors. A phone can
+the roles of their steps, their agents and their checked results, and of goals, schedules and monitors. What you asked in a Mission, the
+files you added to it and what the models answered stay on the computer. A phone can
 approve its own requests only; you can approve all of them on the computer. Each phone sees the SkyDives it started itself, also in the
 SkyDive folder of SkyDrive. It does not see the Goals folder. The rest of SkyDrive is shared with every paired phone. After you pair a phone again it no longer shows its earlier answers.
 

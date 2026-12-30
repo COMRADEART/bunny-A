@@ -41,6 +41,10 @@ export type ActionContract<I> = {
   /** Content that came from outside (pages, files, mail) is labelled untrusted for every model that later reads it. */
   untrusted: boolean;
 };
+const MOST_PREVIEW = 12_000;
+/** Too long to show whole: that is said first, and the end is shown too, so that nothing hides behind the length. */
+export const shownPreview = (text: string) => (text.length <= MOST_PREVIEW ? text : `[${text.length - 11_700} of ${text.length} characters are not shown. Open the file or shorten the text to read all of it.]\n\n${text.slice(0, 8_700)}\n\n[\u2026 not shown \u2026]\n\n${text.slice(-3_000)}`);
+const some = (rows: string[], most: number) => (rows.length <= most ? rows : [`${rows.length - most + 1} more are not shown.`, ...rows.slice(0, most - 1)]);
 export type Prepared = { target: string; summary: string; effects: string[]; data: string[]; changes: string[]; preview: string; reversible: boolean; payload: unknown };
 export type ActionContext = {
   taskId: string; stepId: string; idempotencyKey: string; signal: AbortSignal; grants: Grants;
@@ -109,7 +113,7 @@ export class ActionLedger {
         .run(entry.at, entry.taskId, entry.stepId, entry.kind, entry.event, entry.payloadSha256, entry.resultSha256, entry.detail, prevSha256, entrySha256);
       db.exec("COMMIT");
       return { seq: Number(r.lastInsertRowid), ...entry, prevSha256, entrySha256 };
-    } catch (error) { db.exec("ROLLBACK"); throw error; }
+    } catch (error) { if (db.isTransaction) db.exec("ROLLBACK"); throw error; }
   }
   list(taskId: string, limit = 200): ReceiptRow[] {
     return this.host.db.prepare("SELECT seq,at,task_id AS taskId,step_id AS stepId,kind,event,payload_sha256 AS payloadSha256,result_sha256 AS resultSha256,detail,prev_sha256 AS prevSha256,entry_sha256 AS entrySha256 FROM ma4_action_receipts WHERE task_id=? ORDER BY seq DESC LIMIT ?").all(taskId, limit).reverse() as ReceiptRow[];
@@ -180,8 +184,8 @@ export function brokered<I>(connector: Connector<I>, ledger: ActionLedger): Exec
           ledger.record({ ...base, at: ctx.now(), event: approval ? (approval.payloadSha256 !== payloadSha256 ? "approval_invalidated" : "approval_expired") : "proposed", payloadSha256, detail: prepared.summary });
           const now = ctx.now();
           const proposal: ActionProposal = { actionId: `act-${randomUUID()}`, stepId: ctx.stepId, kind: c.kind, connector: c.connector, target: prepared.target.slice(0, 120), summary: prepared.summary.slice(0, 200),
-            effects: prepared.effects.slice(0, 8).map(e => e.slice(0, 160)), reversible: prepared.reversible, data: prepared.data.slice(0, 12).map(e => redactSecrets(e).slice(0, 300)),
-            changes: prepared.changes.slice(0, 20).map(e => redactSecrets(e).slice(0, 300)), preview: redactSecrets(prepared.preview).slice(0, 12_000), payloadSha256, proposedAt: now, expiresAt: now + 15 * 60_000 };
+            effects: some(prepared.effects, 8).map(e => e.slice(0, 160)), reversible: prepared.reversible, data: some(prepared.data, 12).map(e => redactSecrets(e).slice(0, 300)),
+            changes: some(prepared.changes, 20).map(e => redactSecrets(e).slice(0, 300)), preview: shownPreview(redactSecrets(prepared.preview)), payloadSha256, proposedAt: now, expiresAt: now + 15 * 60_000 };
           return { ok: false, error: "Waiting for your permission.", dispatched: false, proposal };
         }
         ledger.record({ ...base, at: ctx.now(), event: "authorized", payloadSha256, detail: `owner approval at ${approval.at}` });

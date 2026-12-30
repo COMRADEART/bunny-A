@@ -518,3 +518,9 @@ test("sending needs the chat right, a fresh view, a non-empty prompt and no send
   assert.equal(canSend({ ...base, prompt: "x".repeat(16001) }), false);
   assert.equal(canSend({ ...base, viewer: workstation }), true);
 });
+
+test("a very long answer says that the phone does not show all of it", () => {
+  const row = (output: string) => recentTaskRows([{ id: "a", title: "a", state: "completed", createdAt: 1, output }] as never)[0]!.answer;
+  assert.match(row("x".repeat(20_001)), /not the whole answer/);
+  assert.equal(row("x".repeat(20_000)).length, 20_000);
+});

@@ -26,7 +26,7 @@ export class Words {
 }
 
 /** `decide` is what the local model answers to a question with a fixed form; a chat message is answered with "Fine.". */
-export async function hostWithModels(decide: (asked: string, body: Body) => unknown, more: { /** What Bunny reads instead of the web. */ pages?: () => PageReader; claude?: "authentication_required" } = {}) {
+export async function hostWithModels(decide: (asked: string, body: Body) => unknown, more: { /** What Bunny reads instead of the web. */ pages?: () => PageReader; /** The raw lines of Ollama for a chat message. */ streamed?: () => string; claude?: "authentication_required" } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "bunny-host-models-")), root = join(directory, "project");
   mkdirSync(root, { recursive: true });
   const asked: string[] = [];
@@ -37,7 +37,7 @@ export async function hostWithModels(decide: (asked: string, body: Body) => unkn
       if (req.url === "/api/tags") return res.end(JSON.stringify({ models: [{ name: LOCAL }] }));
       if (req.url !== "/api/chat") return res.end("{}");
       const body = JSON.parse(text) as Body, said = body.messages.at(-1).content as string;
-      if (body.stream) return res.end(`${JSON.stringify({ message: { content: "Fine." }, done: true })}\n`);
+      if (body.stream) return res.end(more.streamed?.() ?? `${JSON.stringify({ message: { content: "Fine." }, done: true })}\n`);
       asked.push(said);
       const reply = decide(said, body);
       res.end(JSON.stringify(reply instanceof Words ? { message: { content: reply.text }, done_reason: reply.reason } : { message: { content: JSON.stringify(reply) } }));
@@ -85,6 +85,8 @@ export async function hostWithModels(decide: (asked: string, body: Body) => unkn
     directory, asked, launched, command, ok, state, stream, until, manager: host.manager, missions: host.missions,
     /** One message typed in the Mac chat, answered by the local model. */
     chat: async (input: string, more: Body = {}) => { const r = await post("/chat/stream", { input, mode: "ask", ...more }); const text = await r.text(); assert.match(text, /"done"/, text); },
+    /** The same, and what the app is told about it, row by row. */
+    talk: async (input: string, data: Body = {}) => (await (await post("/chat/stream", { input, mode: "ask", ...data })).text()).trim().split("\n").map((line) => JSON.parse(line) as Body),
     pair: async () => ((await (await post("/pair", { code: (await ok("pairing.create")).pairCode ?? (await ok("pairing.create")).data.pairCode, name: "Phone" })).json()) as { token: string }).token,
     close: async () => {
       for (const run of launched) run.finish({ ok: true, output: "done" });

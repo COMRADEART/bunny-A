@@ -5,9 +5,10 @@ import { DATA_CATEGORIES, ROUTING_MODES } from "./ma4/hybrid.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { spawn } from "node:child_process";
 import { randomBytes, createHash, timingSafeEqual, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { HostDatabase } from "./persistence.server.ts";
+import { HostDatabase, passingFault } from "./persistence.server.ts";
 import { TaskManager, type ManagerOptions } from "./manager.server.ts";
 import { API_KEY_SHAPE } from "./jev-secrets.server.ts";
 import { sampleHost } from "../orch/telemetry.server.ts";
@@ -36,6 +37,7 @@ import { PersistentTaskRuntime, type RuntimeDeps } from "./ma4/task-runtime.serv
 import { TaskStore } from "./ma4/task-store.server.ts";
 import { probeMacLocalEcosystem, runBunnyCliPlan } from "./macos-local-bridge.server.ts";
 import { productionTaskDeps } from "./ma4/task-executors.server.ts";
+import { UnsavedStops, type StopKind } from "./unsaved-stops.server.ts";
 import { PTASK_ACTIONS, PTASK_SAFE_ACTIONS, ptaskCommand } from "./ma4/task-commands.server.ts";
 import { connectedActions, type ConnectedOptions } from "./ma4/connected-actions.server.ts";
 import { ProactiveStore } from "./ma4/proactive-store.server.ts";
@@ -78,7 +80,7 @@ import { noteFrom, parseLayer, parseScope, rank, render, withoutOverruled, type 
 import { localEmbed, memoryBlock, SharedMemory, withMemory } from "./shared-memory.server.ts";
 import { driveForDevice, type DeviceDrive } from "./device-skydrive.ts";
 import { SkyDriveError, SKYDRIVE_MAX_FILE_BYTES, SkyDriveVault, skyDriveRootFor } from "./skydrive.server.ts";
-import { ollamaBaseUrl, onThisMachine, CHAT_IDLE_MS, idleAbort, selectOllamaModel, usableLocalModels, leastThinking, runsOnThisMachine } from "./ollama-local.server.ts";
+import { ollamaBaseUrl, onThisMachine, CHAT_IDLE_MS, idleAbort, selectOllamaModel, usableLocalModels, leastThinking, repeats, runsOnThisMachine } from "./ollama-local.server.ts";
 import { remoteReadiness } from "./remote-readiness.server.ts";
 import { parseSectionTags, stateDelta, STATE_SECTIONS_HEADER } from "./state-delta.ts";
 import { MAX_RUNNING_DIVES, SkyDiveEngine } from "./skydive.server.ts";
@@ -120,7 +122,7 @@ import type { MissionState } from "../bunny-missions/types.ts";
 import { ProjectService } from "./project-service.server.ts";
 import { BOX_ACTIONS, BoxManager, type BoxAction, type BoxDeps } from "./ma4/box-manager.server.ts";
 import {
-  actorOf, APPROVAL_ON_HOST, assertDeviceAction, authenticateDevice, CodedRefusal, deviceArtifactRead, deviceExpiresAt, DEVICE_SESSION_MS,
+  actorOf, APPROVAL_ON_HOST, assertDeviceAction, authenticateDevice, lockedOut, CodedRefusal, deviceArtifactRead, deviceExpiresAt, DEVICE_SESSION_MS,
   deviceMayLaunch, DevicePresence, deviceSnapshot, deviceStillValid, DeviceStreams, ensureDeviceSchema,
   hidePaths, hostId as stableHostId, mutating, OPERATION_ID, liveSkydiveForDevice, longTaskReplyFor, modelsStoredHere, NOCA_DEVICE_LABEL, nocaForDevice, OperationLedger, readStoredModels, taskFor, viewerOf, WindowLimiter, withOwnAnswers,
   WorkstationRequiredError, type DevicePrincipal, type OperationState, type Principal,
@@ -152,6 +154,25 @@ function voiceMissionFact(mission: { id: string; title: string; state: string; u
 const PROVIDERS: ProviderId[]=["codex","claude","ollama","opencode","cline","cursor","openrouter","freemesh"];
 // Input validators: bad input executed nothing, so each failure is a refusal ("REFUSED"), never a Host failure.
 function record(value: unknown): Record<string,unknown> {if(!value || typeof value!=="object" || Array.isArray(value)) throw new CommandRefusedError("Expected an object.");return value as Record<string,unknown>;}
+/** A phone says its own name, and the owner reads it next to an approval: one plain line, without hidden or turning characters. */
+function deviceName(value: unknown): string {
+  // Joiners stay: emoji and some scripts need them. Other letters that show nothing go.
+  const name = text(value, 100).replace(/\p{Cc}|\p{Zl}|\p{Zp}|\u115f|\u1160|\u3164|\uffa0|\u2800|\u034f|\u17b4|\u17b5|(?!\u200c|\u200d)\p{Cf}/gu, " ").replace(/\s+/g, " ").trim();
+  return /[\p{L}\p{N}\p{P}\p{S}]/u.test(name) ? name : "Phone";
+}
+/** An answer of a model server, up to a size that no real one reaches: a broken server cannot fill the memory. */
+async function boundedJson(response: Response, most = 16_000_000): Promise<unknown> {
+  const parts: Uint8Array[] = []; let size = 0;
+  for await (const part of (response.body ?? []) as unknown as AsyncIterable<Uint8Array>) { size += part.length; if (size > most) throw new Error("The model's answer was far too long and was stopped."); parts.push(part); }
+  return JSON.parse(Buffer.concat(parts).toString("utf8"));
+}
+/** Two Hosts on one folder would take each other's running work for left over. The system frees the lock when a Host ends in any way. */
+function holdDataFolder(folder: string): () => void {
+  const lock = new DatabaseSync(join(folder, "host.lock"));
+  try { lock.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE"); }
+  catch (error) { lock.close(); throw passingFault(error) && (error as { errcode?: number }).errcode !== 13 ? new Error(`Another Bunny Host is already using ${folder}.`) : error; }
+  return () => lock.close();
+}
 function text(value: unknown,max=100000): string {if(typeof value!=="string" || !value.trim() || value.length>max) throw new CommandRefusedError("Invalid or oversized text.");return value;}
 function provider(value: unknown): ProviderId {if(!PROVIDERS.includes(value as ProviderId)) throw new CommandRefusedError("Unknown provider.");return value as ProviderId;}
 export function validateConstraints(value: unknown): TaskConstraints {
@@ -271,6 +292,8 @@ async function body(request: IncomingMessage, limit = 4_000_000) {
 }
 // charset is explicit: Windows PowerShell 5.1 (the native Island) otherwise decodes JSON as Latin-1.
 /** Responses addressed to an authenticated paired device (M-A-3 T9R-F01 review-listing redaction). */
+/** Every field of a phone's request is looked up in the tasks; no command of a phone has nearly as many. */
+const MAX_DEVICE_FIELDS = 50;
 const DEVICE_RESPONSES = new WeakSet<ServerResponse>();
 function json(response: ServerResponse, value: unknown, status = 200, headers: Record<string, string> = {}) {
   // M-A-3 T9R-F01: a paired device never receives the workstation's review listings, whatever surface carries them.
@@ -467,7 +490,11 @@ async function openHost(
 ) {
   const paths = hostStatePaths(options.dataDirectory);
   const dataDirectory = paths.data;
-  if (!paths.installed) mkdirSync(dataDirectory, { recursive: true });
+  if (!paths.installed) {
+    mkdirSync(dataDirectory, { recursive: true, mode: 0o700 });
+    // The chats and files in it are the owner's: other accounts on this computer do not read them, also in an older folder.
+    if (process.platform !== "win32" && statSync(dataDirectory).mode & 0o077) chmodSync(dataDirectory, 0o700);
+  }
   const credentialPath = paths.credentials;
   let saved: { token: string } | null = null;
   if (existsSync(credentialPath)) {
@@ -494,8 +521,22 @@ async function openHost(
   containment.options.reports = reports;
   undo.push(() => reports.close());
   if (options.ephemeral && paths.installed) throw new Error("An ephemeral Host cannot use installed Bunny state.");
+  const releaseFolder = options.ephemeral ? () => undefined : holdDataFolder(dataDirectory);
+  undo.push(releaseFolder);
+  // The database is gone but other work of the owner is there: that is no first start, and is said.
+  const lost = !options.ephemeral && (statSync(paths.database, { throwIfNoEntry: false })?.size ?? 0) === 0 && ["goals.json", "skydive.json"].some((name) => existsSync(join(dataDirectory, name)));
   const db = new HostDatabase(options.ephemeral ? ":memory:" : paths.database);
   undo.push(() => db.close());
+  // Each try waits for a held database, and nobody is answered meanwhile: 5 s are for once, not for every try of a pause.
+  let patience = 5_000;
+  const wait = (ms: number) => db.db.exec(`PRAGMA busy_timeout=${ms}`);
+  containment.options.waiting = (paused) => wait(patience = paused ? 100 : 5_000);
+  containment.options.probe = () => {
+    wait(100);
+    try { db.db.exec("BEGIN IMMEDIATE"); } finally { wait(patience); }
+    try { db.db.prepare("INSERT INTO migrations(key) VALUES(?)").run(`probe ${"x".repeat(8_192)}`); db.db.exec("DELETE FROM migrations WHERE key LIKE 'probe %'; COMMIT"); }
+    catch (error) { try { db.db.exec("ROLLBACK"); } catch { /* the first error counts */ } throw error; }
+  };
   // M-A-3 T9: additive device tables exist before the state marker is reconciled below; never on a request path.
   ensureDeviceSchema(db.db);
   if (options.zeroCostFirstRun && !options.ephemeral) seedZeroCostFirstRun(db);
@@ -504,6 +545,7 @@ async function openHost(
   };
   db.onFailure = (error, rollbackFailed) => {
     if (rollbackFailed) containment.fatal(error, { subsystem: "persistence" });
+    else if (passingFault(error)) containment.pause();
     else
       containment.degrade(
         "*",
@@ -511,6 +553,7 @@ async function openHost(
       );
   };
   containment.recoverMarker(false);
+  if (lost) void containment.contain(new Error(`Bunny's database was missing or empty at the start, so its tasks and memory are not here. Restore ${paths.database} from a backup if you have one.`), "boundary", { owner: { subsystem: "persistence" } });
   const workspaceRoot =
     options.workspaceRoot ??
     (paths.installed ? process.env.BUNNY_HOST_WORKSPACE : join(dataDirectory, "workspace"));
@@ -531,6 +574,7 @@ async function openHost(
     manager.emit(db.event(type, owner.taskId ?? null, detail, owner.missionId ?? null));
   db.onFailure = (error, rollbackFailed) => {
     if (rollbackFailed) containment.fatal(error, { subsystem: "persistence" });
+    else if (passingFault(error)) containment.pause();
     else
       containment.degrade(
         "*",
@@ -543,6 +587,11 @@ async function openHost(
   // M-A-3 T4: the durable Agent runtime sits above Missions — it owns continuity only, and construction
   // runs the recovery walk after MissionManager.recover() has reconciled the mission rows.
   const agents = new AgentRuntime(db, missions);
+  // What the owner stopped or paused before Bunny ended, and the database does not know: held back until it does.
+  const unsaved = new UnsavedStops(join(paths.runtime, "unsaved-stops.json")), left = unsaved.left();
+  agents.unsaved = unsaved;
+  const heldMissions = new Set(left.filter((stop) => stop.kind === "mission.stop").map((stop) => stop.id));
+  for (const stop of left) if (stop.kind.startsWith("agent.")) agents.holdBack(stop.id);
   undo.push(() => agents.close());
   // MA4-S2-T1: work continues with no window open only while this Host runs, and only under the owner's policy.
   // A workstation client (Island poll or dashboard stream) seen in the last 20 s counts as an attached window.
@@ -570,7 +619,9 @@ async function openHost(
     emit: (type, detail, taskId) => { manager.emit(db.event(type, taskId ?? null, detail)); if (type === "ptask.changed") proactive?.wake(); },
     // Started only after this Host holds its port (below), so a lease left by any other instance is a dead Host's.
     exclusive: true,
+    saveable: () => containment.saveable(),
   });
+  const saveStop = (actor: string) => <T,>(write: () => T, kind: StopKind, id: string) => unsaved.track({ kind, id, actor }, () => containment.save(write));
   // MA4-S2-T3: owner-approved goals, schedules and monitors. It only creates S2-T1 tasks; it executes nothing itself.
   const proactive: ProactiveEngine = new ProactiveEngine({
     store: new ProactiveStore(db), runtime: ptasks, roots: connected.roots,
@@ -897,7 +948,7 @@ async function openHost(
               signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
             });
             if (chatRes.ok) {
-              const data = (await chatRes.json()) as { message?: { content?: string }; model?: string; done_reason?: string; prompt_eval_count?: number; eval_count?: number };
+              const data = (await boundedJson(chatRes)) as { message?: { content?: string }; model?: string; done_reason?: string; prompt_eval_count?: number; eval_count?: number };
               tokenUse.add("skydive", data.prompt_eval_count, data.eval_count);
               const content = (data.message?.content ?? "").trim();
               if (content) {
@@ -958,7 +1009,7 @@ async function openHost(
           });
         };
         const onAbort = () => {
-          try { void manager.stop(taskId); } catch { /* ignore */ }
+          void manager.stop(taskId).catch(() => undefined); // it may be stopping already
           finish();
         };
         const off = manager.onTaskOutput(taskId, (ev) => {
@@ -1174,7 +1225,7 @@ async function openHost(
   };
   missions.missionPauseGate = (missionId) => {
     const parent = workerStore.byChild(missionId)?.parentMissionId;
-    return agents.blockedForMission(parent ?? missionId) || (!!parent && parentReconciling(parent));
+    return heldMissions.has(missionId) || agents.blockedForMission(parent ?? missionId) || (!!parent && parentReconciling(parent));
   };
   /** What a Mission asks the shared memory. Null for a phone's Mission, and for team steps and workers: they have their own fixed input. */
   const missionQuestion = (missionId: string): { text: string; allHere: boolean } | null => {
@@ -1246,16 +1297,23 @@ async function openHost(
       if (!response) break;
       if (!response.ok && nearest) break; // a later correction failed: the earlier short answer still stands
       if (!response.ok) throw new CodedRefusal("INFERENCE_FAILED", localModelProblem(await response.text().catch(() => "")) ?? `Local model returned HTTP ${response.status}.`, 502);
-      const payload = await (response.json() as Promise<ChatAnswer & { done_reason?: string; error?: string }>).catch((error: unknown) => {
+      const payload = await (boundedJson(response) as Promise<ChatAnswer & { done?: boolean; done_reason?: string; error?: string }>).catch((error: unknown) => {
         if (nearest && !input.signal.aborted) return null; // the connection broke while the correction was read
         throw error;
       });
       if (!payload || (payload.error && nearest)) break;
       if (payload.error) throw new CodedRefusal("INFERENCE_FAILED", localModelProblem(payload.error) ?? payload.error, 502);
+      if (payload.done === false) payload.done_reason = "length"; // broken off in the middle
       tokenUse.add("chat", payload.prompt_eval_count, payload.eval_count);
       promptTokens += payload.prompt_eval_count ?? 0;
       outputTokens += payload.eval_count ?? 0;
       const problem = input.revision?.problem(payload.message?.content ?? "");
+      if (!input.revision) {
+        const said = (payload.message?.content ?? "").trim();
+        if (!said) throw new CodedRefusal("INFERENCE_FAILED", "The model gave no answer. Try again, or choose another model.", 502);
+        // In the text itself: every app that shows the answer then shows that it is not whole.
+        if (payload.done_reason === "length") payload.message = { ...payload.message, content: `${said}\n\n(The answer was cut off here.)` };
+      }
       if (!problem && (!input.revision || payload.done_reason !== "length")) {
         return { ...payload, prompt_eval_count: promptTokens, eval_count: outputTokens };
       }
@@ -1404,7 +1462,7 @@ async function openHost(
   missions.deviceActive = (actor) => {
     if (!actor.startsWith("device:")) return true;
     const row = db.db.prepare("SELECT d.created_at AS createdAt, d.revoked_at AS revokedAt, p.last_seen_at AS lastSeenAt FROM devices d LEFT JOIN device_presence p ON p.device_id=d.id WHERE d.id=?").get(actor.slice("device:".length)) as { createdAt: number; revokedAt: number | null; lastSeenAt: number | null } | undefined;
-    return !!row && row.revokedAt === null && row.createdAt + DEVICE_SESSION_MS > Date.now() && deviceExpiresAt(row.createdAt, row.lastSeenAt ?? null) > Date.now();
+    return !!row && row.revokedAt === null && !lockedOut(db.db).has(actor.slice("device:".length)) && row.createdAt + DEVICE_SESSION_MS > Date.now() && deviceExpiresAt(row.createdAt, row.lastSeenAt ?? null) > Date.now();
   };
   // M-A-3 T9: one stable installation identity (persisted) plus this boot's epoch; a phone pins the first and
   // refuses to act on a view from another Host or an earlier epoch.
@@ -1912,7 +1970,7 @@ async function openHost(
       ...base,
       hostIdentity,
       viewer: viewerOf(principal, presence),
-      missions: base.missions ? missions.remoteVerdicts(base.missions) : base.missions,
+      missions: base.missions ? missions.remoteVerdicts(base.missions, principal.kind !== "device") : base.missions,
       agents: base.agents
         ? {
             ...base.agents,
@@ -1942,7 +2000,7 @@ async function openHost(
         const lastSeenAt = presence.lastSeen(row.id);
         const revokedAt = "revokedAt" in row ? (row as { revokedAt?: number | null }).revokedAt : null;
         const { revokedAt: _hidden, ...rest } = row as typeof row & { revokedAt?: number | null };
-        return { ...rest, revoked: revokedAt != null, lastSeenAt, expiresAt: deviceExpiresAt(row.createdAt, lastSeenAt) };
+        return { ...rest, revoked: revokedAt != null || lockedOut(db.db).has(row.id), lastSeenAt, expiresAt: deviceExpiresAt(row.createdAt, lastSeenAt) };
       }),
     };
     // Voice is workstation-only: a device projection never carries it.
@@ -1989,7 +2047,9 @@ async function openHost(
       return json(res, { error: "Host header rejected." }, 403);
     if (req.headers.origin || req.headers["sec-fetch-site"] === "cross-site")
       return json(res, { error: "Use the authenticated same-origin application bridge." }, 403);
-    const path = new URL(req.url ?? "/", `http://${host}`);
+    const address = req.url ?? "/";
+    if (!URL.canParse(address, `http://${host}`)) return json(res, { error: "Invalid address." }, 400);
+    const path = new URL(address, `http://${host}`);
     if(path.pathname === "/health" && req.method === "GET") return json(res,{app:"Bunny-A",instanceId:manager.instanceId,pid:process.pid,...containment.snapshot(),
       });
     // M-A-3 T9R-F02 (D4): only an exact "Bearer <credential>" header authenticates; a bare or other-scheme value is no credential.
@@ -2002,16 +2062,20 @@ async function openHost(
     if(path.pathname === "/pair" && req.method === "POST") {
       if(!containment.allows("http")) return json(res,{error:new HostUnavailableError().message},503);
       const key=String(req.headers["x-bunny-pair-client"] ?? "bridge").slice(0,80);const now=Date.now();
-      if(clientAttempts.blocked(key,now) || globalAttempts.blocked("*",now)) return json(res,{error:"Pairing attempts limited. Try again later."},429);
+      if(clientAttempts.blocked(key,now)) return json(res,{error:"Pairing attempts limited. Try again later."},429);
       const reject=(status:number,error:string)=>{clientAttempts.fail(key,now);globalAttempts.fail("*",now);return json(res,{error},status);};
       try {
         const input=await body(req);
         // The request body may finish after the code expires. Check at redemption.
         const redeemedAt = Date.now();
-        if(!pairing || pairing.expiresAt <= redeemedAt || !equal(hash(text(input.code,100)),pairing.codeHash)) return reject(403,"Invalid or expired pairing code.");
+        if(!pairing || pairing.expiresAt <= redeemedAt || !equal(hash(text(input.code,100)),pairing.codeHash)) {
+          // Only a wrong code meets the limit for everyone: strangers who guess do not lock out the owner's phone.
+          if(globalAttempts.blocked("*",now)) return json(res,{error:"Pairing attempts limited. Try again later."},429);
+          return reject(403,"Invalid or expired pairing code.");
+        }
         const deviceToken=randomBytes(32).toString("base64url");const id=randomUUID();
         registerDiagnosticSecret(deviceToken);
-        db.db.prepare("INSERT INTO devices VALUES(?,?,?,?,NULL)").run(id,text(input.name,100),hash(deviceToken),redeemedAt);
+        db.db.prepare("INSERT INTO devices VALUES(?,?,?,?,NULL)").run(id,deviceName(input.name),hash(deviceToken),redeemedAt);
         pairing=null;clientAttempts.succeed(key);manager.emit(db.event("device.paired",null,`Paired device ${id}`));
         return json(res, { token: deviceToken, deviceId: id, hostId: hostIdentity.hostId });
       } catch {
@@ -2029,7 +2093,8 @@ async function openHost(
       const wait = limiter.take(device.id);
       if (wait !== null)
         return json(res, { error: "Too many requests from this device. Try again shortly.", code: "RATE_LIMITED", retryAfterMs: wait }, 429, { "retry-after": String(Math.max(1, Math.ceil(wait / 1000))) });
-      presence.touch(device.id, path.pathname);
+      // Paused, the Host no longer waits for the database at every request.
+      if (!presence.touch(device.id, path.pathname)) containment.pause();
     }
     let action = "";
     let operationId: string | null = null;
@@ -2210,6 +2275,8 @@ async function openHost(
           let inputTokens = 0;
           let outputTokens = 0;
           let finalModel = chosenModel;
+          // Only an answer with a real end is a finished one; a broken-off one says so instead of `done`.
+          let finished = false, broken: string | null = null, said = "", looked = 0;
           const consume = (line: string) => {
             if (!line.trim()) return;
             try {
@@ -2217,21 +2284,27 @@ async function openHost(
                 model?: string;
                 message?: { content?: string; thinking?: string };
                 done?: boolean;
+                done_reason?: string;
                 load_duration?: number;
                 prompt_eval_count?: number;
                 eval_count?: number;
                 error?: string;
               };
               if (part.error) {
-                emitLine({ type: "error", error: localModelProblem(part.error) ?? part.error });
+                broken ??= localModelProblem(part.error) ?? part.error;
                 return;
               }
               if (part.model) finalModel = part.model;
               if (part.message?.content) firstTokenAt ??= Date.now();
               if (typeof part.load_duration === "number") loadMs = part.load_duration / 1e6;
               if (part.message?.thinking && thinkEnabled) emitLine({ type: "thinking", delta: part.message.thinking });
-              if (part.message?.content) emitLine({ type: "delta", delta: part.message.content });
+              if (part.message?.content) {
+                said += part.message.content;
+                emitLine({ type: "delta", delta: part.message.content });
+              }
               if (part.done) {
+                finished = true;
+                if (part.done_reason === "length") broken ??= "The answer reached the length limit of the model and breaks off here.";
                 inputTokens = part.prompt_eval_count ?? 0;
                 outputTokens = part.eval_count ?? 0;
                 tokenUse.add("chat", inputTokens, outputTokens);
@@ -2251,11 +2324,25 @@ async function openHost(
                 consume(buf.slice(0, nl));
                 buf = buf.slice(nl + 1);
               }
+              if (said.length - looked >= 400) {
+                looked = said.length;
+                if (repeats(said)) broken ??= "The model kept repeating itself, so Bunny stopped it.";
+              }
+              if (buf.length > 500_000 || said.length > 4_000_000) broken ??= "The model's answer was far too long and was stopped.";
+              if (broken) break; // leaving closes the connection, which stops the model
             }
             buf += decoder.decode();
-            consume(buf);
+            if (!broken) consume(buf);
           } finally {
             await reader.cancel().catch(() => {});
+          }
+          if (!finished) broken ??= "The model stopped in the middle of the answer.";
+          if (!said.trim()) broken ??= "The model gave no answer. Try again, or choose another model.";
+          if (broken) {
+            emitLine({ type: "error", error: broken });
+            res.end();
+            learnFromChat(rawText, input.localOnly === true);
+            return;
           }
           emitLine({
             type: "done",
@@ -2295,6 +2382,7 @@ async function openHost(
       if (device) assertDeviceAction(action);
       const data = record(input.data ?? {});
       given = data;
+      if (device && Object.keys(data).length > MAX_DEVICE_FIELDS) throw new CommandRefusedError("The request has too many fields.");
       // Whatever a phone may do with a task, it never does it with a run of a research, also when it knows its id.
       if (device && Object.values(data).some((value) => typeof value === "string" && value.length <= 200 && db.ofResearch(value)))
         throw new WorkstationRequiredError("Research on the web stays on the workstation.");
@@ -2337,6 +2425,7 @@ async function openHost(
       const safeActions = new Set([
         "stop",
         "mission.stop",
+        "device.revoke", // a lost phone is locked out in any state
         "session.get",
         "mission.get",
         "capability.list",
@@ -2395,7 +2484,7 @@ async function openHost(
           throw new CommandRefusedError("Remote approval can only answer the exact Host offer.");
         extra = await agentCommand(agents, input.action, data, actor);
       } else if (typeof input.action === "string" && PTASK_ACTIONS.has(input.action)) {
-        const reply = await ptaskCommand(ptasks, input.action, data, actor, connected, proactive);
+        const reply = await ptaskCommand(ptasks, input.action, data, actor, connected, proactive, saveStop(actor));
         extra = { data: device ? longTaskReplyFor(reply, manager.snapshot(0).tasks, device.id) : reply };
       } else if (typeof input.action === "string" && ERROR_ACTIONS.has(input.action)) {
         if (!isTrustedLocalActor(actor)) throw new WorkstationRequiredError("The list of errors stays on the workstation.");
@@ -2507,7 +2596,10 @@ async function openHost(
         if (category?.slot && agents.store.countActive() < AGENT_LIMITS.maxActiveAgents) {
           const { created } = await giveWork(category.slot, data, actor);
           extra = { mission: missions.mission(created.missionId!) };
-        } else extra = await missionCommand(missions, input.action, data, { local, actor });
+        } else {
+          const work = () => missionCommand(missions, input.action as string, data, { local, actor });
+          extra = await (input.action === "mission.stop" ? unsaved.track({ kind: "mission.stop", id: String(data.id ?? "").slice(0, 200), actor }, work) : work());
+        }
         if (category) categories.setMission((extra as { mission: { id: string } }).mission.id, category.id);
       }
       else if (typeof input.action === "string" && input.action.startsWith("project.")) {
@@ -2928,6 +3020,7 @@ async function openHost(
             const scope = lotus.get(id)?.scope;
             if (!lotus.forget(id)) throw new CommandRefusedError("That memory no longer exists.");
             categories.release(id);
+            db.forgetTraces();
             manager.emit(db.event("lotus.forgotten", null, `Forgot a memory in ${scope}, with every earlier revision.`));
             break;
           }
@@ -3907,11 +4000,12 @@ async function openHost(
             const id = data.id === undefined && device ? device.id : text(data.id, 200);
             if (device && id !== device.id)
               throw new WorkstationRequiredError("Revoking another device requires workstation access on the Windows Host.");
-            const changed = Number(
-              db.db.prepare("UPDATE devices SET revoked_at=? WHERE id=? AND revoked_at IS NULL").run(Date.now(), id).changes,
-            );
-            if (!changed) throw new CommandRefusedError("Unknown or already revoked device.");
+            if (!db.db.prepare("SELECT 1 FROM devices WHERE id=? AND revoked_at IS NULL").get(id)) throw new CommandRefusedError("Unknown or already revoked device.");
+            // Out first, saved second: a lost phone must not stay in because the disk is full.
+            lockedOut(db.db).add(id);
             const closed = deviceStreams.closeDevice(id);
+            const write = () => { db.db.prepare("UPDATE devices SET revoked_at=? WHERE id=? AND revoked_at IS NULL").run(Date.now(), id); };
+            const finish = async () => {
             // M-A-3 T9R-F02 (D5): sign-out and revocation both end the device's FUTURE authority at once: unused one-time
             // answers, staged changes awaiting promotion, batches it created, Agentic consent and Mission envelopes it
             // granted. History, completed work and independent workstation approvals are kept. Only a workstation
@@ -3925,6 +4019,18 @@ async function openHost(
                 `Device credential revoked: ${id} by ${local ? "the workstation" : "the device itself (sign out)"}; ${closed} open stream(s) closed; ${ended.answers} unused one-time answer(s), ${ended.staged} staged change(s), ${ended.batches} batch(es), ${ended.delegations} Agentic consent(s) and ${ended.approvals} Mission approval(s) it granted ended${ended.unstopped ? `; ${ended.unstopped} Mission(s) could not be stopped and need Stop on the workstation` : ""}.`,
               ),
             );
+            };
+            try { write(); await finish(); } catch (error) {
+              if (!passingFault(error)) throw error;
+              containment.background({ subsystem: "persistence" }, async () => {
+                for (;;) {
+                  await containment.saveable();
+                  try { write(); await finish(); return; } catch (again) { if (!passingFault(again)) throw again; }
+                  await new Promise<void>((done) => setTimeout(done, 1_000).unref());
+                }
+              });
+              throw new CodedRefusal("NOT_SAVED_YET", "This phone is locked out now, but that could not be saved yet. Bunny saves it as soon as it can. If Bunny restarts before that, revoke the phone again.", 503);
+            }
             break;
           }
           case "resume":
@@ -3997,8 +4103,11 @@ async function openHost(
       // so its operation is "failed" and the client reconciles from canonical state.
       const state: OperationState = code === "FAILED" || code === "HOST_UNAVAILABLE" ? "failed" : "refused";
       if (began && operationId) ledger.finish(actor, operationId, { state, status, code, error: message });
-      if (device && action && code !== "RATE_LIMITED")
-        manager.emit(db.event("audit.device_refused", null, `device ${device.id}: ${action} (${code})`));
+      if (device && action && code !== "RATE_LIMITED") {
+        const note = () => manager.emit(db.event("audit.device_refused", null, `device ${device.id}: ${action} (${code})`));
+        // The phone gets its answer also while nothing can be saved; the note follows.
+        try { note(); } catch (fault) { if (!passingFault(fault)) throw fault; containment.pause(note); }
+      }
       json(
         res,
         {
@@ -4116,7 +4225,18 @@ async function openHost(
     { mode: 0o600 },
   );
   undo.push(() => ptasks.close());
+  for (const stop of left) if (stop.kind.startsWith("ptask.")) ptasks.holdBack(stop.id, stop.kind === "ptask.pause" ? "pause" : "end");
   await ptasks.start();
+  for (const stop of left)
+    containment.background({ subsystem: "unsaved-stops" }, async () => {
+      try {
+        if (stop.kind === "mission.stop") await unsaved.track({ ...stop }, () => missions.stop(stop.id, stop.actor));
+        else if (stop.kind.startsWith("agent.")) await agentCommand(agents, stop.kind, { id: stop.id }, stop.actor);
+        else await ptaskCommand(ptasks, stop.kind, { id: stop.id }, stop.actor, connected, proactive, saveStop(stop.actor));
+      } catch (error) { if (!(error instanceof CommandRefusedError)) throw error; } // it has ended by itself
+      unsaved.done(stop); agents.letGo(stop.id); heldMissions.delete(stop.id);
+      if (stop.kind.startsWith("ptask.")) await ptasks.takeUp(stop.id);
+    });
   undo.push(() => proactive.close());
   await proactive.start();
   let closing = false;
@@ -4125,6 +4245,7 @@ async function openHost(
   const close = () => {
     if (closed) return closed;
     closing = true;
+    containment.leave();
     // Said first: whoever waits for this Host may lose patience and kill it, and it still was a clean stop.
     reports.goodbye();
     sortingStops.abort();
@@ -4169,8 +4290,10 @@ async function openHost(
         server.closeAllConnections();
         server.close(() => r());
       });
+      await containment.lastWords();
       reports.close();
       db.close();
+      releaseFolder();
       process.off("SIGTERM", signalClose);
       process.off("SIGINT", signalClose);
       if (containment.health.operationalState !== "draining") options.removeProcessHandlers?.();

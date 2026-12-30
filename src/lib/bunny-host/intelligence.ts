@@ -289,13 +289,13 @@ export function parseJevPolicy(raw: unknown): JevPolicy {
   };
 }
 
-const SECRET_PATTERNS: readonly RegExp[] = [
+/** A key by its own form, whatever stands around it. */
+const KEY_FORMS: readonly RegExp[] = [
   /-----BEGIN [A-Z0-9 ]{2,40}-----/i,
   /\bsk-[\w-]{8,}/,
   /\bts[-_][\w-]{16,}/,
   /\bxai-[A-Za-z0-9]{20,}/,
   /\bBearer\s+\S{8,}/i,
-  /\b(?:api[_-]?key|apikey|access[_-]?key|client[_-]?secret|password|passwd|pwd|secret|token)\s*[:=]/i,
   /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,
   /\bgh[pousr]_[A-Za-z0-9]{20,}/,
   /\bgithub_pat_[A-Za-z0-9_]{20,}/,
@@ -306,9 +306,39 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /(?<=\beyJ[A-Za-z0-9_-]{8,})\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
   /[a-z0-9+.-]:\/\/[^\s:/@]+:[^\s@/]+@/i,
 ];
+const SECRET_PATTERNS: readonly RegExp[] = [
+  ...KEY_FORMS,
+  /\b(?:api[_-]?key|apikey|access[_-]?key|client[_-]?secret|password|passwd|pwd|secret|token)\s*[:=]/i,
+  // In plain words: "the wifi password is Sommer2026!", "Passwort: ...", "my PIN is 4711", "password hunter2".
+  /\b(?:passwort|kennwort|passcode|passphrase|cvc|cvv)\s*[:=]/i,
+  /\b(?:api[ _-]?key|access[ _-]?key|client[ _-]?secret|pass(?:word|code|phrase|wort)|passwd|pwd|kennwort|secret|token)\s+(?:is|was|ist|lautet)\s*:?\s*["'“„]?(?=\S*(?:\d|[!@#$%^&*]\S*\w))\S{5,}/i,
+  /\b(?:password|passwort|kennwort|passcode)\s+(?=\S*\d)(?=\S*[a-z])\S{6,}/i,
+  /\b(?:pin|cvc|cvv)(?:[ -]?(?:code|number|nummer))?(?:\s+(?:is|ist|lautet)\s*:?|\s*[:=])\s*\d{3,8}\b/i,
+  /\b(?:(?:my|mein|card|bank|sim|phone|door)\s+pin|pin[ -]?(?:code|number|nummer)|cvc|cvv)\s+\d{3,8}\b/i,
+];
 
 /** True when text contains something shaped like a credential; such text is never sent to a hosted service. */
-export const looksSecret = (text: string) => SECRET_PATTERNS.some((pattern) => pattern.test(text));
+/** A payment card number: 13 to 19 digits in groups that pass the check every card number passes. */
+const cardNumber = (text: string) =>
+  [...text.matchAll(/(?<![\d.,-])[3-6]\d{3}(?:[ -]?\d{4}){2}(?:[ -]?\d{1,7})(?![\d.,]*\d)/g)].some(([found]) => {
+    const digits = found.replace(/\D/g, "");
+    const sum = [...digits].reverse().reduce((total, digit, at) => { const twice = Number(digit) * (at % 2 ? 2 : 1); return total + (twice > 9 ? twice - 9 : twice); }, 0);
+    return digits.length >= 13 && digits.length <= 19 && sum % 10 === 0;
+  });
+/** The same in a file. Code and manuals are full of places for keys, so here a key needs its long random part. */
+const FILE_KEYS: readonly RegExp[] = [
+  /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----(?:\s|\\[nr])+[\w+/=:-]{16,}/,
+  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/, /\bgh[pousr]_[A-Za-z0-9]{30,}/, /\bgithub_pat_[A-Za-z0-9_]{30,}/, /\bglpat-(?=[\w-]*\d)[\w-]{20,}/, /\bxox[abprs]-(?=[\w-]*\d)[\w-]{20,}/,
+  /\bAIza[0-9A-Za-z_-]{30,}/, /\b[sr]k_live_[A-Za-z0-9]{16,}/, /\bxai-(?=\w*\d)[A-Za-z0-9]{20,}/, /\btskey-(?=[\w-]*\d)[\w-]{20,}/, /\bsk-(?=[\w-]*\d)(?=[\w-]*[A-Z])[\w-]{20,}/, /\bsk-(?:or-v1-)?[0-9a-f]{32,}/,
+  /\bnpm_[A-Za-z0-9]{36}/, /\bhf_[A-Za-z0-9]{30,}/, /\bhooks\.slack\.com\/services\/\w+\/\w+\/\w{16,}/,
+  // An address with a name and a password in it, unless it is an example or this computer.
+  /:\/\/[^\s:/@'"`<>{}$]{1,100}:(?!(?:password|passwd|pass|pwd|secret|token|changeme|example|x+)@)[^\s:/@'"`<>{}$*]{4,200}@(?!localhost\b|127\.0\.0\.1\b|host\b|example\.)/i,
+  /\bBearer\s+(?=[\w.~+/-]*\d)(?=[\w.~+/-]*[A-Za-z])[\w.~+/-]{24,}/, /\beyJ[\w-]{16,}\.[\w-]{16,}\.[\w-]{16,}/,
+];
+export const holdsKey = (text: string) => FILE_KEYS.some((pattern) => pattern.test(text));
+/** Speaks of a password or a code without being clearly one: such a note is kept, but only on this computer. */
+export const speaksOfSecret = (text: string) => /\b(?:pass(?:word|code|phrase|wort|wörter|words)|kennwort|cvc|cvv|(?:my|mein|meine|card|bank|sim|phone|door) pin|pin(?=[^\n]*\b\d{3,8}\b)|\d{3,8}\b[^\n]*\bpin|pwd(?=\s*[:=]|\s+(?:is|ist)\b|\s+\S*\d)|pin(?=[ -]?(?:code|number|nummer)\b|\s*[:=]|\s+(?:is|ist|for|für|\d))|api[ _-]?keys?|(?:secret|private|access)[ _-]?(?:access )?keys?|(?:recovery|seed) (?:phrase|code|words)|(?:alarm|door|gate|entry|access|security|lock)[ -]?code)\b/i.test(text);
+export const looksSecret = (text: string) => SECRET_PATTERNS.some((pattern) => pattern.test(text)) || cardNumber(text);
 
 /**
  * Builds the only state Jev may receive: minimal structured metadata by

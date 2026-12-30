@@ -417,7 +417,7 @@ struct MacPairingHubView: View {
                                 Button("Revoke") {
                                     Task {
                                         let result = await store.sendCommand("device.revoke", data: ["id": id])
-                                        if !result.ok { store.showToast("Revoke failed: " + (result.error ?? "Refresh and try again")) }
+                                        if !result.ok { store.showToast(revokeProblem(result), seconds: 12) }
                                         await store.refreshState()
                                     }
                                 }

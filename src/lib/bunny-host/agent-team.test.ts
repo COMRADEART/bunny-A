@@ -164,11 +164,10 @@ test("T11-I06: one Coordinator consent covers the reviewed execution plan; a mid
     const writes = held.steps.filter((step) => step.team?.kind === "write_file" && !step.team.dormant);
     assert.ok(writes.every((step) => step.state !== "completed"), "no write step completed after the reduction");
     // A one-time workstation answer cannot re-grant a capability removed from the consent: new authority needs a new
-    // exact proposal, so the write keeps asking and never runs.
-    for (let round = 0; round < 3; round++) {
-      for (const request of missionOf(env, missionId).requests.filter((item) => !item.resolvedAt)) env.missions.respond(request.id, "allow_once", "workstation");
-      await until(() => missionOf(env, missionId).requests.some((request) => !request.resolvedAt) || null, "the write asks again", 30_000);
-    }
+    // exact proposal, so the write never runs, and its step ends with the reason instead of asking without end.
+    for (const request of missionOf(env, missionId).requests.filter((item) => !item.resolvedAt)) env.missions.respond(request.id, "allow_once", "workstation");
+    const refused = await until(() => missionOf(env, missionId).steps.find((step) => step.team?.kind === "write_file" && step.state === "failed") ?? null, "the write is refused", 30_000);
+    assert.equal(refused.failure?.category, "permission_denied"); assert.match(refused.failure!.detail, /one yes does not add/);
     assert.ok(!existsSync(join(env.root, "team-out", "index.html")) && !existsSync(join(env.root, "team-out", "README.md")), "the narrowed write never ran");
     assert.ok(missionOf(env, missionId).requests.some((request) => /outside the explicitly approved Agent capability list/.test(request.reason)), "the refusal names the narrowed consent");
     const admissions = env.db.db.prepare("SELECT record FROM agentic_admissions").all() as { record: string }[];

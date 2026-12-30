@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import type { HostDatabase } from "./persistence.server.ts";
+import { passingFault, type HostDatabase } from "./persistence.server.ts";
 import type { ProviderId, ProviderLive } from "../orch/types.ts";
 import {
   CONNECTION_CATALOG,
@@ -499,8 +499,16 @@ export class ConnectionRegistry {
           this.transactions.delete(id);
         }
       }
-      this.save(next);
+      this.keep(row, next);
     }
+  }
+  private readonly unsaved = new Set<string>();
+  /** Runs whenever the state is read: writes only what changed, and a full disk does not hide the state from its reader. */
+  private keep(before: ConnectionView, next: ConnectionView) {
+    const facts = (view: ConnectionView) => JSON.stringify({ ...view, lastCheckedAt: null, authVerifiedAt: view.authVerifiedAt !== null });
+    if (facts(before) === facts(next) && !this.unsaved.has(next.id)) { this.records.set(next.id, next); return; }
+    try { this.save(next); this.unsaved.delete(next.id); }
+    catch (error) { if (!passingFault(error)) throw error; this.unsaved.add(next.id); }
   }
   childEnvironment() {
     return scrubChildEnvironment(process.env).env;

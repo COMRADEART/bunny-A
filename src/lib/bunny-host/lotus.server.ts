@@ -15,7 +15,7 @@ import {
   type LotusScope,
 } from "./lotus.ts";
 import { clean } from "./personal-agents.ts";
-import { looksSecret } from "./intelligence.ts";
+import { looksSecret, speaksOfSecret } from "./intelligence.ts";
 
 type Row = {
   id: string;
@@ -61,6 +61,7 @@ const SUMMARY = "host:summary";
  * an explicit list of scopes; deciding which scopes a caller may read is the Host's job, never the model's. Every change
  * keeps a revision row so corrections and summaries stay versioned until the memory itself is forgotten.
  */
+const LOCAL_NOTES = "bunny-a.lotus.local-notes.v1";
 export class LotusStore {
   host: HostDatabase;
   constructor(host: HostDatabase) {
@@ -74,6 +75,12 @@ export class LotusStore {
       INSERT OR IGNORE INTO migrations(key) VALUES('${LOTUS_SCHEMA}');`);
     if (!(host.db.prepare("PRAGMA table_info(lotus_memories)").all() as { name: string }[]).some((column) => column.name === "local_only"))
       host.db.exec("ALTER TABLE lotus_memories ADD COLUMN local_only INTEGER NOT NULL DEFAULT 0");
+    // Once: notes about a password from before the mark existed get it too. The owner can still take it away.
+    if (!host.db.prepare("SELECT 1 FROM migrations WHERE key=?").get(LOCAL_NOTES)) host.transaction(() => {
+      for (const row of host.db.prepare("SELECT id, key, value FROM lotus_memories WHERE scope='shared' AND local_only=0").all() as { id: string; key: string; value: string }[])
+        if (speaksOfSecret(`${row.key} ${row.value}`)) host.db.prepare("UPDATE lotus_memories SET local_only=1 WHERE id=?").run(row.id);
+      host.db.prepare("INSERT INTO migrations(key) VALUES(?)").run(LOCAL_NOTES);
+    });
   }
   get db() { return this.host.db; }
 
@@ -108,7 +115,7 @@ export class LotusStore {
       this.db.exec("COMMIT");
       return written;
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw error;
     }
   }
@@ -119,7 +126,8 @@ export class LotusStore {
     const text = clean(value, LOTUS_LIMITS.value, "Memory");
     if (!text) throw new Error("A corrected memory needs a value.");
     if (looksSecret(text)) throw new Error("This looks like a credential. Lotus memory never stores credentials.");
-    return this.revise(current, { value: text, trust: "user", provenance: "user:correction" }, now);
+    if (current.scope === "shared" && speaksOfSecret(text)) this.setLocalOnly(id, true);
+    return this.revise(this.require(id), { value: text, trust: "user", provenance: "user:correction" }, now);
   }
 
   promote(id: string, to: LotusLayer, actor: "user" | "host", now: number): LotusMemory {
@@ -152,7 +160,7 @@ export class LotusStore {
       this.db.exec("COMMIT");
       return seen.size;
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw error;
     }
   }

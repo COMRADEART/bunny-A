@@ -1,4 +1,5 @@
 import type { ArtifactStore } from "../artifacts.server.ts";
+import { passingFault } from "../../bunny-host/persistence.server.ts";
 import { capabilityOperation, decide, DESKTOP_REQUIRED, isRemoteEnvelope, matches, remoteExecutionRefusal, runsCode } from "../authorization.server.ts";
 import { consultBatch, currentBatchEpoch, extractObservedPid, targetLabelOf } from "../batches.server.ts";
 import { redact, type MissionStore } from "../store.server.ts";
@@ -17,6 +18,8 @@ export type ExecutionContext = {
   crossApp?: boolean;
   revalidate?: () => string | null;
   missionActive?: () => boolean;
+  /** A step of a skill, which is not asked about in the middle. */
+  skill?: true;
   /** Host-provided, minimal environment for exact Agentic terminal commands. */
   boundedEnvironment?: NodeJS.ProcessEnv;
   boundedDelegation?: boolean;
@@ -50,6 +53,8 @@ export interface CapabilityAdapter {
   /** Parameter-dependent escalation (e.g. `git reset --hard` is DESTRUCTIVE even though terminal.exec is EXECUTE). */
   riskFor?(action: string, params: Record<string, unknown>): RiskClass | null;
   close?(): Promise<void>;
+  /** Why this action needs an answer of its own although such actions are allowed. */
+  askAgain?(action: string, params: Record<string, unknown>, missionId: string, stepId: string | null): string | null;
   prepareBatchAction?(action: string, params: Record<string, unknown>, batch: ApprovalBatch): Promise<NonNullable<ApprovalBatch["windowIdentity"]> | null>;
 }
 
@@ -63,6 +68,8 @@ export type CapabilityRequest = {
   cwd: string;
   roots: string[];
   oneTime?: boolean;
+  /** One of the steps of a skill: the owner is asked before it starts, never in the middle. */
+  skill?: true;
   /** Matching action allowed for this capability invocation / this skill run; other skill actions still ask. */
   oneTimeAction?: string | null;
   direct?: { confirmed: boolean };
@@ -72,7 +79,7 @@ export type CapabilityRequest = {
 };
 export type CapabilityOutcome = { decision: PermissionDecision; run: CapabilityRun | null; result: CapabilityResult | null; artifactIds: string[] };
 
-const RANK: RiskClass[] = ["READ", "WRITE", "EXECUTE", "EXTERNAL_SIDE_EFFECT", "DESTRUCTIVE"];
+export const RANK: RiskClass[] = ["READ", "WRITE", "EXECUTE", "EXTERNAL_SIDE_EFFECT", "DESTRUCTIVE"];
 /** Actions that change project files (or what a running program would load). */
 const MUTATIONS = new Set(["filesystem.write", "filesystem.delete", "git.commit", "git.merge", "git.worktree_add", "git.worktree_remove", "browser.download"]);
 const STATUS_FOR: Record<Exclude<CapabilityAvailability, "available" | "degraded">, CapabilityResult["status"]> = { unavailable: "unavailable", unconfigured: "unconfigured", unsupported: "unsupported" };
@@ -129,7 +136,7 @@ export class CapabilityBus {
   clearCancellation(missionId: string) { this.cancelledMissions.delete(missionId); }
   constructor(store: MissionStore, artifacts: ArtifactStore, dataDirectory: string, emit: (type: string, detail: string, missionId: string | null) => void, containment=new HostContainment()) {
     this.store = store; this.artifacts = artifacts; this.dataDirectory = dataDirectory; this.containment=containment;
-    this.emit=(type,detail,missionId)=>{try {emit(type,detail,missionId);} catch(error) {containment.fatal(error,{subsystem:"capability-event-persistence",...(missionId ? {missionId} : {})});throw error;}};
+    this.emit=(type,detail,missionId)=>{try {emit(type,detail,missionId);} catch(error) {if(passingFault(error) && containment.options.probe) containment.pause(); else containment.fatal(error,{subsystem:"capability-event-persistence",...(missionId ? {missionId} : {})});throw error;}};
   }
   register(adapter: CapabilityAdapter) {
     if (this.adapters.has(adapter.manifest.id)) throw new Error(`Capability ${adapter.manifest.id} is already registered.`);
@@ -203,6 +210,8 @@ export class CapabilityBus {
     const grant = remote ? this.desktopGrantFor?.(request, executable) ?? null : null;
     const base = decide({ ...found.manifest, risk }, request.params, { envelope: request.envelope, missionId: request.missionId, grants: this.store.grants(), oneTime: request.oneTime || (!!request.oneTimeAction && request.oneTimeAction === request.action), direct: request.direct, base: request.cwd, executable, agenticViolation: violation, desktopGrant: !!grant });
     if (base.desktopRequired) return { ...base, desktopOperation: capabilityOperation(request.action, request.params, request.cwd, executable) }; // never batch-rescued
+    const again = base.decision === "allow" && request.missionId && !request.direct && !request.oneTime && !request.skill && request.oneTimeAction !== request.action ? found.adapter.askAgain?.(request.action, request.params, request.missionId, request.stepId) : null;
+    if (again) return { decision: "ask", risk, reason: again };
     if (attributedDelete && !grant && base.decision !== "deny")
       return { decision: "ask", risk, reason: `${DESKTOP_REQUIRED} A paired-device delete cannot be staged for review; the Windows Host approves this exact delete.`, desktopRequired: true, desktopOperation: capabilityOperation(request.action, request.params, request.cwd, executable) };
     if (grant && base.decision === "allow") return { ...base, desktopGrant: { id: grant } };
@@ -375,7 +384,7 @@ export class CapabilityBus {
       const currentViolation = delegated.revalidate?.();
       if (currentViolation) throw new Error(currentViolation);
       started = true;
-      result = await found.adapter.execute(request.action, request.params, { ...delegated, resourceValidation: path => this.resourceValidation?.(request,path) ?? null, missionId: request.missionId, stepId: request.stepId, ...(request.agentId ? { agentId: request.agentId } : {}), capabilityRunId:base.id, processOwnership, cwd: request.cwd, roots: request.roots, dataDirectory: this.dataDirectory, signal: controller.signal, timeoutMs, executable, desktopBatch: delegated.desktopBatch ?? desktopBatch, boundedEnvironment, boundedDelegation: !!agenticAdmission.id, boundedScriptHash: admitted?.scriptHash, remoteAuthority: !!request.envelope && isRemoteEnvelope(request.envelope) });
+      result = await found.adapter.execute(request.action, request.params, { ...delegated, resourceValidation: path => this.resourceValidation?.(request,path) ?? null, missionId: request.missionId, stepId: request.stepId, ...(request.agentId ? { agentId: request.agentId } : {}), capabilityRunId:base.id, ...(request.skill ? { skill: true as const } : {}), processOwnership, cwd: request.cwd, roots: request.roots, dataDirectory: this.dataDirectory, signal: controller.signal, timeoutMs, executable, desktopBatch: delegated.desktopBatch ?? desktopBatch, boundedEnvironment, boundedDelegation: !!agenticAdmission.id, boundedScriptHash: admitted?.scriptHash, remoteAuthority: !!request.envelope && isRemoteEnvelope(request.envelope) });
       if(processOwnership.length) result={...result,output:{...(result.output && typeof result.output === "object" ? result.output : {value:result.output}),processOwnership}};
     } catch (error) {
       const message = safeError(error).message;
@@ -388,6 +397,8 @@ export class CapabilityBus {
     // M-A-3 T13.3 N-C: once the adapter was asked to act, any non-success (a non-zero exit after writing, the adapter's own
     // timeout, a read-back mismatch) is uncertain unless the adapter certified that it changed nothing.
     if (started && !result.ok && !result.noEffect && !["denied", "unavailable", "unconfigured", "unsupported"].includes(result.status)) result = { ...result, uncertain: true };
+    // The work is done: what it brought waits until it can be saved, and is not taken for a failure.
+    await this.containment.saveable();
     const artifactIds: string[] = [];
     if (request.missionId && request.stepId && (() => { const step = this.store.step(request.stepId!); return !!(step.crossApp || step.team); })() && result.ok) {
       const artifact = await this.artifacts.create({ missionId: request.missionId, stepId: request.stepId, type: "structured_result", title: `${request.action} observation`, inline: JSON.stringify(semanticOutput(request.action, result.output)), mediaType: "application/json", provenance: `bunny:capability:${base.id}`, verification: "unverified" });
@@ -399,12 +410,12 @@ export class CapabilityBus {
     }
     const stopped=processOwnership.length>0 && controller.signal.aborted && !/timed out/i.test(String(controller.signal.reason));
     if (decision.batch && result?.output) this.reviewBatchObserved(request, decision.batch.id, result);
-    return finish(stopped ? "stopped" : result.status, result.summary, result, artifactIds);
+    return await this.containment.save(() => finish(stopped ? "stopped" : result.status, result.summary, result, artifactIds));
     } catch(error) {
       if(terminal) return terminal;
       const message=safeError(error).message;
       try {return finish("failed",message,{ok:false,status:"failed",summary:message,output:null,evidence:[],errorCategory:"capability_failed",...(started ? { uncertain: true as const } : {})});}
-      catch(persistenceError) {this.containment.fatal(persistenceError,{subsystem:"persistence",capabilityRunId:base.id});throw persistenceError;}
+      catch(persistenceError) {if(passingFault(persistenceError) && this.containment.options.probe) this.containment.pause(); else this.containment.fatal(persistenceError,{subsystem:"persistence",capabilityRunId:base.id});throw persistenceError;}
     } finally { clearTimeout(timer); this.inFlight.delete(base.id); this.liveCode.delete(base.id); this.settling.delete(base.id); settled(); }
   }
   /**

@@ -82,6 +82,8 @@ export type RuntimeDeps = {
   faults?(point: FaultPoint, taskId: string): void;
   /** This runtime is the only one on its database (the Host holds its port): at startup, every foreign lease is a dead Host's. */
   exclusive?: boolean;
+  /** Waits while nothing can be saved. */
+  saveable?(): Promise<void>;
   /** Terminal state is durable before resource cleanup; the returned promise represents cleanup completion. */
   onTerminal?(taskId: string): void | Promise<void>;
   roots?: { get(id: string): { id: string; path: string } | null };
@@ -165,6 +167,18 @@ export class PersistentTaskRuntime {
   executorFacts() { return this.facts(); }
   activeCount() { return this.active.size; }
 
+  /** Told to end, but that cannot be noted yet: nobody takes these up again. */
+  private readonly ending = new Set<string>();
+  /** Told to pause, the same: the step in progress may finish, and nothing after it starts. */
+  private readonly waiting = new Set<string>();
+  holdBack(id: string, kind: "pause" | "end") { (kind === "end" ? this.ending : this.waiting).add(id); }
+  letGo(id: string) { this.ending.delete(id); this.waiting.delete(id); this.wake(); }
+  /** The same for a job of an earlier run: its worker is gone, so its end is written now and not when that one's lease lapses. */
+  async takeUp(id: string): Promise<void> {
+    this.letGo(id); this.left.add(id);
+    try { await this.recover(false); } finally { this.left.delete(id); }
+  }
+  private readonly left = new Set<string>();
   /** Every write funnels through here: a crashed runtime never writes again (it is, for the store, a dead process). */
   private write(id: string, change: Update): Updated {
     if (this.dead) throw new SimulatedCrash("write after crash");
@@ -418,7 +432,7 @@ export class PersistentTaskRuntime {
     const now = this.now(), { record } = this.store.get(id);
     if (TERMINAL_TASK_STATES.includes(record.state)) throw new TaskConflictError(`The task is already ${record.state}.`);
     const running = this.active.get(id);
-    if (running) { this.write(id, { actor: WORKSTATION, reason: "authority revoked", now, mutate: r => { r.revokedAt = now; r.controls.cancelRequested = true; } }); running.abort.abort("revoked"); return this.view(id) as TaskView; }
+    if (running || (this.ending.has(id) && record.state === "RUNNING")) { this.ending.add(id); running?.abort.abort("revoked"); this.write(id, { actor: WORKSTATION, reason: "authority revoked", now, mutate: r => { r.revokedAt = now; r.controls.cancelRequested = true; } }); this.ending.delete(id); return this.view(id) as TaskView; }
     const result = this.write(id, { actor: WORKSTATION, reason: "authority revoked", now, to: "FAILED", leaseOp: { kind: "fence" },
       mutate: r => { r.revokedAt = now; r.failure = { code: "AUTHORITY_REVOKED", detail: "The owner revoked this task's authority." }; } });
     return taskView(result.record, result.version);
@@ -449,8 +463,11 @@ export class PersistentTaskRuntime {
     const running = this.active.get(id);
     if (record.state === "RUNNING") {
       // The holder (here, or another Host instance at its next lease check) stops the work and records the outcome.
-      this.write(id, { actor, reason: "cancel requested", now, mutate: r => { r.controls.cancelRequested = true; } });
+      // First the end, then the note: that has to wait while nothing can be saved.
+      this.ending.add(id);
       running?.abort.abort("cancelled");
+      this.write(id, { actor, reason: "cancel requested", now, mutate: r => { r.controls.cancelRequested = true; } });
+      this.ending.delete(id);
       return this.view(id) as TaskView;
     }
     // A proposal waiting for permission dies with the task, as on deny, so no view keeps offering it.
@@ -578,9 +595,9 @@ export class PersistentTaskRuntime {
       catch (error) { if (!(error instanceof TaskConflictError)) throw error; }
     }
     for (const row of this.store.list(["RUNNING"])) {
-      if (!row.ok || this.active.has(row.record.id)) continue;
+      if (!row.ok || this.active.has(row.record.id) || this.ending.has(row.record.id)) continue;
       const leased = row.leaseHolder && (row.leaseExpires ?? 0) > now;
-      if (leased && row.leaseHolder !== this.instanceId && !(startup && this.deps.exclusive)) continue; // another live Host holds it
+      if (leased && row.leaseHolder !== this.instanceId && !((startup || this.left.has(row.record.id)) && this.deps.exclusive)) continue; // another live Host holds it
       const record = row.record, ops = this.store.operations(record.id).filter(o => o.state === "started");
       const op = ops[0] ?? null, index = op ? record.steps.findIndex(s => s.id === op.stepId) : -1;
       try {
@@ -589,6 +606,12 @@ export class PersistentTaskRuntime {
             operation: { key: op.key, stepId: op.stepId, category: op.category, state: "uncertain" },
             mutate: r => { r.uncertainOperation = op.key; if (index >= 0) r.steps[index].state = "uncertain"; },
             notify: [this.note("recovery_blocked", record, "an action may or may not have happened; your decision is needed", op.key)] });
+          continue;
+        }
+        if (record.controls.cancelRequested) { // told to end: it needs no worker, and no open window, for that
+          this.write(record.id, { actor: "recovery", reason: record.revokedAt ? "authority revoked" : "cancelled", now, to: record.revokedAt ? "FAILED" : "CANCELLED", leaseOp: { kind: "fence" }, expectVersion: row.version,
+            ...(op ? { operation: { key: op.key, stepId: op.stepId, category: op.category, state: op.category === "idempotent" ? "needs_verify" as const : "interrupted" as const } } : {}),
+            mutate: r => { if (index >= 0) r.steps[index].state = "pending"; if (r.revokedAt) r.failure = { code: "AUTHORITY_REVOKED", detail: "The owner revoked this task's authority." }; } });
           continue;
         }
         const recovered = this.write(record.id, { actor: "recovery", reason: startup ? "Host restarted; recovering" : "worker lease expired; recovering", now, to: "RESUMING", leaseOp: { kind: "fence" }, expectVersion: row.version,
@@ -654,7 +677,7 @@ export class PersistentTaskRuntime {
       if (r.state === "AWAITING_APPROVAL" && r.pendingAction && r.pendingAction.expiresAt <= now) { this.settle(r.id, row.version, "QUEUED", "action proposal expired; preparing it again", undefined, undefined, x => { x.pendingAction = null; }); continue; }
       const deps = r.spec.dependsOn.map(d => states.get(d));
       if (deps.some(s => s === "FAILED" || s === "CANCELLED" || s === undefined)) { this.settle(r.id, row.version, "FAILED", "dependency failed", { code: "DEPENDENCY_FAILED", detail: "A task this one depends on did not complete." }, [this.note("failed", r, "cannot run: a dependency did not complete")]); continue; }
-      if ((r.state === "QUEUED" || r.state === "RESUMING") && deps.every(s => s === "COMPLETED") && !this.active.has(r.id) && this.mayRun(r, policy)) ready.push(row);
+      if ((r.state === "QUEUED" || r.state === "RESUMING") && deps.every(s => s === "COMPLETED") && !this.active.has(r.id) && !this.ending.has(r.id) && !this.waiting.has(r.id) && this.mayRun(r, policy)) ready.push(row);
     }
     // Fairness: the project served longest ago goes first; ties by age.
     ready.sort((a, b) => a.ok && b.ok ? (this.served.get(a.record.projectId) ?? 0) - (this.served.get(b.record.projectId) ?? 0) || a.record.createdAt - b.record.createdAt : 0);
@@ -688,9 +711,12 @@ export class PersistentTaskRuntime {
       fault("after-claim");
       for (;;) {
         if (this.dead) return;
+        while (this.waiting.has(id) && !this.closed && !this.dead && !a.abort.signal.aborted) await new Promise<void>((done) => setTimeout(done, 50));
         const { record } = this.store.get(id);
         if (record.state !== "RUNNING") return;
         const now = this.now(), policy = this.store.policy();
+        // Told to end, but not noted yet: nothing more starts, and who told it notes how it ends.
+        if (!record.controls.cancelRequested && a.abort.signal.aborted && ["cancelled", "revoked"].includes(a.abort.signal.reason)) return;
         if (record.controls.cancelRequested) { stop(record.revokedAt ? "FAILED" : "CANCELLED", record.revokedAt ? "authority revoked" : "cancelled", record.revokedAt ? { mutate: r => { r.failure = { code: "AUTHORITY_REVOKED", detail: "The owner revoked this task's authority." }; } } : {}); return; }
         if (a.abort.signal.aborted && a.abort.signal.reason === "host-shutdown") { stop("RESUMING", "Host stopping; handed to recovery"); return; }
         if (record.controls.pauseRequested) { stop("PAUSED", "paused at a step boundary", { mutate: r => { r.blocked = { code: "OWNER_PAUSED", detail: "Paused by you.", at: now }; } }); return; }
@@ -793,8 +819,11 @@ export class PersistentTaskRuntime {
         envelope: record.envelope, approval: record.actionApprovals?.find(x => x.stepId === spec.id) ?? null, outputOf: stepId => this.store.output(id, stepId)?.content ?? null, now: () => this.now(), resolveRoot: (rootId: string) => this.resolveRoot(rootId) });
     } catch (error) { result = { ok: false, error: shortError(error), dispatched: true, definite: false }; }
     fault("after-effect");
+    const workMs = Math.max(0, this.now() - started); // the work, and not the wait after it
     if (this.dead) return;
-    const workMs = Math.max(0, this.now() - started);
+    // What the step gave is not lost because it cannot be saved right now. The lease may have run out meanwhile: it is
+    // renewed, unless somebody else has the job by now.
+    if (this.deps.saveable) { await this.deps.saveable(); if (this.dead) return; this.store.renew(id, a.lease, this.leaseMs, this.now()); }
     if (result.ok) {
       const reg = ch.register(result.output);
       const outAdmission = ch.send(role, "Coordinator", spec.id, {

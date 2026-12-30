@@ -1,3 +1,6 @@
+import type { AgenticProjection } from "../bunny-missions/agentic-types.ts";
+import { passingFault } from "./persistence.server.ts";
+import { workTitle } from "../orch/work-title.ts";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
@@ -236,6 +239,13 @@ export function hostId(db: DatabaseSync): string {
  * absolute lifetime and not idle beyond DEVICE_IDLE_MS (measured from the last authenticated use, or
  * from pairing when the device was never seen). The expiry is the earlier of the two bounds.
  */
+const LOCKED_OUT = new WeakMap<DatabaseSync, Set<string>>();
+/** Phones revoked while nothing could be saved: refused from that moment on, and not only once it is written. */
+export function lockedOut(db: DatabaseSync): Set<string> {
+  let set = LOCKED_OUT.get(db);
+  if (!set) LOCKED_OUT.set(db, (set = new Set()));
+  return set;
+}
 export function authenticateDevice(
   db: DatabaseSync,
   tokenHash: string,
@@ -252,7 +262,7 @@ export function authenticateDevice(
     | { id: string; name: string; createdAt: number; revokedAt: number | null; lastSeenAt: number | null }
     | undefined;
   if (!row) return { ok: false, code: "AUTH_REQUIRED" };
-  if (row.revokedAt !== null) return { ok: false, code: "DEVICE_REVOKED" };
+  if (row.revokedAt !== null || lockedOut(db).has(row.id)) return { ok: false, code: "DEVICE_REVOKED" };
   const expiresAt = deviceExpiresAt(row.createdAt, row.lastSeenAt, sessionMs, idleMs);
   if (expiresAt <= now) return { ok: false, code: "DEVICE_EXPIRED" };
   return { ok: true, device: { kind: "device", id: row.id, name: row.name, pairedAt: row.createdAt, expiresAt } };
@@ -281,17 +291,25 @@ export class DevicePresence {
     this.db = db;
     this.intervalMs = intervalMs;
   }
-  touch(deviceId: string, action: string, now = Date.now()) {
+  /** False when it could not be saved just now. */
+  touch(deviceId: string, action: string, now = Date.now()): boolean {
     const last = this.written.get(deviceId) ?? 0;
-    if (now - last < this.intervalMs) return;
+    if (now - last < this.intervalMs) return true;
     this.written.delete(deviceId);
     this.written.set(deviceId, now);
     if (this.written.size > 1000) this.written.delete(this.written.keys().next().value!);
+    try {
     this.db
       .prepare(
         "INSERT INTO device_presence(device_id,last_seen_at,last_action) VALUES(?,?,?) ON CONFLICT(device_id) DO UPDATE SET last_seen_at=excluded.last_seen_at,last_action=excluded.last_action",
       )
       .run(deviceId, now, action.slice(0, 80));
+    } catch (error) {
+      // When it was last seen is not worth refusing what a phone asks, least of all its sign-out.
+      if (!passingFault(error)) throw error;
+      return false;
+    }
+    return true;
   }
   lastSeen(deviceId: string): number | null {
     const row = this.db.prepare("SELECT last_seen_at AS at FROM device_presence WHERE device_id=?").get(deviceId) as
@@ -476,6 +494,7 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
     .sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))
     .slice(0, DEVICE_TASK_HISTORY);
   const kept = new Set([...active, ...recent].map((task) => task.id));
+  const ownMissions = ownMissionIds(snapshot.missions?.missions ?? [], principal.id);
   return {
     ...snapshot,
     projects: (snapshot.projects ?? []).map((project) => ({ ...project, path: "[Project folder on the Windows Host]" })),
@@ -503,7 +522,7 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
       .map((device) => ({ ...device, expiresAt: principal.expiresAt, lastSeenAt: presence.lastSeen(principal.id) })),
     tasks: tasks
       .filter((task) => kept.has(task.id))
-      .map((task) => taskFor(task, principal.id)),
+      .map((task) => taskFor(task, principal.id, ownMissions)),
     providers: snapshot.providers.map((provider) => ({
       ...provider,
       executable: null,
@@ -518,7 +537,7 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
     // M-A-3 T11: a paired device sees team structure and Host verdicts; Reviewer model text, planner-echoed rejection
     // text, the user's revision note, fixture origins, folder paths and file locations stay on the workstation.
     missions: snapshot.missions
-      ? { ...snapshot.missions, inbox: snapshot.missions.inbox?.filter(shown), missions: snapshot.missions.missions.map((mission) => mission.team || mission.teamView ? deviceTeamMission(mission) : mission) }
+      ? { ...snapshot.missions, inbox: snapshot.missions.inbox?.filter(shown), missions: snapshot.missions.missions.map((mission) => missionFor(mission, principal.id)) }
       : snapshot.missions,
     agents: snapshot.agents
       ? {
@@ -529,7 +548,7 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
               .filter((agent) => FINISHED_AGENT.has(agent.state))
               .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
               .slice(0, DEVICE_AGENT_HISTORY),
-          ].map((agent) => ({ ...agent, authorization: agent.authorization ? { ...agent.authorization, roots: agent.authorization.roots.map(() => "[Project folder on the Windows Host]"), commands: agent.authorization.commands.map((command) => ({ ...command, cwd: "[Project folder on the Windows Host]" })) } : agent.authorization })),
+          ].map((agent) => ({ ...agent, objective: OTHER_MISSION_LABEL, authorization: agent.authorization ? consentFor(agent.authorization) : agent.authorization })),
         }
       : snapshot.agents,
     // MA4-S2-T1: codes and states reach the phone; free-text failure details (which may quote executor errors) stay on the PC.
@@ -594,6 +613,8 @@ export function longTaskReplyFor(reply: unknown, tasks: readonly OrchTask[], dev
 }
 
 type SnapshotMission = NonNullable<HostSnapshot["missions"]>["missions"][number];
+/** The requirements of a team are the owner's words: a device gets their number. */
+const numbered = <R extends { text: string }>(team: { requirements: R[]; outputDir: string }) => ({ requirements: team.requirements.map((one, at) => ({ ...one, text: `Requirement ${at + 1}` })), outputDir: "[Folder on the Windows Host]" });
 function deviceTeamMission<T extends Pick<SnapshotMission, "root" | "requestedScope" | "team"> & Partial<Pick<SnapshotMission, "steps" | "artifacts" | "teamView" | "planning" | "recovery">>>(mission: T): T {
   const rejected = (list: { at: number; reasons: string[] }[]) => list.map((entry) => ({ at: entry.at, reasons: [REJECTION_DEVICE_LABEL] }));
   return {
@@ -604,21 +625,78 @@ function deviceTeamMission<T extends Pick<SnapshotMission, "root" | "requestedSc
     ...(mission.requestedScope ? { requestedScope: { ...mission.requestedScope, projectRoots: mission.requestedScope.projectRoots.map(() => "[Project folder on the Windows Host]"), filesystem: { read: mission.requestedScope.filesystem.read.map(() => "[Project folder on the Windows Host]"), write: mission.requestedScope.filesystem.write.map(() => "[Project folder on the Windows Host]") } } } : {}),
     ...(mission.steps ? { steps: mission.steps.map((step) => ({ ...step, scope: { ...step.scope, root: step.scope.root === null ? null : "[Project folder on the Windows Host]" }, workspace: null })) } : {}),
     ...(mission.artifacts ? { artifacts: mission.artifacts.map((artifact) => ({ ...artifact, location: { kind: artifact.location.kind, mediaType: artifact.location.mediaType } as typeof artifact.location })) } : {}),
-    ...(mission.team ? { team: { ...mission.team, revisionNote: null, browserFixture: null, offerFiles: [], rejected: rejected(mission.team.rejected) } } : {}),
-    ...(mission.teamView ? { teamView: { ...mission.teamView, rejected: rejected(mission.teamView.rejected),
+    ...(mission.team ? { team: { ...mission.team, revisionNote: null, browserFixture: null, offerFiles: [], ...numbered(mission.team), rejected: rejected(mission.team.rejected) } } : {}),
+    ...(mission.teamView ? { teamView: { ...mission.teamView, ...numbered(mission.teamView), rejected: rejected(mission.teamView.rejected),
+      requirementResults: mission.teamView.requirementResults.map((one, at) => ({ ...one, text: `Requirement ${at + 1}`, detail: null })),
       findings: mission.teamView.findings.map((review) => ({ ...review, findings: review.findings.map((finding) => ({ ...finding, summary: "Advisory Reviewer finding (full text on the Windows Host)." })) })) } } : {}),
+  };
+}
+
+/** An Agent's permissions as a paired device may see them: what was asked, the commands and what a question touches stay here. */
+const consentFor = (consent: AgenticProjection): AgenticProjection => ({
+  ...consent, objective: OTHER_MISSION_LABEL, roots: consent.roots.map(() => "[Project folder on the Windows Host]"),
+  commands: consent.commands.map((command) => ({ ...command, command: "[Command on the Windows Host]", args: [], cwd: "[Project folder on the Windows Host]" })),
+  pending: consent.pending.map(({ resource: _resource, ...ask }) => ask),
+});
+/** Tells two Missions without a name apart. */
+const startedAt = (at: number) => new Date(at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" });
+export const UNNAMED_MISSION = "Mission from the computer";
+export const OTHER_MISSION_LABEL = "What was asked stays on the workstation.";
+const ON_WORKSTATION = "Details are on the workstation.";
+export const isOwnMission = (mission: { origin: string }, deviceId: string) => mission.origin === `device:${deviceId}`;
+const ownMissionIds = (missions: readonly { id: string; origin: string }[], deviceId: string) =>
+  new Set(missions.filter((mission) => isOwnMission(mission, deviceId)).map((mission) => mission.id));
+type DeviceMission = Parameters<typeof deviceTeamMission>[0] & Pick<SnapshotMission, "origin" | "title" | "createdAt" | "objective" | "request" | "planning" | "result" | "failure"> & Partial<Pick<SnapshotMission, "steps">>;
+/**
+ * A Mission as a paired device may see it. The request of a Mission built on the workstation can carry attached files
+ * and the chat before it, and its results are answers, so a device reads the words of its own Missions only. Of any
+ * other one it gets the name, the state, the roles of the steps and what its approval needs.
+ */
+export function missionFor<T extends DeviceMission>(mission: T, deviceId: string): T {
+  const shown = deviceTeamMission(mission);
+  if (isOwnMission(mission, deviceId)) return shown;
+  return {
+    ...shown,
+    // Without a name of its own a Mission is called by the first words of what was asked, and those stay here too.
+    title: (mission as { unnamed?: boolean }).unnamed || [mission.objective, mission.request].some((words) => mission.title === workTitle(words)) ? `${UNNAMED_MISSION}, ${startedAt(mission.createdAt)}` : mission.title,
+    objective: OTHER_MISSION_LABEL,
+    request: OTHER_MISSION_LABEL,
+    planning: { ...shown.planning, rationale: [ON_WORKSTATION] },
+    result: shown.result ? { ...shown.result, summary: ON_WORKSTATION } : null,
+    failure: shown.failure ? { ...shown.failure, detail: ON_WORKSTATION } : null,
+    ...(shown.steps ? { steps: shown.steps.map(stepOfOther) } : {}),
+  };
+}
+type SnapshotStep = SnapshotMission["steps"][number];
+/** The fields are named one by one, so a field added later stays on the workstation until it is listed here. */
+function stepOfOther(step: SnapshotStep): SnapshotStep {
+  return {
+    id: step.id, missionId: step.missionId, index: step.index, role: step.role, objective: OTHER_MISSION_LABEL,
+    ...(step.team ? { team: step.team } : {}),
+    dependsOn: step.dependsOn, requiredCapabilities: step.requiredCapabilities, reasoning: step.reasoning, preferences: step.preferences,
+    scope: step.scope, providerConstraints: step.providerConstraints, modelConstraint: step.modelConstraint,
+    executor: step.executor.kind === "model" ? { kind: "model" } : { ...step.executor, params: {} },
+    expectedArtifacts: step.expectedArtifacts, verification: [], maxRetries: step.maxRetries, timeoutMs: step.timeoutMs, weight: step.weight,
+    state: step.state, taskId: step.taskId, capabilityRunId: step.capabilityRunId, workspace: null,
+    attempts: step.attempts.map((attempt) => ({ ...attempt, detail: ON_WORKSTATION })),
+    result: step.result ? { summary: ON_WORKSTATION, artifactIds: step.result.artifactIds, verified: step.result.verified, verification: [] } : null,
+    evidence: [], failure: step.failure ? { category: step.failure.category, detail: ON_WORKSTATION } : null,
+    ...(step.reconciliation ? { reconciliation: { ...step.reconciliation, reason: "Review this step on the workstation." } } : {}),
+    accounting: step.accounting, pendingRequestId: step.pendingRequestId, pendingPhase: step.pendingPhase, approvedOnce: step.approvedOnce,
+    startedAt: step.startedAt, finishedAt: step.finishedAt,
   };
 }
 
 /** Project read endpoints use the same privacy boundary as device snapshots, including retained team metadata. */
 export function deviceProjectDetail(detail: ProjectDetail, deviceId: string): ProjectDetail {
   const folder = "[Project folder on the Windows Host]";
+  const ownMissions = ownMissionIds(detail.missions, deviceId);
   return {
     ...detail,
     project: { ...detail.project, path: folder },
-    missions: detail.missions.map((mission) => deviceTeamMission(mission)),
-    tasks: detail.tasks.map((task) => publicTask(taskFor(task, deviceId))),
-    agents: detail.agents.map((agent) => ({ ...agent, authorization: agent.authorization ? { ...agent.authorization, roots: agent.authorization.roots.map(() => folder), commands: agent.authorization.commands.map((command) => ({ ...command, cwd: folder })) } : agent.authorization })),
+    missions: detail.missions.map((mission) => missionFor(mission, deviceId)),
+    tasks: detail.tasks.map((task) => publicTask(taskFor(task, deviceId, ownMissions))),
+    agents: detail.agents.map((agent) => ({ ...agent, objective: OTHER_MISSION_LABEL, authorization: agent.authorization ? consentFor(agent.authorization) : agent.authorization })),
     workspaces: detail.workspaces.map((workspace) => ({ ...workspace, root: { ...workspace.root, path: folder }, scratch: { ...workspace.scratch, path: folder }, workspaceRoot: { ...workspace.workspaceRoot, path: folder }, ownershipMarker: "[Ownership evidence on the Windows Host]" })),
     artifacts: detail.artifacts.map((artifact) => ({ ...artifact, location: { kind: artifact.location.kind, mediaType: artifact.location.mediaType } as typeof artifact.location })),
   };
@@ -674,16 +752,17 @@ const REJECTION_DEVICE_LABEL = "Bunny's plan validation rejected this proposal (
 /** What a paired device sees instead of a spoken voice turn's prompt (privacy#0). */
 export const VOICE_TURN_DEVICE_LABEL = "Voice question (workstation)";
 export const WORKSTATION_REQUEST_LABEL = "Request from the workstation";
+export const MISSION_STEP_DEVICE_LABEL = "Step of a Mission from the workstation";
 export const OTHER_DEVICE_REQUEST_LABEL = "Request from another device";
 
 /**
  * Owner decision of 2026-12-29: a device reads the words of its own requests only. Of any other request it gets what it
  * needs to follow and stop it. The fields are named one by one, so a field added later stays on the workstation until
- * it is listed here. Mission steps keep their objective: a device follows and answers Missions as before.
+ * it is listed here. The task of a Mission step follows its Mission: the words of a Mission of this device only.
  */
-export function taskFor(task: OrchTask, deviceId: string): OrchTask {
-  if (task.mission || task.submittedBy?.deviceId === deviceId) return deviceTask(task);
-  const label = task.submittedBy ? OTHER_DEVICE_REQUEST_LABEL : task.routingPrompt !== undefined ? VOICE_TURN_DEVICE_LABEL : WORKSTATION_REQUEST_LABEL;
+export function taskFor(task: OrchTask, deviceId: string, ownMissions: ReadonlySet<string> = new Set()): OrchTask {
+  if (task.mission ? ownMissions.has(task.mission.missionId) : task.submittedBy?.deviceId === deviceId) return deviceTask(task);
+  const label = task.mission ? MISSION_STEP_DEVICE_LABEL : task.submittedBy ? OTHER_DEVICE_REQUEST_LABEL : task.routingPrompt !== undefined ? VOICE_TURN_DEVICE_LABEL : WORKSTATION_REQUEST_LABEL;
   const route = "The reason for this route is on the workstation.";
   return {
     id: task.id, title: label, prompt: label,
@@ -704,6 +783,7 @@ export function taskFor(task: OrchTask, deviceId: string): OrchTask {
     pid: null, processTree: null, processTreeAt: null, sessionId: null,
     ...(task.reconciliation ? { reconciliation: { required: task.reconciliation.required, reason: "Review this task on the workstation.", at: task.reconciliation.at } } : {}),
     ...(task.truthState ? { truthState: task.truthState } : {}),
+    ...(task.mission ? { mission: task.mission } : {}),
   };
 }
 

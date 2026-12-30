@@ -1,7 +1,7 @@
 import type { TaskState } from "./types";
 
 const NEXT: Record<TaskState, TaskState[]> = {
-  queued: ["routing", "stopped"],
+  queued: ["routing", "failed", "stopped"], // failed: the Host ended before it was started
   routing: ["waiting_for_approval", "failed", "stopped"],
   waiting_for_approval: ["launching", "stopped"],
   launching: ["running", "failed", "stopped"],

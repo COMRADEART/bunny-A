@@ -396,7 +396,10 @@ extension AppStore {
                     automationStudioError = res.error ?? "Could not save changes."
                 }
             } else {
-                let res = await sendCommand("schedule.create", data: ["spec": spec, "approve": true])
+                // Pressed again after an answer that never came, the same form is the same order: it starts one automation.
+                if automationOrder?.form != automationStudioForm { automationOrder = (automationStudioForm, UUID().uuidString.lowercased()) }
+                let res = await sendCommand("schedule.create", data: ["spec": spec, "approve": true], operationId: automationOrder?.id)
+                if !res.uncertain { automationOrder = nil }
                 if res.ok {
                     await refreshState()
                     closeAutomationStudio()

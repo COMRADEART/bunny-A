@@ -447,6 +447,12 @@ struct WorkspaceSidebar: View {
                 .foregroundColor(BunnyPalette.muted)
                 .padding(.horizontal, 6)
 
+            if ChatArchive.unreadable > 0 {
+                Button("\(ChatArchive.unreadable) chat\(ChatArchive.unreadable == 1 ? "" : "s") could not be read") { NSWorkspace.shared.open(ChatArchive.folder) }
+                    .buttonStyle(.plain).font(.system(size: 11.5)).foregroundColor(BunnyPalette.warning)
+                    .padding(.horizontal, 8).help("Nothing was deleted. Click to see the files.")
+            }
+
             if grouped.isEmpty {
                 Text(hasQuery ? "No matching chats" : "No chats yet")
                     .font(.system(size: 12))

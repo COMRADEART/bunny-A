@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { types } from "node:util";
+import { passingFault, storageFault } from "./persistence.server.ts";
 import type { ErrorReports } from "./error-reports.server.ts";
 
 export type FailureClass =
@@ -238,6 +239,10 @@ type ContainmentOptions = {
   diagnosticDirectory?: string;
   runtimeDirectory?: string;
   secrets?: string[];
+  /** Writes and takes back something small; throws while nothing can be saved. */
+  probe?: () => void;
+  /** Told when a pause begins and ends: nothing then waits long for the database. */
+  waiting?: (paused: boolean) => void;
   persist?: (type: string, detail: string, owner: FailureOwner) => void;
   shutdown?: () => Promise<void>;
   exit?: (code: number) => void;
@@ -260,6 +265,8 @@ export class HostContainment {
   owners = new WeakMap<Promise<unknown>, Boundary>();
   fatalExit: Promise<void> | null = null;
   recording = false;
+  /** While nothing can be saved: what was unavailable before, and the work that could not note its end. */
+  private paused: { before: string[]; reason: string | null; notes: (() => unknown)[]; timer: ReturnType<typeof setInterval> } | null = null;
   records = 0;
   lastReports = new Map<string, number>();
   pendingRecovery: {
@@ -333,6 +340,8 @@ export class HostContainment {
     boundary: Boundary = { owner: { subsystem: "unknown" } },
   ): Promise<FailureIncident> {
     const policy = classifyFailure(source, !!boundary.fail, boundary.failureClass);
+    // Work without an owner failed because nothing can be saved right now: that passes, and is no reason to end.
+    if (policy.action === "CONTROLLED_EXIT" && source === "unhandledRejection" && passingFault(error) && this.options.probe) Object.assign(policy, { failureClass: "HOST_DEGRADED", action: "CONTINUE" });
     const incident: FailureIncident = {
       ...policy,
       at: Date.now(),
@@ -341,6 +350,8 @@ export class HostContainment {
       source,
       error: safeError(error, this.options.secrets),
     };
+    // Only what an operation can no longer note. A fault of the quitting itself is told like any other.
+    if (this.gone && policy.action !== "CONTROLLED_EXIT") return incident;
     try {
       if (policy.action === "CONTROLLED_EXIT") {
         this.fatal(error, boundary.owner, source);
@@ -348,12 +359,20 @@ export class HostContainment {
       }
       // First of all: fail() may write the event of the same happening, and that is then known already.
       this.report(error, incident, boundary);
-      if (policy.action === "DEGRADE")
+      const passing = !!this.options.probe && passingFault(error);
+      if (passing) this.pause();
+      else if (policy.action === "DEGRADE")
         this.degrade(
           boundary.owner.subsystem,
           "A Host subsystem is unavailable; dependent execution is refused.",
         );
-      if (boundary.fail) await boundary.fail(incident.error);
+      const { fail } = boundary;
+      if (fail)
+        try { await fail(incident.error); }
+        catch (failed) {
+          if (!passingFault(failed) || !this.options.probe) throw failed;
+          this.pause(() => fail(incident.error)); // how it ended is noted as soon as that is possible
+        }
       this.record(
         source === "unhandledRejection"
           ? "host.unhandled_rejection"
@@ -376,11 +395,67 @@ export class HostContainment {
       /* A report must never become a failure of its own. */
     }
   }
+  /** The disk is full or the database is held: nothing new starts until a small write works again, and then all goes on. */
+  pause(note?: () => unknown) {
+    if (!this.options.probe || ["draining", "fatal"].includes(this.health.operationalState)) return;
+    if (!this.paused) {
+      const timer = setInterval(() => this.resume(), 2_000); timer.unref();
+      this.options.waiting?.(true);
+      this.paused = { before: this.health.unavailableSubsystems, reason: this.health.reason, notes: [], timer };
+      this.health = { ...this.health, operationalState: "degraded", unavailableSubsystems: ["*"], reason: "Bunny cannot save right now: the disk is full, or another program holds its database. It goes on by itself once saving works." };
+    }
+    if (note && this.paused.notes.length < 1_000) this.paused.notes.push(note);
+  }
+  /** The Host ends: nobody waits any longer for saving to work again. The next start finds what was not noted. */
+  leaving = false;
+  /** The database is closed: what still comes back has nowhere to be noted, and is no fault. */
+  gone = false;
+  private waits = 0;
+  /** Lets what was waiting to be saved write its end, if that works now. */
+  async lastWords(): Promise<void> {
+    if (this.paused || this.waits) {
+      for (const began = Date.now(); this.waits && Date.now() - began < 1_000; ) await new Promise<void>((done) => setTimeout(done, 20));
+      await new Promise<void>((done) => setTimeout(done, 20));
+    }
+    this.gone = true;
+  }
+  leave() { this.leaving = true; clearInterval(this.paused?.timer); }
+  /** Before the end of finished work is written: waits until it can be saved, so that its result is not lost. */
+  async saveable(): Promise<void> {
+    if (!this.options.probe || this.leaving) return;
+    if (!this.paused) try { this.options.probe(); return; } catch (error) { if (!passingFault(error)) return; this.pause(); }
+    this.waits++;
+    try { while (this.paused && !this.leaving && !["draining", "fatal"].includes(this.health.operationalState)) await new Promise<void>((done) => setTimeout(done, 200)); }
+    finally { this.waits--; }
+  }
+  /** The same for one write that is taken back whole when it fails. */
+  async save<T>(write: () => T): Promise<T> {
+    for (;;) {
+      try { return write(); }
+      catch (error) { if (!this.options.probe || this.leaving || !passingFault(error) || ["draining", "fatal"].includes(this.health.operationalState)) throw error; this.pause(); await this.saveable(); }
+    }
+  }
+  private resume() {
+    const paused = this.paused;
+    if (!paused) return;
+    if (["draining", "fatal"].includes(this.health.operationalState)) { clearInterval(paused.timer); return; }
+    try { this.options.probe!(); } catch { return; }
+    clearInterval(paused.timer);
+    this.options.waiting?.(false);
+    this.paused = null;
+    this.health = { ...this.health, operationalState: paused.before.length ? "degraded" : "healthy", unavailableSubsystems: paused.before, reason: paused.before.length ? paused.reason : null };
+    for (const note of paused.notes) this.background({ subsystem: "persistence" }, async () => { try { await note(); } catch (error) { if (!passingFault(error)) throw error; this.pause(note); } });
+  }
   degrade(subsystem: string, reason: string) {
     if (["draining", "fatal"].includes(this.health.operationalState)) return;
     const scope = !subsystem || subsystem === "unknown" ? "*" : subsystem;
-    if (this.health.unavailableSubsystems.includes(scope)) return;
-    this.health = {
+    if (this.paused) {
+      // A real fault while nothing can be saved: it stays when the pause ends.
+      if (this.paused.before.includes(scope)) return;
+      this.paused.before = [...this.paused.before, scope];
+      this.paused.reason = reason;
+    } else if (this.health.unavailableSubsystems.includes(scope)) return;
+    else this.health = {
       ...this.health,
       operationalState: "degraded",
       reason,
@@ -413,13 +488,13 @@ export class HostContainment {
       this.recording = true;
       try {
         this.options.persist(type, summary, incident.owner);
-      } catch {
-        this.health = {
-          ...this.health,
-          operationalState: "degraded",
-          reason: "Diagnostic persistence failed; execution is refused until Host recovery.",
-          unavailableSubsystems: ["*"],
-        };
+      } catch (error) {
+        if (passingFault(error) && this.options.probe) this.pause();
+        else {
+          const reason = "Diagnostic persistence failed; execution is refused until Host recovery.";
+          if (this.paused) Object.assign(this.paused, { before: ["*"], reason });
+          this.health = { ...this.health, operationalState: "degraded", reason, unavailableSubsystems: ["*"] };
+        }
       } finally {
         this.recording = false;
       }
@@ -518,6 +593,9 @@ export class HostContainment {
       incident,
     );
     this.record("host.fatal", incident);
+    const code = String((error as { code?: unknown } | null)?.code ?? "");
+    if (storageFault(error) || ["EACCES", "EPERM"].includes(code))
+      try { process.stderr.write(`Bunny cannot save its data${/^E[A-Z_]+$/.test(code) ? ` (${code})` : ""}. The disk may be full, or its folder may not be written.\n`); } catch { /* no output channel */ }
     this.health.operationalState = "draining"; // Persistence failure cannot reopen a fatal Host.
     this.writeMarker(incident);
     // Synchronous on purpose: the process may be gone before anything else gets its turn.

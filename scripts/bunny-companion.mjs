@@ -42,7 +42,7 @@ const server = createServer(async (req, res) => {
   res.on("error", () => res.destroy());
   try {
     for (const [name, value] of Object.entries(PAGE_HEADERS)) res.setHeader(name, value);
-    if (!requestAllowed(req.headers, req.method ?? "GET", await origins())) { res.writeHead(403); res.end("Bunny-A origin refused."); return; }
+    if (!requestAllowed(req.headers, req.method ?? "GET", await origins(), req.url ?? "/")) { res.writeHead(403); res.end("Bunny-A origin refused."); return; }
     await middleware(req, res);
   } catch (error) {
     console.error(error instanceof Error ? error.message : "Request failed.");

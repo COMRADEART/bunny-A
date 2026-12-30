@@ -153,6 +153,8 @@ struct BrowserScreen: View {
                                 .accessibilityLabel("Stop: \(store.browserWorkTitle(now))")
                         }
                     }
+                    // The site whole and on its own: in a long address it could be the part that is left out.
+                    if let site = URL(string: now.url)?.host { Text(verbatim: plainLine(site)).font(.system(size: 13, weight: .semibold)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) }
                     HStack(spacing: 7) {
                         Image(systemName: now.url.hasPrefix("https:") ? "lock.fill" : "globe").font(.system(size: 11)).foregroundColor(BunnyPalette.muted)
                             .accessibilityLabel(now.url.hasPrefix("https:") ? "Secure connection" : "Web address")

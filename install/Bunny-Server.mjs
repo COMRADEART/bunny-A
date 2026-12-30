@@ -26,7 +26,7 @@ const {middleware}=await import("./.output/server/index.mjs");
 const handler=async(req,res)=>{
   for(const [name,value] of Object.entries(PAGE_HEADERS)) res.setHeader(name,value);
   const origins=remoteOrigins();
-  if(!requestAllowed(req.headers,req.method ?? "GET",origins)) {res.writeHead(403);res.end("Bunny-A origin refused.");return;}
+  if(!requestAllowed(req.headers,req.method ?? "GET",origins,req.url ?? "/")) {res.writeHead(403);res.end("Bunny-A origin refused.");return;}
   const path=(req.url ?? "/").split("?")[0];
   if(path === "/bunny-health" && req.method === "GET") {const local=["127.0.0.1:8084","localhost:8084"].includes(req.headers.host);res.writeHead(200,{"content-type":"application/json","cache-control":"no-store"});res.end(JSON.stringify(local ? {app:"Bunny-A",pid:process.pid,root:process.cwd(),gatewayOperationalState:containment.health.operationalState,release:installedIdentity} : {app:"Bunny-A"}));return;}
   await middleware(req,res);

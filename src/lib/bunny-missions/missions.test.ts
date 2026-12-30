@@ -891,7 +891,7 @@ test("refusals: a mission that has ended, or whose Stop still runs, says so", as
   try {
     const { id } = await runningMission(env);
     const first = env.missions.stop(id, "workstation");
-    await assert.rejects(asOwner(env, "mission.stop", { id }), refused("Mission Stop is already in progress."));
+    await assert.rejects(asOwner(env, "mission.stop", { id }), refused("Bunny is already stopping this Mission, and notes it as soon as it can save."));
     await first;
     const before = everything(env, id);
     await assert.rejects(asOwner(env, "mission.stop", { id }), refused("Mission has already ended."));

@@ -245,6 +245,30 @@ test("T1-2 pause and resume: pause lands at a step boundary, resume re-verifies 
   } finally { cleanup(e); }
 });
 
+test("a result that waits longer than the lease and the budget to be saved is kept, and each step runs once", async () => {
+  const e = env();
+  try {
+    (e.rt as unknown as { deps: RuntimeDeps }).deps.saveable = async () => { e.clock.t += 45_000; };
+    const t = e.rt.create({ spec: spec([{ id: "a", kind: "local.read" }, { id: "b", kind: "local.read" }]), envelope: envelope({ sideEffects: false, background: false, budgets: { maxModelCalls: 1, maxWallMs: 20_000 } }) }, "workstation");
+    await settle(e); assert.deepEqual([state(e, t.id), e.world.reads], ["COMPLETED", 2]);
+  } finally { cleanup(e); }
+});
+
+test("cancel while nothing can be saved: the step ends at once, and the job is not taken up again before that is noted", async () => {
+  const e = env(), update = e.store.update.bind(e.store); let full = true;
+  try {
+    const t = e.rt.create({ spec: spec([{ id: "a", kind: "local.read" }, { id: "b", kind: "local.read" }]), envelope: envelope({ sideEffects: false, background: false }) }, "workstation");
+    e.world.hold(`${t.id}:a`); await e.rt.tick(); await new Promise(r => setTimeout(r, 50)); assert.equal(e.world.reads, 1);
+    e.store.update = ((...given: Parameters<typeof update>) => { if (full) throw new Error("database or disk is full"); return update(...given); }) as typeof e.store.update;
+    assert.throws(() => e.rt.cancel(t.id, "device:phone"), /full/);
+    await e.rt.idle(); // the step was held for good: only its end lets this go on
+    full = false; await e.rt.maintain(); await e.rt.tick(); await e.rt.idle(); assert.equal(e.world.reads, 1, "nothing was started again");
+    e.ui.attached = false; // no window is open and background work is off: nothing claims a job now
+    e.rt.cancel(t.id, "device:phone"); await e.rt.maintain(); await e.rt.tick(); await e.rt.idle();
+    assert.equal(state(e, t.id), "CANCELLED"); assert.equal(e.world.reads, 1);
+  } finally { cleanup(e); }
+});
+
 test("T1-3 cancel an active task: the step is stopped, its child process is terminated, nothing further runs", async () => {
   const e = env();
   try {

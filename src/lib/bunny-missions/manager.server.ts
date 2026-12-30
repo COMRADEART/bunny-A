@@ -1,4 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { passingFault } from "../bunny-host/persistence.server.ts";
+import { requestDigest, requestTarget } from "./request-target.ts";
 import { liveHostCodeRuns } from "../bunny-host/owned-process-group.server.ts";
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
@@ -125,6 +127,9 @@ export class NewPlanNeeded extends CommandRefusedError {}
 /** M-A-3 T11: how long team model work waits for the local provider to become ready before failing normally. */
 const TEAM_PROVIDER_WAIT_MS = 120_000;
 
+/** The file or command of an Agent's question, with its folder, stays on the computer. */
+const withoutResource = <T extends Pick<PermissionRequest, "agentic">>(request: T): T => (request.agentic ? { ...request, agentic: { ...request.agentic, resource: "" } } : request);
+
 export class MissionManager {
   projectContext: ProjectContextResolver | null = null;
   agentic: AgenticStore;
@@ -156,6 +161,8 @@ export class MissionManager {
   readonly completionHolds = new Set<string>();
   /** M-A-3 T14: Missions with a step waiting for another Mission's workspace lock; woken when any step leaves a live state. */
   readonly workspaceWaits = new Set<string>();
+  /** An Agent told to pause or stop while that cannot be noted yet. */
+  agentHeld: ((agentId: string) => boolean) | null = null;
   /** M-A-3 T11: AgentRuntime allocates (or reuses) one durable member identity per role; MissionManager records owners. */
   teamAllocator: ((missionId: string, roles: TeamRole[]) => Partial<Record<TeamRole, string>>) | null = null;
   teamFaults: TeamFaults | null = null;
@@ -402,6 +409,10 @@ export class MissionManager {
       }), new GitHubCapability(), ...communicationConnectors(),
     ];
     for (const adapter of adapters) {
+      if (adapter instanceof BrowserCapability) {
+        adapter.plan = (id) => { try { return this.store.steps(id).map(({ id: step, dependsOn, state }) => ({ id: step, dependsOn, done: ["completed", "skipped"].includes(state) })); } catch { return []; } };
+        adapter.asked = (ids) => ids.some((id) => { try { return this.store.steps(id).some((step) => step.state === "waiting_for_approval"); } catch { return false; } });
+      }
       if (adapter instanceof BrowserCapability) adapter.sessionStorage = { load: (id ) => this.store.browserSession(id), save: (record ) => this.store.saveBrowserSession(record) ,
         };
       this.bus.register(adapter);
@@ -501,7 +512,8 @@ export class MissionManager {
     try {
       this.tasks.emit(this.tasks.db.event(type, null, detail, missionId));
     } catch (error) {
-      this.tasks.containment.fatal(error, {
+      if (passingFault(error) && this.tasks.containment.options.probe) this.tasks.containment.pause();
+      else this.tasks.containment.fatal(error, {
         subsystem: "persistence",
         ...(missionId ? { missionId } : {}),
       });
@@ -1371,6 +1383,8 @@ export class MissionManager {
       }, "mission.completed", `Mission "${current.title}": ${summary}`,
     );
     this.workspace.releaseMission(current.id);
+    // A page may still be sending what the last click started.
+    setTimeout(() => this.leavePages(current.id), 8_000).unref();
     // Self-evolving: a routine the owner keeps repeating becomes a candidate skill. Learning never fails a Mission.
     try { this.skills.learnUseCases(); } catch (error) { this.emit("skill.learn_failed", error instanceof Error ? error.message : String(error), current.id); }
     for (const batch of this.store.endMissionBatches(current.id, "mission_ended", "bunny-mission"))
@@ -1523,15 +1537,14 @@ export class MissionManager {
     if (step.scope.isolation === "worktree" && !step.workspace && step.scope.access === "write") {
       if (!existsSync(join(mission.root, ".git"))) workspace = mission.root;
       else {
+        const name = `${step.role.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 20)}-${step.id.slice(0, 6)}`;
         const outcome = await this.bus.request(
           this.capabilityRequest(
             mission,
             step,
             envelope,
             "git.worktree_add",
-            {
-              name: `${step.role.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 20)}-${step.id.slice(0, 6)}`,
-            },
+            { name },
             mission.root,
           ),
         );
@@ -1546,6 +1559,7 @@ export class MissionManager {
             outcome.decision.reason,
             "execute",
             outcome.decision,
+            { name },
           );
           return false;
         }
@@ -1635,11 +1649,17 @@ export class MissionManager {
       `${step.role} started (attempt ${attempt.attempt}${provider ? `, ${provider}` : step.executor.kind !== "model" ? ", deterministic" : ""}).`,
     );
   }
+  /** A step that read web pages, or worked with the result of one that did: its text can repeat what a page said. */
+  private fromWeb(step: MissionStep, seen = new Set<string>()): boolean {
+    if (seen.has(step.id)) return false;
+    seen.add(step.id);
+    return step.requiredCapabilities.some((one) => one.startsWith("browser.")) || (step.executor.kind === "capability" && step.executor.action.startsWith("browser.")) || step.dependsOn.some((id) => this.fromWeb(this.store.step(id), seen));
+  }
   dependencyResults(step: MissionStep): DependencyResult[] {
     return step.dependsOn.map((dep) => this.store.step(dep)).map((dep) => {
       const artifactIds = dep.result?.artifactIds ?? [];
       for (const artifactId of artifactIds) { try { this.artifacts.consume(artifactId, step.id); } catch { /* artifact pruned */ } }
-      return { role: dep.role, objective: dep.objective, summary: dep.result?.summary ?? "(no summary)", verified: dep.result?.verified ?? null, artifacts: artifactIds.slice(0, 4).map((artifactId) => { try { return this.artifacts.excerpt(artifactId, 900); } catch { return `[artifact ${artifactId} unavailable]`;
+      return { role: dep.role, objective: dep.objective, ...(this.fromWeb(dep) ? { outside: true } : {}), summary: dep.result?.summary ?? "(no summary)", verified: dep.result?.verified ?? null, artifacts: artifactIds.slice(0, 4).map((artifactId) => { try { return this.artifacts.excerpt(artifactId, 900); } catch { return `[artifact ${artifactId} unavailable]`;
             }
           }),
         };
@@ -2005,6 +2025,10 @@ export class MissionManager {
     // M-A-3 T9R-F01: only a workstation answer may extend roots to the path it reviewed; a device answer never does.
     const answeredBy = (() => { try { return step.approvedOnce ? this.store.request(step.approvedOnce.requestId).resolvedBy : null; } catch { return null; } })();
     const once = step.approvedOnce?.action === action && typeof params.path === "string" && isTrustedLocalActor(answeredBy);
+    // An answer to a check covers that check, not every check with the same action.
+    const answered = (() => { try { return step.approvedOnce ? this.store.request(step.approvedOnce.requestId) : null; } catch { return null; } })();
+    const sameTarget = (!answered?.target || answered.target === this.targetOf(step, action, params)) && (!answered?.digest || answered.digest === requestDigest(action, params));
+    const allowed = (step.approvedOnce?.action === action && sameTarget) || (step.state === "verifying" && this.checkAllowed(step, action, params));
     const roots = once
       ? [...envelope.projectRoots, dirname(resolve(cwd, params.path as string))]
       : envelope.projectRoots;
@@ -2017,10 +2041,22 @@ export class MissionManager {
       origin: `mission:${mission.id}`,
       cwd,
       roots,
-      oneTimeAction: step.approvedOnce?.action === action ? action : null,
+      oneTimeAction: allowed ? action : null,
       timeoutMs: step.timeoutMs,
       ...(step.team?.agentId ? { agentId: step.team.agentId } : {}),
     };
+  }
+  /** The kinds of steps of this skill that the owner allowed for this attempt, as long as the skill still does the same. */
+  private skillAnswers(step: MissionStep): string[] {
+    if (step.executor.kind !== "skill") return [];
+    const { skillId, params } = step.executor, since = Math.max(0, ...step.attempts.filter((one) => ["failed", "stopped", "interrupted"].includes(one.outcome)).map((one) => one.finishedAt ?? 0),
+      // Nothing runs before all is answered; once something ran, those answers are used up.
+      ...this.store.runs({ missionId: step.missionId, stepId: step.id, limit: 500 }).map((run) => run.startedAt));
+    const same = (request: PermissionRequest) => !request.digest || request.digest === this.skills.covered(skillId, params, request.action).digest;
+    const earlier = this.store.requests(step.missionId).filter((request) => request.stepId === step.id && !request.forCheck && (!request.lifecycle || request.lifecycle.state === "WITHDRAWN") && request.resolution === "allow_once" && request.createdAt >= since
+      && isTrustedLocalActor(request.resolvedBy) && (!request.agentic || request.agentic.revision === this.agentic.forMission(step.missionId)?.revision));
+    const last = step.approvedOnce ? this.store.request(step.approvedOnce.requestId) : null;
+    return [...new Set([...earlier, ...(last ? [last] : [])].filter(same).map((request) => request.action))];
   }
   async runDeterministic(
     missionId: string,
@@ -2039,7 +2075,7 @@ export class MissionManager {
         runId: string | null;
         category: FailureCategory | null;
         output: unknown;
-        permission: ({ action: string; risk: string; reason: string } & Pick<PermissionDecision, "desktopRequired" | "desktopOperation" | "remoteReview">) | null;
+        permission: ({ action: string; risk: string; reason: string } & Pick<PermissionDecision, "desktopRequired" | "desktopOperation" | "remoteReview"> & Pick<PermissionRequest, "target" | "digest">) | null;
         /** M-A-3 T9R-F02 (D2): the executor's write was staged, not applied; the step waits for workstation promotion. */
         staged?: string | null;
         /** M-A-3 T13.3 N-C: why a failed non-read run's outcome is unknown (null when it is known or enforced-idempotent). */
@@ -2048,6 +2084,8 @@ export class MissionManager {
       // M-A-3 T11: a team write takes its content from the producer's verified handoff and its pre-image guard from
       // what this Mission last wrote there; a destination already holding these exact bytes is not written again.
       const write = step.team?.kind === "write_file" && isTeam(mission) ? teamWrite(this, mission, step) : null;
+      // What really runs can hold text from an earlier step: the question is about that, and so is the answer.
+      let ran: Record<string, unknown> | undefined;
       if (write && !("params" in write)) {
         if ("already" in write) {
           result = { ok: true, summary: "The destination already holds exactly the verified content; nothing was written again.", artifactIds: [], runId: null, output: null, permission: null, category: null };
@@ -2058,6 +2096,7 @@ export class MissionManager {
         }
       } else if (step.executor.kind === "capability") {
         const params = write && "params" in write ? write.params : this.crossAppInputs(step);
+        ran = params;
         const prior = this.store
           .steps(missionId)
           .filter((previous) => step.dependsOn.includes(previous.id))
@@ -2113,9 +2152,10 @@ export class MissionManager {
           origin: `mission:${missionId}`,
           cwd: workspace,
           roots: envelope.projectRoots,
-          oneTimeAction: step.approvedOnce?.action ?? null,
+          oneTimeActions: this.skillAnswers(step),
           timeoutMs: step.timeoutMs,
         });
+        const covered = run.permission ? this.skills.covered(step.executor.skillId, step.executor.params, run.permission.action) : null;
         result = {
           uncertain: run.ok ? null : uncertainSkillRuns([...run.runs, ...(run.cleanupRuns ?? [])]),
           ok: run.ok,
@@ -2130,8 +2170,10 @@ export class MissionManager {
           permission: run.permission
             ? {
                 action: run.permission.action,
-                risk: this.bus.riskOf(run.permission.action, {}) ?? "EXECUTE",
+                risk: covered!.risk,
                 reason: run.permission.reason,
+                target: covered!.target,
+                digest: covered!.digest,
                 desktopRequired: run.permission.desktopRequired,
                 desktopOperation: run.permission.desktopOperation,
                 remoteReview: run.permission.remoteReview,
@@ -2149,6 +2191,7 @@ export class MissionManager {
                   : "capability_failed",
         };
       } else return;
+      await this.tasks.containment.saveable();
       step = this.store.step(stepId);
       if (
         this.closed ||
@@ -2194,6 +2237,7 @@ export class MissionManager {
           result.permission.reason,
           "execute",
           result.permission,
+          ran,
         );
         return;
       }
@@ -2719,8 +2763,8 @@ export class MissionManager {
     }
     return null;
   }
-  /** Host verdicts for the phone: which pending answers a paired device may give. Projection only. */
-  remoteVerdicts(snapshot: MissionSnapshot): MissionSnapshot {
+  /** Host verdicts for the phone: which pending answers a paired device may give. Projection only. The owner at the computer also reads what each one touches and why it is asked. */
+  remoteVerdicts(snapshot: MissionSnapshot, owner = false): MissionSnapshot {
     const verdict = (refusal: string | null): RemoteAnswer => ({ answerable: !refusal, reason: refusal });
     return {
       ...snapshot,
@@ -2734,15 +2778,15 @@ export class MissionManager {
           : {}),
         requests: mission.requests.map((full) => {
           // M-A-3 T9R-F01: a paired device sees the desktop-required flag, never grant or exact-operation records.
-          const { desktopGrant: _grant, desktopOperation: _operation, desktopBinding: _binding, promotion: _promotion, ...stripped } = full;
+          const { desktopGrant: _grant, desktopOperation: _operation, desktopBinding: _binding, promotion: _promotion, digest: _digest, target, ...stripped } = full;
           // The review listing (paths and content of paired-device changes, Host-wide) is for the workstation only, and so
           // is a staged change's promotion review (M-A-3 T9R-F02: destination, digest and content).
-          const request = stripped.remoteReview?.length || _promotion ? { ...stripped, reason: DEVICE_REVIEW_REASON } : stripped;
+          const request = owner ? stripped : withoutResource(stripped.remoteReview?.length || _promotion ? { ...stripped, reason: DEVICE_REVIEW_REASON } : stripped);
           if (request.resolvedAt) return request;
           const once = this.safeRefusal(() => this.deviceRequestRefusal(request));
           // M-A-3 T9R-F01: a Calculator-bound batch can stay answerable where a single allow is workstation-only.
           const batch = once && request.batchOffer ? this.safeRefusal(() => this.deviceRequestRefusal(request, "allow_batch")) : once;
-          return { ...request, remote: once && !batch ? { answerable: true, reason: null, batchOnly: true } : verdict(once) };
+          return { ...request, ...(target && (owner || (!once && !_promotion)) ? { target } : {}), remote: once && !batch ? { answerable: true, reason: null, batchOnly: true } : verdict(once) };
         }),
       })),
     };
@@ -2810,7 +2854,7 @@ export class MissionManager {
   deviceMissionData<T extends { mission: MissionView }>(data: T): T {
     return redactReviewListing({
       ...data,
-      mission: { ...data.mission, requests: data.mission.requests.map(({ desktopGrant: _g, desktopOperation: _o, desktopBinding: _b, ...request }) => request.remoteReview?.length ? { ...request, reason: DEVICE_REVIEW_REASON } : request) },
+      mission: { ...data.mission, requests: data.mission.requests.map(({ desktopGrant: _g, desktopOperation: _o, desktopBinding: _b, target: _t, digest: _d, ...rest }) => { const request = withoutResource(rest); return request.remoteReview?.length ? { ...request, reason: DEVICE_REVIEW_REASON } : request; }) },
     });
   }
   /** M-A-3 T9R-F01: the parts of a plan a remote approval leaves for trusted-desktop approval. Projection only. */
@@ -3618,6 +3662,8 @@ export class MissionManager {
   private reviewedFilesystemOnce(request: CapabilityRequest, e: AgenticAuthorizationEnvelope, risk: PermissionRequest["risk"]): boolean {
     if (!request.action.startsWith("filesystem.") || !request.stepId) return false;
     const step = this.store.step(request.stepId);
+    // A kind of action that a team's consent does not hold, or no longer holds, needs a new consent: one yes never brings it back.
+    if (step.team && !e.permitted_capabilities.includes(request.action)) return false;
     const once = step.approvedOnce ? this.store.request(step.approvedOnce.requestId) : null;
     return !!(
       // M-A-3 T9R-F02 (D3): only the authenticated workstation's exact-resource decision on the Host extends an Agent's
@@ -3918,11 +3964,14 @@ export class MissionManager {
       task,
     });
   }
+  /** How far the checks of a step got before one of them had to ask. */
+  private checksDone = new Map<string, { attempt: number; next: number; passed: boolean; checks: string[]; runs: string[]; artifactIds: string[] }>();
   /** Bunny's own checks after a step reports success. Provider prose is never a check. */
   async verifyAndComplete(
     mission: Mission,
     step: MissionStep,
     result: { summary: string; artifactIds: string[]; output: unknown; task: OrchTask | null },
+    resumed = false,
   ) {
     const interrupted = () =>
       this.closed ||
@@ -3949,12 +3998,19 @@ export class MissionManager {
         "mission.step.verifying",
         `Bunny is checking ${step.role}'s result itself.`,
       );
-    for (const check of step.verification) {
+    // After an answer the checks go on where they stopped: a command that ran under an earlier answer does not run again.
+    const progress = resumed ? this.checksDone.get(step.id) : undefined;
+    this.checksDone.delete(step.id);
+    const from = progress?.attempt === step.attempts.length ? progress.next : 0;
+    if (from) { passed = progress!.passed; checks.push(...progress!.checks); verificationRunIds.push(...progress!.runs); result.artifactIds = [...new Set([...result.artifactIds, ...progress!.artifactIds])]; }
+    for (const [index, check] of step.verification.entries()) {
+      if (index < from) continue;
+      this.checksDone.set(step.id, { attempt: step.attempts.length, next: index, passed, checks: [...checks], runs: [...verificationRunIds], artifactIds: [...result.artifactIds] });
       if (check.kind === "capability") {
         const outcome = await this.bus.request(this.capabilityRequest(mission, step, envelope, check.action, check.params, cwd),
         );
         if (interrupted()) return;
-        if (outcome.decision.decision === "ask") { this.askPermission(mission, this.store.step(step.id), check.action, outcome.decision.risk, outcome.decision.reason, "verify", outcome.decision,
+        if (outcome.decision.decision === "ask") { this.askPermission(mission, this.store.step(step.id), check.action, outcome.decision.risk, outcome.decision.reason, "verify", outcome.decision, check.params,
           ); return; }
         if (outcome.run) verificationRunIds.push(outcome.run.id);
         const value = outcome.result?.output && typeof outcome.result.output === "object" ? (outcome.result.output as Record<string, unknown>)[check.expect.field] : undefined;
@@ -4051,6 +4107,7 @@ export class MissionManager {
             `Verification: ${outcome.decision.reason}`,
             "verify",
             outcome.decision,
+            params,
           );
           return;
         }
@@ -4082,6 +4139,7 @@ export class MissionManager {
         checks.push(`artifact ${check.type}: ${ok ? "present" : "missing"}`);
       }
     }
+    this.checksDone.delete(step.id);
     step = this.store.step(step.id);
     if (interrupted() || !["running", "verifying"].includes(step.state)) return;
     if (!passed) {
@@ -4391,6 +4449,19 @@ export class MissionManager {
       riskOf: (candidate, params) => this.bus.riskOf(candidate, params),
     });
   }
+  private targetOf(step: MissionStep, action: string, params: Record<string, unknown>, asking = false) {
+    const browser = action.startsWith("browser.") ? (this.bus.adapters.get("browser") as BrowserCapability | undefined) : undefined;
+    return requestTarget(action, params, browser?.siteFor?.(step.missionId, step.id, asking) ?? null);
+  }
+  /**
+   * The owner's answers to checks of this step in this attempt. Each covers the one check it named, and counts until
+   * the attempt ends: a check of a team can need several.
+   */
+  private checkAllowed(step: MissionStep, action: string, params: Record<string, unknown>) {
+    const target = this.targetOf(step, action, params), digest = requestDigest(action, params), since = step.attempts.at(-1)?.startedAt ?? 0;
+    return this.store.requests(step.missionId).some((request) => request.stepId === step.id && request.forCheck && request.action === action && request.target === target && request.digest === digest
+      && request.resolution === "allow_once" && request.createdAt >= since && isTrustedLocalActor(request.resolvedBy) && (!request.agentic || request.agentic.revision === this.agentic.forMission(step.missionId)?.revision) && (!request.lifecycle || ["WITHDRAWN", "CONSUMED"].includes(request.lifecycle.state)));
+  }
   askPermission(
     mission: Mission,
     step: MissionStep,
@@ -4398,11 +4469,12 @@ export class MissionManager {
     risk: PermissionRequest["risk"],
     reason: string,
     phase: "execute" | "verify",
-    desktop: Pick<PermissionDecision, "desktopRequired" | "desktopOperation" | "remoteReview"> & Pick<PermissionRequest, "promotion"> = {},
+    desktop: Pick<PermissionDecision, "desktopRequired" | "desktopOperation" | "remoteReview"> & Pick<PermissionRequest, "promotion" | "target" | "digest"> = {},
+    checked?: Record<string, unknown>,
   ) {
     const delegation = this.agentic.forMission(mission.id);
     // M-A-3 T9R-F02: a promotion request is fingerprinted by the staged change it names, never by the executor's params.
-    const params = desktop.promotion ? { stagingId: desktop.promotion.stagingId, contentHash: desktop.promotion.contentHash, path: desktop.promotion.destination } : this.agenticRequestParams(step, action, phase);
+    const params = desktop.promotion ? { stagingId: desktop.promotion.stagingId, contentHash: desktop.promotion.contentHash, path: desktop.promotion.destination } : (checked ?? this.agenticRequestParams(step, action, phase));
     const fingerprint = delegation
       ? agenticFingerprint(action, params, step.workspace ?? mission.root)
       : null;
@@ -4413,6 +4485,14 @@ export class MissionManager {
         "permission_denied",
         "This exact resource/operation was denied; another provider cannot retry it.",
       );
+      return;
+    }
+    // Outside of single files, one yes does not add to what an Agent may do. Asked again after it, the same question would come back without end.
+    const said = step.approvedOnce ? this.store.request(step.approvedOnce.requestId) : null;
+    if (delegation && said && !desktop.promotion && !desktop.desktopRequired && said.resolution === "allow_once" && said.action === action && !!said.forCheck === (phase === "verify")
+      && said.digest === (desktop.digest ?? requestDigest(action, params)) && said.agentic?.revision === delegation.revision && said.agentic.generation === this.tasks.instanceId
+      && agenticScopeViolation(delegation, action, params, risk, step.workspace ?? mission.root, undefined, step.id)) {
+      this.stepFailed(mission, step, "permission_denied", `You allowed ${action} once, but it is not among this Agent's permissions, and one yes does not add to them. Change the Agent's permissions, or give this step to a Mission without an Agent.`);
       return;
     }
     let batchOffer: PermissionBatchOffer | null = null;
@@ -4429,6 +4509,8 @@ export class MissionManager {
     const deviceChanges = desktop.desktopRequired ? this.remoteChanges(mission) : [];
     if (deviceChanges.length)
       reason = `${reason} Files changed in this Mission under paired-device authority: ${deviceChanges.slice(0, 12).map((path) => JSON.stringify(path)).join(", ")}${deviceChanges.length > 12 ? ` and ${deviceChanges.length - 12} more` : ""}. Review them before allowing.`;
+    // A question asked again names the same action as before.
+    const target = desktop.digest ? desktop.target : this.targetOf(step, action, params, true);
     const request: PermissionRequest = {
       id: crypto.randomUUID(),
       missionId: mission.id,
@@ -4441,6 +4523,9 @@ export class MissionManager {
       resolution: null,
       resolvedBy: null,
       batchOffer,
+      ...(target ? { target } : {}),
+      digest: desktop.digest ?? requestDigest(action, params),
+      ...(phase === "verify" && !desktop.promotion ? { forCheck: true as const } : {}),
       ...(desktop.desktopRequired
         ? {
             desktopRequired: true,
@@ -4767,7 +4852,7 @@ export class MissionManager {
                 .map((a) => a.id),
             output: null,
             task,
-          }),
+          }, !!request.forCheck),
         (error) => this.containMission(mission.id, error),
       );
       return this.view(this.store.mission(mission.id));
@@ -4783,26 +4868,20 @@ export class MissionManager {
   }
 
   // ── stop / retry / replan ─────────────────────────────────────────────────
-  async cancelChildren(missionId: string, detail: string) {
-    await this.bus.cancel({ missionId });
-    for (const step of this.store.steps(missionId)) {
-      if (step.taskId) {
-        const task = (() => {
-          try {
-            return this.tasks.db.get(step.taskId!);
-          } catch {
-            return null;
-          }
-        })();
+  /** Programs and models end side by side: neither waits until the end of the other could be saved. */
+  async cancelChildren(missionId: string, detail: string, agentId?: string) {
+    const steps = this.store.steps(missionId).filter((step) => !agentId || step.team?.agentId === agentId);
+    await Promise.all([
+      ...(agentId ? steps.map((step) => this.bus.cancel({ stepId: step.id })) : [this.bus.cancel({ missionId })]),
+      ...steps.map(async (step) => {
+        if (!step.taskId) return;
         // Only this mission's own child tasks are stopped; Stop isolation of the TaskManager is reused unchanged.
-        if (
-          task &&
-          task.mission?.missionId === missionId &&
-          !["completed", "failed", "stopped"].includes(task.state)
-        )
-          await this.tasks.stop(task.id, detail).catch(() => {});
-      }
-    }
+        try {
+          const task = this.tasks.db.get(step.taskId);
+          if (task?.mission?.missionId === missionId && !["completed", "failed", "stopped"].includes(task.state)) await this.tasks.stop(task.id, detail);
+        } catch { /* it has ended, is being stopped already, or its record cannot be read */ }
+      }),
+    ]);
   }
   private stoppedWrite(mission: Mission, step: MissionStep): MissionStep["stoppedWrite"] {
     if (step.executor.kind !== "capability" || step.executor.action !== "filesystem.write" ||
@@ -4822,12 +4901,34 @@ export class MissionManager {
     } catch { return "Write unconfirmed"; }
   }
 
-  async stop(id: string, by: string): Promise<MissionView> {
+  /** `note` is written before the Mission's own notes: an Agent's Stop. */
+  async stop(id: string, by: string, note?: () => void): Promise<MissionView> {
     const mission = this.store.mission(id);
     if (["completed", "stopped"].includes(mission.state))
       throw new CommandRefusedError("Mission has already ended.");
-    if (this.stopping.has(id)) throw new CommandRefusedError("Mission Stop is already in progress.");
+    if (this.stopping.has(id)) throw new CommandRefusedError("Bunny is already stopping this Mission, and notes it as soon as it can save.");
     this.stopping.add(id);
+    try {
+      // What runs ends at once. Writing it down waits while nothing can be saved, and is not given up halfway.
+      this.leavePages(id);
+      const ended = this.cancelChildren(id, `Mission stopped by ${by}.`).catch(() => undefined);
+      try { note?.(); } catch (error) { if (!passingFault(error)) throw error; }
+      for (;;) {
+        await this.tasks.containment.saveable();
+        await ended;
+        try { note?.(); return await this.stopNow(id, by); }
+        catch (error) {
+          if (!passingFault(error) || !this.tasks.containment.options.probe || this.tasks.containment.leaving || ["draining", "fatal"].includes(this.tasks.containment.health.operationalState)) throw error;
+          this.tasks.containment.pause();
+        }
+      }
+    } finally {
+      this.stopping.delete(id);
+      this.leavePages(id);
+    }
+  }
+  private async stopNow(id: string, by: string): Promise<MissionView> {
+    const mission = this.store.mission(id);
     this.revokeDesktopGrants(id, `Mission stopped by ${by}`);
     this.withdrawStaged(id, by, `Mission stopped by ${by}.`);
     try {
@@ -4837,7 +4938,8 @@ export class MissionManager {
         !["REVOKED", "EXPIRED", "EXHAUSTED", "COMPLETED"].includes(delegation.current_state)
       )
         this.agentic.state(delegation.id, "REVOKED");
-    } catch {
+    } catch (error) {
+      if (passingFault(error)) throw error;
       this.emit(
         "agent.action_denied",
         "Corrupt Agentic authority remains blocked; Stop still cancels admitted work.",
@@ -4847,74 +4949,75 @@ export class MissionManager {
     const activeRuns = new Set(
       this.store.runs({ missionId: id, status: "running", limit: 500 }).map((run) => run.id),
     );
-    try {
-      await this.cancelChildren(id, `Mission stopped by ${by}.`);
-      for (const batch of this.store.endMissionBatches(id, "mission_ended", by))
-        this.emit(
-          "approval.batch_ended",
-          `Small approval batch ended because the mission stopped by ${by} (${batch.usedCount} / ${batch.maxActions} actions used); no further covered action will run.`,
-          id,
-        );
-      for (const step of this.store.steps(id))
-        if (!["completed", "skipped", "stopped", "failed"].includes(step.state)) {
-          const attempts = step.attempts.map((attempt, index) =>
-            index === step.attempts.length - 1 && attempt.outcome === "running"
-              ? {
-                  ...attempt,
-                  finishedAt: Date.now(),
-                  outcome: "stopped" as const,
-                  category: "user_stopped" as const,
-                  detail: `Stopped by ${by}`,
-                }
-              : attempt,
-          );
-          this.setStep(step, {
-            state: "stopped",
-            stoppedWrite: this.stoppedWrite(mission, step),
-            finishedAt: Date.now(),
-            attempts,
-            failure: { category: "user_stopped", detail: `Stopped by ${by}.` },
-            ...(step.approvedOnce ? { approvedOnce: null } : {}),
-          });
-        }
-      // M-A-3 T9R-F02 (round 4): a failed step's unused one-time answer ends with the Mission too.
-      for (const step of this.store.steps(id))
-        if (step.state === "failed" && step.approvedOnce) this.setStep(step, { approvedOnce: null });
-      for (const request of this.store.requests(id))
-        if (!request.resolvedAt)
-          this.store.saveRequest({
-            ...request,
-            resolvedAt: Date.now(),
-            resolution: "deny",
-            resolvedBy: `${by} (mission stopped)`,
-          });
-      this.workspace.releaseMission(id);
-      this.inbox.resolve(id);
-      const cleanupFailures = this.store
-        .runs({ missionId: id, limit: 500 })
-        .filter((run) => activeRuns.has(run.id) && run.cleanup?.ok === false);
-      const cleanupDetail = cleanupFailures.length
-        ? ` Cleanup needs attention: ${cleanupFailures.map((run) => run.cleanup!.detail).join(" ")}`
-        : " Active capability cleanup finished.";
-      const stopped = this.setMission(
-        this.store.mission(id),
-        {
-          state: "stopped",
-          finishedAt: Date.now(),
-          failure: {
-            category: "user_stopped",
-            detail: `Stopped by ${by}.${cleanupDetail}`,
-            stepId: null,
-          },
-          accounting: this.accounting(id),
-        },
-        "mission.stopped",
-        `Mission "${mission.title}" stopped by ${by}; child tasks stopped, nothing will be retried.${cleanupDetail}`,
+    await this.cancelChildren(id, `Mission stopped by ${by}.`);
+    for (const batch of this.store.endMissionBatches(id, "mission_ended", by))
+      this.emit(
+        "approval.batch_ended",
+        `Small approval batch ended because the mission stopped by ${by} (${batch.usedCount} / ${batch.maxActions} actions used); no further covered action will run.`,
+        id,
       );
-      return this.view(stopped);
-    } finally {
-      this.stopping.delete(id);
-    }
+    for (const step of this.store.steps(id))
+      if (!["completed", "skipped", "stopped", "failed"].includes(step.state)) {
+        const attempts = step.attempts.map((attempt, index) =>
+          index === step.attempts.length - 1 && attempt.outcome === "running"
+            ? {
+                ...attempt,
+                finishedAt: Date.now(),
+                outcome: "stopped" as const,
+                category: "user_stopped" as const,
+                detail: `Stopped by ${by}`,
+              }
+            : attempt,
+        );
+        this.setStep(step, {
+          state: "stopped",
+          stoppedWrite: this.stoppedWrite(mission, step),
+          finishedAt: Date.now(),
+          attempts,
+          failure: { category: "user_stopped", detail: `Stopped by ${by}.` },
+          ...(step.approvedOnce ? { approvedOnce: null } : {}),
+        });
+      }
+    // M-A-3 T9R-F02 (round 4): a failed step's unused one-time answer ends with the Mission too.
+    for (const step of this.store.steps(id))
+      if (step.state === "failed" && step.approvedOnce) this.setStep(step, { approvedOnce: null });
+    for (const request of this.store.requests(id))
+      if (!request.resolvedAt)
+        this.store.saveRequest({
+          ...request,
+          resolvedAt: Date.now(),
+          resolution: "deny",
+          resolvedBy: `${by} (mission stopped)`,
+        });
+    this.workspace.releaseMission(id);
+    this.inbox.resolve(id);
+    const cleanupFailures = this.store
+      .runs({ missionId: id, limit: 500 })
+      .filter((run) => activeRuns.has(run.id) && run.cleanup?.ok === false);
+    const cleanupDetail = cleanupFailures.length
+      ? ` Cleanup needs attention: ${cleanupFailures.map((run) => run.cleanup!.detail).join(" ")}`
+      : " Active capability cleanup finished.";
+    const stopped = this.setMission(
+      this.store.mission(id),
+      {
+        state: "stopped",
+        finishedAt: Date.now(),
+        failure: {
+          category: "user_stopped",
+          detail: `Stopped by ${by}.${cleanupDetail}`,
+          stepId: null,
+        },
+        accounting: this.accounting(id),
+      },
+      "mission.stopped",
+      `Mission "${mission.title}" stopped by ${by}; child tasks stopped, nothing will be retried.${cleanupDetail}`,
+    );
+    return this.view(stopped);
+  }
+  /** What a Mission opened in the browser ends with it, and does not go on working unseen. */
+  private leavePages(missionId: string) {
+    const browser = this.bus.adapters.get("browser") as BrowserCapability | undefined;
+    void browser?.release?.(missionId).catch(() => undefined);
   }
   /**
    * M-A-3 T13.3 N-C: the owner's decision about a step whose outcome is uncertain. "retry" records the review and runs

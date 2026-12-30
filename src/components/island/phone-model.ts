@@ -398,19 +398,22 @@ export function verifiedArtifactRows(mission: Pick<MissionView, "artifacts">): {
 // Chat: recent tasks the Host reported.
 // ---------------------------------------------------------------------------------------------------------------
 
-export type TaskRow = { id: string; title: string; stateLabel: string; createdAt: number };
+export type TaskRow = { id: string; title: string; stateLabel: string; createdAt: number; /** What the Host sends this phone: the text of its own requests only. */ answer: string };
 
 export function taskStateLabel(state: OrchTask["state"]): string {
   const words = state.replace(/_/g, " ");
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+const ANSWER_LIMIT = 20_000;
+const shownAnswer = (text: string) => (text.length > ANSWER_LIMIT ? `${text.slice(0, ANSWER_LIMIT)}\n\n(This is not the whole answer. The rest is on your computer.)` : text);
+
 /** Newest first, bounded. Titles are the user's own words; nothing is invented. */
 export function recentTaskRows(tasks: readonly OrchTask[], limit = 8): TaskRow[] {
   return [...tasks]
     .sort((a, b) => b.createdAt - a.createdAt)
     .slice(0, limit)
-    .map((task) => ({ id: task.id, title: task.title, stateLabel: taskStateLabel(task.state), createdAt: task.createdAt }));
+    .map((task) => ({ id: task.id, title: task.title, stateLabel: taskStateLabel(task.state), createdAt: task.createdAt, answer: shownAnswer(task.output ?? "") }));
 }
 
 /** Send is offered only with the chat right, a fresh view and a non-empty prompt that fits the Host's limit. */

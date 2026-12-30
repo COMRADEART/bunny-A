@@ -10,7 +10,7 @@ const remoteUrl = existsSync(remoteConfig) ? JSON.parse(readFileSync(remoteConfi
 const origins = allowedOrigins(remoteUrl);
 const { middleware } = await import("./.output/server/index.mjs");
 const server = createServer(async (req, res) => {
-  if (!requestAllowed(req.headers, req.method ?? "GET", origins)) {
+  if (!requestAllowed(req.headers, req.method ?? "GET", origins, req.url ?? "/")) {
     res.writeHead(403, { "content-type": "text/plain" });
     res.end("This address is not enabled for JEV.");
     return;

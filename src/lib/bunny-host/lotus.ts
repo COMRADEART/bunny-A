@@ -1,4 +1,4 @@
-import { looksSecret } from "./intelligence.ts";
+import { looksSecret, speaksOfSecret } from "./intelligence.ts";
 import { clean, type SlotId } from "./personal-agents.ts";
 
 /**
@@ -94,7 +94,7 @@ export function admit(input: LotusInput): LotusInput {
   const trust: LotusTrust = isSteering(`${key} ${value}`) && input.trust !== "user" ? "untrusted" : input.trust;
   const ceiling = CEILING[trust];
   const layer = RANK[input.layer] > RANK[ceiling] ? ceiling : input.layer;
-  return { scope: parseScope(input.scope), layer, key, value, trust, provenance, sources: [...new Set(input.sources ?? [])].slice(0, 50), ...(input.localOnly ? { localOnly: true } : {}) };
+  return { scope: parseScope(input.scope), layer, key, value, trust, provenance, sources: [...new Set(input.sources ?? [])].slice(0, 50), ...(input.localOnly || (input.scope === "shared" && speaksOfSecret(`${key} ${value}`)) ? { localOnly: true } : {}) };
 }
 
 /** What the owner typed after "/remember": "Export: always GLB" brings its own name, otherwise the first words are the name. */

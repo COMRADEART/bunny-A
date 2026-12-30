@@ -8,6 +8,7 @@ import {
   type ProjectPage,
   type ProjectQuery,
 } from "./project-types.ts";
+import { CommandRefusedError } from "./failure.server.ts";
 import { contained, inspectRoot, validateIdentity } from "./project-paths.server.ts";
 
 const columns: [string, string][] = [
@@ -18,13 +19,14 @@ const columns: [string, string][] = [
   ["display_name", "TEXT NOT NULL DEFAULT ''"],
   ["search_text", "TEXT NOT NULL DEFAULT ''"],
 ];
-const label = (value: unknown, max: number): string => {
+/** `lines`: a longer text may have line breaks and tabs, as its field in the app allows. */
+const label = (value: unknown, max: number, lines = false): string => {
   if (
     typeof value !== "string" ||
     value.length > max ||
-    [...value].some((char) => char.charCodeAt(0) < 32)
+    [...value].some((char) => char.charCodeAt(0) < 32 && !(lines && "\n\r\t".includes(char)))
   )
-    throw new Error("Invalid project metadata.");
+    throw new CommandRefusedError("Invalid project metadata.");
   return value.trim();
 };
 
@@ -226,7 +228,7 @@ export class ProjectRegistry {
       name: title,
       path: root.path,
       preferred: "auto",
-      description: label(description, 1000),
+      description: label(description, 1000, true),
       createdAt: now,
       updatedAt: now,
       lastActivityAt: now,
@@ -273,26 +275,28 @@ export class ProjectRegistry {
     return this.host.transaction(() => {
       const project = this.get(id);
       if (project.revision !== revision)
-        throw new Error("Project changed; refresh before updating it.");
+        throw new CommandRefusedError("Project changed; refresh before updating it.");
       const next = { ...project };
       if (input.name !== undefined) {
         next.name = label(input.name, 120);
-        if (!next.name) throw new Error("A project name is required.");
+        if (!next.name) throw new CommandRefusedError("A project name is required.");
       }
-      if (input.description !== undefined) next.description = label(input.description, 1000);
+      if (input.description !== undefined) next.description = label(input.description, 1000, true);
       if (input.tags !== undefined) {
         if (!Array.isArray(input.tags) || input.tags.length > 12)
-          throw new Error("At most 12 tags are supported.");
+          throw new CommandRefusedError("At most 12 tags are supported.");
         next.tags = [...new Set(input.tags.map((tag) => label(tag, 40)).filter(Boolean))];
       }
       if (input.favorite !== undefined) {
-        if (typeof input.favorite !== "boolean") throw new Error("Favorite must be explicit.");
+        if (typeof input.favorite !== "boolean") throw new CommandRefusedError("Favorite must be explicit.");
         next.favorite = input.favorite;
       }
       if (input.lifecycle !== undefined) {
         if (!["ACTIVE", "INACTIVE", "ARCHIVED"].includes(String(input.lifecycle)))
-          throw new Error("Unsupported project lifecycle transition.");
-        if (input.lifecycle === "ACTIVE") this.verify(project);
+          throw new CommandRefusedError("Unsupported project lifecycle transition.");
+        if (input.lifecycle === "ACTIVE") {
+          try { this.verify(project); } catch { throw new CommandRefusedError("The folder of this project was moved, replaced or deleted. Link the project to its folder again."); }
+        }
         next.lifecycle = input.lifecycle as RegisteredProject["lifecycle"];
       }
       next.updatedAt = Date.now();

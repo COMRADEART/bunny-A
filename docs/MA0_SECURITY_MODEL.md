@@ -44,7 +44,9 @@ Order of evaluation:
 
 Grant policies stored in `capability_grants`: `always_allow, allow_for_mission, ask_every_time, read_only, never_allow` (workstation-only `capability.grant`; a blanket `*` allow is refused). M-A-0 has no UI for grants; the data model and enforcement exist.
 
-Parameter-dependent escalation: `terminal.exec` of `git reset/clean/push/rebase/checkout/restore/branch/…`, `rm/del/format/reg/…` is DESTRUCTIVE; `npm publish/login/install/ci/…` is EXTERNAL_SIDE_EFFECT.
+Parameter-dependent escalation of `terminal.exec`: git and npm run without another question only for the listed harmless subcommands (`git status/diff/log/add/commit/…`, `npm run/test/ls/…`); any other git subcommand, `git -c` (except the user name and email) and an unknown option in front of the subcommand are DESTRUCTIVE, any other npm subcommand is EXTERNAL_SIDE_EFFECT. DESTRUCTIVE too: `rm/unlink/dd/del/format/reg/…`, `find -delete/-exec`, `rsync --delete`, `sh -c` and programs that start another one (`env`, `xargs`, `sudo`, `timeout` …). EXTERNAL_SIDE_EFFECT too: `npx/bunx/uvx` (unless `--no-install`), installing or publishing with `yarn/pnpm/bun`, `ssh/scp`, and `gh` except for viewing. This is a help against accidents, not a wall: EXECUTE means "any program", and `node -e` or a script can do what these commands do.
+
+A question names what is acted on (`target`, made by the same code that picks the element), the folder of a command and the site of the page. The answer is bound to a SHA-256 of the whole action, because the text shown can be shortened. That action is the one that really runs, with the text it takes from earlier steps. The exception is a skill: a yes there covers every step of the named kind in this one run of the skill. The question lists them, and a skill that changed since is asked about again. For an Agent, a yes given at the computer can allow one file action outside its permissions, for exactly that file and content; for an Agent team it cannot, and other actions outside the permissions end the step with the reason.
 
 ## Child model tasks
 
@@ -79,7 +81,7 @@ What stays possible: a page can state something false, and a search can carry th
 
 ## Remote devices
 
-Unchanged authentication (paired, hashed, revocable device token). Mission actions a device may call: `mission.create` (no explicit graphs), `mission.get`, `mission.approve`, `mission.start`, `mission.respond`, `mission.stop`, `inbox.ack`. Workstation-only: `mission.configure`, `mission.retry`, `mission.replan/plan`, all `capability.*`, `skill.*`, `trigger.*`. A phone approves exactly the persisted requested scope; caller-supplied roots/session authority are ignored. Serialized HTTP approvals and remote audit provenance are tested in `capabilities.test.ts`; no provider is started by that test.
+Unchanged authentication (paired, hashed, revocable device token). Mission actions a device may call: `mission.get`, `mission.approve`, `mission.start`, `mission.respond`, `mission.stop`, `inbox.ack`. Workstation-only: `mission.configure`, `mission.retry`, `mission.replan/plan`, all `capability.*`, `skill.*`, `trigger.*`. A phone approves exactly the persisted requested scope; caller-supplied roots/session authority are ignored. Serialized HTTP approvals and remote audit provenance are tested in `capabilities.test.ts`; no provider is started by that test.
 
 ## Browser Runtime isolation
 

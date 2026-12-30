@@ -1,3 +1,4 @@
+import { workTitle } from "../orch/work-title.ts";
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -26,8 +27,10 @@ export class ProjectService {
         const m = missions.store.mission(event.missionId);
         if (m.projectId) this.registry.activity(m.projectId, event.at);
       } else if (event.taskId) {
-        const t = missions.tasks.db.get(event.taskId);
-        if (t.projectId) this.registry.activity(t.projectId, event.at);
+        // Connected Tasks and others have ids of their own in the same journal.
+        const row = missions.tasks.db.db.prepare("SELECT record FROM tasks WHERE id=?").get(event.taskId) as { record: string } | undefined;
+        const t = row ? (JSON.parse(row.record) as { projectId?: string | null }) : null;
+        if (t?.projectId) this.registry.activity(t.projectId, event.at);
       }
     });
   }
@@ -208,6 +211,8 @@ export class ProjectService {
       project,
       missions: missions.map((m) => ({
         ...m,
+        // The request is left out here, so say whether the name was made from it: a phone must not read it then.
+        unnamed: [m.objective, m.request].some((words) => m.title === workTitle(words)),
         request: "[Retained on Host]",
         objective: "[Retained on Host]",
         result: null,

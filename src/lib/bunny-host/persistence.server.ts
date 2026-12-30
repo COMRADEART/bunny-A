@@ -13,12 +13,27 @@ const OUTCOME_COLUMNS: [string, string][] = [
 ];
 const median = (values: number[]) => { if (!values.length) return null; const sorted = [...values].sort((a, b) => a - b); const middle = Math.floor(sorted.length / 2); return sorted.length % 2 ? sorted[middle] : Math.round((sorted[middle - 1] + sorted[middle]) / 2); };
 
+/** SQLite and the file system name their faults with a code; a refused or invalid input has none of these. */
+const DISK_FAULTS = new Set(["ENOSPC", "EDQUOT", "EIO", "EROFS", "EMFILE", "ENFILE"]);
+export function storageFault(error: unknown): boolean {
+  const code = String((error as { code?: unknown } | null)?.code ?? "");
+  return code.startsWith("ERR_SQLITE") || DISK_FAULTS.has(code);
+}
+/** A full disk or a database that another program holds: it passes, and nothing half-written stays behind. */
+export function passingFault(error: unknown): boolean {
+  const { code, errcode } = (error ?? {}) as { code?: unknown; errcode?: unknown };
+  // SQLite: 5 busy, 6 locked, 13 full. Its extended codes keep these in the low byte.
+  return ["ENOSPC", "EDQUOT"].includes(String(code)) || (code === "ERR_SQLITE_ERROR" && typeof errcode === "number" && [5, 6, 13].includes(errcode & 0xff));
+}
+const SCHEMA = 3;
 export class HostDatabase {
   db: DatabaseSync;
   constructor(path: string) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
-    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
+    const version = Number((this.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version);
+    if (version > SCHEMA) { this.db.close(); throw new Error(`The Host database ${path} was written by a newer Bunny (format ${version}, this one knows ${SCHEMA}). Start the newer Bunny, or restore a backup.`); }
+    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;
       CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, record TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, record TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events(sequence INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, type TEXT NOT NULL, task_id TEXT, detail TEXT NOT NULL);
@@ -26,7 +41,9 @@ export class HostDatabase {
       CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL, created_at INTEGER NOT NULL, revoked_at INTEGER);
       CREATE TABLE IF NOT EXISTS migrations(key TEXT PRIMARY KEY);
       CREATE INDEX IF NOT EXISTS events_task ON events(task_id, sequence);
-      PRAGMA user_version=3;`);
+      PRAGMA user_version=${SCHEMA};
+      CREATE INDEX IF NOT EXISTS tasks_created ON tasks(json_extract(record,'$.createdAt')) WHERE json_valid(record);`);
+    this.setAside();
     // Additive migration: older Host databases keep every row; new evidence columns start empty.
     const existing = new Set((this.db.prepare("PRAGMA table_info(outcomes)").all() as { name: string }[]).map((column) => column.name));
     for (const [name, type] of OUTCOME_COLUMNS) if (!existing.has(name)) this.db.exec(`ALTER TABLE outcomes ADD COLUMN ${name} ${type}`);
@@ -34,6 +51,43 @@ export class HostDatabase {
     const eventColumns = new Set((this.db.prepare("PRAGMA table_info(events)").all() as { name: string }[]).map((column) => column.name));
     if (!eventColumns.has("mission_id")) this.db.exec("ALTER TABLE events ADD COLUMN mission_id TEXT");
     this.db.exec("CREATE INDEX IF NOT EXISTS events_mission ON events(mission_id, sequence)");
+  }
+  /**
+   * Records that no longer read as JSON, by table. They would stop the start or the whole view, so they are kept apart.
+   * Only tables that hold content: a damaged permission, grant or checkpoint stays where it is and goes on stopping the work.
+   */
+  damaged: { table: string; rows: number }[] = [];
+  private setAside() {
+    const unreadable = "CASE WHEN json_valid(record) THEN json_type(record)<>'object' ELSE 1 END";
+    const named = (sql: string) => (this.db.prepare(sql).all() as { name: string }[]).map((row) => row.name);
+    const tables = named("SELECT name FROM sqlite_master WHERE type='table'").filter((name) => ["projects", "policies", "skill_versions", "inbox_events", "missions", "mission_steps", "agents"].includes(name));
+    const bad = tables.filter((name) => this.db.prepare(`SELECT 1 FROM ${name} WHERE ${unreadable} LIMIT 1`).get());
+    if (!bad.length) return;
+    this.db.exec("CREATE TABLE IF NOT EXISTS damaged_records(source TEXT NOT NULL, at INTEGER NOT NULL, content TEXT NOT NULL); PRAGMA foreign_keys=OFF;");
+    try {
+      const move = (name: string, where: string) => {
+        const rows = this.db.prepare(`SELECT rowid AS rowid_, * FROM ${name} WHERE ${where}`).all() as { rowid_: number }[];
+        for (const { rowid_, ...row } of rows) { this.db.prepare("INSERT INTO damaged_records VALUES(?,?,?)").run(name, Date.now(), JSON.stringify(row, (_key, value) => (typeof value === "bigint" ? String(value) : value))); this.db.prepare(`DELETE FROM ${name} WHERE rowid=?`).run(rowid_); }
+        if (rows.length) this.damaged.push({ table: name, rows: rows.length });
+      };
+      this.db.exec("BEGIN IMMEDIATE");
+      // A Mission without one of its steps could look finished, so it goes as a whole.
+      if (bad.includes("mission_steps") && tables.includes("missions")) move("missions", `id IN (SELECT mission_id FROM mission_steps WHERE ${unreadable})`);
+      // The work of an agent that cannot be read does not go on without it.
+      if (bad.includes("agents") && tables.includes("missions")) move("missions", `id IN (SELECT mission_id FROM agents WHERE ${unreadable})`);
+      for (const name of bad) move(name, unreadable);
+      // Notices of a Mission that is no longer there would ask for something nobody can do.
+      if (tables.includes("missions") && tables.includes("inbox_events")) this.db.exec("UPDATE inbox_events SET acknowledged_at=strftime('%s','now')*1000, record=json_set(record,'$.acknowledgedAt',strftime('%s','now')*1000) WHERE acknowledged_at IS NULL AND mission_id IS NOT NULL AND mission_id NOT IN (SELECT id FROM missions)");
+      this.db.exec("COMMIT");
+    } catch (error) { this.damaged = []; try { this.db.exec("ROLLBACK"); } catch { /* the first error counts */ } throw error; }
+    finally { this.db.exec("PRAGMA foreign_keys=ON"); }
+  }
+  /** The newest tasks, all that are not over yet and all that wait for a decision of the owner: what a screen needs, however many there have been. */
+  recentTasks(limit = 300): OrchTask[] {
+    const rows = this.db.prepare(`SELECT id,record FROM tasks WHERE json_valid(record) AND id IN (SELECT id FROM tasks WHERE json_valid(record) ORDER BY json_extract(record,'$.createdAt') DESC LIMIT ?)
+      UNION SELECT id,record FROM tasks WHERE json_valid(record) AND json_extract(record,'$.state') NOT IN ('completed','failed','stopped')
+      UNION SELECT id,record FROM tasks WHERE json_valid(record) AND json_extract(record,'$.reconciliation.required')=1`).all(limit) as { id: string; record: string }[];
+    return rows.map((row) => ({ id: row.id, task: JSON.parse(row.record) as OrchTask })).filter(({ id, task }) => task?.id === id && typeof task.createdAt === "number").map(({ task }) => task).sort((a, b) => b.createdAt - a.createdAt);
   }
   /** Ids of task rows whose record is not a task; startup reports them instead of the Host refusing to boot on one bad row. */
   unreadableTasks = new Set<string>();
@@ -50,6 +104,8 @@ export class HostDatabase {
   projects(): Project[] { return (this.db.prepare("SELECT record FROM projects").all() as { record: string }[]).map(row => JSON.parse(row.record) as Project); }
   get(id: string): OrchTask { const row = this.db.prepare("SELECT record FROM tasks WHERE id=?").get(id) as { record: string } | undefined; if (!row) throw new Error("Unknown task."); return JSON.parse(row.record) as OrchTask; }
   inserted = 0;
+  /** What was just deleted also leaves the write-ahead file. With another reader it stays there until the next time. */
+  forgetTraces() { try { this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); } catch { /* tried again with the next one */ } }
   onFailure: ((error:unknown,rollbackFailed:boolean)=>void)|null=null;
   /** Sees every event once, but often inside a transaction that may still be taken back: only take a note here. */
   onEvent: ((event: HostEvent) => void) | null = null;
@@ -58,8 +114,10 @@ export class HostDatabase {
     let started=false;
     try {this.db.exec("BEGIN IMMEDIATE");started=true;const result=work();this.db.exec("COMMIT");return result;}
     catch(error) {
-      if(started) try {this.db.exec("ROLLBACK");} catch(rollback) {const fatal=new AggregateError([error,rollback],"SQLite transaction and rollback failed; Host integrity requires recovery.");this.onFailure?.(fatal,true);throw fatal;}
-      this.onFailure?.(error,false);throw error;
+      // With a full disk SQLite has already taken everything back by itself; there is nothing left to undo then.
+      if(started && this.db.isTransaction) try {this.db.exec("ROLLBACK");} catch(rollback) {const fatal=new AggregateError([error,rollback],"SQLite transaction and rollback failed; Host integrity requires recovery.");this.onFailure?.(fatal,true);throw fatal;}
+      // Taken back in full: only a fault of the storage itself says that it cannot be relied on, not a refused input.
+      if(storageFault(error)) this.onFailure?.(error,false);throw error;
     }
   }
   event(type: string, taskId: string | null, detail: string, missionId: string | null = null): HostEvent {
