@@ -24,7 +24,11 @@ export type PlanContext = { objective: string; mode: Mode; root: string; localOn
 const WORK_TIMEOUT = 60 * 60_000;
 const MODEL_TIMEOUT: Record<Mode, number> = { fast: 10 * 60_000, balanced: 20 * 60_000, deep: 30 * 60_000 };
 const ROLE: Record<TaskType, string> = { coding: "Coding", debug: "Debugging", research: "Research", writing: "Documentation", ops: "Integration", general: "Assistant" };
-const WRITE_WORDS = /\b(create|write|add|fix|implement|refactor|update|change|edit|modify|rename|delete|remove|build\s+(?:(?:a|an|the|my)\s+\w+)|(?<!\bhow (?:to|do i|do you|can i|would you) )build\s+(?:it|this|that)|generate)\b/i;
+const WRITE_WORDS = /\b(create|write|add|fix|implement|refactor|update|change|edit|modify|rename|delete|remove|build\s+(?:a|an|the|my)\s+\w+|generate)\b/i;
+/** "Build it", "build me a game", "make a game": work, unless the sentence asks about it or puts it off. */
+const BUILD_WORDS = /\b(?:build\s+(?:it|this|that|them|me)|make\s+(?:me\s+)?an?\s+\w+)\b/i;
+const ASKS_ABOUT = /\b(?:how|what|why|when|where|who|which|whether|explain|describe|does|did|don['’]?t|not|never|before)\b[^.!?\n]*\b(?:build|make)\b/i;
+const asksToBuild = (objective: string) => objective.split(/(?<=[.!?])\s|\n/).some((sentence) => BUILD_WORDS.test(sentence) && !ASKS_ABOUT.test(sentence));
 
 /** A named file in the request ("CONTRIBUTING guide", "notes.md") means the result is a file in the project. */
 const FILE_TARGET = /\b[\w-]+\.(md|txt|json|ya?ml|ts|tsx|js|mjs|py|html|css)\b|\b(README|CONTRIBUTING|CHANGELOG|LICENSE)\b/;
@@ -82,7 +86,7 @@ export function planMission(context: PlanContext): Plan {
     return { complexity: "simple", rationale: ["Recognised deterministic request; no reasoning model is needed (zero external-model tokens).", `${deterministic.length} skill/capability step${deterministic.length === 1 ? "" : "s"}.`], steps: deterministic };
   }
   const features = analyze(context.objective, context.mode);
-  const writes = features.task_type === "coding" || features.task_type === "debug" || WRITE_WORDS.test(context.objective) || FILE_TARGET.test(context.objective);
+  const writes = features.task_type === "coding" || features.task_type === "debug" || WRITE_WORDS.test(context.objective) || asksToBuild(context.objective) || FILE_TARGET.test(context.objective);
   const timeout = MODEL_TIMEOUT[context.mode];
   const level = context.mode === "fast" ? "simple" : features.complexity < 0.45 ? "simple" : features.complexity < 0.7 && context.mode !== "deep" ? "medium" : context.mode === "deep" ? "complex" : "medium";
   const local = context.localOnly ? { local: true } : {};

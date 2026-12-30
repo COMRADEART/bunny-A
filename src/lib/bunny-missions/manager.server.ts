@@ -704,6 +704,20 @@ export class MissionManager {
     };
   }
 
+  /** Why no work can start in a project, in words the owner can act on. */
+  private projectRefusal(id: string): string | null {
+    let project: ReturnType<typeof this.tasks.projects.get>;
+    try { project = this.tasks.projects.get(id); } catch { return null; }
+    const again = "Add the folder again under Projects and choose it, then send the request again.";
+    if (["ARCHIVED", "INACTIVE"].includes(project.lifecycle)) return `the project “${project.name}” was removed or switched off. ${again}`;
+    try { this.tasks.projects.verify(project); return null; }
+    catch (error) {
+      if (["EPERM", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")) return `Bunny is not allowed to open the folder of the project “${project.name}”. Allow it in the settings of this computer, then send the request again.`;
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !/CONTEXT_CHANGED|NEEDS_RELINK|accessible directory/.test(String(error))) return null;
+      return `the folder of the project “${project.name}” is gone, or another folder is in its place. ${again}`;
+    }
+  }
+
   // ── create / plan / approve ───────────────────────────────────────────────
   create(input: CreateMission): MissionView {
     this.requireEnabled();
@@ -714,9 +728,9 @@ export class MissionManager {
     try {
       if (input.projectId) project = this.tasks.projects.forExecution(input.projectId);
     } catch (error) {
-      if (!/relink|CONTEXT_CHANGED|ENOENT/.test(String(error))) throw error;
-      // The owner can do something about this, so it is said in plain words.
-      throw new CommandRefusedError(`Nothing was started: the folder of the project “${this.tasks.projects.get(input.projectId!).name}” is gone, or another folder is in its place. Add the folder again under Projects and choose it, then send the request again.`);
+      const why = this.projectRefusal(input.projectId!);
+      if (!why) throw error;
+      throw new CommandRefusedError(`Nothing was started: ${why}`);
     }
     if (input.projectId && !project) throw new Error("Project is not registered on this Host.");
     const now = Date.now();

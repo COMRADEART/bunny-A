@@ -49,13 +49,13 @@ export function fileIdentity(path: string): string {
 /**
  * Whether two identities ("disk:number:birth time") name the same file or folder. macOS and Linux may give a disk another
  * number after every restart, so there the file's own number and its birth time decide. On Windows the disk number is
- * the serial number of the volume and stays.
+ * the serial number of the volume and stays. Without a birth time (FAT, exFAT) nothing tells two disks apart but that number.
  */
 export function sameIdentity(one: string | null | undefined, other: string | null | undefined): boolean {
   if (!one || !other) return false;
   if (one === other) return true;
   if (process.platform === "win32") return false;
-  const own = (identity: string) => /^\d+:([1-9]\d*:\d+(?:\.\d+)?)$/.exec(identity)?.[1];
+  const own = (identity: string) => /^\d+:([1-9]\d*:[1-9]\d*(?:\.\d+)?)$/.exec(identity)?.[1];
   return !!own(one) && own(one) === own(other);
 }
 export function inspectRoot(path: string): RootIdentity {

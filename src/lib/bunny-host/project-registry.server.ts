@@ -7,6 +7,7 @@ import {
   type RegisteredProject,
   type ProjectPage,
   type ProjectQuery,
+  type RootIdentity,
 } from "./project-types.ts";
 import { CommandRefusedError } from "./failure.server.ts";
 import { contained, inspectRoot, sameIdentity, validateIdentity } from "./project-paths.server.ts";
@@ -216,8 +217,16 @@ export class ProjectRegistry {
     const root = inspectRoot(path);
     if (contained(join(this.workspaceRoot, "agents"), root.path))
       throw new Error("Agent scratch cannot be registered as a user project.");
-    const duplicate = this.withRoot(root.identity);
-    if (duplicate) return this.get(duplicate);
+    const duplicate = this.withRoot(root);
+    if (duplicate) {
+      const known = this.get(duplicate);
+      // The folder was moved here.
+      if (known.path !== root.path && !this.holds(known))
+        return this.relink(known.id, root.path, known.revision, true);
+      if (known.lifecycle === "ACTIVE") return known;
+      // The owner adds a folder that was removed, switched off or refused: it is wanted again.
+      return this.save({ ...known, lifecycle: "ACTIVE", updatedAt: Date.now(), revision: known.revision + 1 });
+    }
     const now = Date.now();
     const project: RegisteredProject = {
       id: randomUUID(),
@@ -302,14 +311,29 @@ export class ProjectRegistry {
       return next;
     });
   }
-  /** The project of this folder, also when the disk got another number since it was registered. */
-  private withRoot(identity: string, except = ""): string | undefined {
+  private holds(project: { path: string; rootIdentity: string | null }): boolean {
+    try {
+      validateIdentity({ path: project.path, identity: project.rootIdentity ?? "" });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  /**
+   * The project of this folder, also when the disk got another number since it was registered. A copy of a whole disk
+   * keeps the other two numbers: while the project's own folder is still in its place, a folder elsewhere is another one.
+   */
+  private withRoot(root: RootIdentity, except = ""): string | undefined {
     const rows = this.host.db
       .prepare(
-        "SELECT id,json_extract(record,'$.rootIdentity') root FROM projects WHERE id<>? AND json_valid(record)",
+        "SELECT id,json_extract(record,'$.path') path,json_extract(record,'$.rootIdentity') rootIdentity FROM projects WHERE id<>? AND json_valid(record)",
       )
-      .all(except) as { id: string; root: string | null }[];
-    return rows.find((row) => sameIdentity(row.root, identity))?.id;
+      .all(except) as { id: string; path: string; rootIdentity: string | null }[];
+    return rows.find(
+      (row) =>
+        row.rootIdentity === root.identity ||
+        (sameIdentity(row.rootIdentity, root.identity) && (row.path === root.path || !this.holds(row))),
+    )?.id;
   }
   relink(id: string, path: string, revision: number, confirmed: boolean): RegisteredProject {
     if (!confirmed) throw new Error("Explicit confirmation of the replacement root is required.");
@@ -318,14 +342,14 @@ export class ProjectRegistry {
     const root = inspectRoot(path);
     if (contained(join(this.workspaceRoot, "agents"), root.path))
       throw new Error("Cannot relink to Agent scratch.");
-    if (this.withRoot(root.identity, id)) throw new Error("This root already belongs to another registered project.");
+    if (this.withRoot(root, id)) throw new Error("This root already belongs to another registered project.");
     const active = this.host.db
       .prepare(
         "SELECT id FROM missions WHERE json_extract(record,'$.projectId')=? AND state NOT IN ('completed','failed','stopped','waiting_for_approval','draft') LIMIT 1",
       )
       .get(id);
     if (active)
-      throw new Error(
+      throw new CommandRefusedError(
         "Stop active project Missions before relinking. Historical consent is not transferred.",
       );
     const next = {
@@ -372,7 +396,8 @@ export class ProjectRegistry {
   }
   refresh(id: string): RegisteredProject {
     const p = this.get(id);
-    if (p.lifecycle === "ARCHIVED") return p;
+    // Neither is offered for work, and what the owner chose stays.
+    if (p.lifecycle === "ARCHIVED" || p.lifecycle === "INACTIVE") return p;
     try {
       this.verify(p);
       return this.usable(p);

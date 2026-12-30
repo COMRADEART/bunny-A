@@ -22,7 +22,7 @@ import { HostDatabase } from "./persistence.server.ts";
 import { ProjectRegistry } from "./project-registry.server.ts";
 import { AgentWorkspaceStore } from "./agent-workspace.server.ts";
 import { ProjectContextResolver } from "./project-context.server.ts";
-import { contained, inspectRoot } from "./project-paths.server.ts";
+import { contained, inspectRoot, sameIdentity } from "./project-paths.server.ts";
 import { MissionStore } from "../bunny-missions/store.server.ts";
 import { AgentStore } from "./agent-store.server.ts";
 import type { AgenticAuthorizationEnvelope } from "../bunny-missions/agentic-types.ts";
@@ -288,6 +288,28 @@ check("T7 P29b the same folder is still the project after the Mac restarted, als
     assert.equal(f.registry[open](f.project.id).lifecycle, "ACTIVE", open);
     assert.equal(f.registry.get(f.project.id).lifecycle, "ACTIVE", open);
   }
+}, elsewhere);
+check("T7 P29d two disks are never one project, a moved folder stays one, and an inactive project stays inactive", (f) => {
+  assert.equal(sameIdentity("5:5:0", "6:5:0"), false, "FAT disks have no birth time: only the disk number tells them apart");
+  // A copy of a whole disk keeps the folder's number and birth time. Both are there, so they are two projects.
+  const shop = inspectRoot(f.b).identity.split(":"), p = f.registry.get(f.project.id);
+  const isB = { ...p, id: "copy", name: "Copy", path: f.b, rootIdentity: ["1", ...shop.slice(1)].join(":") };
+  f.registry.save({ ...f.registry.get(f.other.id), rootIdentity: null }); f.registry.save(isB);
+  const holds = (f.registry as unknown as { withRoot(root: { path: string; identity: string }): string | undefined }).withRoot.bind(f.registry);
+  assert.equal(holds({ path: join(f.parent, "elsewhere"), identity: shop.join(":").replace(/^\d+/, "2") }), undefined);
+  assert.equal(holds({ path: f.b, identity: shop.join(":") }), "copy");
+  f.registry.update(p.id, { lifecycle: "INACTIVE" }, p.revision);
+  const moved = join(f.parent, "moved"); renameSync(f.a, moved);
+  assert.equal(f.registry.refresh(p.id).lifecycle, "INACTIVE");
+  const again = f.registry.register("Moved", moved); assert.equal(again.id, p.id); assert.equal(again.path, moved); assert.equal(again.lifecycle, "ACTIVE");
+}, elsewhere);
+check("T7 P29e what was approved before a restart is still valid after it", (f) => {
+  const a = f.binding(); writeFileSync(join(f.a, "README.md"), "hello"); f.workspaces.acquire(a.agentId, a.missionId, f.project.id);
+  const other = (identity: string) => identity.replace(/^\d+/, "1");
+  const snapshot = f.context.resolve(f.project.id, a.missionId, a.stepId, a.envelope, ["README.md"]);
+  afterRestart(f);
+  f.context.resolve(f.project.id, a.missionId, a.stepId, a.envelope, ["README.md"]);
+  f.context.revalidate({ ...snapshot, workspaceRef: { ...snapshot.workspaceRef, identity: other(snapshot.workspaceRef.identity) }, selectedFileRefs: snapshot.selectedFileRefs.map((file) => ({ ...file, identity: other(file.identity) })) });
 }, elsewhere);
 check("T7 P29c another folder at the same place is still refused after a restart", (f) => {
   for (const change of [([d, , b]: string[]) => [d!, "7", b!], ([d, i]: string[]) => [d!, i!, "7"], ([, , b]: string[]) => ["1", "7", b!]]) {

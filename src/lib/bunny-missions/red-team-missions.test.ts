@@ -356,6 +356,13 @@ test("after a restart of the Mac work in a project starts as before, and another
     rmSync(folder, { recursive: true }); mkdirSync(join(env.root, "taken"));
     // First gone, then another folder in its place.
     for (const there of [false, true]) { if (there) mkdirSync(folder); const refused = await ask(); assert.match(String(refused.error), /Nothing was started: the folder of the project “project-h” is gone, or another folder is in its place/); }
+    // Doing what the message says helps, also for a project that was removed or switched off.
+    const added = registry.register("project-h", folder); assert.ok((await env.command("mission.create", { objective: "Explain the project", mode: "fast", projectId: added.id })).mission);
+    for (const lifecycle of ["ARCHIVED", "INACTIVE"] as const) {
+      registry.update(added.id, { lifecycle }, registry.get(added.id).revision);
+      const refused = await env.command("mission.create", { objective: "Explain the project", mode: "fast", projectId: added.id }); assert.match(String(refused.error), /“project-h” was removed or switched off/);
+      assert.equal(registry.register("project-h", folder).id, added.id); assert.equal(registry.get(added.id).lifecycle, "ACTIVE");
+    }
   } finally { await env.close(); }
 });
 
