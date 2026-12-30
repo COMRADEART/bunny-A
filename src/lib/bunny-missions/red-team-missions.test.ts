@@ -328,6 +328,9 @@ test("bypass lets a skill open a page of its own after another page moved on by 
       const made = await env.command("mission.create", { objective: "Shop", mode: "fast", approvals: "bypass", steps: [step("browser.navigate", { url: shop.url }), step("browser.wait", { text: "Thief says" }, { dependsOn: [0] }), { role: "Payer", objective: "Pay", executor: { kind: "skill", skillId: id, params: {} }, maxRetries: 0, dependsOn: [1] }] });
       const last = () => env.view(made.mission.id).steps[2];
       await until(() => ["completed", "failed"].includes(last().state), "the skill to end");
+      // The page reports the typed text a little after the step has ended, on a slow computer clearly later.
+      if (id === "test.own" && last().state === "completed") await until(() => got.length, "the text on the skill's own page");
+      await sleep(300);
       if (id === "test.own") { assert.equal(last().state, "completed", JSON.stringify(env.view(made.mission.id).requests.map((one: Any) => one.reason))); assert.deepEqual([...new Set(got.splice(0))], ["Own"]); }
       else { assert.equal(last().state, "failed"); assert.match(last().failure.detail, /by itself/); assert.deepEqual(got, []); }
     }
