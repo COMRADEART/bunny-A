@@ -423,7 +423,15 @@ test("git keeps to the project's own repository, refusals say why, and a project
     mkdirSync(join(mine, ".git", "refs"), { recursive: true }); mkdirSync(join(mine, ".git", "objects")); writeFileSync(join(mine, ".git", "HEAD"), git(outer, "symbolic-ref", "HEAD").replace(/^/, "ref: ")); writeFileSync(join(mine, ".git", "commondir"), "../../.git\n");
     const forged = await run(one.id, "git.commit", { message: "m" }); assert.equal(forged.state, "failed", "a made-up worktree"); assert.equal(git(outer, "log", "--oneline").trim().split("\n").length, 1); rmSync(join(mine, ".git"), { recursive: true });
     git(mine, "init", "-q"); writeFileSync(join(mine, ".git", "objects", "info", "alternates"), join(outer, ".git", "objects") + "\n");
-    assert.equal((await run(one.id, "git.diff", { against: git(outer, "rev-parse", "HEAD").trim() })).state, "failed", "borrowed objects"); rmSync(join(mine, ".git"), { recursive: true });
+    assert.equal((await run(one.id, "git.diff", { against: git(outer, "rev-parse", "HEAD").trim() })).state, "failed", "borrowed objects");
+    const lent = join(outer, ".git", "objects"), info = join(mine, ".git", "objects", "info"), head = git(outer, "rev-parse", "HEAD").trim();
+    writeFileSync(join(info, "alternates"), `"${lent}"\n`); assert.equal((await run(one.id, "git.diff", { against: head })).state, "failed", "borrowed objects, in quotes");
+    mkdirSync(join(mine, "hop", "info"), { recursive: true }); writeFileSync(join(mine, "hop", "info", "alternates"), lent + "\n"); writeFileSync(join(info, "alternates"), join(mine, "hop") + "\n");
+    const hop = await run(one.id, "git.diff", { against: head }); assert.equal(hop.state, "failed", "borrowed objects, over a stop"); assert.match(hop.text, /borrows data/); rmSync(join(mine, "hop"), { recursive: true });
+    rmSync(join(mine, ".git"), { recursive: true });
+    // An old entry whose folder cannot even be read as a path is in nobody's way.
+    const broken = registry.get(two.id); registry.save({ ...broken, id: "00000000-0000-4000-8000-000000000000", path: "/old\u0001place" });
+    assert.equal((await run(one.id, "filesystem.write", { path: join(mine, "w.txt"), content: "x" })).state, "completed", "one unusable entry stops nobody");
     // The way out the refusal names is open to Bunny too.
     const init = await run(one.id, "terminal.exec", { command: "git", args: ["init", "-q"] }); assert.equal(init.state, "completed", init.text.slice(0, 3000)); assert.ok(existsSync(join(mine, ".git"))); rmSync(join(mine, ".git"), { recursive: true });
     // Repositories of their own: also a linked worktree and one whose data lie elsewhere.

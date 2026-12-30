@@ -49,7 +49,10 @@ export class ProjectContextResolver {
   /** Registered projects, removed ones too, whose folder fits. Compared here: SQLite's lower() knows A to Z only, not "Ü". */
   private projectRows(fits: (path: string) => boolean): { id: string; path: string; record: string }[] {
     const rows = this.host.db.prepare("SELECT id,json_extract(record,'$.path') path,record FROM projects WHERE json_valid(record) AND display_name<>''").all() as { id: string; path: unknown; record: string }[];
-    return rows.filter((row): row is { id: string; path: string; record: string } => typeof row.path === "string" && !!row.path && fits(row.path));
+    return rows.filter((row): row is { id: string; path: string; record: string } => {
+      // An old entry may hold a path this computer cannot use; no work runs there, so it is in nobody's way.
+      try { return typeof row.path === "string" && !!row.path && fits(row.path); } catch { return false; }
+    });
   }
   assertResource(
     projectId: string | null,

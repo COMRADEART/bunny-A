@@ -297,14 +297,21 @@ export class GitCapability implements CapabilityAdapter {
     const dirs = await this.git(["rev-parse", "--git-dir", "--git-common-dir"], cwd, context, 15_000);
     const [own, common] = dirs.stdout.split(/\r?\n/).filter(Boolean).map((dir) => place(resolve(cwd, dir)));
     if (dirs.exitCode !== 0 || !own || !common) return "Not done: Git did not say where this repository is kept.";
+    // Objects borrowed from another repository, which may borrow some itself, can be read like its own.
+    const lenders = [join(common, "objects")];
+    for (let n = 0; n < lenders.length; n++) {
+      let list = ""; try { list = readFileSync(join(lenders[n]!, "info", "alternates"), "utf8"); } catch { /* none */ }
+      for (const line of list.split(/\r?\n/).filter((one) => one && !one.startsWith("#"))) {
+        const lender = resolve(lenders[n]!, line);
+        if (line.startsWith('"') || lenders.length > 20 || context.repositoryValidation(lender)) return "Not done: this repository borrows data from a place that is not this project's.";
+        if (!lenders.includes(lender)) lenders.push(lender);
+      }
+    }
     if (own !== common) {
       if (!within(join(common, "worktrees"), own)) return "Not done: this folder uses the repository data of another folder.";
       let named = ""; try { named = readFileSync(join(own, "gitdir"), "utf8").trim(); } catch { /* no worktree of Git's */ }
       return named && place(dirname(resolve(own, named))) === place(top) ? null : "Not done: this folder uses the repository data of another folder.";
     }
-    // Objects borrowed from another repository can be read like its own.
-    let borrowed = ""; try { borrowed = readFileSync(join(own, "objects", "info", "alternates"), "utf8"); } catch { /* none */ }
-    for (const line of borrowed.split(/\r?\n/).filter((one) => one && !one.startsWith("#"))) { const why = context.repositoryValidation(resolve(own, "objects", line)); if (why) return why; }
     if (within(top, own)) return null;
     if ((await this.git(["config", "--file", join(own, "config"), "core.worktree"], cwd, context, 15_000)).exitCode === 0) return null;
     return context.repositoryValidation(basename(own) === ".git" ? dirname(own) : own);

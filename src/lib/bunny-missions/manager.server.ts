@@ -3735,7 +3735,6 @@ export class MissionManager {
       if (p.path !== mission.root) return "Project context changed; replan after relink.";
     }
     const params = request.params;
-    // `git init` and `git clone` make a repository and leave the one around them alone.
     // Files are named by `path`; Git and commands work in `cwd` and never look at a `path`.
     const place = request.action.startsWith("filesystem.") ? params.path : params.cwd;
     const path = resolve(request.cwd, typeof place === "string" ? place : ".");
@@ -3744,6 +3743,7 @@ export class MissionManager {
       request.action.startsWith("git.") ||
       request.action === "terminal.exec"
     ) {
+      // `git init` and `git clone` make a repository and leave the one around them alone.
       if (request.action.startsWith("git.") || (request.action === "terminal.exec" && typeof params.command === "string" && /^git(?:\.exe)?$/i.test(basename(params.command)) && !(Array.isArray(params.args) && ["init", "clone"].includes(params.args[0]))))
         this.projectContext.assertRepository(mission.projectId, mission.id, path, e, this.stepOwner(request.stepId));
       else if (["filesystem.search", "filesystem.list"].includes(request.action))
