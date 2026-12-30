@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, dirname, sep } from "node:path";
 import type { HostDatabase } from "./persistence.server.ts";
 import type { MissionStore } from "../bunny-missions/store.server.ts";
@@ -8,16 +8,18 @@ import type { AgentWorkspaceStore } from "./agent-workspace.server.ts";
 import type { ProjectContextSnapshot } from "./project-types.ts";
 import type { AgenticAuthorizationEnvelope } from "../bunny-missions/agentic-types.ts";
 import { contained, fileIdentity, noLinks, sameIdentity, validateIdentity } from "./project-paths.server.ts";
-import { privateHostPath } from "../bunny-missions/paths.server.ts";
+import { canonical, privateHostPath } from "../bunny-missions/paths.server.ts";
 import { rootIdentity } from "../bunny-missions/agentic-store.server.ts";
 
 const hash = (value: Buffer | string) => createHash("sha256").update(value).digest("hex");
 const sensitive =
   /(^|[\\/])(\.env(?:\..*)?|credentials?(?:\..*)?|secrets?(?:\..*)?|id_rsa|id_ed25519|\.ssh|\.aws|host\.sqlite(?:-.*)?|.*\.(?:pem|key|pfx))($|[\\/])/i;
-/** Bounded references only. Project files never become authority or automatic cloud prompt bodies. */
+/** The disk's own name of a place, as projects are kept: /private/var for /var, the long name for a Windows short one (RUNNER~1). */
+const placeOf = (path: string) => canonical(noLinks(path), realpathSync.native);
 /** Whether another project's folder holds a path. Most Mac and Windows disks ignore upper and lower case; elsewhere this only refuses more. */
 const holdsAnyCase = (root: string, path: string) =>
   process.platform === "linux" ? contained(root, path) : contained(root.toLowerCase(), path.toLowerCase());
+/** Bounded references only. Project files never become authority or automatic cloud prompt bodies. */
 export class ProjectContextResolver {
   host: HostDatabase;
   projects: ProjectRegistry;
@@ -48,8 +50,7 @@ export class ProjectContextResolver {
     additionalBytes = 0,
     agentId: string | null = null,
   ): void {
-    // One spelling for each place, as projects are kept.
-    path = noLinks(path);
+    path = placeOf(path);
     if (existsSync(path) && statSync(path).isFile() && statSync(path).nlink !== 1) throw new Error("File links cannot be Project resources.");
     if (privateHostPath(this.dataDirectory, path) || sensitive.test(path))
       throw new Error("Private or secret-bearing resource is not Project context.");
@@ -81,10 +82,10 @@ export class ProjectContextResolver {
     envelope: AgenticAuthorizationEnvelope | null,
     agentId: string | null = null,
   ): void {
-    path = noLinks(path);
+    path = placeOf(path);
     this.assertResource(projectId, missionId, path, envelope, 0, agentId);
     if (
-      contained(path, this.dataDirectory) ||
+      contained(path, placeOf(this.dataDirectory)) ||
       contained(path, join(this.workspaces.base, "agents"))
     )
       throw new Error("Recursive project metadata cannot include private Host or Agent state.");
@@ -103,7 +104,7 @@ export class ProjectContextResolver {
   }
   /** Git works on the whole repository. When that is larger than the project, all of it has to be the project's to use. */
   assertRepository(projectId: string | null, missionId: string, path: string, envelope: AgenticAuthorizationEnvelope | null, agentId: string | null = null): void {
-    path = noLinks(path);
+    path = placeOf(path);
     this.assertScan(projectId, missionId, path, envelope, agentId);
     for (let top = path; ; top = dirname(top)) {
       if (existsSync(join(top, ".git"))) { if (top !== path) this.assertScan(projectId, missionId, top, envelope, agentId); return; }

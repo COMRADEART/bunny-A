@@ -381,7 +381,7 @@ test("file steps run in a project that lies in another one, and in a folder that
     assert.equal(await run(one.id, join(inner, "a.txt"), [list]), "completed"); assert.equal(existsSync(join(inner, "a.txt")), true);
     // From outside, or from the project around it, another project's files are still not reached.
     for (const [from, file] of [[one.id, join(beside, "b.txt")], [all.id, join(inner, "c.txt")], [one.id, join(outer, "d.txt")],
-      // The same places in another spelling: on a Mac /var is /private/var.
+      // The same places in another spelling: on a Mac /var is /private/var, on Windows RUNNER~1 is a longer name.
       [one.id, join(env.root, "projects", "beside", "f.txt")], [all.id, join(env.root, "projects", "project-h", "g.txt")]] as const) { assert.notEqual(await run(from, file), "completed", file); assert.equal(existsSync(file), false, file); }
     // On a disk that ignores upper and lower case, another spelling is still the other project's file.
     if (existsSync(inner.replace("project-h", "PROJECT-H"))) { assert.notEqual(await run(all.id, join(outer, "PROJECT-H", "h.txt")), "completed"); assert.equal(existsSync(join(inner, "h.txt")), false); }
