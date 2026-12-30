@@ -45,13 +45,14 @@ export class ProjectContextResolver {
     additionalBytes = 0,
     agentId: string | null = null,
   ): void {
-    noLinks(path);
+    // One spelling for each place, as projects are kept.
+    path = noLinks(path);
     if (existsSync(path) && statSync(path).isFile() && statSync(path).nlink !== 1) throw new Error("File links cannot be Project resources.");
     if (privateHostPath(this.dataDirectory, path) || sensitive.test(path))
       throw new Error("Private or secret-bearing resource is not Project context.");
     // M-A-3 T11: a team step may use only its own Agent's scratch; another member's scratch is refused like any Agent's.
     this.workspaces.assertResource(missionId, path, additionalBytes, agentId);
-    if (projectId) this.projects.forExecution(projectId);
+    const own = projectId ? this.projects.forExecution(projectId).path : null;
     const ancestors: string[] = []; for (let p = path; ; p = dirname(p)) { ancestors.push(p.toLowerCase()); if (dirname(p) === p) break; if (ancestors.length > 128) throw new Error("Path depth bound exceeded."); }
     const rows = this.host.db.prepare(`SELECT id,record FROM projects WHERE json_valid(record) AND display_name<>'' AND lower(json_extract(record,'$.path')) IN (${ancestors.map(() => "?").join(",")}) LIMIT 101`).all(...ancestors) as { id: string; record: string }[];
     if (rows.length > 100) throw new Error("Project identity ambiguity bound exceeded.");
@@ -59,6 +60,8 @@ export class ProjectContextResolver {
       if (row.id === projectId) continue;
       const p = JSON.parse(row.record);
       if (!contained(p.path, path)) continue;
+      // The project's own files are its own, also when its folder lies in another project or was registered before.
+      if (own && contained(own, path) && contained(p.path, own)) continue;
       const scope = envelope?.permitted_resource_scopes.find(
         (ref) => ref.root === p.path && ref.identity,
       );
@@ -75,6 +78,7 @@ export class ProjectContextResolver {
     envelope: AgenticAuthorizationEnvelope | null,
     agentId: string | null = null,
   ): void {
+    path = noLinks(path);
     this.assertResource(projectId, missionId, path, envelope, 0, agentId);
     if (
       contained(path, this.dataDirectory) ||
@@ -83,8 +87,10 @@ export class ProjectContextResolver {
       throw new Error("Recursive project metadata cannot include private Host or Agent state.");
     const roots = this.host.db.prepare("SELECT id,record FROM projects WHERE id IS NOT ? AND json_valid(record) AND display_name<>'' AND (lower(json_extract(record,'$.path'))=? OR instr(lower(json_extract(record,'$.path')),?)=1) LIMIT 101").all(projectId, path.toLowerCase(), path.toLowerCase() + sep) as { id: string; record: string }[];
     if (roots.length > 100) throw new Error("Recursive Project scope bound exceeded.");
+    const own = projectId ? this.projects.get(projectId).path : null;
     for (const row of roots) {
       const p = JSON.parse(row.record);
+      if (p.path === own) continue;
       if (
         contained(path, p.path) &&
         !envelope?.permitted_resource_scopes.some((scope) => scope.root === p.path)

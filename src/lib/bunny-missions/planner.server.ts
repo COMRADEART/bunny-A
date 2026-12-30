@@ -26,7 +26,7 @@ const MODEL_TIMEOUT: Record<Mode, number> = { fast: 10 * 60_000, balanced: 20 * 
 const ROLE: Record<TaskType, string> = { coding: "Coding", debug: "Debugging", research: "Research", writing: "Documentation", ops: "Integration", general: "Assistant" };
 const WRITE_WORDS = /\b(create|write|add|fix|implement|refactor|update|change|edit|modify|rename|delete|remove|build\s+(?:a|an|the|my)\s+\w+|generate)\b/i;
 /** "Build it", "build me a game", "make a game": work, unless the words before it, in the same clause, ask about it or put it off. */
-const BUILD_WORDS = /\b(?:build\s+(?:it|this|that|them|me|something)|make\s+(?:me\s+)?(?:an?|the|this|my)\s+(?:[\w-]+\s+){0,3}?(?:games?|apps?|application|website|site|web\s*page|page|tool|script|program|bot|agents?|model|animation|extension|plugin|widget|dashboard|server|api|component|library|prototype|demo))\b/i;
+const BUILD_WORDS = /\b(?:build\s+(?:it|this|that|them|me|something)|make\s+(?:me\s+)?(?:an?|the|this|my)\s+(?:(?!(?:about|for|on|of|to|with|from)\b)[\w-]+\s+){0,5}?(?:games?|apps?|application|website|site|web\s*page|page|tool|script|program|bot|agents?|model|animation|extension|plugin|widget|dashboard|server|api|component|library|prototype|demo))\b/i;
 const ASKS_ABOUT = /\b(?:how|what|why|when|where|who|which|whether|if|explain|describe|does|did|is|are|was|should|don['’]?t|do\s+not|not|never|before|without)\b/i;
 const asksToBuild = (objective: string) => objective.split(/[,:;.!?\n]+/).some((clause) => {
   const found = BUILD_WORDS.exec(clause);

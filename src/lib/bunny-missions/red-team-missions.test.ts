@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type RequestListener } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -363,6 +363,28 @@ test("after a restart of the Mac work in a project starts as before, and another
       const refused = await env.command("mission.create", { objective: "Explain the project", mode: "fast", projectId: added.id }); assert.match(String(refused.error), /“project-h” was removed or switched off/);
       assert.equal(registry.register("project-h", folder).id, added.id); assert.equal(registry.get(added.id).lifecycle, "ACTIVE");
     }
+  } finally { await env.close(); }
+});
+
+test("file steps run in a project that lies in another one, and in a folder that was added again; other projects stay closed", { timeout: 60_000 }, async () => {
+  const env = await setup(), outer = join(realpathSync.native(env.root), "projects"), inner = join(outer, "project-h"), beside = join(outer, "beside"); for (const folder of [outer, inner, beside]) mkdirSync(folder);
+  const registry = env.host.missions.tasks.projects;
+  const run = async (projectId: string, file: string, more: unknown[] = []) => {
+    const made = await env.command("mission.create", { objective: "Write a file", mode: "fast", projectId, approvals: "bypass", steps: [step("filesystem.write", { path: file, content: "x" }, { access: "write", maxRetries: 0 }), ...more] }); assert.ok(made.mission, JSON.stringify(made));
+    await until(() => ["completed", "failed"].includes(env.view(made.mission.id).state) || env.view(made.mission.id).requests.some((one: Any) => !one.resolvedAt), "the end or a question");
+    const state = env.view(made.mission.id).state; await env.host.missions.stop(made.mission.id, "workstation").catch(() => {}); return state;
+  };
+  try {
+    const all = registry.register("projects", outer), one = registry.register("project-h", inner); registry.register("beside", beside);
+    const list = step("filesystem.list", { path: inner }, { dependsOn: [0] });
+    assert.equal(await run(one.id, join(inner, "a.txt"), [list]), "completed"); assert.equal(existsSync(join(inner, "a.txt")), true);
+    // From outside, or from the project around it, another project's files are still not reached.
+    for (const [from, file] of [[one.id, join(beside, "b.txt")], [all.id, join(inner, "c.txt")], [one.id, join(outer, "d.txt")],
+      // The same places in another spelling: on a Mac /var is /private/var.
+      [one.id, join(env.root, "projects", "beside", "f.txt")], [all.id, join(env.root, "projects", "project-h", "g.txt")]] as const) { assert.notEqual(await run(from, file), "completed", file); assert.equal(existsSync(file), false, file); }
+    rmSync(inner, { recursive: true }); mkdirSync(join(env.root, "taken")); mkdirSync(inner);
+    const again = registry.register("project-h", inner); assert.notEqual(again.id, one.id);
+    assert.equal(await run(again.id, join(inner, "e.txt"), [list]), "completed"); assert.equal(existsSync(join(inner, "e.txt")), true);
   } finally { await env.close(); }
 });
 
