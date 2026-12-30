@@ -82,6 +82,8 @@ export type RuntimeDeps = {
   faults?(point: FaultPoint, taskId: string): void;
   /** This runtime is the only one on its database (the Host holds its port): at startup, every foreign lease is a dead Host's. */
   exclusive?: boolean;
+  /** Waits while nothing can be saved. */
+  saveable?(): Promise<void>;
   /** Terminal state is durable before resource cleanup; the returned promise represents cleanup completion. */
   onTerminal?(taskId: string): void | Promise<void>;
   roots?: { get(id: string): { id: string; path: string } | null };
@@ -167,6 +169,16 @@ export class PersistentTaskRuntime {
 
   /** Told to end, but that cannot be noted yet: nobody takes these up again. */
   private readonly ending = new Set<string>();
+  /** Told to pause, the same: the step in progress may finish, and nothing after it starts. */
+  private readonly waiting = new Set<string>();
+  holdBack(id: string, kind: "pause" | "end") { (kind === "end" ? this.ending : this.waiting).add(id); }
+  letGo(id: string) { this.ending.delete(id); this.waiting.delete(id); this.wake(); }
+  /** The same for a job of an earlier run: its worker is gone, so its end is written now and not when that one's lease lapses. */
+  async takeUp(id: string): Promise<void> {
+    this.letGo(id); this.left.add(id);
+    try { await this.recover(false); } finally { this.left.delete(id); }
+  }
+  private readonly left = new Set<string>();
   /** Every write funnels through here: a crashed runtime never writes again (it is, for the store, a dead process). */
   private write(id: string, change: Update): Updated {
     if (this.dead) throw new SimulatedCrash("write after crash");
@@ -585,7 +597,7 @@ export class PersistentTaskRuntime {
     for (const row of this.store.list(["RUNNING"])) {
       if (!row.ok || this.active.has(row.record.id) || this.ending.has(row.record.id)) continue;
       const leased = row.leaseHolder && (row.leaseExpires ?? 0) > now;
-      if (leased && row.leaseHolder !== this.instanceId && !(startup && this.deps.exclusive)) continue; // another live Host holds it
+      if (leased && row.leaseHolder !== this.instanceId && !((startup || this.left.has(row.record.id)) && this.deps.exclusive)) continue; // another live Host holds it
       const record = row.record, ops = this.store.operations(record.id).filter(o => o.state === "started");
       const op = ops[0] ?? null, index = op ? record.steps.findIndex(s => s.id === op.stepId) : -1;
       try {
@@ -665,7 +677,7 @@ export class PersistentTaskRuntime {
       if (r.state === "AWAITING_APPROVAL" && r.pendingAction && r.pendingAction.expiresAt <= now) { this.settle(r.id, row.version, "QUEUED", "action proposal expired; preparing it again", undefined, undefined, x => { x.pendingAction = null; }); continue; }
       const deps = r.spec.dependsOn.map(d => states.get(d));
       if (deps.some(s => s === "FAILED" || s === "CANCELLED" || s === undefined)) { this.settle(r.id, row.version, "FAILED", "dependency failed", { code: "DEPENDENCY_FAILED", detail: "A task this one depends on did not complete." }, [this.note("failed", r, "cannot run: a dependency did not complete")]); continue; }
-      if ((r.state === "QUEUED" || r.state === "RESUMING") && deps.every(s => s === "COMPLETED") && !this.active.has(r.id) && this.mayRun(r, policy)) ready.push(row);
+      if ((r.state === "QUEUED" || r.state === "RESUMING") && deps.every(s => s === "COMPLETED") && !this.active.has(r.id) && !this.ending.has(r.id) && !this.waiting.has(r.id) && this.mayRun(r, policy)) ready.push(row);
     }
     // Fairness: the project served longest ago goes first; ties by age.
     ready.sort((a, b) => a.ok && b.ok ? (this.served.get(a.record.projectId) ?? 0) - (this.served.get(b.record.projectId) ?? 0) || a.record.createdAt - b.record.createdAt : 0);
@@ -699,6 +711,7 @@ export class PersistentTaskRuntime {
       fault("after-claim");
       for (;;) {
         if (this.dead) return;
+        while (this.waiting.has(id) && !this.closed && !this.dead && !a.abort.signal.aborted) await new Promise<void>((done) => setTimeout(done, 50));
         const { record } = this.store.get(id);
         if (record.state !== "RUNNING") return;
         const now = this.now(), policy = this.store.policy();
@@ -806,6 +819,7 @@ export class PersistentTaskRuntime {
         envelope: record.envelope, approval: record.actionApprovals?.find(x => x.stepId === spec.id) ?? null, outputOf: stepId => this.store.output(id, stepId)?.content ?? null, now: () => this.now(), resolveRoot: (rootId: string) => this.resolveRoot(rootId) });
     } catch (error) { result = { ok: false, error: shortError(error), dispatched: true, definite: false }; }
     fault("after-effect");
+    await this.deps.saveable?.(); // what the step gave is not lost because it cannot be saved right now
     if (this.dead) return;
     const workMs = Math.max(0, this.now() - started);
     if (result.ok) {

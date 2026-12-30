@@ -6,6 +6,7 @@ import type { CreateMission, MissionManager } from "../bunny-missions/manager.se
 import type { JsonValue, MissionStep } from "../bunny-missions/types.ts";
 import { CommandRefusedError } from "./failure.server.ts";
 import { isDeviceActor, WorkstationRequiredError } from "./device-authority.server.ts";
+import type { StopKind, UnsavedStops } from "./unsaved-stops.server.ts";
 import { AgentStore } from "./agent-store.server.ts";
 import { classifyReplay, type ReplayFacts } from "./agent-replay.ts";
 import { operationContract } from "../bunny-missions/cross-app.ts";
@@ -305,6 +306,11 @@ export class AgentRuntime {
 
   /** Agents told to pause while that cannot be noted yet: nothing new of theirs starts. */
   private readonly holding = new Set<string>();
+  holdBack(agentId: string) { this.holding.add(agentId); }
+  letGo(agentId: string) { this.holding.delete(agentId); }
+  /** Where a Stop or a Pause stands until the database has it. */
+  unsaved: UnsavedStops | null = null;
+  track<T>(kind: StopKind, id: string, actor: string, work: () => Promise<T>): Promise<T> { return this.unsaved ? this.unsaved.track({ kind, id, actor }, work) : work(); }
   /** Pause for a command: while nothing can be saved it holds at once, and is noted as soon as that is possible. */
   async hold(agentId: string, actor: string): Promise<AgentSnapshot> {
     this.holding.add(agentId);
@@ -312,7 +318,8 @@ export class AgentRuntime {
     finally { this.holding.delete(agentId); }
   }
 
-  async stop(agentId: string, actor: string): Promise<AgentSnapshot> {
+  /** `first` is noted together with the Stop, before it: the end of the consent. */
+  async stop(agentId: string, actor: string, first?: () => void): Promise<AgentSnapshot> {
     const agent = this.require(agentId), containment = this.missions.tasks.containment;
     if (agent.completedAt) throw new CommandRefusedError("The agent already completed; nothing to stop.");
     if (agent.stoppedAt) throw new CommandRefusedError("The agent is already stopped; nothing is resurrected.");
@@ -322,6 +329,7 @@ export class AgentRuntime {
       if (noted) return;
       const now = Date.now(), team = agent.team?.role === "coordinator" ? this.membersOf(agent.missionId!) : [], stopped: [AgentProfile, string | null][] = [];
       this.host.transaction(() => {
+        first?.();
         const flags = this.store.agentFlags(agent.id);
         this.saveProfile({ ...agent, stoppedAt: now, updatedAt: now }, "STOPPED", { ...flags, stopped: true });
         const run = this.store.latestRun(agent.id);
@@ -1259,21 +1267,22 @@ export async function agentCommand(
       const e = agents.missions.agentic.forMission(profile.missionId);
       if (!e) throw new CommandRefusedError("No Agentic consent record.");
       // Consent that already ended cannot be revoked again, but the Stop it implies must still happen.
-      if (!["REVOKED", "EXPIRED", "COMPLETED", "EXHAUSTED"].includes(e.current_state))
-        agents.missions.syncAgentic(
-          agents.missions.agentic.state(e.id, "REVOKED", Number(data.revision)),
-        );
-      if (!profile.stoppedAt && !profile.completedAt) await agents.stop(agentId, actor);
+      const open = () => { const now = agents.missions.agentic.forMission(profile.missionId!); return now && !["REVOKED", "EXPIRED", "COMPLETED", "EXHAUSTED"].includes(now.current_state) ? now : null; };
+      if (open()) agents.missions.agentic.assertRevision(e.id, Number(data.revision));
+      const revoke = () => { if (open()) agents.missions.syncAgentic(agents.missions.agentic.state(e.id, "REVOKED")); };
+      // While nothing can be saved the work ends first, and both are noted as soon as that is possible.
+      if (!profile.stoppedAt && !profile.completedAt) await agents.track("agent.stop", agentId, actor, () => agents.stop(agentId, actor, revoke));
+      else await agents.missions.tasks.containment.save(revoke);
       return { agents: agents.snapshot() };
     }
     case "agent.pause":
-      return { agents: await agents.hold(agentId, actor) };
+      return { agents: await agents.track("agent.pause", agentId, actor, () => agents.hold(agentId, actor)) };
     case "agent.resume":
       return {
         agents: agents.resume(agentId, actor, data.revision === undefined ? undefined : Number(data.revision)),
       };
     case "agent.stop":
-      return { agents: await agents.stop(agentId, actor) };
+      return { agents: await agents.track("agent.stop", agentId, actor, () => agents.stop(agentId, actor)) };
     case "agent.list":
       return { agents: agents.snapshot() };
     case "agent.get": {

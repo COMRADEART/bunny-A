@@ -37,6 +37,7 @@ import { PersistentTaskRuntime, type RuntimeDeps } from "./ma4/task-runtime.serv
 import { TaskStore } from "./ma4/task-store.server.ts";
 import { probeMacLocalEcosystem, runBunnyCliPlan } from "./macos-local-bridge.server.ts";
 import { productionTaskDeps } from "./ma4/task-executors.server.ts";
+import { UnsavedStops, type StopKind } from "./unsaved-stops.server.ts";
 import { PTASK_ACTIONS, PTASK_SAFE_ACTIONS, ptaskCommand } from "./ma4/task-commands.server.ts";
 import { connectedActions, type ConnectedOptions } from "./ma4/connected-actions.server.ts";
 import { ProactiveStore } from "./ma4/proactive-store.server.ts";
@@ -586,6 +587,10 @@ async function openHost(
   // M-A-3 T4: the durable Agent runtime sits above Missions — it owns continuity only, and construction
   // runs the recovery walk after MissionManager.recover() has reconciled the mission rows.
   const agents = new AgentRuntime(db, missions);
+  // What the owner stopped or paused before Bunny ended, and the database does not know: held back until it does.
+  const unsaved = new UnsavedStops(join(paths.runtime, "unsaved-stops.json")), left = unsaved.left();
+  agents.unsaved = unsaved;
+  for (const stop of left) if (stop.kind.startsWith("agent.")) agents.holdBack(stop.id);
   undo.push(() => agents.close());
   // MA4-S2-T1: work continues with no window open only while this Host runs, and only under the owner's policy.
   // A workstation client (Island poll or dashboard stream) seen in the last 20 s counts as an attached window.
@@ -613,7 +618,9 @@ async function openHost(
     emit: (type, detail, taskId) => { manager.emit(db.event(type, taskId ?? null, detail)); if (type === "ptask.changed") proactive?.wake(); },
     // Started only after this Host holds its port (below), so a lease left by any other instance is a dead Host's.
     exclusive: true,
+    saveable: () => containment.saveable(),
   });
+  const saveStop = (actor: string) => <T,>(write: () => T, kind: StopKind, id: string) => unsaved.track({ kind, id, actor }, () => containment.save(write));
   // MA4-S2-T3: owner-approved goals, schedules and monitors. It only creates S2-T1 tasks; it executes nothing itself.
   const proactive: ProactiveEngine = new ProactiveEngine({
     store: new ProactiveStore(db), runtime: ptasks, roots: connected.roots,
@@ -2476,7 +2483,7 @@ async function openHost(
           throw new CommandRefusedError("Remote approval can only answer the exact Host offer.");
         extra = await agentCommand(agents, input.action, data, actor);
       } else if (typeof input.action === "string" && PTASK_ACTIONS.has(input.action)) {
-        const reply = await ptaskCommand(ptasks, input.action, data, actor, connected, proactive, (write) => containment.save(write));
+        const reply = await ptaskCommand(ptasks, input.action, data, actor, connected, proactive, saveStop(actor));
         extra = { data: device ? longTaskReplyFor(reply, manager.snapshot(0).tasks, device.id) : reply };
       } else if (typeof input.action === "string" && ERROR_ACTIONS.has(input.action)) {
         if (!isTrustedLocalActor(actor)) throw new WorkstationRequiredError("The list of errors stays on the workstation.");
@@ -4214,7 +4221,17 @@ async function openHost(
     { mode: 0o600 },
   );
   undo.push(() => ptasks.close());
+  for (const stop of left) if (stop.kind.startsWith("ptask.")) ptasks.holdBack(stop.id, stop.kind === "ptask.pause" ? "pause" : "end");
   await ptasks.start();
+  for (const stop of left)
+    containment.background({ subsystem: "unsaved-stops" }, async () => {
+      try {
+        if (stop.kind.startsWith("agent.")) await agentCommand(agents, stop.kind, { id: stop.id }, stop.actor);
+        else await ptaskCommand(ptasks, stop.kind, { id: stop.id }, stop.actor, connected, proactive, saveStop(stop.actor));
+      } catch (error) { if (!(error instanceof CommandRefusedError)) throw error; } // it has ended by itself
+      unsaved.done(stop); agents.letGo(stop.id);
+      if (stop.kind.startsWith("ptask.")) await ptasks.takeUp(stop.id);
+    });
   undo.push(() => proactive.close());
   await proactive.start();
   let closing = false;
