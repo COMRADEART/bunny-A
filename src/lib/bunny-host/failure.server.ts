@@ -350,6 +350,7 @@ export class HostContainment {
       source,
       error: safeError(error, this.options.secrets),
     };
+    if (this.gone) return incident;
     try {
       if (policy.action === "CONTROLLED_EXIT") {
         this.fatal(error, boundary.owner, source);
@@ -406,12 +407,23 @@ export class HostContainment {
   }
   /** The Host ends: nobody waits any longer for saving to work again. The next start finds what was not noted. */
   leaving = false;
+  /** The database is closed: what still comes back has nowhere to be noted, and is no fault. */
+  gone = false;
+  private waits = 0;
+  /** Lets what was waiting to be saved write its end, if that works now. */
+  async lastWords(): Promise<void> {
+    for (const began = Date.now(); this.waits && Date.now() - began < 1_000; ) await new Promise<void>((done) => setTimeout(done, 20));
+    await new Promise<void>((done) => setTimeout(done, 20));
+    this.gone = true;
+  }
   leave() { this.leaving = true; clearInterval(this.paused?.timer); }
   /** Before the end of finished work is written: waits until it can be saved, so that its result is not lost. */
   async saveable(): Promise<void> {
     if (!this.options.probe || this.leaving) return;
     if (!this.paused) try { this.options.probe(); return; } catch (error) { if (!passingFault(error)) return; this.pause(); }
-    while (this.paused && !this.leaving && !["draining", "fatal"].includes(this.health.operationalState)) await new Promise<void>((done) => setTimeout(done, 200));
+    this.waits++;
+    try { while (this.paused && !this.leaving && !["draining", "fatal"].includes(this.health.operationalState)) await new Promise<void>((done) => setTimeout(done, 200)); }
+    finally { this.waits--; }
   }
   /** The same for one write that is taken back whole when it fails. */
   async save<T>(write: () => T): Promise<T> {

@@ -91,9 +91,15 @@ export class SkillLibrary {
   /** Everything a yes to `action` covers in one run: every step and clean-up of that kind, as it will run. */
   covered(id: string, input: Record<string, unknown>, action: string): { target: string; digest: string; risk: RiskClass } {
     const skill = this.get(id), params = this.params(skill, input);
-    const all = [...skill.steps, ...skill.cleanup].filter((step) => step.action === action).map((step) => fill(step.params, params) as Record<string, unknown>);
+    // Where it acts is what the skill opened before; the site itself can lead on from there.
+    let site: string | null = null;
+    const all: Record<string, unknown>[] = [], names: string[] = [];
+    for (const step of [...skill.steps, ...skill.cleanup]) {
+      const given = fill(step.params, params) as Record<string, unknown>;
+      if (step.action === action) { all.push(given); names.push(requestTarget(action, given, site) ?? action); }
+      if (step.action === "browser.navigate" && typeof given.url === "string") site = `the page that ${given.url} leads to`;
+    }
     const risks = all.map((one) => this.bus.riskOf(action, one) ?? "DESTRUCTIVE");
-    const names = all.map((one) => requestTarget(action, one, null) ?? action);
     return {
       target: `${names.length > 1 ? `all ${names.length} steps of this kind in` : "a step of"} the skill ${visible(skill.id)}: ${names.join("; ")}`,
       digest: requestDigest(action, { skill: id, version: skill.version, steps: all }),
@@ -110,7 +116,7 @@ export class SkillLibrary {
     if (blocked) { this.emit("skill.failed", `${id} v${skill.version} precondition: ${blocked}`, request.missionId); return { ...base, failure: { step: -1, label: "preconditions", status: "failed", summary: blocked } }; }
     const params = this.params(skill, input);
     const { oneTimeActions, ...given } = request;
-    const asked = (step: Pick<SkillStep, "action" | "params">) => ({ ...given, action: step.action, params: fill(step.params, params) as Record<string, unknown>, ...(oneTimeActions ? { oneTimeAction: oneTimeActions.includes(step.action) ? step.action : null } : {}) });
+    const asked = (step: Pick<SkillStep, "action" | "params">) => ({ ...given, skill: true as const, action: step.action, params: fill(step.params, params) as Record<string, unknown>, ...(oneTimeActions ? { oneTimeAction: oneTimeActions.includes(step.action) ? step.action : null } : {}) });
     const runs: (CapabilityRun | null)[] = []; const outputs: unknown[] = []; const artifactIds: string[] = [];
     // T13.3 N-C: every step's permission is settled before any step runs, so the re-run an approved ask causes never
     // repeats a write that already landed.

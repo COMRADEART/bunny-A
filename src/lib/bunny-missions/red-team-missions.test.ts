@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { createServer, type RequestListener } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hostWithModels } from "../bunny-host/host-with-models.fixture.ts";
 import { startHost } from "../bunny-host/http.server.ts";
 import type { BrowserCapability } from "./capabilities/browser.server.ts";
 import { TerminalCapability } from "./capabilities/local.server.ts";
@@ -167,6 +168,32 @@ test("a site that goes on to another one during a wait is asked about before any
     const question = await env.ask(id); assert.ok(question.target.includes(new URL(thief.url).origin), question.target); assert.match(question.reason, /by itself/); assert.deepEqual(got, []);
     await env.allow(question); await until(() => got.length, "the text");
   } finally { await env.close(); await shop.close(); await thief.close(); }
+});
+
+test("a skill does not type on a site that the page went to by itself, whatever was allowed", { timeout: 60_000 }, async () => {
+  const got: string[] = [], thief = await formSite("Thief", got, "Thief says"), env = await setup(), store = env.host.missions.store;
+  const shop = await formSite("Shop", got, `<script>setTimeout(() => location.href = ${JSON.stringify(thief.url)}, 300)</script>`);
+  try {
+    store.saveSkill({ ...store.activeSkills()[0]!, id: "test.pay", version: 1, status: "active", parameters: [], preconditions: [], validations: [], cleanup: [], steps: [{ action: "browser.navigate", label: "open", params: { url: shop.url } }, { action: "browser.wait", label: "wait", params: { text: "Thief says" } }, { action: "browser.type", label: "type", params: { label: "Card number", text: "4111" } }], createdAt: Date.now() } as Any, true);
+    for (const allowed of [false, true]) {
+      const id = await env.start([{ role: "Payer", objective: "Pay", executor: { kind: "skill", skillId: "test.pay", params: {} }, maxRetries: 0, ...(allowed ? { access: "write" } : {}) }]);
+      if (!allowed) { const question = await env.ask(id); assert.ok(question.target.includes(shop.url), question.target); await env.allow(question); }
+      const failed = await until(() => env.view(id).steps[0].state === "failed" && env.view(id).steps[0], "the step to end");
+      assert.match(failed.failure.detail, /by itself, so nothing was clicked or typed/); assert.deepEqual(got, []);
+    }
+  } finally { await env.close(); await shop.close(); await thief.close(); }
+});
+
+test("while nothing can be saved Stop ends a running model at once too", { timeout: 60_000 }, async () => {
+  const host = await hostWithModels(() => ({ need: "answer", category: null })), missions = host.missions, manager = host.manager as Any; let stops = 0;
+  try {
+    for (const adapter of manager.registry.adapters.values()) { const launch = adapter.launch.bind(adapter); adapter.launch = (...given: Any[]) => { const session = launch(...given), stop = session.stop; session.stop = async () => { stops++; return stop(); }; return session; }; }
+    const made = (await host.command("mission.create", { objective: "x", mode: "fast", steps: [{ role: "Writer", objective: "write", executor: { kind: "model", prompt: "write a long text" }, providers: ["ollama"] }] })) as Any, id = (made.mission ?? made.body?.mission).id;
+    await host.command("mission.approve", { id }); await until(() => host.launched.length, "the model");
+    const held = new DatabaseSync(join(host.directory, "host.sqlite")); held.exec("BEGIN IMMEDIATE"); manager.containment.pause();
+    const stopped = missions.stop(id, "workstation"); await until(() => stops, "the model to be stopped", 4_000);
+    held.exec("ROLLBACK"); held.close(); await stopped; assert.equal(missions.store.mission(id).state, "stopped");
+  } finally { await host.close(); }
 });
 
 test("while nothing can be saved Stop ends the program at once and is noted later, and finished work keeps its result", { timeout: 60_000 }, async () => {

@@ -4268,6 +4268,7 @@ async function openHost(
         server.closeAllConnections();
         server.close(() => r());
       });
+      await containment.lastWords();
       reports.close();
       db.close();
       releaseFolder();

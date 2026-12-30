@@ -4485,7 +4485,7 @@ export class MissionManager {
       );
       return;
     }
-    // One yes never adds to what an Agent may do. Asked again after it, the same question would come back without end.
+    // Outside of single files, one yes does not add to what an Agent may do. Asked again after it, the same question would come back without end.
     const said = step.approvedOnce ? this.store.request(step.approvedOnce.requestId) : null;
     if (delegation && said && !desktop.promotion && !desktop.desktopRequired && said.resolution === "allow_once" && said.action === action && !!said.forCheck === (phase === "verify")
       && said.digest === (desktop.digest ?? requestDigest(action, params)) && said.agentic?.revision === delegation.revision && said.agentic.generation === this.tasks.instanceId
@@ -4866,26 +4866,19 @@ export class MissionManager {
   }
 
   // ── stop / retry / replan ─────────────────────────────────────────────────
+  /** Programs and models end side by side: neither waits until the end of the other could be saved. */
   async cancelChildren(missionId: string, detail: string) {
-    await this.bus.cancel({ missionId });
-    for (const step of this.store.steps(missionId)) {
-      if (step.taskId) {
-        const task = (() => {
-          try {
-            return this.tasks.db.get(step.taskId!);
-          } catch {
-            return null;
-          }
-        })();
+    await Promise.all([
+      this.bus.cancel({ missionId }),
+      ...this.store.steps(missionId).map(async (step) => {
+        if (!step.taskId) return;
         // Only this mission's own child tasks are stopped; Stop isolation of the TaskManager is reused unchanged.
-        if (
-          task &&
-          task.mission?.missionId === missionId &&
-          !["completed", "failed", "stopped"].includes(task.state)
-        )
-          await this.tasks.stop(task.id, detail).catch(() => {});
-      }
-    }
+        try {
+          const task = this.tasks.db.get(step.taskId);
+          if (task?.mission?.missionId === missionId && !["completed", "failed", "stopped"].includes(task.state)) await this.tasks.stop(task.id, detail);
+        } catch { /* it has ended, is being stopped already, or its record cannot be read */ }
+      }),
+    ]);
   }
   private stoppedWrite(mission: Mission, step: MissionStep): MissionStep["stoppedWrite"] {
     if (step.executor.kind !== "capability" || step.executor.action !== "filesystem.write" ||
@@ -4914,9 +4907,10 @@ export class MissionManager {
     try {
       // What runs ends at once. Writing it down waits while nothing can be saved, and is not given up halfway.
       this.leavePages(id);
-      void this.bus.cancel({ missionId: id }).catch(() => undefined);
+      const ended = this.cancelChildren(id, `Mission stopped by ${by}.`).catch(() => undefined);
       for (;;) {
         await this.tasks.containment.saveable();
+        await ended;
         try { return await this.stopNow(id, by); }
         catch (error) {
           if (!passingFault(error) || !this.tasks.containment.options.probe || this.tasks.containment.leaving || ["draining", "fatal"].includes(this.tasks.containment.health.operationalState)) throw error;

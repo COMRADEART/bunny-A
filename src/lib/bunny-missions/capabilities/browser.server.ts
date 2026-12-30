@@ -411,6 +411,8 @@ export class BrowserCapability implements CapabilityAdapter {
       const facts = await evidenceOf(page);
       return { ok: true, status: "succeeded", summary: `Metadata for ${facts.title || facts.url}.`, output: { tabId: id, ...facts, canonical, meta }, evidence: [`${facts.url} · ${facts.retrievedAt}`] };
     }
+    if (context.skill && (action === "browser.click" || action === "browser.type") && this.moved.has(id))
+      throw new Error(`The page went from ${this.moved.get(id)} to ${this.sites.get(id) ?? "another site"} by itself, so nothing was clicked or typed. A skill is not asked about in the middle: do this with steps of their own.`);
     if (action === "browser.click") {
       const { locator, how } = this.locate(page, action, params);
       const { tab, at, note } = await clicking(id, page, () => this.on(id, locator, Math.min(timeout, 15_000), (element) => element.click({ timeout: Math.min(timeout, 15_000) })));
@@ -433,7 +435,8 @@ export class BrowserCapability implements CapabilityAdapter {
       else await page.waitForLoadState(["load", "domcontentloaded", "networkidle"].includes(String(params.state)) ? String(params.state) : "load", { timeout });
       // The plan waited for this page, also when the site itself went on to it. On another site the owner is asked before anything is typed.
       const was = this.moved.get(id) ?? this.sites.get(id), now = siteOf(page.url());
-      if (was && now && !sameSite(was, now)) this.moved.set(id, was); else this.moved.delete(id);
+      // A page without an address of its own is not back yet.
+      if (was && !sameSite(was, now)) this.moved.set(id, was); else this.moved.delete(id);
       arrived(id, page);
       return { ok: true, status: "succeeded", summary: "Condition met.", output: { tabId: id, url: page.url() }, evidence: [`wait satisfied on ${page.url()}`] };
     }
