@@ -1002,7 +1002,7 @@ struct ChatScreen: View {
                     HStack(spacing: 22) {
                         suggestion("Plan a release", "list.bullet.clipboard", .plan, "/plan Plan the next release")
                         suggestion("Review code", "chevron.left.forwardslash.chevron.right", .ask, "/review ")
-                        suggestion(store.previewEnabled ? "Brief me on sync" : "Research sync", "telescope", .skydive, "/skydive Compare offline sync strategies")
+                        suggestion(store.previewEnabled ? "Brief me on sync" : "Research sync", "binoculars", .skydive, "/skydive Compare offline sync strategies")
                     }
                     .padding(.vertical, 4)
                 }
