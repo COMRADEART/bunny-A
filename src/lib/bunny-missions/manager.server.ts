@@ -3660,6 +3660,8 @@ export class MissionManager {
   private reviewedFilesystemOnce(request: CapabilityRequest, e: AgenticAuthorizationEnvelope, risk: PermissionRequest["risk"]): boolean {
     if (!request.action.startsWith("filesystem.") || !request.stepId) return false;
     const step = this.store.step(request.stepId);
+    // A kind of action that a team's consent does not hold, or no longer holds, needs a new consent: one yes never brings it back.
+    if (step.team && !e.permitted_capabilities.includes(request.action)) return false;
     const once = step.approvedOnce ? this.store.request(step.approvedOnce.requestId) : null;
     return !!(
       // M-A-3 T9R-F02 (D3): only the authenticated workstation's exact-resource decision on the Host extends an Agent's

@@ -1,4 +1,3 @@
-import { visible } from "../bunny-missions/request-target.ts";
 import { revisionLimit } from "./revision-limit.ts";
 import { stopTaskCommand } from "./task-stop.server.ts";
 import { redactReviewListing } from "../bunny-missions/authorization.server.ts";
@@ -157,7 +156,7 @@ function record(value: unknown): Record<string,unknown> {if(!value || typeof val
 /** A phone says its own name, and the owner reads it next to an approval: one plain line, without hidden or turning characters. */
 function deviceName(value: unknown): string {
   // Joiners stay: emoji and some scripts need them. Other letters that show nothing go.
-  const name = text(value, 100).replace(/[\p{Cc}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800\u034f\u17b4\u17b5]|(?![\u200c\u200d])\p{Cf}/gu, " ").replace(/\s+/g, " ").trim();
+  const name = text(value, 100).replace(/\p{Cc}|\p{Zl}|\p{Zp}|\u115f|\u1160|\u3164|\uffa0|\u2800|\u034f|\u17b4|\u17b5|(?!\u200c|\u200d)\p{Cf}/gu, " ").replace(/\s+/g, " ").trim();
   return /[\p{L}\p{N}\p{P}\p{S}]/u.test(name) ? name : "Phone";
 }
 /** An answer of a model server, up to a size that no real one reaches: a broken server cannot fill the memory. */
@@ -4083,8 +4082,6 @@ async function openHost(
               : error instanceof CommandRefusedError
                 ? "REFUSED"
                 : "FAILED";
-      // The rest of a request that was too large is not read, so nothing else can come over this connection.
-      if (code === "REQUEST_TOO_LARGE" && !res.headersSent) res.setHeader("connection", "close");
       const message =
         error instanceof HostUnavailableError
           ? error.message
