@@ -443,7 +443,9 @@ function swappedFact(source: string, text: string): "clear" | "perhaps" | undefi
   for (const { denies, all, at, words, clause } of draft.facts) {
     if (!denies && STILL_TO_COME.test(clause)) continue;
     // "The patient can eat fish", when the notes say "She can eat fish twice a week" about the patient.
-    if (notes.facts.some((fact) => fact.who.length && fact.denies === denies && (!PLANNED.test(fact.clause) || PLANNED.test(clause)) &&
+    // "He can take aspirin" about Ben never excuses "Anna can take aspirin", when the notes deny exactly that by name.
+    const saysOpposite = notes.facts.some((fact) => fact.denies !== denies && [...words].every((word) => has(fact.words, word)));
+    if (!saysOpposite && notes.facts.some((fact) => fact.who.length && fact.denies === denies && (!PLANNED.test(fact.clause) || PLANNED.test(clause)) &&
       [...words].some((word) => has(fact.words, word)) && [...words].every((word) => has(fact.words, word) || fact.who.includes(word)))) continue;
     // What the clause says now, and what the notes say about the same words.
     const [same, other, now] = denies ? [notes.stated, notes.denied, draft.stated] : [notes.denied, notes.stated, draft.denied];
