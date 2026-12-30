@@ -699,3 +699,70 @@ test("a correct summary that words a negation differently is delivered with a no
     assert.ok(text.endsWith(WORDING_NOTE));
   } finally { await h.close(); }
 });
+
+test("no kind of summary may put the \"not\" on the other of two similar facts", async () => {
+  const { revisionLimit, WORDING_NOTE } = await import("./revision-limit.ts");
+  const asks = ["Summarize this in 3 to 60 words. Do not add details. ", "Summarize this in 3 to 60 words. ", "Summarize this in at most 60 words. ", "Shorten this to at most 60 words. ", "Rewrite this in 3 to 60 words. "];
+  // The notes; drafts that turn a whole fact around; drafts that may do so; correct drafts.
+  const cases: [string, string[], string[], string[]][] = [
+    ["The patient is allergic to nuts. The patient is not allergic to milk.",
+      ["The patient is not allergic to nuts, as noted here. The patient is allergic to milk, as is also noted here.", "The patient is allergic to milk but not nuts."], ["The patient is allergic to milk.", "The patient isn't allergic to nuts.", "The patient is allergic to nuts and milk."],
+      ["The patient is allergic to nuts but not milk.", "The patient isn't allergic to milk, only to nuts.", "Allergic to nuts, not milk.", "The patient has a nut allergy and may drink milk.", "The patient must not eat nuts. Milk is safe.", "The patient is allergic to nuts and is not allergic to milk.", "The patient is allergic to nuts not milk.", "Unlike milk, nuts cause an allergy.", "The patient is allergic to nuts.", "The patient is not allergic to milk and is allergic to nuts.", "The patient is not allergic to milk (allergic to nuts).", "Not allergic to milk — allergic to nuts."]],
+    ["The patient is allergic to nuts. She is not allergic to milk.", ["She is allergic to milk, not nuts."], ["The patient is allergic to milk."], ["The patient is allergic to nuts but not to milk."]],
+    ["Maya has no tickets. Jo has tickets.", ["Jo has no tickets. Maya has tickets."], ["Maya and Jo have no tickets.", "Maya and Jo have tickets."], ["Jo has tickets. Maya has none.", "Jo has tickets and Maya has no tickets.", "Only Jo has tickets.", "Maya doesn't have tickets but Jo does.", "Maya has no tickets and Jo has tickets."]],
+    ["Tom paid the rent. Lena did not pay the rent.", [], ["Tom and Lena did not pay the rent.", "Lena paid the rent."], ["Tom paid the rent; Lena didn't.", "Lena still owes the rent.", "Lena did not pay the rent, but Tom did.", "Lena did not pay the rent and Tom did."]],
+    ["Room A is painted. Room B is not painted.", ["Room B is painted. Room A is not painted."], [], ["Room A is painted, Room B isn't.", "Only Room A is painted.", "Room B is not painted and Room A is painted."]],
+    ["The committee approved the budget. The committee did not approve the plan.", ["The committee approved the plan and did not approve the budget."], ["The committee approved the plan."], ["The committee approved the budget and rejected the plan.", "The budget was approved, the plan was not."]],
+    ["The wall is not safe. The roof is safe.", ["The wall is safe. The roof is not safe."], [], ["The wall is not safe and the roof is safe.", "The roof is safe and the wall is not.", "The wall is not safe – the roof is safe.", "The wall is not safe - the roof is safe.", "The wall is not safe—the roof is safe.", "The wall is not safe (the roof is safe).", "The roof is safe. Is the wall safe?"]],
+    // Two facts joined by "and", and words like "until" that do not simply deny.
+    ["The old printer does not work. The new printer works.", [], [], ["The old printer does not work and the new printer works."]],
+    ["Weekly meeting. Sales grew in April. Sales did not grow in March. Peter will send the figures on Friday. The hiring plan was not approved. The travel plan was approved.", ["The hiring plan was approved, the travel plan was not."], ["The hiring plan was approved."], ["Sales did not grow in March and grew in April. The hiring plan was not approved and the travel plan was approved. Peter will send the figures on Friday."]],
+    ["The meeting did not start until 3 pm. The meeting ended at 5 pm.", [], [], ["The meeting started at 3 pm and ended at 5 pm."]],
+    ["The shop does not open until 10. The shop closes at 18.", [], [], ["The shop opens at 10 and closes at 18."]],
+    ["Payment is not due until May 1. Payment is by card.", [], [], ["Payment is due May 1 by card."]],
+    ["The new office will not open before June. The old office closes in May.", [], [], ["The old office closes in May. The new office opens in June."]],
+    ["Dogs are not allowed inside without a leash. Dogs are allowed in the garden.", [], [], ["Dogs are allowed inside with a leash."]],
+    ["There is no doubt that the project is on track. The project needs two more people.", [], [], ["The project is on track but needs two more people."]],
+    ["The contract is not signed yet. The contract needs a review by Anna.", [], [], ["The contract needs to be signed and needs a review by Anna."]],
+    ["Payment is due no later than Friday. The report is due on Monday.", [], [], ["Payment is due by Friday. The report is due on Monday."]],
+    ["The permit is not approved. The budget is approved.", ["The permit is approved, the budget is not."], ["The permit is approved."], ["The budget is approved. Open question: is the permit approved?"]],
+    ["Water the plants so they do not die. Water the lawn on Friday.", [], [], ["Water the plants. Water the lawn on Friday."]],
+    ["The hiring plan was not approved. The travel plan was approved.", ["Hiring plan: approved. Travel plan: not approved."], [], ["Travel plan: approved. Hiring plan: not approved.", "Approved: travel plan. Not approved: hiring plan.", "The hiring plan, however, was not approved. The travel plan was approved."]],
+    ["Take the red pill daily. Never take the blue pill.", ["Take the blue pill daily. Never take the red pill."], [], ["Take the red pill daily, never the blue one."]],
+    ["The parcel is not from Anna. It is for Anna. The letter is from Anna.", [], ["The parcel is for Anna and the letter is from Anna."], []],
+    // A limit on the one fact is not the other fact turned around: never an error.
+    ["Max can't take aspirin. He can take ibuprofen up to three times a day.", ["Max can take aspirin but can't take ibuprofen."], ["Max can take ibuprofen, but not more than three times a day."], []],
+    ["The patient can't eat nuts. She can eat fish twice a week.", [], ["The patient can eat fish, but not more than twice a week."], []],
+    ["The guests can't park in the yard. They can park on the street until 8 pm.", [], ["The guests can park on the street, but not after 8 pm."], []],
+    ["The shop is not open on Sunday. It is open on Saturday from 9 to 12.", [], ["The shop is open on Saturday, but not after 12."], []],
+    ["Dogs are not allowed in the house. They are allowed in the garden on a leash.", [], ["Dogs are allowed in the garden, but not off the leash."], []],
+    ["Anna won't travel. Ben will travel.", ["Anna will travel, Ben won't."], ["Anna will travel."], ["Ben will travel, Anna won't."]],
+    // A plan or an exception can make it true: a note, never an error.
+    ["The invoice is not paid. The deposit is paid. It will be paid on Monday.", ["The invoice is paid, the deposit is not."], ["The invoice is paid.", "The deposit is paid. The invoice will be paid on Monday.", "The deposit is paid and the invoice will be paid on Monday."], ["Invoice paid: no. Deposit paid: yes.", "Deposit paid: yes. Invoice paid: not yet.", "- Invoice paid: no\n- Deposit paid: yes"]],
+    ["The passport was not renewed. The visa was renewed. This will happen in May.", [], ["The visa was renewed. The passport will be renewed in May."], []],
+    ["The delivery is not complete. The payment is complete. Two boxes are missing.", ["The delivery is complete, the payment is not."], ["The delivery is complete.", ...["except for two boxes", ", except for two boxes", ", but two boxes are missing", ", apart from two boxes", " but for two boxes", " (except two boxes)", " — minus two boxes"].map((but) => `The payment is complete. The delivery is complete ${but}.`)], []],
+    ["Anna is coming on Friday. Ben isn't coming on Friday. He will come on Monday.", ["Ben is coming on Friday, Anna isn't."], ["Ben is coming on Friday."], ["Anna is coming on Friday, Ben is not.", "Anna is coming on Friday and Ben is coming on Monday."]],
+  ];
+  const wrongly: string[] = [];
+  for (const [notes, clear, perhaps, right] of cases)
+    for (const ask of asks) {
+      const rule = revisionLimit(ask + notes, [])!;
+      const told = (text: string) => !/wrong fact/.test(rule.problem(text) ?? "") ? "right" : rule.shortfall?.(text)?.note === WORDING_NOTE ? "perhaps" : "clear";
+      for (const [want, texts] of [["clear", clear], ["perhaps", perhaps], ["right", right]] as const)
+        for (const text of texts) if (told(text) !== want) wrongly.push(`${told(text)}, not ${want}: ${ask}${notes} -> ${text}`);
+    }
+  assert.deepEqual(wrongly, []);
+  const notes = "The patient is allergic to nuts. The patient is not allergic to milk.";
+  const wrong = "The patient is allergic to milk but not nuts.", right = "The patient is allergic to nuts but not milk.";
+  const unsure = "Lena paid the rent.";
+  const h = await boot({ replies: [wrong, right, wrong, wrong, wrong, wrong, unsure, unsure, unsure, unsure] });
+  try {
+    const ask = async (text: string) => {
+      const rows = await h.chat("Summarize this in at most 12 words. " + text, { model: LOCAL });
+      return { text: rows.filter(row => row.type === "delta").map(row => row.delta).join(""), failed: rows.some(row => row.type === "error") };
+    };
+    assert.deepEqual(await ask(notes), { text: right, failed: false });
+    assert.deepEqual(await ask(notes), { text: "", failed: true });
+    assert.deepEqual(await ask("Tom paid the rent. Lena did not pay the rent."), { text: `${unsure}\n\n${WORDING_NOTE}`, failed: false });
+  } finally { await h.close(); }
+});

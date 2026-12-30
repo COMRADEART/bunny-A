@@ -126,7 +126,7 @@ export function revisionLimit(
       if (new Set(clauses).size < clauses.length)
         return "Do not repeat sentences. State each fact once.";
     };
-    const problem = (text: string) => {
+    const problem = (text: string, swaps = true) => {
       const count = wordCount(text);
       const issues: string[] = [];
       if (sparse && (count < min || count > max)) {
@@ -151,6 +151,7 @@ export function revisionLimit(
         );
       const mismatch = sparseProblem(text);
       if (mismatch) issues.push(mismatch);
+      if (swaps && count <= max && swappedFact(source, text)) issues.push(SWAPPED);
       if (strict) {
         const extra = unsupportedPurpose(text, source);
         if (extra)
@@ -165,7 +166,7 @@ export function revisionLimit(
     return {
       max,
       instruction: `${plan} Use only the supplied facts. No repetition, filler, recommendations or speculation.${digits}${grounding}`,
-      problem,
+      problem: (text: string) => problem(text),
       /** Drops one sentence with no word of the source, no figure and no negation, when the rest holds every word of the source and fits. */
       withoutFiller(text: string) {
         const prefix = beforeClosing(text);
@@ -187,6 +188,9 @@ export function revisionLimit(
       shortfall(draft: string) {
         const text = beforeClosing(draft) ?? draft;
         const count = wordCount(text);
+        const swapped = count <= max ? swappedFact(source, text) : undefined;
+        if (swapped === "clear") return;
+        if (swapped && !problem(text, false)) return { count, text: text.trim(), note: WORDING_NOTE };
         if (!sparse || count > max) return;
         // Most of what the notes say has to be there. This compares words and does not prove the text right.
         const facts = contentWords(source);
@@ -220,10 +224,16 @@ export function revisionLimit(
       : "";
   return {
     max,
-    shortfall: undefined,
+    /** A draft that may have a "not" on the wrong fact is delivered with a note, one that surely has it is not. */
+    shortfall(draft: string) {
+      if (problem(draft) || swappedFact(source, draft) !== "perhaps") return;
+      return { count: wordCount(draft), text: draft.trim(), note: WORDING_NOTE };
+    },
     withoutFiller: undefined,
     instruction: `Return only the revision, at most ${max} words. Aim for ${Math.max(1, Math.floor(max * 0.7))} words. Use the original key terms for the facts and open issues the user asked to retain. Remove filler and secondary details. Do not add assumptions, numbers or a preamble.${guidance}${retain}`,
-    problem(text: string): string | undefined {
+    problem: (text: string) => problem(text) ?? (swappedFact(source, text) ? SWAPPED : undefined),
+  };
+  function problem(text: string): string | undefined {
       const count = wordCount(text);
       if (!count || count > max)
         return `The last revision had ${count} words. Use telegram style, without filler. Keep only requested details. Target ${Math.max(1, Math.floor(max * 0.55))} words.`;
@@ -233,8 +243,7 @@ export function revisionLimit(
         const said = contentWords(text);
         if (![...required].every((word) => said.has(word))) return retain.trim();
       }
-    },
-  };
+  }
 }
 
 const NEGATION = /\b(?:not|no|none|nobody|nothing|never|neither|nor|without|cannot)\b|n['’]t\b/i;
@@ -307,6 +316,12 @@ function negativeFacts(text: string, implicit?: ReadonlySet<string>) {
   return [...facts].sort().join("|");
 }
 
+/** "sign" and "signed", "agree" and "agreed", "nut" and "nuts" */
+function has(set: ReadonlySet<string>, word: string) {
+  if (set.has(word) || set.has(word + "s") || (word.endsWith("s") && set.has(word.slice(0, -1)))) return true;
+  return [...set].some((other) => Math.min(other.length, word.length) > 3 && (other.startsWith(word) || word.startsWith(other) || (word.length > 5 && other.startsWith(word.slice(0, -1)))));
+}
+
 /** Every word of the notes, by whether it stands in a clause with a negation, and behind the negation. */
 function negationScope(text: string) {
   const plain = new Set<string>(), denied = new Set<string>(), behind = new Set<string>();
@@ -332,16 +347,114 @@ function negationScope(text: string) {
 function negationMoved(source: string, text: string) {
   if (NEGATION.test(source) !== NEGATION.test(text)) return true;
   const was = negationScope(source), is = negationScope(text);
-  // "sign" and "signed", "agree" and "agreed"
-  const has = (set: ReadonlySet<string>, word: string) =>
-    [...set].some((other) => other === word || (Math.min(other.length, word.length) > 3 && (other.startsWith(word) || word.startsWith(other) || (word.length > 5 && other.startsWith(word.slice(0, -1))))));
   if ([...was.denied].some((word) => !has(was.plain, word) && has(is.plain, word) && !has(is.denied, word))) return true;
   if ([...was.plain].some((word) => !has(was.denied, word) && has(is.behind, word) && !has(is.plain, word))) return true;
   // A denial about nothing the notes deny was made up.
   if (is.denials.some((words) => !words.some((word) => has(was.denied, word)))) return true;
   if (/\b(?:we|i|our|my)\b/i.test(source)) return false;
   const known = contentWords(source);
-  return [...text.toLowerCase().matchAll(/([\p{L}\d]+) (?:has|have|had) no\b/gu)].some(([, who]) => !known.has(who!) && !FUNCTION_WORDS.has(who!));
+  return [...text.toLowerCase().matchAll(/(?<![\p{L}\d])([\p{L}\d]+) (?:has|have|had) no\b/gu)].some(([, who]) => !known.has(who!) && !FUNCTION_WORDS.has(who!));
+}
+
+const HELPER = /^(?:is|are|was|were|has|have|had|do|does|did|will|would|can|could|should|may|might|must)$/;
+/** "Not until May", "not without a leash", "no doubt", "do not forget": such words do not simply deny the fact. */
+const NOT_PLAINLY_DENIED = /\b(?:until|till|before|unless|doubt|forget|just|merely|so|no (?:later|more|less|fewer|earlier|longer) than)\b/;
+/** "Needs to be signed" does not say that it is signed. */
+const STILL_TO_COME = /\b(?:needs?|must|should|to be|remains?|if)\b/;
+const isContent = (word: string) => (word.length > 1 || /\d/.test(word)) && !FUNCTION_WORDS.has(word) && !HELPER.test(word) && !NEGATION.test(word);
+
+/** What a text states and what it denies, clause by clause. Words that could belong to either are in both sets and in no fact. `known` holds the words of the notes, for a draft. */
+function factsOf(text: string, known?: ReadonlySet<string>) {
+  const facts: { denies: boolean; all: string[]; at: number; words: Set<string>; clause: string }[] = [];
+  const stated = new Set<string>(), denied = new Set<string>();
+  const unclear = (words: readonly string[]) => { for (const word of words.filter(isContent)) { stated.add(word); denied.add(word); } };
+  const parts = text
+    .replace(/\b(\p{L}{2,}) ([A-HJ-Z])\b/gu, "$1$2") // "Room A" is one name
+    .toLowerCase()
+    .replace(/, however,/g, "")
+    .replace(/\bcan(?:not|['’]t)\b/g, "can not")
+    .replace(/\bwon['’]t\b/g, "will not")
+    .replace(/(?<!\p{L})(\p{L}+)n['’]t\b/gu, "$1 not")
+    .split(/([.!?;,:\n()[\]–—]|\s[-/]+\s|\b(?:but|while|whereas|with|because|since|although|though|only|unlike|except)\b)/);
+  // "Invoice paid: no" is one fact, "Summary: the invoice is paid" is not.
+  for (let n = 0; n + 2 < parts.length; n += 2) {
+    const label = parts[n + 1] === ":" ? (parts[n]!.match(/[\p{L}\d]+/gu) ?? []) : [];
+    const words = label.filter(isContent);
+    if (!words.length || words.length > 4 || label.some((word) => HELPER.test(word)) || (known && !words.every((word) => has(known, word)))) continue;
+    parts[n + 2] = parts[n]! + " " + parts[n + 2]!;
+    parts[n] = "";
+  }
+  let inDenial = false;
+  for (let n = 0; n < parts.length; n += 2) {
+    // "The wall is not safe and the roof is safe" holds two facts; "Tom and Lena did not pay" holds one.
+    const clauses: string[] = [];
+    for (const piece of parts[n]!.split(/\band\b/)) {
+      const helps = (clause: string) => (clause.match(/[\p{L}\d]+/gu) ?? []).some((word) => HELPER.test(word));
+      // "Approved the plan and did not approve the budget": the second one shares the subject.
+      const goesOn = HELPER.test(/[\p{L}\d]+/u.exec(piece)?.[0] ?? "") && (clauses.at(-1)?.match(/[\p{L}\d]+/gu) ?? []).filter(isContent).length > 1;
+      if (clauses.length && !goesOn && !(helps(clauses.at(-1)!) && helps(piece))) clauses[clauses.length - 1] += " and " + piece;
+      else clauses.push(piece);
+    }
+    for (const [k, clause] of clauses.entries()) {
+      let all: string[] = clause.match(/[\p{L}\d]+/gu) ?? [];
+      if (!all.length) continue;
+      if (k === clauses.length - 1 && parts[n + 1] === "?") { unclear(all); continue; } // a question states nothing
+      let at = all.findIndex((word) => NEGATION.test(word));
+      // "May not eat nuts, eggs or milk": the rest of a list belongs to the denial, or not.
+      if (at < 0 && !k && inDenial && parts[n - 1] === "," && !all.some((word) => HELPER.test(word)) && all.filter(isContent).length <= 3) { unclear(all); continue; }
+      inDenial = at >= 0;
+      if (at >= 0) {
+        if (NOT_PLAINLY_DENIED.test(clause) || all.filter((word) => NEGATION.test(word)).length > 1) { unclear(all); continue; }
+        const after = all.indexOf("and", at);
+        if (after > 0) { unclear(all.slice(after)); all = all.slice(0, after); }
+        const before = all.lastIndexOf("and", at);
+        if (before > 0 && all.slice(0, before).filter(isContent).length > 1) { unclear(all.slice(0, before)); all = all.slice(before + 1); at -= before + 1; }
+      }
+      const words = new Set(all.filter(isContent));
+      for (const word of words) (at < 0 ? stated : denied).add(word);
+      facts.push({ denies: at >= 0, all, at, words, clause });
+    }
+  }
+  return { facts, stated, denied };
+}
+
+const SWAPPED = 'A "not" may be on the wrong fact. Check which facts the notes state and which they deny, and keep each one that way.';
+/**
+ * Two facts of the same kind with the "not" on the wrong one: "allergic to nuts, not to milk" told as "allergic to milk".
+ * Speaks up only for a clause made of the words of two such facts, so a fact told in other words ("may drink milk") or left
+ * out is never called a mistake. "clear" only when both facts changed places, "allergic to milk but not nuts". With only one
+ * of them turned around it is "perhaps": an exception, a plan or a new detail can make it true in more ways than words can show.
+ */
+function swappedFact(source: string, text: string): "clear" | "perhaps" | undefined {
+  if (!NEGATION.test(source)) return;
+  const notes = factsOf(source), draft = factsOf(text, new Set([...notes.stated, ...notes.denied]));
+  let found: "perhaps" | undefined;
+  for (const { denies, all, at, words, clause } of draft.facts) {
+    if (!denies && STILL_TO_COME.test(clause)) continue;
+    // What the clause says now, and what the notes say about the same words.
+    const [same, other, now] = denies ? [notes.stated, notes.denied, draft.stated] : [notes.denied, notes.stated, draft.denied];
+    for (const word of words) {
+      if (!has(same, word) || has(other, word) || has(now, word)) continue;
+      const i = all.indexOf(word);
+      for (const own of notes.facts) {
+        if (own.denies === denies || !has(own.words, word)) continue;
+        for (const twin of notes.facts) {
+          if (twin.denies !== denies) continue;
+          const both = new Set([...own.words].filter((one) => has(twin.words, one)));
+          if (![...words].some((one) => one !== word && has(both, one))) continue;
+          if (![...words].every((one) => has(own.words, one) || has(twin.words, one))) continue;
+          // Before the negation only a subject counts: "Maya and Jo have no tickets", not "Jo has tickets, Maya none".
+          if (denies && i < at && (!HELPER.test(all[at - 1] ?? "") || all.slice(i + 1, at).some((between) => has(both, between)))) continue;
+          // The other fact, turned around as well: "... but not nuts". A limit in other words, "not more than twice a week", is none.
+          const still = denies ? draft.denied : draft.stated;
+          const item = [...twin.words].filter((one) => !has(own.words, one) && !has(still, one));
+          if (draft.facts.some((fact) => fact.denies !== denies && item.some((one) => has(fact.words, one)) && [...fact.words].every((one) => has(own.words, one) || has(twin.words, one)))) return "clear";
+          found = "perhaps";
+        }
+      }
+    }
+  }
+  return found;
 }
 
 function wordCount(text: string) {
