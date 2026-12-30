@@ -15,6 +15,9 @@ const hash = (value: Buffer | string) => createHash("sha256").update(value).dige
 const sensitive =
   /(^|[\\/])(\.env(?:\..*)?|credentials?(?:\..*)?|secrets?(?:\..*)?|id_rsa|id_ed25519|\.ssh|\.aws|host\.sqlite(?:-.*)?|.*\.(?:pem|key|pfx))($|[\\/])/i;
 /** Bounded references only. Project files never become authority or automatic cloud prompt bodies. */
+/** Whether another project's folder holds a path. Most Mac and Windows disks ignore upper and lower case; elsewhere this only refuses more. */
+const holdsAnyCase = (root: string, path: string) =>
+  process.platform === "linux" ? contained(root, path) : contained(root.toLowerCase(), path.toLowerCase());
 export class ProjectContextResolver {
   host: HostDatabase;
   projects: ProjectRegistry;
@@ -59,7 +62,7 @@ export class ProjectContextResolver {
     for (const row of rows) {
       if (row.id === projectId) continue;
       const p = JSON.parse(row.record);
-      if (!contained(p.path, path)) continue;
+      if (!holdsAnyCase(p.path, path)) continue;
       // The project's own files are its own, also when its folder lies in another project or was registered before.
       if (own && contained(own, path) && contained(p.path, own)) continue;
       const scope = envelope?.permitted_resource_scopes.find(
@@ -92,10 +95,19 @@ export class ProjectContextResolver {
       const p = JSON.parse(row.record);
       if (p.path === own) continue;
       if (
-        contained(path, p.path) &&
+        holdsAnyCase(path, p.path) &&
         !envelope?.permitted_resource_scopes.some((scope) => scope.root === p.path)
       )
         throw new Error("Recursive access would include another Project.");
+    }
+  }
+  /** Git works on the whole repository. When that is larger than the project, all of it has to be the project's to use. */
+  assertRepository(projectId: string | null, missionId: string, path: string, envelope: AgenticAuthorizationEnvelope | null, agentId: string | null = null): void {
+    path = noLinks(path);
+    this.assertScan(projectId, missionId, path, envelope, agentId);
+    for (let top = path; ; top = dirname(top)) {
+      if (existsSync(join(top, ".git"))) { if (top !== path) this.assertScan(projectId, missionId, top, envelope, agentId); return; }
+      if (dirname(top) === top) return;
     }
   }
   resolve(

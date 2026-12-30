@@ -1,6 +1,7 @@
 import { missionCommand } from "./commands.server.ts";
 import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
+import { execFileSync } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -382,6 +383,14 @@ test("file steps run in a project that lies in another one, and in a folder that
     for (const [from, file] of [[one.id, join(beside, "b.txt")], [all.id, join(inner, "c.txt")], [one.id, join(outer, "d.txt")],
       // The same places in another spelling: on a Mac /var is /private/var.
       [one.id, join(env.root, "projects", "beside", "f.txt")], [all.id, join(env.root, "projects", "project-h", "g.txt")]] as const) { assert.notEqual(await run(from, file), "completed", file); assert.equal(existsSync(file), false, file); }
+    // On a disk that ignores upper and lower case, another spelling is still the other project's file.
+    if (existsSync(inner.replace("project-h", "PROJECT-H"))) { assert.notEqual(await run(all.id, join(outer, "PROJECT-H", "h.txt")), "completed"); assert.equal(existsSync(join(inner, "h.txt")), false); }
+    // Git works on the whole repository, so in a part of one that holds other projects it stays closed.
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8" });
+    const read = async (action: string) => { const made = await env.command("mission.create", { objective: "Look", mode: "fast", projectId: one.id, approvals: "bypass", steps: [step(action, {}, { maxRetries: 0 })] }); await until(() => ["completed", "failed"].includes(env.view(made.mission.id).state) || env.view(made.mission.id).requests.some((q: Any) => !q.resolvedAt), "the end or a question"); const { state } = env.view(made.mission.id); await env.host.missions.stop(made.mission.id, "workstation").catch(() => {}); return state; };
+    git(outer, "init", "-q"); writeFileSync(join(beside, "secret.txt"), "beside"); git(outer, "add", "beside/secret.txt");
+    for (const action of ["git.status", "git.diff"]) assert.notEqual(await read(action), "completed", action);
+    git(inner, "init", "-q"); assert.equal(await read("git.status"), "completed", "a repository of its own");
     rmSync(inner, { recursive: true }); mkdirSync(join(env.root, "taken")); mkdirSync(inner);
     const again = registry.register("project-h", inner); assert.notEqual(again.id, one.id);
     assert.equal(await run(again.id, join(inner, "e.txt"), [list]), "completed"); assert.equal(existsSync(join(inner, "e.txt")), true);

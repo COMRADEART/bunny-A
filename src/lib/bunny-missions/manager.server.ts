@@ -3737,10 +3737,9 @@ export class MissionManager {
         request.action.startsWith("git.") ||
         request.action === "terminal.exec"
       ) {
-        if (
-          ["filesystem.search", "filesystem.list"].includes(request.action) ||
-          request.action.startsWith("git.")
-        )
+        if (request.action.startsWith("git."))
+          this.projectContext.assertRepository(mission.projectId, mission.id, path, e, this.stepOwner(request.stepId));
+        else if (["filesystem.search", "filesystem.list"].includes(request.action))
           this.projectContext.assertScan(mission.projectId, mission.id, path, e, this.stepOwner(request.stepId));
         else
           this.projectContext.assertResource(
