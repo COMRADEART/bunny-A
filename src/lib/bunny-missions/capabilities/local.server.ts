@@ -51,7 +51,13 @@ export class FilesystemCapability implements CapabilityAdapter {
       // M-A-3 T9R-F02: staged paired-device changes are never listed, read or written by any Mission, bounded or not.
       if (stagingPath(context.dataDirectory, path)) throw new Error("Staged paired-device changes are private Host state.");
       if (!statSync(path).isDirectory()) return fail(`${path} is not a folder.`);
-      const entries = readdirSync(path, { withFileTypes: true }).filter(entry => !context.resourceValidation?.(join(path,entry.name)) && (!privateScope(context) || !privateHostPath(context.dataDirectory, join(path, entry.name)))).slice(0, 500).map((entry) => {
+      const shown = [];
+      // Every check takes a moment, so a big folder is looked at only until the list is full.
+      for (const entry of readdirSync(path, { withFileTypes: true })) {
+        if (shown.length === 500) break;
+        if (!context.resourceValidation?.(join(path, entry.name)) && (!privateScope(context) || !privateHostPath(context.dataDirectory, join(path, entry.name)))) shown.push(entry);
+      }
+      const entries = shown.map((entry) => {
         const full = join(path, entry.name); let bytes: number | null = null;
         try { if (entry.isFile()) bytes = statSync(full).size; } catch { bytes = null; }
         return { name: entry.name, kind: entry.isDirectory() ? "folder" : entry.isFile() ? "file" : "other", bytes };
@@ -291,11 +297,15 @@ export class GitCapability implements CapabilityAdapter {
     const dirs = await this.git(["rev-parse", "--git-dir", "--git-common-dir"], cwd, context, 15_000);
     const [own, common] = dirs.stdout.split(/\r?\n/).filter(Boolean).map((dir) => place(resolve(cwd, dir)));
     if (dirs.exitCode !== 0 || !own || !common) return "Not done: Git did not say where this repository is kept.";
-    if (within(top, own)) return null;
     if (own !== common) {
+      if (!within(join(common, "worktrees"), own)) return "Not done: this folder uses the repository data of another folder.";
       let named = ""; try { named = readFileSync(join(own, "gitdir"), "utf8").trim(); } catch { /* no worktree of Git's */ }
       return named && place(dirname(resolve(own, named))) === place(top) ? null : "Not done: this folder uses the repository data of another folder.";
     }
+    // Objects borrowed from another repository can be read like its own.
+    let borrowed = ""; try { borrowed = readFileSync(join(own, "objects", "info", "alternates"), "utf8"); } catch { /* none */ }
+    for (const line of borrowed.split(/\r?\n/).filter((one) => one && !one.startsWith("#"))) { const why = context.repositoryValidation(resolve(own, "objects", line)); if (why) return why; }
+    if (within(top, own)) return null;
     if ((await this.git(["config", "--file", join(own, "config"), "core.worktree"], cwd, context, 15_000)).exitCode === 0) return null;
     return context.repositoryValidation(basename(own) === ".git" ? dirname(own) : own);
   }

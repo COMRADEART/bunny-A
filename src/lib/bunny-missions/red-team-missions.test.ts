@@ -398,7 +398,7 @@ test("file steps run in a project that lies in another one, and in a folder that
 });
 
 test("git keeps to the project's own repository, refusals say why, and a project around another one can list and search", { timeout: 90_000 }, async () => {
-  const env = await setup(), outer = join(realpathSync.native(env.root), "shared"), mine = join(outer, "mine"), side = join(outer, "side"); for (const folder of [outer, mine, side]) mkdirSync(folder);
+  const env = await setup(), outer = join(realpathSync.native(env.root), "Übung shared"), mine = join(outer, "mine"), side = join(outer, "side"); for (const folder of [outer, mine, side]) mkdirSync(folder);
   const registry = env.host.missions.tasks.projects;
   const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8" });
   const run = async (projectId: string, action: string, params: Any = {}) => {
@@ -419,6 +419,13 @@ test("git keeps to the project's own repository, refusals say why, and a project
     await refused({ command: "git", args: ["commit", "-m", "m"] }, "git as a command", "terminal.exec");
     mkdirSync(join(mine, ".git")); await refused({ message: "m" }, "an empty .git folder"); rmSync(join(mine, ".git"), { recursive: true });
     writeFileSync(join(mine, ".git"), "gitdir: ../.git\n"); await refused({ message: "m" }, "a .git file that leads out"); rmSync(join(mine, ".git"));
+    // A repository made up inside the project whose shared data are the outer one's, or that borrows its objects.
+    mkdirSync(join(mine, ".git", "refs"), { recursive: true }); mkdirSync(join(mine, ".git", "objects")); writeFileSync(join(mine, ".git", "HEAD"), git(outer, "symbolic-ref", "HEAD").replace(/^/, "ref: ")); writeFileSync(join(mine, ".git", "commondir"), "../../.git\n");
+    const forged = await run(one.id, "git.commit", { message: "m" }); assert.equal(forged.state, "failed", "a made-up worktree"); assert.equal(git(outer, "log", "--oneline").trim().split("\n").length, 1); rmSync(join(mine, ".git"), { recursive: true });
+    git(mine, "init", "-q"); writeFileSync(join(mine, ".git", "objects", "info", "alternates"), join(outer, ".git", "objects") + "\n");
+    assert.equal((await run(one.id, "git.diff", { against: git(outer, "rev-parse", "HEAD").trim() })).state, "failed", "borrowed objects"); rmSync(join(mine, ".git"), { recursive: true });
+    // The way out the refusal names is open to Bunny too.
+    const init = await run(one.id, "terminal.exec", { command: "git", args: ["init", "-q"] }); assert.equal(init.state, "completed", init.text.slice(0, 3000)); assert.ok(existsSync(join(mine, ".git"))); rmSync(join(mine, ".git"), { recursive: true });
     // Repositories of their own: also a linked worktree and one whose data lie elsewhere.
     git(mine, "init", "-q"); assert.equal((await run(one.id, "git.status")).state, "completed");
     // Git uses `cwd` only, so nothing else in the request may stand in for it.
@@ -428,6 +435,8 @@ test("git keeps to the project's own repository, refusals say why, and a project
     assert.equal((await run(linked.id, "git.status")).state, "completed", "a linked worktree");
     // Another project's file: a plain no at once, instead of a question that comes back after every answer.
     const file = await run(one.id, "filesystem.read", { path: join(side, "side.txt") }); assert.equal(file.state, "failed"); assert.equal(file.asked, 0); assert.match(file.text, /belongs to the project “side”/);
+    registry.update(two.id, { lifecycle: "ARCHIVED" }, registry.get(two.id).revision);
+    const gone = await run(one.id, "filesystem.read", { path: join(side, "side.txt") }); assert.equal(gone.state, "failed"); assert.match(gone.text, /project “side”, which was removed/);
     const files = (env.host.missions.bus as Any).adapters.get("filesystem"), execute = files.execute.bind(files); let given = "";
     files.execute = async (...args: Any[]) => { const result = await execute(...args); given = JSON.stringify(result.output?.entries ?? result.output?.matches); return result; };
     // The project around them sees its own files, never those of the projects inside.

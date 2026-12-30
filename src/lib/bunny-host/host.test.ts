@@ -241,6 +241,8 @@ test("a long job of another provider ends when nothing is heard of it, and any s
     assert.equal(db.get(id).state, "running", "a tool that writes is a sign of life");
     assert.equal((await ended(id)).stopReason, "Runtime limit reached. No sign of work for 20 minutes."); assert.deepEqual(timers(), [0, 0]);
     host.workQuietMs = 20 * 60_000; const short = start({ override: "claude", constraints: { maxRuntimeMs: 10 * 60_000 } }); assert.deepEqual(timers(), [1, 0], "a short limit is enough"); await host.stop(short);
+    host.missionScopeCheck = () => null; const waiting = start({ constraints: { maxRuntimeMs: 30 * 60_000 } }, { missionId: "m", stepId: "s", executionScope: { access: "read" } });
+    assert.deepEqual(timers(), [1, 0], "a model of this computer may wait for its turn"); await host.stop(waiting);
   } finally { db.close(); }
 });
 test("no limit is left behind when a local answer ends, is stopped, or the Host closes", async () => {

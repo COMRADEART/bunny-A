@@ -478,7 +478,8 @@ export class TaskManager {
     if (!this.takesItsTime(task)) {
       const limit = Math.min(task.maxRuntimeMs ?? 120000, this.missionAttemptRuntimeLimit?.(task) ?? Infinity);
       arm(this.runtimeTimers, limit, "Runtime limit reached.");
-      if (limit > WORK_QUIET_MS) arm(this.quietTimers, this.workQuietMs, `Runtime limit reached. No sign of work for ${WORK_QUIET_MS / 60_000} minutes.`);
+      // A step on a model of this computer may wait long for its turn, and says nothing meanwhile.
+      if (limit > WORK_QUIET_MS && !runsLocally(this.live().find((provider) => provider.id === task.provider), task.model)) arm(this.quietTimers, this.workQuietMs, `Runtime limit reached. No sign of work for ${WORK_QUIET_MS / 60_000} minutes.`);
       return;
     }
     arm(this.runtimeTimers, this.localAnswerLimits.totalMs, `Runtime limit reached. One answer may take ${LOCAL_TOTAL_MS / 60_000} minutes.`);

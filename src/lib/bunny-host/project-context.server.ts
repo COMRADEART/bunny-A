@@ -46,6 +46,11 @@ export class ProjectContextResolver {
       .exec(`CREATE TABLE IF NOT EXISTS project_context_snapshots(id TEXT PRIMARY KEY, project_id TEXT NOT NULL, mission_id TEXT NOT NULL, step_id TEXT NOT NULL, observed_at INTEGER NOT NULL, record TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS project_context_task ON project_context_snapshots(mission_id,step_id,observed_at);`);
   }
+  /** Registered projects, removed ones too, whose folder fits. Compared here: SQLite's lower() knows A to Z only, not "Ü". */
+  private projectRows(fits: (path: string) => boolean): { id: string; path: string; record: string }[] {
+    const rows = this.host.db.prepare("SELECT id,json_extract(record,'$.path') path,record FROM projects WHERE json_valid(record) AND display_name<>''").all() as { id: string; path: unknown; record: string }[];
+    return rows.filter((row): row is { id: string; path: string; record: string } => typeof row.path === "string" && !!row.path && fits(row.path));
+  }
   assertResource(
     projectId: string | null,
     missionId: string,
@@ -61,20 +66,21 @@ export class ProjectContextResolver {
     // M-A-3 T11: a team step may use only its own Agent's scratch; another member's scratch is refused like any Agent's.
     this.workspaces.assertResource(missionId, path, additionalBytes, agentId);
     const own = projectId ? placeOf(this.projects.forExecution(projectId).path) : null;
-    const ancestors: string[] = []; for (let p = path; ; p = dirname(p)) { ancestors.push(p.toLowerCase()); if (dirname(p) === p) break; if (ancestors.length > 128) throw new Error("Path depth bound exceeded."); }
-    const rows = this.host.db.prepare(`SELECT id,record FROM projects WHERE json_valid(record) AND display_name<>'' AND lower(json_extract(record,'$.path')) IN (${ancestors.map(() => "?").join(",")}) ORDER BY length(json_extract(record,'$.path')) DESC LIMIT 101`).all(...ancestors) as { id: string; record: string }[];
+    // The closest project first: it is the one to name.
+    const rows = this.projectRows((place) => holdsAnyCase(place, path)).sort((one, other) => other.path.length - one.path.length);
     if (rows.length > 100) throw new Error("Project identity ambiguity bound exceeded.");
     for (const row of rows) {
       if (row.id === projectId) continue;
       const p = JSON.parse(row.record);
-      if (!holdsAnyCase(p.path, path)) continue;
       // The project's own files are its own, also when its folder lies in another project or was registered before.
       if (own && contained(own, path) && holdsAnyCase(p.path, own)) continue;
       const scope = envelope?.permitted_resource_scopes.find(
         (ref) => ref.root === p.path && ref.identity,
       );
       if (!scope || !p.rootIdentity)
-        throw new ProjectBoundaryError(`Not done: this place belongs to the project “${p.name}”. Choose that project in the chat to work there.`);
+        throw new ProjectBoundaryError(p.lifecycle === "ARCHIVED"
+          ? `Not done: this place belongs to the project “${p.name}”, which was removed. Add its folder again under Projects to work there.`
+          : `Not done: this place belongs to the project “${p.name}”. Choose that project in the chat to work there.`);
       validateIdentity({ path: p.path, identity: p.rootIdentity });
       if (!sameIdentity(scope.identity, rootIdentity(p.path))) throw new Error("Cross-project scope identity is stale.");
     }
@@ -96,14 +102,13 @@ export class ProjectContextResolver {
     )
       throw new Error("Recursive project metadata cannot include private Host or Agent state.");
     if (filtered) return;
-    const roots = this.host.db.prepare("SELECT id,record FROM projects WHERE id IS NOT ? AND json_valid(record) AND display_name<>'' AND (lower(json_extract(record,'$.path'))=? OR instr(lower(json_extract(record,'$.path')),?)=1) LIMIT 101").all(projectId, path.toLowerCase(), path.toLowerCase() + sep) as { id: string; record: string }[];
+    const roots = this.projectRows((place) => holdsAnyCase(path, place)).filter((row) => row.id !== projectId);
     if (roots.length > 100) throw new Error("Recursive Project scope bound exceeded.");
     const own = projectId ? placeOf(this.projects.get(projectId).path) : null;
     for (const row of roots) {
       const p = JSON.parse(row.record);
       if (placeOfProject(p.path) === own) continue;
       if (
-        holdsAnyCase(path, p.path) &&
         !envelope?.permitted_resource_scopes.some((scope) => scope.root === p.path)
       )
         throw new ProjectBoundaryError(`Not done: the project “${p.name}” lies inside this folder. Choose a folder without another project in it.`);
