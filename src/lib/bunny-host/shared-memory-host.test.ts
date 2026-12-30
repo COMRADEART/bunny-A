@@ -701,30 +701,51 @@ test("a correct summary that words a negation differently is delivered with a no
 });
 
 test("no kind of summary may put the \"not\" on the other of two similar facts", async () => {
-  const { revisionLimit } = await import("./revision-limit.ts");
-  const asks = ["Summarize this in 4 to 40 words. Do not add details. ", "Summarize this in 4 to 40 words. ", "Summarize this in at most 40 words. ", "Shorten this to at most 40 words. ", "Rewrite this in 4 to 40 words. "];
-  for (const [notes, wrong, right] of [
+  const { revisionLimit, WORDING_NOTE } = await import("./revision-limit.ts");
+  const asks = ["Summarize this in 3 to 60 words. Do not add details. ", "Summarize this in 3 to 60 words. ", "Summarize this in at most 60 words. ", "Shorten this to at most 60 words. ", "Rewrite this in 3 to 60 words. "];
+  // The notes; drafts that turn a whole fact around; drafts that may do so; correct drafts.
+  const cases: [string, string[], string[], string[]][] = [
     ["The patient is allergic to nuts. The patient is not allergic to milk.",
-      ["The patient is not allergic to nuts, as noted here. The patient is allergic to milk, as is also noted here.", "The patient is allergic to milk but not nuts.", "The patient is allergic to milk.", "The patient isn't allergic to nuts.", "The patient is allergic to nuts and milk."],
-      ["The patient is allergic to nuts but not milk.", "The patient isn't allergic to milk, only to nuts.", "Allergic to nuts, not milk.", "The patient has a nut allergy and may drink milk.", "The patient must not eat nuts. Milk is safe.", "The patient is allergic to nuts and is not allergic to milk.", "The patient is allergic to nuts not milk.", "Unlike milk, nuts cause an allergy.", "The patient is allergic to nuts."]],
-    ["Maya has no tickets. Jo has tickets.", ["Maya and Jo have no tickets.", "Jo has no tickets. Maya has tickets.", "Maya and Jo have tickets."], ["Jo has tickets. Maya has none.", "Jo has tickets and Maya has no tickets.", "Only Jo has tickets.", "Maya doesn't have tickets but Jo does."]],
-    ["Tom paid the rent. Lena did not pay the rent.", ["Tom and Lena did not pay the rent.", "Lena paid the rent."], ["Tom paid the rent; Lena didn't.", "Lena still owes the rent.", "Lena did not pay the rent, but Tom did."]],
-    ["Room A is painted. Room B is not painted.", ["Room B is painted. Room A is not painted."], ["Room A is painted, Room B isn't.", "Only Room A is painted."]],
-    ["The committee approved the budget. The committee did not approve the plan.", ["The committee approved the plan."], ["The committee approved the budget and rejected the plan.", "The budget was approved, the plan was not."]],
-  ] as const)
+      ["The patient is not allergic to nuts, as noted here. The patient is allergic to milk, as is also noted here.", "The patient is allergic to milk but not nuts.", "The patient is allergic to milk.", "The patient isn't allergic to nuts.", "The patient is allergic to nuts and milk."], [],
+      ["The patient is allergic to nuts but not milk.", "The patient isn't allergic to milk, only to nuts.", "Allergic to nuts, not milk.", "The patient has a nut allergy and may drink milk.", "The patient must not eat nuts. Milk is safe.", "The patient is allergic to nuts and is not allergic to milk.", "The patient is allergic to nuts not milk.", "Unlike milk, nuts cause an allergy.", "The patient is allergic to nuts.", "The patient is not allergic to milk and is allergic to nuts."]],
+    ["The patient is allergic to nuts. She is not allergic to milk.", ["The patient is allergic to milk.", "She is allergic to milk, not nuts."], [], ["The patient is allergic to nuts but not to milk."]],
+    ["Maya has no tickets. Jo has tickets.", ["Maya and Jo have no tickets.", "Jo has no tickets. Maya has tickets.", "Maya and Jo have tickets."], [], ["Jo has tickets. Maya has none.", "Jo has tickets and Maya has no tickets.", "Only Jo has tickets.", "Maya doesn't have tickets but Jo does.", "Maya has no tickets and Jo has tickets."]],
+    ["Tom paid the rent. Lena did not pay the rent.", [], ["Tom and Lena did not pay the rent.", "Lena paid the rent."], ["Tom paid the rent; Lena didn't.", "Lena still owes the rent.", "Lena did not pay the rent, but Tom did.", "Lena did not pay the rent and Tom did."]],
+    ["Room A is painted. Room B is not painted.", ["Room B is painted. Room A is not painted."], [], ["Room A is painted, Room B isn't.", "Only Room A is painted.", "Room B is not painted and Room A is painted."]],
+    ["The committee approved the budget. The committee did not approve the plan.", ["The committee approved the plan."], [], ["The committee approved the budget and rejected the plan.", "The budget was approved, the plan was not."]],
+    ["The wall is not safe. The roof is safe.", ["The wall is safe. The roof is not safe."], [], ["The wall is not safe and the roof is safe.", "The roof is safe and the wall is not."]],
+    // Two facts joined by "and", and words like "until" that do not simply deny.
+    ["The old printer does not work. The new printer works.", [], [], ["The old printer does not work and the new printer works."]],
+    ["Weekly meeting. Sales grew in April. Sales did not grow in March. Peter will send the figures on Friday. The hiring plan was not approved. The travel plan was approved.", ["The hiring plan was approved."], [], ["Sales did not grow in March and grew in April. The hiring plan was not approved and the travel plan was approved. Peter will send the figures on Friday."]],
+    ["The meeting did not start until 3 pm. The meeting ended at 5 pm.", [], [], ["The meeting started at 3 pm and ended at 5 pm."]],
+    ["The shop does not open until 10. The shop closes at 18.", [], [], ["The shop opens at 10 and closes at 18."]],
+    ["Payment is not due until May 1. Payment is by card.", [], [], ["Payment is due May 1 by card."]],
+    ["The new office will not open before June. The old office closes in May.", [], [], ["The old office closes in May. The new office opens in June."]],
+    ["Dogs are not allowed inside without a leash. Dogs are allowed in the garden.", [], [], ["Dogs are allowed inside with a leash."]],
+    ["There is no doubt that the project is on track. The project needs two more people.", [], [], ["The project is on track but needs two more people."]],
+    ["The contract is not signed yet. The contract needs a review by Anna.", [], [], ["The contract needs to be signed and needs a review by Anna."]],
+    ["Anna is coming on Friday. Ben isn't coming on Friday. He will come on Monday.", ["Ben is coming on Friday."], [], ["Anna is coming on Friday, Ben is not.", "Anna is coming on Friday and Ben is coming on Monday."]],
+  ];
+  const wrongly: string[] = [];
+  for (const [notes, clear, perhaps, right] of cases)
     for (const ask of asks) {
       const rule = revisionLimit(ask + notes, [])!;
-      for (const text of wrong) { assert.match(rule.problem(text) ?? "", /wrong fact/, ask + text); assert.ok(!rule.shortfall?.(text), text); }
-      for (const text of right) assert.doesNotMatch(rule.problem(text) ?? "", /wrong fact/, ask + text);
+      const told = (text: string) => !/wrong fact/.test(rule.problem(text) ?? "") ? "right" : rule.shortfall?.(text)?.note === WORDING_NOTE ? "perhaps" : "clear";
+      for (const [want, texts] of [["clear", clear], ["perhaps", perhaps], ["right", right]] as const)
+        for (const text of texts) if (told(text) !== want) wrongly.push(`${told(text)}, not ${want}: ${ask}${notes} -> ${text}`);
     }
+  assert.deepEqual(wrongly, []);
   const notes = "The patient is allergic to nuts. The patient is not allergic to milk.";
   const wrong = "The patient is allergic to milk but not nuts.", right = "The patient is allergic to nuts but not milk.";
-  const h = await boot({ replies: [wrong, right, wrong, wrong, wrong, wrong] });
+  const unsure = "Lena paid the rent.";
+  const h = await boot({ replies: [wrong, right, wrong, wrong, wrong, wrong, unsure, unsure, unsure, unsure] });
   try {
-    const told = (rows: Awaited<ReturnType<typeof h.chat>>) => rows.filter(row => row.type === "delta").map(row => row.delta).join("");
-    assert.equal(told(await h.chat("Summarize this in at most 12 words. " + notes, { model: LOCAL })), right);
-    const rows = await h.chat("Summarize this in at most 12 words. " + notes, { model: LOCAL });
-    assert.ok(rows.some(row => row.type === "error"));
-    assert.equal(told(rows), "");
+    const ask = async (text: string) => {
+      const rows = await h.chat("Summarize this in at most 12 words. " + text, { model: LOCAL });
+      return { text: rows.filter(row => row.type === "delta").map(row => row.delta).join(""), failed: rows.some(row => row.type === "error") };
+    };
+    assert.deepEqual(await ask(notes), { text: right, failed: false });
+    assert.deepEqual(await ask(notes), { text: "", failed: true });
+    assert.deepEqual(await ask("Tom paid the rent. Lena did not pay the rent."), { text: `${unsure}\n\n${WORDING_NOTE}`, failed: false });
   } finally { await h.close(); }
 });
