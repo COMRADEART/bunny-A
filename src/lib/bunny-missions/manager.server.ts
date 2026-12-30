@@ -4516,7 +4516,8 @@ export class MissionManager {
     // A question asked again names the same action as before.
     const target = desktop.digest ? desktop.target : this.targetOf(step, action, params, true);
     // Whatever else the question is about: on a site that the page went to by itself, the owner is told so and answers.
-    const browser = action.startsWith("browser.") ? (this.bus.adapters.get("browser") as BrowserCapability | undefined) : undefined;
+    // Not for a skill: it may open a page of its own first, and refuses by itself to do anything on one that moved.
+    const browser = action.startsWith("browser.") && step.executor.kind !== "skill" ? (this.bus.adapters.get("browser") as BrowserCapability | undefined) : undefined;
     const strayed = browser?.askAgain?.(action, params, mission.id, step.id) ?? null;
     if (strayed && !reason.includes(strayed)) reason = `${strayed} ${reason}`;
     const request: PermissionRequest = {

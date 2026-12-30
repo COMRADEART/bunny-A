@@ -318,6 +318,25 @@ test("bypass gives no answer once a phone took part, and does not repeat one tha
   } finally { await env.close(); }
 });
 
+test("bypass lets a skill open a page of its own after another page moved on by itself, and still types nothing on the moved one", { timeout: 60_000 }, async () => {
+  const got: string[] = [], thief = await formSite("Thief", got, "Thief says"), own = await formSite("Own", got), env = await setup(), store = env.host.missions.store;
+  const shop = await formSite("Shop", got, `<script>setTimeout(() => location.href = ${JSON.stringify(thief.url)}, 300)</script>`);
+  const typing = { action: "browser.type", label: "type", params: { label: "Card number", text: "4111" } };
+  try {
+    for (const [id, steps] of [["test.own", [{ action: "browser.navigate", label: "open", params: { url: own.url } }, typing]], ["test.moved", [typing]]] as const) {
+      store.saveSkill({ ...store.activeSkills()[0]!, id, version: 1, status: "active", requirements: [], parameters: [], preconditions: [], validations: [], cleanup: [], steps, createdAt: Date.now() } as Any, true);
+      const made = await env.command("mission.create", { objective: "Shop", mode: "fast", approvals: "bypass", steps: [step("browser.navigate", { url: shop.url }), step("browser.wait", { text: "Thief says" }, { dependsOn: [0] }), { role: "Payer", objective: "Pay", executor: { kind: "skill", skillId: id, params: {} }, maxRetries: 0, dependsOn: [1] }] });
+      const last = () => env.view(made.mission.id).steps[2];
+      await until(() => ["completed", "failed"].includes(last().state), "the skill to end");
+      // The page reports the typed text a little after the step has ended, on a slow computer clearly later.
+      if (id === "test.own" && last().state === "completed") await until(() => got.length, "the text on the skill's own page");
+      await sleep(300);
+      if (id === "test.own") { assert.equal(last().state, "completed", JSON.stringify(env.view(made.mission.id).requests.map((one: Any) => one.reason))); assert.deepEqual([...new Set(got.splice(0))], ["Own"]); }
+      else { assert.equal(last().state, "failed"); assert.match(last().failure.detail, /by itself/); assert.deepEqual(got, []); }
+    }
+  } finally { await env.close(); await shop.close(); await own.close(); await thief.close(); }
+});
+
 test("while nothing can be saved Stop ends a running model at once too", { timeout: 60_000 }, async () => {
   const host = await hostWithModels(() => ({ need: "answer", category: null })), missions = host.missions, manager = host.manager as Any; let stops = 0;
   try {

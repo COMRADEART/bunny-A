@@ -741,6 +741,12 @@ extension Test {
     let odd = load(#"{"notchEdge":"Left","notchTheme":7,"macNotices":true,"later":1}"#)
     precondition(odd.edge == .left && odd.notchTheme == "Orbit" && odd.macNotices)
     precondition(load("not json").edge == .top && load("not json").approvalMode == .ask)
+    // There, but not to be opened: also then the careful mode. Only without any file it is the standard one.
+    precondition(load(#"{"approvalMode":"ask"}"#).approvalMode == .ask)
+    try! FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+    precondition(AppConfiguration.load().approvalMode == .ask, "a config.json that cannot be opened")
+    try! FileManager.default.removeItem(at: file)
+    precondition(AppConfiguration.load().approvalMode == .bypass)
     precondition(load(#"{"approvalMode":"later"}"#).approvalMode == .ask && load(#"{"approvalMode":"auto"}"#).approvalMode == .auto && old.approvalMode == .bypass)
     var on = AppConfiguration(); on.macNotices = true; on.save()
     precondition(AppConfiguration.load().macNotices)
