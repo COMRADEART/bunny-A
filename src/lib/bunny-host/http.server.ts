@@ -5,7 +5,7 @@ import { DATA_CATEGORIES, ROUTING_MODES } from "./ma4/hybrid.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { spawn } from "node:child_process";
 import { randomBytes, createHash, timingSafeEqual, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { HostDatabase } from "./persistence.server.ts";
 import { TaskManager, type ManagerOptions } from "./manager.server.ts";
@@ -271,6 +271,8 @@ async function body(request: IncomingMessage, limit = 4_000_000) {
 }
 // charset is explicit: Windows PowerShell 5.1 (the native Island) otherwise decodes JSON as Latin-1.
 /** Responses addressed to an authenticated paired device (M-A-3 T9R-F01 review-listing redaction). */
+/** Every field of a phone's request is looked up in the tasks; no command of a phone has nearly as many. */
+const MAX_DEVICE_FIELDS = 50;
 const DEVICE_RESPONSES = new WeakSet<ServerResponse>();
 function json(response: ServerResponse, value: unknown, status = 200, headers: Record<string, string> = {}) {
   // M-A-3 T9R-F01: a paired device never receives the workstation's review listings, whatever surface carries them.
@@ -467,7 +469,11 @@ async function openHost(
 ) {
   const paths = hostStatePaths(options.dataDirectory);
   const dataDirectory = paths.data;
-  if (!paths.installed) mkdirSync(dataDirectory, { recursive: true });
+  if (!paths.installed) {
+    mkdirSync(dataDirectory, { recursive: true, mode: 0o700 });
+    // The chats and files in it are the owner's: other accounts on this computer do not read them, also in an older folder.
+    if (process.platform !== "win32" && statSync(dataDirectory).mode & 0o077) chmodSync(dataDirectory, 0o700);
+  }
   const credentialPath = paths.credentials;
   let saved: { token: string } | null = null;
   if (existsSync(credentialPath)) {
@@ -1989,7 +1995,9 @@ async function openHost(
       return json(res, { error: "Host header rejected." }, 403);
     if (req.headers.origin || req.headers["sec-fetch-site"] === "cross-site")
       return json(res, { error: "Use the authenticated same-origin application bridge." }, 403);
-    const path = new URL(req.url ?? "/", `http://${host}`);
+    const address = req.url ?? "/";
+    if (!URL.canParse(address, `http://${host}`)) return json(res, { error: "Invalid address." }, 400);
+    const path = new URL(address, `http://${host}`);
     if(path.pathname === "/health" && req.method === "GET") return json(res,{app:"Bunny-A",instanceId:manager.instanceId,pid:process.pid,...containment.snapshot(),
       });
     // M-A-3 T9R-F02 (D4): only an exact "Bearer <credential>" header authenticates; a bare or other-scheme value is no credential.
@@ -2002,13 +2010,17 @@ async function openHost(
     if(path.pathname === "/pair" && req.method === "POST") {
       if(!containment.allows("http")) return json(res,{error:new HostUnavailableError().message},503);
       const key=String(req.headers["x-bunny-pair-client"] ?? "bridge").slice(0,80);const now=Date.now();
-      if(clientAttempts.blocked(key,now) || globalAttempts.blocked("*",now)) return json(res,{error:"Pairing attempts limited. Try again later."},429);
+      if(clientAttempts.blocked(key,now)) return json(res,{error:"Pairing attempts limited. Try again later."},429);
       const reject=(status:number,error:string)=>{clientAttempts.fail(key,now);globalAttempts.fail("*",now);return json(res,{error},status);};
       try {
         const input=await body(req);
         // The request body may finish after the code expires. Check at redemption.
         const redeemedAt = Date.now();
-        if(!pairing || pairing.expiresAt <= redeemedAt || !equal(hash(text(input.code,100)),pairing.codeHash)) return reject(403,"Invalid or expired pairing code.");
+        if(!pairing || pairing.expiresAt <= redeemedAt || !equal(hash(text(input.code,100)),pairing.codeHash)) {
+          // Only a wrong code meets the limit for everyone: strangers who guess do not lock out the owner's phone.
+          if(globalAttempts.blocked("*",now)) return json(res,{error:"Pairing attempts limited. Try again later."},429);
+          return reject(403,"Invalid or expired pairing code.");
+        }
         const deviceToken=randomBytes(32).toString("base64url");const id=randomUUID();
         registerDiagnosticSecret(deviceToken);
         db.db.prepare("INSERT INTO devices VALUES(?,?,?,?,NULL)").run(id,text(input.name,100),hash(deviceToken),redeemedAt);
@@ -2295,6 +2307,7 @@ async function openHost(
       if (device) assertDeviceAction(action);
       const data = record(input.data ?? {});
       given = data;
+      if (device && Object.keys(data).length > MAX_DEVICE_FIELDS) throw new CommandRefusedError("The request has too many fields.");
       // Whatever a phone may do with a task, it never does it with a run of a research, also when it knows its id.
       if (device && Object.values(data).some((value) => typeof value === "string" && value.length <= 200 && db.ofResearch(value)))
         throw new WorkstationRequiredError("Research on the web stays on the workstation.");

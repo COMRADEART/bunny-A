@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A refused change to a project no longer stops Bunny:** a line break in the description, too many tags or an old window made the Host refuse all new work until a restart. Now only that change is refused, with the reason, and a description may have several lines.
+- **Phones and Missions:** a paired phone no longer receives what you asked in a Mission, the files and chat you added to it, or what the models answered. It still shows the name, the state, the roles of the steps and checked results.
+- **Private data folder:** other accounts on the same Mac can no longer open Bunny's data folder. Wrong pairing codes from strangers no longer lock out your phone.
 - **Watch Bunny browse (Mac):** **Tasks & Agents > Browser** shows the page Bunny has open for a Mission or Connected Task, its address and every step, with **Stop**. Pictures are kept in memory only, never saved, and paired phones cannot see them.
 - **Summaries of very short notes no longer end in an error:** when the notes hold too little for the word count you asked for, Bunny corrects in small steps, removes an empty closing line, and at worst gives the shorter summary and says why.
 - **Today's prices and opening hours are looked up:** "How much is a ticket to the museum today?" goes to Research instead of being answered from the memory of the model. For other places, fares and prices on one day, the local model is asked what the question is about; questions about people, apps, games and your own matters are meant to stay in the chat.

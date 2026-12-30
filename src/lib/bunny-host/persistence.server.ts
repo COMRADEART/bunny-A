@@ -13,6 +13,12 @@ const OUTCOME_COLUMNS: [string, string][] = [
 ];
 const median = (values: number[]) => { if (!values.length) return null; const sorted = [...values].sort((a, b) => a - b); const middle = Math.floor(sorted.length / 2); return sorted.length % 2 ? sorted[middle] : Math.round((sorted[middle - 1] + sorted[middle]) / 2); };
 
+/** SQLite and the file system name their faults with a code; a refused or invalid input has none of these. */
+const DISK_FAULTS = new Set(["ENOSPC", "EDQUOT", "EIO", "EROFS", "EMFILE", "ENFILE"]);
+function storageFault(error: unknown): boolean {
+  const code = String((error as { code?: unknown } | null)?.code ?? "");
+  return code.startsWith("ERR_SQLITE") || DISK_FAULTS.has(code);
+}
 export class HostDatabase {
   db: DatabaseSync;
   constructor(path: string) {
@@ -59,7 +65,8 @@ export class HostDatabase {
     try {this.db.exec("BEGIN IMMEDIATE");started=true;const result=work();this.db.exec("COMMIT");return result;}
     catch(error) {
       if(started) try {this.db.exec("ROLLBACK");} catch(rollback) {const fatal=new AggregateError([error,rollback],"SQLite transaction and rollback failed; Host integrity requires recovery.");this.onFailure?.(fatal,true);throw fatal;}
-      this.onFailure?.(error,false);throw error;
+      // Taken back in full: only a fault of the storage itself says that it cannot be relied on, not a refused input.
+      if(storageFault(error)) this.onFailure?.(error,false);throw error;
     }
   }
   event(type: string, taskId: string | null, detail: string, missionId: string | null = null): HostEvent {

@@ -79,7 +79,7 @@ What stays possible: a page can state something false, and a search can carry th
 
 ## Remote devices
 
-Unchanged authentication (paired, hashed, revocable device token). Mission actions a device may call: `mission.create` (no explicit graphs), `mission.get`, `mission.approve`, `mission.start`, `mission.respond`, `mission.stop`, `inbox.ack`. Workstation-only: `mission.configure`, `mission.retry`, `mission.replan/plan`, all `capability.*`, `skill.*`, `trigger.*`. A phone approves exactly the persisted requested scope; caller-supplied roots/session authority are ignored. Serialized HTTP approvals and remote audit provenance are tested in `capabilities.test.ts`; no provider is started by that test.
+Unchanged authentication (paired, hashed, revocable device token). Mission actions a device may call: `mission.get`, `mission.approve`, `mission.start`, `mission.respond`, `mission.stop`, `inbox.ack`. Workstation-only: `mission.configure`, `mission.retry`, `mission.replan/plan`, all `capability.*`, `skill.*`, `trigger.*`. A phone approves exactly the persisted requested scope; caller-supplied roots/session authority are ignored. Serialized HTTP approvals and remote audit provenance are tested in `capabilities.test.ts`; no provider is started by that test.
 
 ## Browser Runtime isolation
 

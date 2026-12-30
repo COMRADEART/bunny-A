@@ -348,7 +348,8 @@ stay on your computer.
 The answer to a chat you started on a phone also appears on that phone, when a model stored on your computer wrote it. The answers to your
 chats on the computer, to chats of other phones and to research stay on the computer. A paired phone can follow and stop those too, but it does not see
 what was asked in them. It does see the names of your Missions with
-their steps and agents, and of goals, schedules and monitors. A phone can
+the roles of their steps, their agents and their checked results, and of goals, schedules and monitors. What you asked in a Mission, the
+files you added to it and what the models answered stay on the computer. A phone can
 approve its own requests only; you can approve all of them on the computer. Each phone sees the SkyDives it started itself, also in the
 SkyDive folder of SkyDrive. It does not see the Goals folder. The rest of SkyDrive is shared with every paired phone. After you pair a phone again it no longer shows its earlier answers.
 
