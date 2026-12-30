@@ -369,8 +369,9 @@ const PRONOUN = /^(?:he|she|it|they)$/;
 /** What a text states and what it denies, clause by clause. Words that could belong to either are in both sets and in no fact. `known` holds the words of the notes, for a draft. */
 function factsOf(text: string, known?: ReadonlySet<string>) {
   const facts: { denies: boolean; all: string[]; at: number; words: Set<string>; clause: string; who: string[] }[] = [];
-  // Whom "she" can mean: what the last two sentences that name somebody are about.
-  let named: string[][] = [];
+  // Whom "she" can mean: the last one named. After "Tom does not eat meat. Lena eats meat." it can be either, both say
+  // the same kind of thing; after "Leni may not go home. Karl feels better." it is Karl.
+  let named: { subject: string[]; rest: Set<string> }[] = [];
   const stated = new Set<string>(), denied = new Set<string>();
   const unclear = (words: readonly string[]) => { for (const word of words.filter(isContent)) { stated.add(word); denied.add(word); } };
   const parts = text
@@ -404,11 +405,13 @@ function factsOf(text: string, known?: ReadonlySet<string>) {
       let all: string[] = clause.match(/[\p{L}\d]+/gu) ?? [];
       if (!all.length) continue;
       if (k === clauses.length - 1 && parts[n + 1] === "?") { unclear(all); continue; } // a question states nothing
-      const who = PRONOUN.test(all[0]!) ? named.flat() : [];
+      const who = PRONOUN.test(all[0]!)
+        ? named.filter((one) => one === named.at(-1) || [...one.rest].some((word) => has(named.at(-1)!.rest, word))).flatMap((one) => one.subject)
+        : [];
       if (!k && !who.length && (n === 0 || /[.!?\n]/.test(parts[n - 1]!)) && !PRONOUN.test(all[0]!)) {
         const helper = all.findIndex((word) => HELPER.test(word));
         const subject = helper < 0 ? all.filter(isContent).slice(0, 2) : all.slice(0, helper).filter(isContent);
-        if (subject.length) named = [...named.slice(-1), subject];
+        if (subject.length) named = [...named.slice(-1), { subject, rest: new Set(all.filter((word) => isContent(word) && !subject.includes(word))) }];
       }
       let at = all.findIndex((word) => NEGATION.test(word));
       // "May not eat nuts, eggs or milk": the rest of a list belongs to the denial, or not.
