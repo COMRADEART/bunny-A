@@ -79,7 +79,11 @@ export class SuggestionStore {
     const id = randomUUID();
     const added = this.db.prepare("INSERT OR IGNORE INTO suggestions(id,said,text,mission_id,about,local_only,open,created_at) VALUES(?,?,?,?,?,?,1,?)")
       .run(id, memoryHash("", input.text), input.text, input.missionId, input.about, input.localOnly ? 1 : 0, now);
-    if (!added.changes) return null;
+    if (!added.changes) {
+      // Said again with Local only: from now on it stays on this computer.
+      if (input.localOnly) this.db.prepare("UPDATE suggestions SET local_only=1 WHERE said=?").run(memoryHash("", input.text));
+      return null;
+    }
     for (const old of this.open().slice(MOST_SUGGESTIONS)) this.db.prepare("DELETE FROM suggestions WHERE id=?").run(old.id);
     return { id, ...input, createdAt: now };
   }

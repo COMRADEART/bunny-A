@@ -296,6 +296,11 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /\bxai-[A-Za-z0-9]{20,}/,
   /\bBearer\s+\S{8,}/i,
   /\b(?:api[_-]?key|apikey|access[_-]?key|client[_-]?secret|password|passwd|pwd|secret|token)\s*[:=]/i,
+  // In plain words: "the wifi password is Sommer2026!", "Passwort: ...", "my PIN is 4711", "password hunter2".
+  /\b(?:passwort|kennwort|passcode|passphrase|cvc|cvv)\s*[:=]/i,
+  /\b(?:api[ _-]?key|access[ _-]?key|client[ _-]?secret|pass(?:word|code|phrase|wort)|passwd|pwd|kennwort|secret|token)\s+(?:is|was|ist|lautet)\s*:?\s*["'“„]?(?=\S*[\d!@#$%^&*])\S{5,}/i,
+  /\b(?:password|passwort|kennwort|passcode)\s+(?=\S*\d)(?=\S*[a-z])\S{6,}/i,
+  /\b(?:pin|cvc|cvv)(?:[ -]?(?:code|number|nummer))?(?:\s+(?:is|ist|lautet)|\s*[:=])?\s+\d{3,8}\b/i,
   /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,
   /\bgh[pousr]_[A-Za-z0-9]{20,}/,
   /\bgithub_pat_[A-Za-z0-9_]{20,}/,
@@ -308,7 +313,14 @@ const SECRET_PATTERNS: readonly RegExp[] = [
 ];
 
 /** True when text contains something shaped like a credential; such text is never sent to a hosted service. */
-export const looksSecret = (text: string) => SECRET_PATTERNS.some((pattern) => pattern.test(text));
+/** A payment card number: 13 to 19 digits in groups that pass the check every card number passes. */
+const cardNumber = (text: string) =>
+  [...text.matchAll(/(?<![\d.,-])[3-6]\d{3}(?:[ -]?\d{4}){2}(?:[ -]?\d{1,7})(?![\d.,]*\d)/g)].some(([found]) => {
+    const digits = found.replace(/\D/g, "");
+    const sum = [...digits].reverse().reduce((total, digit, at) => { const twice = Number(digit) * (at % 2 ? 2 : 1); return total + (twice > 9 ? twice - 9 : twice); }, 0);
+    return digits.length >= 13 && digits.length <= 19 && sum % 10 === 0;
+  });
+export const looksSecret = (text: string) => SECRET_PATTERNS.some((pattern) => pattern.test(text)) || cardNumber(text);
 
 /**
  * Builds the only state Jev may receive: minimal structured metadata by

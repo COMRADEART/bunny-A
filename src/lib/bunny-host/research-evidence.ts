@@ -1,3 +1,4 @@
+import { changedFigure } from "./figures.ts";
 import type { Finding, Research } from "./research.server.ts";
 
 /** These checks can flag a mismatch. Lexical similarity cannot verify an inference. */
@@ -49,6 +50,17 @@ function mismatch(a: ReturnType<typeof signature>, b: ReturnType<typeof signatur
   );
 }
 
+/** Pairs that turn a finding around. Only the plain cases: one side in the passages, only the other one in the answer. */
+const OPPOSITES: [RegExp, RegExp][] = [
+  [/\b(?:rais(?:es?|ed|ing)|increas(?:es?|ed|ing)|gr[eo]ws?|rises?|rose)\b/i, /\b(?:reduc(?:es?|ed|ing)|decreas(?:es?|ed|ing)|lower(?:s|ed|ing)?|falls?|fell|shr[aiu]nks?)\b/i],
+  [/\bmore than\b/i, /\b(?:less|fewer) than\b/i],
+  [/\bat least\b/i, /\b(?:at most|no more than|up to|maximum)\b/i],
+  [/\bsafe\b/i, /\b(?:unsafe|dangerous|harmful)\b/i],
+  [/\bbefore\b/i, /\bafter\b/i],
+];
+const opposite = (source: string, text: string) =>
+  OPPOSITES.some((pair) => [pair, [pair[1], pair[0]] as const].some(([one, other]) => one.test(source) && !other.test(source) && other.test(text) && !one.test(text)));
+
 export function evidenceFor(
   research: Pick<Research, "answer" | "findings" | "question" | "createdAt">,
 ): ClaimEvidence[] {
@@ -82,6 +94,9 @@ export function evidenceFor(
       warnings.add("Check relevance to the question.");
     if ([...said.numbers].some((n) => !cited.some((source) => source.numbers.has(n))))
       warnings.add("A number in the answer is missing from the cited passages.");
+    const passages = cited.map((source) => source.row.quote).join("\n");
+    if (!exact && (changedFigure(passages, prose) || opposite(passages, prose)))
+      warnings.add("Check the wording or figures against the passage.");
     for (const source of cited) {
       const day = source.row.published;
       if (day && day > date) warnings.add("Publication date is in the future.");

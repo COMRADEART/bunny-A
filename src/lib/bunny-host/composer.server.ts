@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { SkyDriveVault } from "./skydrive.server.ts";
 import type { Exchange } from "./request-need.server.ts";
@@ -85,6 +85,13 @@ const MAX_ATTACHMENTS = 4;
 const MAX_ATTACHMENT_BYTES = 6 * 1024;
 const MAX_TOTAL_CONTEXT_BYTES = 18 * 1024;
 const BLOCKED_BASENAMES = new Set([".env", ".env.local", ".env.production", "credentials.json", "id_rsa", "id_ed25519"]);
+const SECRET_FILE = /^(?:\.(?:npmrc|yarnrc\.yml|netrc|git-credentials|envrc|pgpass|htpasswd|pypirc)$|_netrc$|\.env(?:\.|$)|id_(?:rsa|dsa|ecdsa|ed25519)|service[-_]account)|(?:^|[._-])(?:secrets?|credentials?|passwords?)(?:[_-]\w+|\.(?:prod|production|dev|development|test|staging|local))*(?:\.(?:json|ya?ml|toml|ini|txt|env|conf|cfg|properties|csv))?$/;
+const SECRET_FOLDERS = new Set([".aws", ".ssh", ".gnupg", ".kube", ".docker"]);
+/** Files made to hold keys. `path` is relative to the project; code about secrets ("secret-store.ts") is not one of them. */
+const isSecretFile = (path: string) => {
+  const parts = path.toLowerCase().split(/[\\/]/), name = parts.pop()!;
+  return BLOCKED_BASENAMES.has(name) || SECRET_FILE.test(name) || parts.some((part) => SECRET_FOLDERS.has(part));
+};
 const BLOCKED_EXTENSIONS = new Set([".pem", ".key", ".p12", ".pfx", ".jks", ".sqlite", ".db", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov", ".zip", ".dmg", ".exe", ".dll", ".dylib", ".bin"]);
 const IGNORED_DIRS = new Set([".git", "node_modules", "dist", "build", ".next", "target", "__pycache__", ".venv", ".idea"]);
 
@@ -94,6 +101,15 @@ function isSafeTextBuffer(buf: Buffer): boolean {
     if (sample[i] === 0) return false;
   }
   return true;
+}
+
+/** Only the start of a file is attached, so only that is read: a log can be larger than the memory. */
+function readStart(path: string, bytes: number): Buffer {
+  const file = openSync(path, "r");
+  try {
+    const buffer = Buffer.alloc(bytes);
+    return buffer.subarray(0, readSync(file, buffer, 0, bytes, 0));
+  } finally { closeSync(file); }
 }
 
 function truncateContent(text: string, maxBytes: number): { content: string; truncated: boolean; bytes: number; lines: number } {
@@ -172,7 +188,9 @@ export function parseSlashAndMentions(raw: string, fallbackMode: ComposerMode = 
   const seen = new Set<string>();
   const mentionRe = /@(skydrive|project|file):([^\s,;'"<>]+)/gi;
   let m: RegExpExecArray | null;
-  while ((m = mentionRe.exec(body)) !== null) {
+  // A quoted line is somebody else's text: what it names is not attached.
+  const own = body.replace(/^\s*>.*$/gm, "");
+  while ((m = mentionRe.exec(own)) !== null) {
     const token = `@${m[1].toLowerCase()}:${m[2]}`;
     if (!seen.has(token)) {
       seen.add(token);
@@ -286,7 +304,7 @@ function resolveProjectFile(relPath: string, project: ComposerProjectRef | null)
   }
   const base = basename(cleanRel).toLowerCase();
   const ext = extname(cleanRel).toLowerCase();
-  if (BLOCKED_BASENAMES.has(base) || base.startsWith(".env.") || BLOCKED_EXTENSIONS.has(ext)) {
+  if (isSecretFile(cleanRel) || BLOCKED_EXTENSIONS.has(ext)) {
     return {
       ref,
       kind: "file",
@@ -336,7 +354,7 @@ function resolveProjectFile(relPath: string, project: ComposerProjectRef | null)
     const targetReal = realpathSync(candidate);
     const targetName = basename(targetReal).toLowerCase();
     const outside = !targetReal.startsWith(rootReal + sep);
-    if (outside || BLOCKED_BASENAMES.has(targetName) || targetName.startsWith(".env.") || BLOCKED_EXTENSIONS.has(extname(targetName))
+    if (outside || isSecretFile(relative(rootReal, targetReal)) || BLOCKED_EXTENSIONS.has(extname(targetName))
       || [cleanRel, relative(rootReal, targetReal)].some((path) => path.split(/[\\/]/).some((segment) => segment.toLowerCase() === ".git"))) {
         return {
           ref,
@@ -366,7 +384,7 @@ function resolveProjectFile(relPath: string, project: ComposerProjectRef | null)
         error: "Target is not a regular file.",
       };
     }
-    const buf = readFileSync(candidate);
+    const buf = readStart(candidate, MAX_ATTACHMENT_BYTES + 1024);
     if (!isSafeTextBuffer(buf)) {
       return {
         ref,

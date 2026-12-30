@@ -78,7 +78,7 @@ import { noteFrom, parseLayer, parseScope, rank, render, withoutOverruled, type 
 import { localEmbed, memoryBlock, SharedMemory, withMemory } from "./shared-memory.server.ts";
 import { driveForDevice, type DeviceDrive } from "./device-skydrive.ts";
 import { SkyDriveError, SKYDRIVE_MAX_FILE_BYTES, SkyDriveVault, skyDriveRootFor } from "./skydrive.server.ts";
-import { ollamaBaseUrl, onThisMachine, CHAT_IDLE_MS, idleAbort, selectOllamaModel, usableLocalModels, leastThinking, runsOnThisMachine } from "./ollama-local.server.ts";
+import { ollamaBaseUrl, onThisMachine, CHAT_IDLE_MS, idleAbort, selectOllamaModel, usableLocalModels, leastThinking, repeats, runsOnThisMachine } from "./ollama-local.server.ts";
 import { remoteReadiness } from "./remote-readiness.server.ts";
 import { parseSectionTags, stateDelta, STATE_SECTIONS_HEADER } from "./state-delta.ts";
 import { MAX_RUNNING_DIVES, SkyDiveEngine } from "./skydive.server.ts";
@@ -2222,6 +2222,8 @@ async function openHost(
           let inputTokens = 0;
           let outputTokens = 0;
           let finalModel = chosenModel;
+          // Only an answer with a real end is a finished one; a broken-off one says so instead of `done`.
+          let finished = false, broken: string | null = null, said = "", looked = 0;
           const consume = (line: string) => {
             if (!line.trim()) return;
             try {
@@ -2229,21 +2231,27 @@ async function openHost(
                 model?: string;
                 message?: { content?: string; thinking?: string };
                 done?: boolean;
+                done_reason?: string;
                 load_duration?: number;
                 prompt_eval_count?: number;
                 eval_count?: number;
                 error?: string;
               };
               if (part.error) {
-                emitLine({ type: "error", error: localModelProblem(part.error) ?? part.error });
+                broken ??= localModelProblem(part.error) ?? part.error;
                 return;
               }
               if (part.model) finalModel = part.model;
               if (part.message?.content) firstTokenAt ??= Date.now();
               if (typeof part.load_duration === "number") loadMs = part.load_duration / 1e6;
               if (part.message?.thinking && thinkEnabled) emitLine({ type: "thinking", delta: part.message.thinking });
-              if (part.message?.content) emitLine({ type: "delta", delta: part.message.content });
+              if (part.message?.content) {
+                said += part.message.content;
+                emitLine({ type: "delta", delta: part.message.content });
+              }
               if (part.done) {
+                finished = true;
+                if (part.done_reason === "length") broken ??= "The answer reached the length limit of the model and breaks off here.";
                 inputTokens = part.prompt_eval_count ?? 0;
                 outputTokens = part.eval_count ?? 0;
                 tokenUse.add("chat", inputTokens, outputTokens);
@@ -2263,11 +2271,24 @@ async function openHost(
                 consume(buf.slice(0, nl));
                 buf = buf.slice(nl + 1);
               }
+              if (said.length - looked >= 400) {
+                looked = said.length;
+                if (repeats(said)) broken ??= "The model kept repeating itself, so Bunny stopped it.";
+              }
+              if (broken) break; // leaving closes the connection, which stops the model
             }
             buf += decoder.decode();
-            consume(buf);
+            if (!broken) consume(buf);
           } finally {
             await reader.cancel().catch(() => {});
+          }
+          if (!finished) broken ??= "The model stopped in the middle of the answer.";
+          if (!said.trim()) broken ??= "The model gave no answer. Try again, or choose another model.";
+          if (broken) {
+            emitLine({ type: "error", error: broken });
+            res.end();
+            learnFromChat(rawText, input.localOnly === true);
+            return;
           }
           emitLine({
             type: "done",
@@ -2941,6 +2962,7 @@ async function openHost(
             const scope = lotus.get(id)?.scope;
             if (!lotus.forget(id)) throw new CommandRefusedError("That memory no longer exists.");
             categories.release(id);
+            db.forgetTraces();
             manager.emit(db.event("lotus.forgotten", null, `Forgot a memory in ${scope}, with every earlier revision.`));
             break;
           }

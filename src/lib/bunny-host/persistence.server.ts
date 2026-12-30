@@ -24,7 +24,7 @@ export class HostDatabase {
   constructor(path: string) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
-    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
+    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;
       CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, record TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, record TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events(sequence INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, type TEXT NOT NULL, task_id TEXT, detail TEXT NOT NULL);
@@ -56,6 +56,8 @@ export class HostDatabase {
   projects(): Project[] { return (this.db.prepare("SELECT record FROM projects").all() as { record: string }[]).map(row => JSON.parse(row.record) as Project); }
   get(id: string): OrchTask { const row = this.db.prepare("SELECT record FROM tasks WHERE id=?").get(id) as { record: string } | undefined; if (!row) throw new Error("Unknown task."); return JSON.parse(row.record) as OrchTask; }
   inserted = 0;
+  /** What was just deleted also leaves the write-ahead file. With another reader it stays there until the next time. */
+  forgetTraces() { try { this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); } catch { /* tried again with the next one */ } }
   onFailure: ((error:unknown,rollbackFailed:boolean)=>void)|null=null;
   /** Sees every event once, but often inside a transaction that may still be taken back: only take a note here. */
   onEvent: ((event: HostEvent) => void) | null = null;

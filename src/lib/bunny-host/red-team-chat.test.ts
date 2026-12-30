@@ -1,0 +1,144 @@
+import assert from "node:assert/strict";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { performance } from "node:perf_hooks";
+import test from "node:test";
+import { changedFigure } from "./figures.ts";
+import { hostWithModels } from "./host-with-models.fixture.ts";
+import { looksSecret } from "./intelligence.ts";
+import { reportCalculation } from "./report-calculation.ts";
+import { evidenceFor } from "./research-evidence.ts";
+import { HostDatabase } from "./persistence.server.ts";
+import { SuggestionStore } from "./suggestions.server.ts";
+import { revisionLimit, WORDING_NOTE } from "./revision-limit.ts";
+import { prepareComposerPrompt } from "./composer.server.ts";
+
+/** Attacks of the red team of 2026-12-30 on the chat, the memory, summaries and research that once worked. */
+
+const NOTES = "Anna takes 5 mg ramipril in the morning and 10 mg in the evening. She must not take ibuprofen. The next blood test is on March 3.";
+
+test("a summary with another dose, unit, date or without the not is tried again, and at worst handed over with the note", () => {
+  const good = "Anna takes 5 mg ramipril in the morning and 10 mg in the evening. She must not take ibuprofen. The next blood test is on March 3.";
+  const wrong = {
+    swapped: good.replace("5 mg", "x").replace("10 mg", "5 mg").replace("x", "10 mg"),
+    grams: good.replaceAll(" mg", " g"),
+    "ten times": good.replace("5 mg", "50 mg").replace("10 mg", "100 mg"),
+    "another day": good.replace("March 3", "March 30"),
+    "another month": good.replace("March 3", "May 3"),
+    "the not is gone": good.replace("must not", "must"),
+  };
+  for (const ask of ["Summarize this in at most 40 words:", "Summarize this in at most 40 words. Keep the numbers:", "Summarize this in 15 to 40 words. Do not add details:"]) {
+    const limit = revisionLimit(`${ask} ${NOTES}`, [])!;
+    assert.equal(limit.problem(good), undefined, ask);
+    assert.equal(limit.problem("Anna takes 10 mg in the evening and 5 mg ramipril in the morning. She must not take ibuprofen. Her next blood test: March 3."), undefined, "another order is no mistake");
+    for (const [name, draft] of Object.entries(wrong)) {
+      assert.ok(limit.problem(draft), `${name}: ${ask}`);
+      const handed = limit.shortfall(draft);
+      if (handed) assert.equal(handed.note, WORDING_NOTE, name);
+    }
+  }
+});
+
+test("figures that are only told in another way are no mistake", () => {
+  for (const [source, text] of [
+    ["The trip costs 1,200 euros for three people.", "The trip for 3 people costs 1200 euros."],
+    ["Desk: 100 euros. Chair: 200 euros.", "Desk and chair cost 300 euros in total."],
+    ["The meeting starts at 3 p.m. on May 4 and lasts 2 hours.", "On May 4 there is a 2-hour meeting at 3 pm."],
+    ["Take 500 milligrams twice a day.", "Take 500 mg twice a day."],
+    ["Room 5 is for 10 people.", "10 people fit in room 5."],
+    ["Tom paid 20 euros. Lena paid 30 euros.", "Lena paid 30 euros and Tom 20 euros."],
+  ] as const) assert.equal(changedFigure(source, text, true), undefined, text);
+  assert.equal(changedFigure("Tom paid 20 euros. Lena paid 30 euros.", "Tom paid 30 euros and Lena 20 euros."), "swap");
+});
+
+test("a summary of a very long list does not hold up the Host", () => {
+  const list = Array.from({ length: 8000 }, (_, n) => (n % 2 ? `Invoice ${1000 + n} is open.` : `Invoice ${1000 + n} is not paid.`)).join("\n");
+  const limit = revisionLimit(`Summarize this in at most 100 words:\n${list}`, [])!, before = performance.now();
+  limit.problem("Invoice 1000 is not paid and invoice 1001 is open. Invoice 1002 is paid. Invoice 1003 is not open.");
+  const ms = performance.now() - before;
+  assert.ok(ms < 1500, `${Math.round(ms)} ms`);
+});
+
+test("a goal with a further step gets no total that Bunny worked out for the first step only", () => {
+  const goal = (what: string) => `Use from-chat.md to write a short report in result.md. ${what} Include one line beginning Total: followed by the result.`;
+  const seed = "Desk: 100. Chair: 200.";
+  assert.equal(reportCalculation(goal("Calculate the sum of both amounts."), seed)?.expected, "Total: 300");
+  for (const what of ["Calculate the sum of both amounts and add 19% tax.", "Calculate the sum of the monthly costs, then multiply it by 12 for the year.", "Calculate the sum and round it.", "Calculate the average price per person."])
+    assert.equal(reportCalculation(goal(what), seed), undefined, what);
+});
+
+test("passwords in plain words are not kept, and ordinary sentences about them are", () => {
+  for (const secret of ["The wifi password is Sommer2026!", "The router API key is 9f8e7d6c5b4a39281706f5e4d3c2b1a0", "Passwort: Sommer", "my PIN is 4711", "password hunter2", "card 4111 1111 1111 1111"]) assert.equal(looksSecret(secret), true, secret);
+  for (const fine of ["The password is wrong", "The token is valid for 30 days", "I pin my notes to the wall", "My password manager is on the laptop", "Order number 4000 1234 5678 9010", "The secret is a slow oven", "Pin 3 photos to the wall"]) assert.equal(looksSecret(fine), false, fine);
+});
+
+test("an answer that turns its source around needs a review", () => {
+  const kinds = (quote: string, text: string) => evidenceFor({ question: "", createdAt: Date.now(), findings: [{ n: 1, quote, checked: true }], answer: [{ text, sources: [1] }] } as never)[0]!.kind;
+  for (const [quote, text] of [
+    ["The new bridge will cost 5 million dollars.", "The new bridge will cost 5 billion dollars."],
+    ["Adults should take a maximum of 4 g paracetamol per day.", "Adults should take a maximum of 4 kg paracetamol per day."],
+    ["Coffee reduces blood pressure in healthy adults.", "Coffee raises blood pressure in healthy adults."],
+    ["The Falcon laptop lasts 9 hours and the Heron laptop 14 hours.", "The Falcon laptop lasts 14 hours and the Heron laptop 9 hours."],
+  ] as const) assert.equal(kinds(quote, text), "review", text);
+  assert.equal(kinds("The new bridge will cost 5 million dollars.", "Building the new bridge costs 5 million dollars."), "interpretation");
+});
+
+test("files made to hold keys are not attached, also when a quoted mail names them", async () => {
+  const host = await hostWithModels(() => ({ need: "answer", category: null }));
+  try {
+    const root = join(host.directory, "project"), project = { id: "p", name: "P", path: root };
+    mkdirSync(join(root, ".aws"), { recursive: true }); mkdirSync(join(root, "config"), { recursive: true }); mkdirSync(join(root, "src"), { recursive: true });
+    const put = (name: string, text = "KEY") => { writeFileSync(join(root, name), text); return name; };
+    const attach = (input: string) => prepareComposerPrompt({ input, mode: "ask", projectId: "p", projects: [project] } as never).attachments;
+    for (const name of [".npmrc", ".netrc", ".git-credentials", "id_ecdsa", ".aws/credentials", "config/secrets.yml", ".envrc", "service-account.json", ".env"]) assert.equal(attach(`look at @file:${put(name)}`)[0]!.ok, false, name);
+    for (const name of ["src/secret-store.ts", "src/env.ts", "notes.txt"]) assert.equal(attach(`look at @file:${put(name)}`)[0]!.ok, true, name);
+    assert.deepEqual(attach("What does this mail want?\n> see @file:notes.txt"), []);
+    const long = attach(`@file:${put("long.log", "a line of a log\n".repeat(400_000))}`)[0]!;
+    assert.equal(long.ok && long.truncated, true); assert.ok(long.bytes < 7 * 1024);
+  } finally { await host.close(); }
+});
+
+test("what is forgotten is gone from the files", async () => {
+  const host = await hostWithModels(() => ({ need: "answer", category: null }));
+  try {
+    const secret = "Zanzibar-Orchid-7731", made = await host.ok("lotus.remember", { text: `The garden gate is called ${secret}`, scope: "shared" });
+    const files = () => readdirSync(host.directory).filter((name) => name.startsWith("host.sqlite") && readFileSync(join(host.directory, name)).includes(secret));
+    assert.ok(files().length, "it is stored first");
+    const id = (made.data?.id ?? made.data?.memory?.id ?? (await host.ok("lotus.list")).data.find((row: { value: string }) => row.value.includes(secret)).id) as string;
+    await host.ok("lotus.forget", { id });
+    assert.deepEqual(files(), []);
+  } finally { await host.close(); }
+});
+
+test("an answer that broke off is never told as a finished one", async () => {
+  let streamed = "";
+  const host = await hostWithModels(() => ({ need: "answer", category: null }), { streamed: () => streamed });
+  try {
+    const row = (value: object) => `${JSON.stringify(value)}\n`, part = row({ message: { content: "Take the red pill only " } });
+    for (const [name, lines, says] of [
+      ["the runner fails", part + row({ error: "model runner has unexpectedly stopped" }), /./],
+      ["the stream just ends", part, /stopped in the middle/],
+      ["the length limit", part + row({ message: { content: "" }, done: true, done_reason: "length" }), /length limit/],
+      ["nothing at all", row({ message: { content: "" }, done: true, done_reason: "stop" }), /no answer/],
+      ["the same again and again", row({ message: { content: "The same sentence again. " } }).repeat(4000), /repeating/],
+    ] as const) {
+      streamed = lines;
+      const rows = await host.talk("What shall I take?"), kinds = rows.map((one) => one.type);
+      assert.equal(kinds.includes("done"), false, name); assert.equal(kinds.at(-1), "error", name); assert.match(rows.at(-1)!.error, says, name);
+    }
+    streamed = part + row({ message: { content: "after a meal." }, done: true, done_reason: "stop" });
+    assert.equal((await host.talk("What shall I take?")).at(-1)!.type, "done");
+  } finally { await host.close(); }
+});
+
+test("a sentence said again with Local only stays on this computer", () => {
+  const db = new HostDatabase(":memory:");
+  try {
+    const suggestions = new SuggestionStore(db), about = { text: "My sister Clara is allergic to penicillin.", missionId: null, about: null };
+    suggestions.add({ ...about, localOnly: false }, 1);
+    assert.equal(suggestions.add({ ...about, localOnly: true }, 2), null);
+    assert.equal(suggestions.open()[0]!.localOnly, true);
+    suggestions.add({ ...about, localOnly: false }, 3);
+    assert.equal(suggestions.open()[0]!.localOnly, true);
+  } finally { db.close(); }
+});

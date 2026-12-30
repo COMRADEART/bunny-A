@@ -1,3 +1,5 @@
+import { changedFigure } from "./figures.ts";
+
 /** Told below a summary that stayed too short. It holds no figures: a follow-up checks the figures of the text. */
 export const SHORTFALL_NOTE =
   "(Shorter than the length you asked for. Please check it against your notes.)";
@@ -151,7 +153,8 @@ export function revisionLimit(
         );
       const mismatch = sparseProblem(text);
       if (mismatch) issues.push(mismatch);
-      if (swaps && count <= max && swappedFact(source, text)) issues.push(SWAPPED);
+      const doubt = swaps && count <= max && doubtful(source, text);
+      if (doubt) issues.push(doubt.fix);
       if (strict) {
         const extra = unsupportedPurpose(text, source);
         if (extra)
@@ -188,7 +191,7 @@ export function revisionLimit(
       shortfall(draft: string) {
         const text = beforeClosing(draft) ?? draft;
         const count = wordCount(text);
-        const swapped = count <= max ? swappedFact(source, text) : undefined;
+        const swapped = count <= max ? doubtful(source, text)?.how : undefined;
         if (swapped === "clear") return;
         if (swapped && !problem(text, false)) return { count, text: text.trim(), note: WORDING_NOTE };
         if (!sparse || count > max) return;
@@ -226,12 +229,12 @@ export function revisionLimit(
     max,
     /** A draft that may have a "not" on the wrong fact is delivered with a note, one that surely has it is not. */
     shortfall(draft: string) {
-      if (problem(draft) || swappedFact(source, draft) !== "perhaps") return;
+      if (problem(draft) || doubtful(source, draft)?.how !== "perhaps") return;
       return { count: wordCount(draft), text: draft.trim(), note: WORDING_NOTE };
     },
     withoutFiller: undefined,
     instruction: `Return only the revision, at most ${max} words. Aim for ${Math.max(1, Math.floor(max * 0.7))} words. Use the original key terms for the facts and open issues the user asked to retain. Remove filler and secondary details. Do not add assumptions, numbers or a preamble.${guidance}${retain}`,
-    problem: (text: string) => problem(text) ?? (swappedFact(source, text) ? SWAPPED : undefined),
+    problem: (text: string) => problem(text) ?? doubtful(source, text)?.fix,
   };
   function problem(text: string): string | undefined {
       const count = wordCount(text);
@@ -361,6 +364,7 @@ const HELPER = /^(?:is|are|was|were|has|have|had|do|does|did|will|would|can|coul
 const NOT_PLAINLY_DENIED = /\b(?:until|till|before|unless|doubt|forget|just|merely|so|no (?:later|more|less|fewer|earlier|longer) than)\b/;
 /** "Needs to be signed" does not say that it is signed. */
 const STILL_TO_COME = /\b(?:needs?|must|should|to be|remains?|if)\b/;
+const OUGHT = /\b(?:must|should)\b/;
 const isContent = (word: string) => (word.length > 1 || /\d/.test(word)) && !FUNCTION_WORDS.has(word) && !HELPER.test(word) && !NEGATION.test(word);
 
 const PLANNED = /\b(?:will|going to)\b/;
@@ -433,6 +437,16 @@ function factsOf(text: string, known?: ReadonlySet<string>) {
 }
 
 const SWAPPED = 'A "not" may be on the wrong fact. Check which facts the notes state and which they deny, and keep each one that way.';
+const FIGURES = "A figure differs from the notes. Keep each figure with its own unit, date and fact, and add no other figures.";
+/** A mistake that words can show: a "not" on the wrong fact, or a figure with another unit, at another place or from nowhere. */
+function doubtful(source: string, text: string): { how: "clear" | "perhaps"; fix: string } | undefined {
+  const how = swappedFact(source, text);
+  if (how) return { how, fix: SWAPPED };
+  return source && changedFigure(source, text, true) ? { how: "perhaps", fix: FIGURES } : undefined;
+}
+
+/** Comparing every fact of a long list with every other one would hold up the whole Host. Past this it stays undecided. */
+const MOST_COMPARISONS = 100_000;
 /**
  * Two facts of the same kind with the "not" on the wrong one: "allergic to nuts, not to milk" told as "allergic to milk".
  * Speaks up only for a clause made of the words of two such facts, so a fact told in other words ("may drink milk") or left
@@ -443,8 +457,11 @@ function swappedFact(source: string, text: string): "clear" | "perhaps" | undefi
   if (!NEGATION.test(source)) return;
   const notes = factsOf(source), draft = factsOf(text, new Set([...notes.stated, ...notes.denied]));
   let found: "perhaps" | undefined;
+  let left = MOST_COMPARISONS;
+  // "Must take" against "must not take" is a change, not something still to come.
+  const ordered = notes.facts.some((fact) => fact.denies && OUGHT.test(fact.clause));
   for (const { denies, all, at, words, clause } of draft.facts) {
-    if (!denies && STILL_TO_COME.test(clause)) continue;
+    if (!denies && STILL_TO_COME.test(ordered ? clause.replace(OUGHT, "") : clause)) continue;
     // "The patient can eat fish", when the notes say "She can eat fish twice a week" about the patient.
     // "He can take aspirin" about Ben never excuses "Anna can take aspirin", when the notes deny exactly that by name.
     // A detail does not help: "Mia did not have surgery" against "Mia had surgery on the knee". Only a plan can still come true.
@@ -460,6 +477,7 @@ function swappedFact(source: string, text: string): "clear" | "perhaps" | undefi
       for (const own of notes.facts) {
         if (own.denies === denies || !has(own.words, word)) continue;
         for (const twin of notes.facts) {
+          if (!left--) return "perhaps";
           if (twin.denies !== denies) continue;
           const both = new Set([...own.words].filter((one) => has(twin.words, one)));
           if (![...words].some((one) => one !== word && has(both, one))) continue;
