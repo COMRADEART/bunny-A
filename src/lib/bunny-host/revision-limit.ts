@@ -2,6 +2,10 @@
 export const SHORTFALL_NOTE =
   "(Shorter than the length you asked for. Please check it against your notes.)";
 
+/** Told below a summary of the right length that says what is missing in other words than the notes. */
+export const WORDING_NOTE =
+  "(Please check this against your notes, above all what is missing or was not done.)";
+
 /** Only enforce explicit word bounds on summaries and rewrites. Count the original text, never the
  * instructions, retrieved notes, or messages removed by the chat privacy filter. */
 export function revisionLimit(
@@ -36,6 +40,7 @@ export function revisionLimit(
     (prior?.role === "assistant" ? prior.content.trim() : "")
   )
     .replace(SHORTFALL_NOTE, "")
+    .replace(WORDING_NOTE, "")
     .trim();
   const keepNumbers = /\b(?:quantity|quantities|numbers?|figures?|amounts?)\b/i.test(
     command + " " + directives,
@@ -102,10 +107,10 @@ export function revisionLimit(
       const kept = contentWords(rest);
       if ([...contentWords(source)].every((word) => kept.has(word))) return rest;
     };
+    // Other wording is a reason to try again, but not proof of a mistake: see `shortfall`.
+    const reworded = (text: string) => sparse && negativeFacts(text, implicit) !== negative;
     const sparseProblem = (text: string) => {
       if (!sparse) return;
-      if (negativeFacts(text, implicit) !== negative)
-        return "Keep each negation on the original subject and fact. Copy the negative wording from the notes.";
       const urgency = /\b(?:urgent(?:ly)?|immediate(?:ly)?|asap|requires? attention|right away)\b/i;
       if (urgency.test(text) && !urgency.test(source))
         return "Remove any suggestion of urgency. Keep only what the notes say.";
@@ -140,6 +145,10 @@ export function revisionLimit(
         );
       }
       if (digits && numbers(text).join("|") !== values.join("|")) issues.push(digits);
+      if (reworded(text))
+        issues.push(
+          "Keep each negation on the original subject and fact. Copy the negative wording from the notes.",
+        );
       const mismatch = sparseProblem(text);
       if (mismatch) issues.push(mismatch);
       if (strict) {
@@ -174,19 +183,19 @@ export function revisionLimit(
           if ([...facts].every((word) => kept.has(word)) && !problem(rest)) return rest;
         }
       },
-      /** When no draft fits, a correct answer that is only too short is still worth more than an error. */
+      /** When no draft fits, one that is only too short, or only words a negation differently, is still worth more than an error. */
       shortfall(draft: string) {
         const text = beforeClosing(draft) ?? draft;
         const count = wordCount(text);
-        if (!sparse || count >= min) return;
+        if (!sparse || count > max) return;
         // Most of what the notes say has to be there. This compares words and does not prove the text right.
         const facts = contentWords(source);
         const said = contentWords(text);
         if ([...facts].filter((word) => said.has(word)).length < facts.size * 0.7) return;
-        if (sparseProblem(text)) return;
+        if (sparseProblem(text) || (reworded(text) && negationMoved(source, text))) return;
         if (digits && numbers(text).join("|") !== values.join("|")) return;
         if (unsupportedPurpose(text, source)) return;
-        return { count, text: text.trim(), note: SHORTFALL_NOTE };
+        return { count, text: text.trim(), note: count < min ? SHORTFALL_NOTE : WORDING_NOTE };
       },
     };
   }
@@ -296,6 +305,43 @@ function negativeFacts(text: string, implicit?: ReadonlySet<string>) {
     }
   }
   return [...facts].sort().join("|");
+}
+
+/** Every word of the notes, by whether it stands in a clause with a negation, and behind the negation. */
+function negationScope(text: string) {
+  const plain = new Set<string>(), denied = new Set<string>(), behind = new Set<string>();
+  const denials: string[][] = [];
+  const joined = text
+    .replace(/\b(\p{L}{2,}) ([A-HJ-Z])\b/gu, "$1$2") // "Room A" is one name
+    .toLowerCase()
+    .replace(/\b(?:\w+n['’]t|cannot)\b/g, "not");
+  for (const clause of joined.split(/[.!?;,:]|\b(?:but|while|whereas|with|because|since|although|though)\b/)) {
+    const words = clause.match(/[\p{L}\d]+/gu) ?? [];
+    const at = words.findIndex((word) => NEGATION.test(word));
+    if (at >= 0) denials.push(words);
+    for (const [i, word] of words.entries()) {
+      if (word.length < 2 || FUNCTION_WORDS.has(word) || NEGATION.test(word)) continue;
+      (at < 0 ? plain : denied).add(word);
+      if (at >= 0 && i > at) behind.add(word);
+    }
+  }
+  return { plain, denied, behind, denials };
+}
+
+/** A clear change: what the notes deny is now stated, what they state is now denied, or somebody new is said to have nothing. */
+function negationMoved(source: string, text: string) {
+  if (NEGATION.test(source) !== NEGATION.test(text)) return true;
+  const was = negationScope(source), is = negationScope(text);
+  // "sign" and "signed", "agree" and "agreed"
+  const has = (set: ReadonlySet<string>, word: string) =>
+    [...set].some((other) => other === word || (Math.min(other.length, word.length) > 3 && (other.startsWith(word) || word.startsWith(other) || (word.length > 5 && other.startsWith(word.slice(0, -1))))));
+  if ([...was.denied].some((word) => !has(was.plain, word) && has(is.plain, word) && !has(is.denied, word))) return true;
+  if ([...was.plain].some((word) => !has(was.denied, word) && has(is.behind, word) && !has(is.plain, word))) return true;
+  // A denial about nothing the notes deny was made up.
+  if (is.denials.some((words) => !words.some((word) => has(was.denied, word)))) return true;
+  if (/\b(?:we|i|our|my)\b/i.test(source)) return false;
+  const known = contentWords(source);
+  return [...text.toLowerCase().matchAll(/([\p{L}\d]+) (?:has|have|had) no\b/gu)].some(([, who]) => !known.has(who!) && !FUNCTION_WORDS.has(who!));
 }
 
 function wordCount(text: string) {

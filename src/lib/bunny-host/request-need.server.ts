@@ -42,19 +42,20 @@ const LIVE_FACTS = [
 const NOT_PUBLIC = /\b(?:my|our|your|his|her|their|this (?!morning|afternoon|evening|weekend)|that|photos?|images?|pictures?|apps?|plugins?|extensions?|files?|folders?|games?|novels?|story|stories|movies?|fictional|simulated|virtual|local)\b/i;
 const PERSONAL = /\b(?:mine|surgery|operation|treat(?:ment|ing)|therapy|diagnos\w+|divorce|custody|salary|wages?|accounts?|debts?|loan|mortgage)\b/i;
 const PRIVATE_CONTEXT = /\b(?:key[ -]?stores?|keychains?|password (?:vaults?|managers?)|pull requests?|merge requests?|repositories|repository|servers?|sockets?|databases?|timesheets?|payroll|invoices?|positions?|job applications?|vacancies|weddings?|babysitters?|named|owes?)\b/i;
-const SECOND_REQUEST = /(?:[,;.!?]|\b(?:and|then|also)\b)\s*(?:then\s+)?(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:e-?mail|send|text|call|message|book|reserve|buy|order|pay|share|forward|post)\b/i;
+const SECOND_REQUEST = /(?:[,;.!?]|\b(?:and|then|also)\b)\s*(?:then\s+)?(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:e-?mail|send|text|call|message|book|reserve|buy|order|pay|share|forward|post)\b(?!\s+(?:me|us|by|prices?)\b)/i;
+const POSSESSIVE = /\b(?:my|our|your|his|her)\b/i;
 const DECLINES_SEARCH = /\b(?:from memory|no (?:web|online|search|research)|without (?:searching|browsing|looking)|(?:do not|don['’]t|never) (?:search|browse|look up))\b/i;
 
-// Apply to both model votes as well as the fast path. A public price in a request to
-// contact someone is not permission to offer their name as part of a research query.
+// Applies to both model votes. A public price in a request to contact someone is not permission to offer
+// their name as part of a research query. Someone who asks for a search gets one, whatever it is about.
+// Everyday words like "games" or "local" (NOT_PUBLIC) never overrule a vote for Research, they only keep one from being added.
 function keepLocal(text: string) {
-  return FOR_ONE_DAY.test(text) && OPEN_OR_PRICED.test(text) && (
-    NOT_PUBLIC.test(text) || PERSONAL.test(text) || PRIVATE_CONTEXT.test(text) ||
-    DECLINES_SEARCH.test(text) || SECOND_REQUEST.test(text) || ALSO_AN_ACTION.test(text)
-  );
+  if (!FOR_ONE_DAY.test(text) || !OPEN_OR_PRICED.test(text)) return false;
+  if (DECLINES_SEARCH.test(text) || SECOND_REQUEST.test(text)) return true;
+  return !ASKS_TO_SEARCH.test(text) && (POSSESSIVE.test(text) || PERSONAL.test(text) || PRIVATE_CONTEXT.test(text) || ALSO_AN_ACTION.test(text));
 }
 
-const asksTodaysPriceOrHours = (text: string) => text.length <= 160 && !keepLocal(text) && LIVE_FACTS.some((form) => form.test(text));
+const asksTodaysPriceOrHours = (text: string) => text.length <= 160 && !NOT_PUBLIC.test(text) && !keepLocal(text) && LIVE_FACTS.some((form) => form.test(text));
 
 /** Whether something is open or what it costs on one day: too loose for Research, but the sorter has to see it. */
 const FOR_ONE_DAY = new RegExp(`\\b${DAY}\\b`, "i");
@@ -183,7 +184,7 @@ export async function decideNeed(input: Question): Promise<Decision> {
   else if ((needs === "answer" || needs === "research") && !leans && oneDayQuestion(input.text.trim())) {
     const about = await choose(input, ONE_DAY_RULES, "about", ONE_DAY_KINDS, false);
     if (about && !PUBLIC_KINDS.includes(about)) needs = "answer";
-    else if (about && PLAIN_QUESTION.test(input.text.trim())) needs = "research";
+    else if (about && PLAIN_QUESTION.test(input.text.trim()) && !NOT_PUBLIC.test(input.text)) needs = "research";
   }
   return needs ? { needs, by: "model", leans } : { needs: "answer", by: "unsure", leans };
 }

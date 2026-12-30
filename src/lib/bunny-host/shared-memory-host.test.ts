@@ -675,3 +675,27 @@ test("a summary may not invent a purchase to fill space", async () => {
   assert.match(rule.problem(draft)!, /purchase/);
   assert.equal(rule.shortfall!(draft), undefined);
 });
+
+test("a correct summary that words a negation differently is delivered with a note, a reversed one never", async () => {
+  const { revisionLimit, WORDING_NOTE } = await import("./revision-limit.ts");
+  const one = "The Silo project group agreed on 82 pine shelves. Delivery is still unresolved. No delivery dates have been set for it so far, and no owners have been assigned to the delivery.";
+  const two = "The Silo project group agreed on 82 pine shelves in total. The delivery is still unresolved at this point, because dates and owners have not been set for it so far.";
+  const rule = revisionLimit(SPARSE, [])!;
+  for (const good of [one, two]) assert.equal(rule.shortfall!(good)?.note, WORDING_NOTE, good);
+  for (const bad of [
+    "The Silo project group did not agree on 82 pine shelves at all. Delivery is still unresolved at this point. There are no dates for the delivery and there are no owners for it.",
+    "The Silo project group agreed on 82 pine shelves in total. The delivery is still unresolved at this point, because the dates are known but owners have not been set for it.",
+  ]) { assert.ok(rule.problem(bad)); assert.equal(rule.shortfall!(bad), undefined, bad); }
+  const ask = "Summarize this in 20 to 26 words. Do not add details. ";
+  const ours = revisionLimit(ask + "We chose the blue paint. We have no budget for brushes. The order is open.", [])!;
+  for (const good of ["The team chose the blue paint. The team has no budget for brushes. The order is open.", "The blue paint was chose. There is no budget available for brushes. The order is open."]) assert.ok(ours.shortfall!(good), good);
+  assert.ok(revisionLimit(ask + "I do not have the keys. The door is open.", [])!.shortfall!("The owner does not have the keys. The door is open."));
+  assert.ok(revisionLimit(ask + "The date is not confirmed. The room is booked.", [])!.shortfall!("The date is not yet officially confirmed. The room is booked."));
+  const h = await boot({ replies: [one, two, one, two] });
+  try {
+    const rows = await h.chat(SPARSE, { model: LOCAL });
+    const text = rows.filter(row => row.type === "delta").map(row => row.delta).join("");
+    assert.ok([one, two].includes(text.split("\n\n")[0]!));
+    assert.ok(text.endsWith(WORDING_NOTE));
+  } finally { await h.close(); }
+});

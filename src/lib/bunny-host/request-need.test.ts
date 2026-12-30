@@ -255,3 +255,27 @@ test("private and mixed price or hours questions stay local even if both model v
     assert.equal(await ask("Check today's prices and save the result to my file."), "work");
   } finally { env.close(); }
 });
+
+test("a search the owner asks for stays Research, whatever words it holds", async () => {
+  const env = await ollama(body => JSON.stringify(body.format.properties.about ? { about: "business" } : { needs: "research" }));
+  const ask = async (text: string) => (await decideNeed({ text, before: null, base: env.base, model: "m", context: null, signal })).needs;
+  try {
+    for (const text of [
+      "Research the electric cars on sale today and compare their prices",
+      "Compare the best budget phones available right now with their prices and cite sources",
+      "Find sources on how hotel prices are changing now and what drives their costs",
+      "Compare the prices of password managers available today",
+      "Research which cloud servers are cheapest today and compare prices with sources",
+      "Write a thorough report on open source game engines and the games built with them today, with sources",
+      "What do analysts say about house prices and mortgage rates now? Cite sources.",
+      "Research the open positions in the AI job market today, with sources",
+      "Research the price of gold today and write a short report",
+      "Compare hotel prices in Rome today and send me a summary",
+      "What are the local bus fares in Lisbon today?",
+      "How much are movie tickets at AMC in New York today?",
+      "What are the prices of video games on Steam now?",
+    ]) assert.equal(await ask(text), "research", text);
+    for (const text of ["Find the price of gold today and email Anna Miller the total", "Compare gold prices today from memory"])
+      assert.equal(await ask(text), "answer", text);
+  } finally { env.close(); }
+});
