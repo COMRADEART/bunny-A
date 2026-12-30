@@ -4867,10 +4867,11 @@ export class MissionManager {
 
   // ── stop / retry / replan ─────────────────────────────────────────────────
   /** Programs and models end side by side: neither waits until the end of the other could be saved. */
-  async cancelChildren(missionId: string, detail: string) {
+  async cancelChildren(missionId: string, detail: string, agentId?: string) {
+    const steps = this.store.steps(missionId).filter((step) => !agentId || step.team?.agentId === agentId);
     await Promise.all([
-      this.bus.cancel({ missionId }),
-      ...this.store.steps(missionId).map(async (step) => {
+      ...(agentId ? steps.map((step) => this.bus.cancel({ stepId: step.id })) : [this.bus.cancel({ missionId })]),
+      ...steps.map(async (step) => {
         if (!step.taskId) return;
         // Only this mission's own child tasks are stopped; Stop isolation of the TaskManager is reused unchanged.
         try {
@@ -4898,7 +4899,8 @@ export class MissionManager {
     } catch { return "Write unconfirmed"; }
   }
 
-  async stop(id: string, by: string): Promise<MissionView> {
+  /** `note` is written before the Mission's own notes: an Agent's Stop. */
+  async stop(id: string, by: string, note?: () => void): Promise<MissionView> {
     const mission = this.store.mission(id);
     if (["completed", "stopped"].includes(mission.state))
       throw new CommandRefusedError("Mission has already ended.");
@@ -4908,10 +4910,11 @@ export class MissionManager {
       // What runs ends at once. Writing it down waits while nothing can be saved, and is not given up halfway.
       this.leavePages(id);
       const ended = this.cancelChildren(id, `Mission stopped by ${by}.`).catch(() => undefined);
+      try { note?.(); } catch (error) { if (!passingFault(error)) throw error; }
       for (;;) {
         await this.tasks.containment.saveable();
         await ended;
-        try { return await this.stopNow(id, by); }
+        try { note?.(); return await this.stopNow(id, by); }
         catch (error) {
           if (!passingFault(error) || !this.tasks.containment.options.probe || this.tasks.containment.leaving || ["draining", "fatal"].includes(this.tasks.containment.health.operationalState)) throw error;
           this.tasks.containment.pause();

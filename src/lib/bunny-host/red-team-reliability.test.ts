@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { HostContainment } from "./failure.server.ts";
 import { startHost } from "./http.server.ts";
+import { hostWithModels } from "./host-with-models.fixture.ts";
 import { HostDatabase } from "./persistence.server.ts";
 import { SkyDriveVault } from "./skydrive.server.ts";
 import { SkyDiveEngine } from "./skydive.server.ts";
@@ -109,4 +110,35 @@ test("a full disk while a Mission or a persistent task notes something is a paus
   assert.throws(() => bus.emit("a", "b", null), /full/); assert.deepEqual([exits, containment.fatalExit, containment.allows("task")], [[], null, false]);
   const db = new HostDatabase(":memory:"), store = new TaskStore(db) as unknown as { tx(work: () => void): void };
   assert.throws(() => store.tx(() => { db.db.exec("ROLLBACK"); throw full(); }), (error: Error) => !(error instanceof AggregateError)); db.close();
+});
+
+/** Another program holds the database of this Host. */
+const hold = (host: { directory: string }) => { const db = new DatabaseSync(join(host.directory, "host.sqlite")); db.exec("BEGIN IMMEDIATE"); return () => { db.exec("ROLLBACK"); db.close(); }; };
+
+test("while nothing can be saved Stop of an Agent ends its work at once, and nothing of it goes on afterwards", { timeout: 60_000 }, async () => {
+  const host = await hostWithModels(() => ({ need: "answer", category: null }));
+  try {
+    const model = { role: "Writer", objective: "Write a poem", executor: { kind: "model" }, providers: ["ollama"] };
+    await host.ok("agent.create", { name: "Ann", role: "Helper", objective: "Write a poem", steps: [model, { ...model, dependsOn: [0] }] });
+    const agent = (await host.state()).agents.agents[0]; await host.ok("mission.approve", { id: agent.missionId });
+    const run = await host.until("the model", () => host.launched[0]);
+    let ended = false; const finish = run.finish; run.finish = (result) => finish(result);
+    const session = (host.manager as unknown as { sessions: Map<string, { stop(): Promise<void> }> }).sessions.get(run.task.id)!, stop = session.stop.bind(session);
+    session.stop = async () => { ended = true; return stop(); };
+    const free = hold(host); const answer = host.command("agent.stop", { id: agent.id });
+    await host.until("the end of the model", () => ended); free();
+    assert.equal((await answer).status, 200); await sleep(1_000);
+    const state = await host.state(); assert.deepEqual([host.launched.length, state.agents.agents[0].state, host.missions.store.mission(agent.missionId).state], [1, "STOPPED", "stopped"]);
+  } finally { await host.close(); }
+});
+
+test("a finished answer is not lost when its time limit passes while it waits to be saved", { timeout: 60_000 }, async () => {
+  const host = await hostWithModels(() => ({ need: "answer", category: null })), containment = (host.manager as unknown as { containment: HostContainment }).containment, probe = containment.options.probe!;
+  try {
+    const { task } = await host.ok("submit", { prompt: "Write a poem", mode: "balanced", constraints: { maxRuntimeMs: 1_500 } }); await host.command("approve", { id: task.id });
+    const run = await host.until("the model", () => host.launched[0]);
+    containment.options.probe = () => { throw full(); }; run.finish({ ok: true, output: "the poem" }); await sleep(2_500); containment.options.probe = probe;
+    const done = await host.until("the end", async () => { const now = (host.manager as unknown as { db: { get(id: string): OrchTask } }).db.get(task.id); return ["completed", "failed", "stopped"].includes(now.state) && now; });
+    assert.deepEqual([done.state, done.output], ["completed", "the poem"]);
+  } finally { containment.options.probe = probe; await host.close(); }
 });

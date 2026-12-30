@@ -46,7 +46,7 @@ export function actionContext(rt: PersistentTaskRuntime, id: string, owners?: { 
 }
 const actionId = (value: unknown) => { if (typeof value !== "string" || !/^act-[a-f0-9-]{36}$/.test(value)) throw new CommandRefusedError("Invalid action id."); return value; };
 
-export async function ptaskCommand(rt: PersistentTaskRuntime, action: string, data: Record<string, unknown>, actor: string, connected?: ConnectedActions, owners?: Parameters<typeof actionContext>[2]): Promise<unknown> {
+export async function ptaskCommand(rt: PersistentTaskRuntime, action: string, data: Record<string, unknown>, actor: string, connected?: ConnectedActions, owners?: Parameters<typeof actionContext>[2], save: <T>(write: () => T) => Promise<T> = async (write) => write()): Promise<unknown> {
   if (WORKSTATION_ONLY.has(action) && !isTrustedLocalActor(actor)) throw new WorkstationRequiredError("Creating, approving and resolving persistent tasks happens on the Windows workstation.");
   try {
     switch (action) {
@@ -56,8 +56,8 @@ export async function ptaskCommand(rt: PersistentTaskRuntime, action: string, da
       case "ptask.approve": return rt.approve(id(data.id), actor, { expectVersion: typeof data.version === "number" ? data.version : undefined, ttlMs: typeof data.ttlMs === "number" ? data.ttlMs : undefined });
       case "ptask.pause": return rt.pause(id(data.id), actor);
       case "ptask.resume": return rt.resume(id(data.id), actor);
-      case "ptask.cancel": return rt.cancel(id(data.id), actor);
-      case "ptask.revoke": return rt.revoke(id(data.id), actor);
+      case "ptask.cancel": return await save(() => rt.cancel(id(data.id), actor));
+      case "ptask.revoke": return await save(() => rt.revoke(id(data.id), actor));
       case "ptask.reconcile": {
         if (data.decision !== "happened" && data.decision !== "not_happened" && data.decision !== "abandon") throw new CommandRefusedError("Choose happened, not_happened or abandon.");
         return rt.reconcile(id(data.id), data.decision, actor);

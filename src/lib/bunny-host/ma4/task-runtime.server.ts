@@ -166,6 +166,8 @@ export class PersistentTaskRuntime {
   activeCount() { return this.active.size; }
 
   /** Every write funnels through here: a crashed runtime never writes again (it is, for the store, a dead process). */
+  /** Told to end, but that cannot be noted yet: nobody takes these up again. */
+  private readonly ending = new Set<string>();
   private write(id: string, change: Update): Updated {
     if (this.dead) throw new SimulatedCrash("write after crash");
     const policy = this.store.policy();
@@ -418,7 +420,7 @@ export class PersistentTaskRuntime {
     const now = this.now(), { record } = this.store.get(id);
     if (TERMINAL_TASK_STATES.includes(record.state)) throw new TaskConflictError(`The task is already ${record.state}.`);
     const running = this.active.get(id);
-    if (running) { this.write(id, { actor: WORKSTATION, reason: "authority revoked", now, mutate: r => { r.revokedAt = now; r.controls.cancelRequested = true; } }); running.abort.abort("revoked"); return this.view(id) as TaskView; }
+    if (running || this.ending.has(id)) { this.ending.add(id); running?.abort.abort("revoked"); this.write(id, { actor: WORKSTATION, reason: "authority revoked", now, mutate: r => { r.revokedAt = now; r.controls.cancelRequested = true; } }); this.ending.delete(id); return this.view(id) as TaskView; }
     const result = this.write(id, { actor: WORKSTATION, reason: "authority revoked", now, to: "FAILED", leaseOp: { kind: "fence" },
       mutate: r => { r.revokedAt = now; r.failure = { code: "AUTHORITY_REVOKED", detail: "The owner revoked this task's authority." }; } });
     return taskView(result.record, result.version);
@@ -449,8 +451,11 @@ export class PersistentTaskRuntime {
     const running = this.active.get(id);
     if (record.state === "RUNNING") {
       // The holder (here, or another Host instance at its next lease check) stops the work and records the outcome.
-      this.write(id, { actor, reason: "cancel requested", now, mutate: r => { r.controls.cancelRequested = true; } });
+      // First the end, then the note: that has to wait while nothing can be saved.
+      this.ending.add(id);
       running?.abort.abort("cancelled");
+      this.write(id, { actor, reason: "cancel requested", now, mutate: r => { r.controls.cancelRequested = true; } });
+      this.ending.delete(id);
       return this.view(id) as TaskView;
     }
     // A proposal waiting for permission dies with the task, as on deny, so no view keeps offering it.
@@ -578,7 +583,7 @@ export class PersistentTaskRuntime {
       catch (error) { if (!(error instanceof TaskConflictError)) throw error; }
     }
     for (const row of this.store.list(["RUNNING"])) {
-      if (!row.ok || this.active.has(row.record.id)) continue;
+      if (!row.ok || this.active.has(row.record.id) || this.ending.has(row.record.id)) continue;
       const leased = row.leaseHolder && (row.leaseExpires ?? 0) > now;
       if (leased && row.leaseHolder !== this.instanceId && !(startup && this.deps.exclusive)) continue; // another live Host holds it
       const record = row.record, ops = this.store.operations(record.id).filter(o => o.state === "started");
@@ -691,6 +696,8 @@ export class PersistentTaskRuntime {
         const { record } = this.store.get(id);
         if (record.state !== "RUNNING") return;
         const now = this.now(), policy = this.store.policy();
+        // Told to end, but not noted yet: nothing more starts, and who told it notes how it ends.
+        if (!record.controls.cancelRequested && a.abort.signal.aborted && ["cancelled", "revoked"].includes(a.abort.signal.reason)) return;
         if (record.controls.cancelRequested) { stop(record.revokedAt ? "FAILED" : "CANCELLED", record.revokedAt ? "authority revoked" : "cancelled", record.revokedAt ? { mutate: r => { r.failure = { code: "AUTHORITY_REVOKED", detail: "The owner revoked this task's authority." }; } } : {}); return; }
         if (a.abort.signal.aborted && a.abort.signal.reason === "host-shutdown") { stop("RESUMING", "Host stopping; handed to recovery"); return; }
         if (record.controls.pauseRequested) { stop("PAUSED", "paused at a step boundary", { mutate: r => { r.blocked = { code: "OWNER_PAUSED", detail: "Paused by you.", at: now }; } }); return; }

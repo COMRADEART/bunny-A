@@ -2476,7 +2476,7 @@ async function openHost(
           throw new CommandRefusedError("Remote approval can only answer the exact Host offer.");
         extra = await agentCommand(agents, input.action, data, actor);
       } else if (typeof input.action === "string" && PTASK_ACTIONS.has(input.action)) {
-        const reply = await ptaskCommand(ptasks, input.action, data, actor, connected, proactive);
+        const reply = await ptaskCommand(ptasks, input.action, data, actor, connected, proactive, (write) => containment.save(write));
         extra = { data: device ? longTaskReplyFor(reply, manager.snapshot(0).tasks, device.id) : reply };
       } else if (typeof input.action === "string" && ERROR_ACTIONS.has(input.action)) {
         if (!isTrustedLocalActor(actor)) throw new WorkstationRequiredError("The list of errors stays on the workstation.");

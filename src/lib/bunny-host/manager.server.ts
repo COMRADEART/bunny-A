@@ -2468,6 +2468,8 @@ export class TaskManager {
         }[] = [];
         for (;;) {
           const result = await session.done;
+          // The limit is for the work. How long it takes until the result can be saved is not the work's fault.
+          this.clearRuntimeLimit(id);
           await this.containment.saveable();
           if (reportedUsage && reportedUsage !== countedUsage) this.onTokens(countedUsage = reportedUsage, this.db.get(id));
           if(connectionReservation!==null){
@@ -2519,6 +2521,7 @@ export class TaskManager {
             );
             // M-A-3 T9R-F01: a Python check is a code run; it never starts over unreviewed paired-device changes.
             const held = spec.kind === "python" ? this.codeRunGate?.() ?? null : null;
+            this.armRuntimeLimit(verifying);
             verification = held ? { passed: false, detail: held } : await verifySpec(verifying, spec);
             this.update(
               this.db.get(id),
@@ -2535,6 +2538,7 @@ export class TaskManager {
               error = `Bunny-A verification failed: ${verification.detail}`;
             }
           }
+          this.clearRuntimeLimit(id);
           await this.containment.saveable();
           const latest = this.db.get(id);
           if (TERMINAL.includes(latest.state) || this.stopping.has(id) || this.shutdownState !== "open") return;

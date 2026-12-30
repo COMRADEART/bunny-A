@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { HostDatabase } from "./persistence.server.ts";
+import { passingFault, type HostDatabase } from "./persistence.server.ts";
 import type { CreateMission, MissionManager } from "../bunny-missions/manager.server.ts";
 import type { JsonValue, MissionStep } from "../bunny-missions/types.ts";
 import { CommandRefusedError } from "./failure.server.ts";
@@ -80,6 +80,7 @@ export class AgentRuntime {
   blockedForMission(missionId: string): boolean {
     const agent = this.coordinatorFor(missionId);
     if (!agent) return false;
+    if (this.holding.has(agent.id)) return true;
     try { return this.store.agentFlags(agent.id).paused; } catch { return false; }
   }
 
@@ -301,45 +302,64 @@ export class AgentRuntime {
     return this.snapshot();
   }
 
+  /** Agents told to pause while that cannot be noted yet: nothing new of theirs starts. */
+  private readonly holding = new Set<string>();
+  /** Pause for a command: while nothing can be saved it holds at once, and is noted as soon as that is possible. */
+  async hold(agentId: string, actor: string): Promise<AgentSnapshot> {
+    this.holding.add(agentId);
+    try { return await this.missions.tasks.containment.save(() => this.host.transaction(() => this.pause(agentId, actor))); }
+    finally { this.holding.delete(agentId); }
+  }
+
   async stop(agentId: string, actor: string): Promise<AgentSnapshot> {
-    const agent = this.require(agentId);
+    const agent = this.require(agentId), containment = this.missions.tasks.containment;
     if (agent.completedAt) throw new CommandRefusedError("The agent already completed; nothing to stop.");
     if (agent.stoppedAt) throw new CommandRefusedError("The agent is already stopped; nothing is resurrected.");
-    const now = Date.now();
-    const flags = this.store.agentFlags(agent.id);
-    // The durable stop flag persists BEFORE the stop runs: a crash mid-stop cannot resurrect the agent (§12).
-    this.saveProfile({ ...agent, stoppedAt: now, updatedAt: now }, "STOPPED", { ...flags, stopped: true ,
-    });
-    const run = this.store.latestRun(agent.id);
-    if (run && run.endedAt === null) this.store.closeRun(run.id, "STOPPED", `Stopped by ${actor}.`, now);
+    let noted = false;
+    /** The durable stop flag of this Agent and, for a Coordinator, of every member: a crash mid-stop cannot resurrect them (§12). */
+    const note = () => {
+      if (noted) return;
+      const now = Date.now(), team = agent.team?.role === "coordinator" ? this.membersOf(agent.missionId!) : [], stopped: [AgentProfile, string | null][] = [];
+      this.host.transaction(() => {
+        const flags = this.store.agentFlags(agent.id);
+        this.saveProfile({ ...agent, stoppedAt: now, updatedAt: now }, "STOPPED", { ...flags, stopped: true });
+        const run = this.store.latestRun(agent.id);
+        if (run && run.endedAt === null) this.store.closeRun(run.id, "STOPPED", `Stopped by ${actor}.`, now);
+        for (const member of team) {
+          const memberFlags = this.store.agentFlags(member.id);
+          if (memberFlags.stopped || member.completedAt) continue;
+          this.saveProfile({ ...member, stoppedAt: now, updatedAt: now }, "STOPPED", { ...memberFlags, stopped: true });
+          const memberRun = this.store.latestRun(member.id);
+          if (memberRun && memberRun.endedAt === null) this.store.closeRun(memberRun.id, "STOPPED", `Team stopped by ${actor}.`, now);
+          stopped.push([member, memberRun?.id ?? null]);
+        }
+      });
+      noted = true;
+      for (const [member, run] of stopped) this.emitLifecycle("agent.stopped", member, "STOP_REQUESTED", run, { scope: "team" });
+    };
     if (this.isMember(agent)) {
       // M-A-3 T11: only this member's open work stops; the Mission holds for the user if it needed that work.
-      try { await this.missions.stopTeamAgent(agent.missionId!, agent.id, actor); }
-      catch (error) { if (!(error instanceof CommandRefusedError)) this.contain(error, "agent-runtime-member-stop", agent.missionId ?? undefined); }
-      this.emitLifecycle("agent.stopped", agent, "STOP_REQUESTED", run?.id ?? null, { scope: "member" });
+      this.holding.add(agent.id);
+      try {
+        const ended = this.missions.cancelChildren(agent.missionId!, `Agent stopped by ${actor}.`, agent.id).catch(() => undefined);
+        await containment.save(note);
+        await ended;
+        for (;;)
+          try { await this.missions.stopTeamAgent(agent.missionId!, agent.id, actor); break; }
+          catch (error) {
+            if (passingFault(error) && containment.options.probe && !containment.leaving && !["draining", "fatal"].includes(containment.health.operationalState)) { containment.pause(); await containment.saveable(); continue; }
+            if (!(error instanceof CommandRefusedError)) this.contain(error, "agent-runtime-member-stop", agent.missionId ?? undefined);
+            break;
+          }
+      } finally { this.holding.delete(agent.id); }
+      this.emitLifecycle("agent.stopped", agent, "STOP_REQUESTED", this.store.latestRun(agent.id)?.id ?? null, { scope: "member" });
       return this.snapshot();
     }
-    // A Coordinator stop is the whole team's: every member is durably stopped before the Mission stop runs.
-    if (agent.team?.role === "coordinator")
-      for (const member of this.membersOf(agent.missionId!)) {
-        const memberFlags = this.store.agentFlags(member.id);
-        if (memberFlags.stopped || member.completedAt) continue;
-        this.saveProfile({ ...member, stoppedAt: now, updatedAt: now }, "STOPPED", { ...memberFlags, stopped: true });
-        const memberRun = this.store.latestRun(member.id);
-        if (memberRun && memberRun.endedAt === null) this.store.closeRun(memberRun.id, "STOPPED", `Team stopped by ${actor}.`, now);
-        this.emitLifecycle("agent.stopped", member, "STOP_REQUESTED", memberRun?.id ?? null, { scope: "team" });
-      }
-    try {
-      await this.missions.stop(agent.missionId!, actor);
-    } catch {
-      /* mission may already be terminal; the stop flag is authoritative. */
-    }
-    this.emitLifecycle(
-      "agent.stopped",
-      agent,
-      "STOP_REQUESTED",
-      this.store.latestRun(agent.id)?.id ?? null,
-    );
+    // The Mission's Stop ends what runs first and then notes this one, however long it takes until it can be saved.
+    try { await this.missions.stop(agent.missionId!, actor, note); }
+    catch { /* mission may already be terminal; the stop flag is authoritative. */ }
+    await containment.save(note);
+    this.emitLifecycle("agent.stopped", agent, "STOP_REQUESTED", this.store.latestRun(agent.id)?.id ?? null);
     return this.snapshot();
   }
 
@@ -1241,7 +1261,7 @@ export async function agentCommand(
       return { agents: agents.snapshot() };
     }
     case "agent.pause":
-      return { agents: agents.pause(agentId, actor) };
+      return { agents: await agents.hold(agentId, actor) };
     case "agent.resume":
       return {
         agents: agents.resume(agentId, actor, data.revision === undefined ? undefined : Number(data.revision)),
