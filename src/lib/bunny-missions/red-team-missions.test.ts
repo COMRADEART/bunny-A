@@ -179,7 +179,7 @@ test("a check that needs permission can be answered, and one answer covers one c
     await env.allow(two); await until(() => env.view(id).state === "completed", "the Mission"); assert.deepEqual(left(), []);
     assert.equal(env.view(id).requests.length, 2);
     // Two long commands that differ only in the part that is not shown need an answer each.
-    const many = (file: string) => ({ kind: "command", command: "rm", args: ["-f", ...Array.from({ length: 14 }, (_, n) => `a${n}${"x".repeat(190)}`), file, ...Array.from({ length: 14 }, (_, n) => `z${n}${"x".repeat(190)}`)] });
+    const many = (file: string) => ({ kind: "command", command: "rm", args: ["-f", ...Array.from({ length: 22 }, (_, n) => `a${n}${"x".repeat(190)}`), file, ...Array.from({ length: 6 }, (_, n) => `z${n}${"x".repeat(190)}`)] });
     const long = await env.start([step("notifications.send", { title: "hi" }, { verification: [many("good.tmp"), many("keep.doc")] })]), first = await env.ask(long); await env.allow(first);
     const second = await env.ask(long); assert.equal(second.target, first.target); assert.notEqual(second.id, first.id); await env.command("mission.stop", { id: long });
     // Each runs once, also when a later one has to ask.
