@@ -227,7 +227,7 @@ struct TasksHubScreen: View {
             } trailing: {
                 HStack(spacing: 12) {
                     SegmentedFieldDock(
-                        options: store.previewEnabled ? [.agents, .skydive, .noca, .connected] : TasksSubTab.allCases,
+                        options: store.previewEnabled ? [.agents, .skydive, .noca, .connected, .browser] : TasksSubTab.allCases,
                         selection: $store.tasksSubTab,
                         label: { store.previewEnabled && $0 == .skydive ? WorkspaceTool.briefing.rawValue : $0.rawValue }
                     )
@@ -245,6 +245,7 @@ struct TasksHubScreen: View {
             case .noca: NocaScreen(store: store)
             case .projects: ProjectsScreen(store: store)
             case .connected: ConnectedTaskScreen(store: store)
+            case .browser: BrowserScreen(store: store)
             case .automations: AutomationsScreen(store: store)
             case .history: HistoryScreen(store: store)
             }

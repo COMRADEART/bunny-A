@@ -20,6 +20,7 @@ struct HostStandIn {
     let command: @MainActor (_ action: String, _ data: [String: Any], _ operationId: String) async -> CommandResult
     /// Nil when the Host cannot be reached.
     let state: @MainActor () -> [String: Any]?
+    var browser: (@MainActor (_ id: String?) -> [String: Any]?)? = nil
 }
 
 @MainActor
@@ -100,6 +101,8 @@ final class AppStore: ObservableObject {
     // Mac notifications (MacNotices.swift)
     var noticeCenter: NoticeCenter? = nil
     var inFront: @MainActor () -> Bool = { NSApp.isActive }
+    /// Whether the main window is on the screen, also behind other apps.
+    var windowShown: @MainActor () -> Bool = { true }
     @Published var noticeProblem: NoticeProblem? = nil
     @Published var noticesBusy = false
     /// Reminders that were said inside the app, and those that wait until Bunny is in front.
@@ -252,7 +255,7 @@ final class AppStore: ObservableObject {
     private var appliedSeq: Int = 0
     private var debounceTask: Task<Void, Never>? = nil
 
-    private let session: URLSession = {
+    let session: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.httpShouldSetCookies = false
         cfg.connectionProxyDictionary = [:]

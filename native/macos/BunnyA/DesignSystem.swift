@@ -788,7 +788,20 @@ struct SegmentedFieldDock<Option: Hashable>: View {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
+    /// Names are never cut off: in a narrow window the segments move together, and at last the row scrolls.
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            row(padding: 11).fixedSize(horizontal: true, vertical: false)
+            row(padding: 6).fixedSize(horizontal: true, vertical: false)
+            ScrollViewReader { reader in
+                ScrollView(.horizontal, showsIndicators: false) { row(padding: 8) }
+                    .onAppear { reader.scrollTo(selection) }
+                    .onChange(of: selection) { _, now in reader.scrollTo(now) }
+            }
+        }
+    }
+
+    private func row(padding: CGFloat) -> some View {
         HStack(spacing: 3) {
             ForEach(options, id: \.self) { opt in
                 let selected = selection == opt
@@ -809,7 +822,7 @@ struct SegmentedFieldDock<Option: Hashable>: View {
                             .lineLimit(1)
                     }
                     .foregroundColor(selected ? BunnyPalette.actionInk : BunnyPalette.muted)
-                    .padding(.horizontal, 11)
+                    .padding(.horizontal, padding)
                     .padding(.vertical, 5.5)
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -818,6 +831,7 @@ struct SegmentedFieldDock<Option: Hashable>: View {
                     .shadow(color: selected ? Color.black.opacity(0.28) : Color.clear, radius: 4, x: 0, y: 1.5)
                 }
                 .buttonStyle(.plain)
+                .id(opt)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }

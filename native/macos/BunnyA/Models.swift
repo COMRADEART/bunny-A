@@ -420,6 +420,7 @@ enum TasksSubTab: String, CaseIterable, Identifiable {
     case noca = "NOCA"
     case projects = "Projects"
     case connected = "Connected"
+    case browser = "Browser"
     case automations = "Automations"
     case history = "History"
 

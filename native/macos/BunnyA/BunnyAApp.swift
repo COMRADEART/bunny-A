@@ -96,6 +96,7 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
             .sink { [weak self] in self?.notchPanel.reduceMotion = $0 }
             .store(in: &cancellables)
 
+        store.windowShown = { [weak self] in !NSApp.isHidden && self?.mainWindow.isVisible == true && self?.mainWindow.isMiniaturized == false }
         store.inFront = { [weak self] in NSApp.isActive && self?.mainWindow.isVisible == true }
         store.noticeCenter = SystemNoticeCenter.make(
             inFront: { [weak self] in self?.store.inFront() ?? false },
