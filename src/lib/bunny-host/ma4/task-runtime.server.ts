@@ -598,7 +598,7 @@ export class PersistentTaskRuntime {
         }
         if (record.controls.cancelRequested) { // told to end: it needs no worker, and no open window, for that
           this.write(record.id, { actor: "recovery", reason: record.revokedAt ? "authority revoked" : "cancelled", now, to: record.revokedAt ? "FAILED" : "CANCELLED", leaseOp: { kind: "fence" }, expectVersion: row.version,
-            ...(op ? { operation: { key: op.key, stepId: op.stepId, category: op.category, state: "interrupted" as const } } : {}),
+            ...(op ? { operation: { key: op.key, stepId: op.stepId, category: op.category, state: op.category === "idempotent" ? "needs_verify" as const : "interrupted" as const } } : {}),
             mutate: r => { if (index >= 0) r.steps[index].state = "pending"; if (r.revokedAt) r.failure = { code: "AUTHORITY_REVOKED", detail: "The owner revoked this task's authority." }; } });
           continue;
         }
