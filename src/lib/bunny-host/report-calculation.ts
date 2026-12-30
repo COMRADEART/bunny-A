@@ -25,6 +25,7 @@ export function reportCalculation(goal: string, seed: string | undefined) {
   // Whatever else stands behind the operation can change what is asked ("the sum still to pay after …"): only these endings do not.
   const ending = goal.slice(ops[0]!.index! + ops[0]![0].length);
   if (!/^(?: (?:of|for) (?:(?:the|both|these|those|all|two|given|listed)\s+){0,3}(?:numbers?|amounts?|values?|figures?|inputs?|prices?|costs?|sums?|counts?|totals?|groups?|items?|them)| (?:both|the two|the|these|them)(?: (?:numbers?|amounts?|values?|figures?|inputs?|groups?))?| the second (?:number )?from the first(?: number)?)?(?: (?:from|in) (?:the )?(?:from-chat\.md|file|notes|input))?(?=\s*(?:[.;:\n"]|$)|,? and (?:write|include|save|put|add one|report|show)\b)/i.test(ending)) return;
+  if (/\b(?:leav\w+ (?:\w+ ){0,3}out|exclud\w+|except|without|ignor\w+|skip\w*|omit\w*|(?:do not|don't) (?:count|include|use))\b/i.test(rest)) return;
   const op = ops[0]![1]!.toLowerCase();
   // Don't mistake dates, units, ranges, percentages or extra numbers for operands.
   const inputs = [...seed.matchAll(/:\s*([+-]?\d+(?:\.\d+)?)(?=\s*(?:[.,;](?:\s|$)|\n|$))/g)];

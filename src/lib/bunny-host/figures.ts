@@ -40,11 +40,13 @@ function sameFigure(one: Figure, two: Figure): boolean {
 type Figure = { thousands: number | null; value: number; unit: string | null; words: Set<string>; side: "from" | "to" | null; total: boolean };
 
 const valueOf = (raw: string) => Number(/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(raw) ? raw.replaceAll(",", "") : raw.replace(",", "."));
-const content = (text: string) => (text.toLowerCase().match(/\p{L}{2,}/gu) ?? []).filter((word) => !SMALL_WORDS.has(word) && !unitOf(word) && !COUNTED.has(word));
+const content = (text: string) => (text.toLowerCase().match(/\p{L}{2,}/gu) ?? []).filter((word) => !SMALL_WORDS.has(word) && !unitOf(word) && !COUNTED.has(word)).map((word) => word.replace(/(?<=\p{L}{4})s$/u, ""));
 
-function figuresOf(text: string): Figure[] {
+function figuresOf(text: string, source = false): Figure[] {
   const found: Figure[] = [];
   const clean = text.replace(/\b([ap])\.\s?m\b\.?/gi, "$1m").replace(/^[^\S\n]*\d{1,2}[.)][^\S\n]+/gm, "").replace(/\b(\d{1,2}):00\b/g, "$1")
+    .replace(/([$€£]\d+(?:[.,]\d+)*)(m|bn|k)\b/g, (_whole, sum: string, size: string) => `${sum} ${size === "m" ? "million" : size === "bn" ? "billion" : "thousand"}`)
+    .replace(source ? /\btwice\b/gi : /(?!)/, "2 times")
     .replace(/([$€£])(\d+(?:[.,]\d+)*)(\s+(?:thousand|million|billion|trillion)\b)?/gi, (_whole, money: string, raw: string, size = "") => `${raw}${size} ${unitOf(money)}`)
     .replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, (whole, year: string, month: string, day: string) => (MONTHS[Number(month) - 1] ? `${MONTHS[Number(month) - 1]} ${day}, ${year}` : whole))
     .replace(/\b(\p{L}+)(?=[ -](\p{L}+))/gu, (word, _same: string, next: string) => (COUNTED.has(word.toLowerCase()) && unitOf(next) ? String(COUNTED.get(word.toLowerCase())) : word));
@@ -76,7 +78,7 @@ const meets = (words: ReadonlySet<string>, own: ReadonlySet<string>, other: Read
  * changed places, or, with `added`, a figure the source does not have. It compares words, so it can miss a mistake.
  */
 export function changedFigure(source: string, text: string, added = false): "unit" | "swap" | "added" | undefined {
-  const known = figuresOf(source), told = figuresOf(text);
+  const known = figuresOf(source, true), told = figuresOf(text);
   const byValue = new Map<number, Figure[]>();
   for (const figure of known) byValue.set(figure.value, [...(byValue.get(figure.value) ?? []), figure]);
   const spelled = new Set((source.toLowerCase().match(/\p{L}+/gu) ?? []).map((word) => SPELLED.indexOf(word)).filter((value) => value >= 0));

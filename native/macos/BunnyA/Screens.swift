@@ -743,18 +743,7 @@ struct SkyDriveScreen: View {
                                     }
                                     Button("Export…") { exportSelectedFile() }
                                     Button("Trash") {
-                                        let target = store.skyDriveSelectedPath
-                                        Task {
-                                            let res = await store.sendCommand("skydrive.delete", data: ["path": target])
-                                            if res.ok {
-                                                store.skyDriveSelectedPath = ""
-                                                store.skyDriveFileContent = ""
-                                                store.skyDriveFileVersions = []
-                                                store.showToast("Moved /\(target) to Trash")
-                                                await store.loadSkyDrive()
-                                                await store.refreshState()
-                                            }
-                                        }
+                                        Task { await store.trashSkyDriveFile() }
                                     }
                                     .tint(BunnyPalette.negative)
                                 }
@@ -828,8 +817,12 @@ struct SkyDriveScreen: View {
             }
         }
         .padding(18)
-        .confirmationDialog("“\(store.skyDriveSelectedPath)” has changes that are not saved.", isPresented: Binding(get: { store.skyDrivePendingOpen != nil }, set: { if !$0 { store.skyDrivePendingOpen = nil } }), titleVisibility: .visible) {
-            Button("Discard my changes", role: .destructive) { if let next = store.skyDrivePendingOpen { Task { await store.openSkyDriveFile(next, discard: true) } } }
+        .confirmationDialog("“\(store.skyDriveSelectedPath)” has changes that are not saved.", isPresented: Binding(get: { store.skyDrivePendingOpen != nil }, set: { if !$0 { store.skyDrivePendingOpen = nil } }), titleVisibility: .visible, presenting: store.skyDrivePendingOpen) { next in
+            Button("Discard my changes", role: .destructive) { Task { await store.openSkyDriveFile(next, discard: true) } }
+            Button("Keep editing", role: .cancel) {}
+        }
+        .confirmationDialog("Move “\(store.skyDriveSelectedPath)” to the Trash? Your changes that are not saved are lost.", isPresented: $store.skyDriveTrashAsked, titleVisibility: .visible) {
+            Button("Move to Trash", role: .destructive) { Task { await store.trashSkyDriveFile(discard: true) } }
             Button("Keep editing", role: .cancel) {}
         }
         .task(id: store.connected) {
@@ -870,8 +863,9 @@ struct SkyDriveScreen: View {
         let target = store.skyDrivePath.isEmpty ? name : "\(store.skyDrivePath)/\(name)"
         Task {
             // A new note never replaces a file that is there.
-            if await store.sendCommand("skydrive.read", data: ["path": target]).ok {
-                store.showToast("/\(target) already exists. Choose another name.")
+            let there = await store.sendCommand("skydrive.read", data: ["path": target])
+            guard !there.ok, there.error?.contains("not found") == true else {
+                store.showToast(there.ok ? "/\(target) already exists. Choose another name." : "Not created: \(there.error ?? "Bunny did not answer.")")
                 return
             }
             store.skyDriveNewName = ""
@@ -1372,11 +1366,11 @@ struct ApprovalsScreen: View {
                                 .padding(8).frame(maxWidth: .infinity, alignment: .leading)
                                 .background(BunnyPalette.field).cornerRadius(8)
                                 ScrollView {
-                                    Text(prettyJSON(insp)).font(.system(size: 11, design: .monospaced))
+                                    Text(shownText(prettyJSON(insp))).font(.system(size: 11, design: .monospaced))
                                 }.frame(maxHeight: 220)
                             } else if let diff = item.diffText {
                                 ScrollView {
-                                    Text(diff).font(.system(size: 11, design: .monospaced)).frame(maxWidth: .infinity, alignment: .leading)
+                                    Text(shownText(diff)).font(.system(size: 11, design: .monospaced)).frame(maxWidth: .infinity, alignment: .leading)
                                 }.frame(maxHeight: 280)
                             }
                             if let problem = store.approvalProblem, problem.key == item.key {

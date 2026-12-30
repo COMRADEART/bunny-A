@@ -170,3 +170,19 @@ test("while another program holds the database the state is readable, and a revo
     assert.equal(saved, true); assert.equal((await v.send(phone, "mission.get", { id: "x" })).status, 401);
   } finally { holder?.close(); await v.host.close(); }
 });
+
+test("the owner's list of questions names the command and the folder, and a phone's does not", { timeout: 60_000 }, async () => {
+  const v = await victim();
+  try {
+    const phone = await v.phone(), folder = join(v.host.directory, "P"); mkdirSync(join(folder, "Keep"), { recursive: true });
+    const project = (await v.send(v.token, "project.add", { path: folder, name: "P" })).body.data;
+    const made = await v.send(v.token, "mission.create", { objective: "Tidy", title: "Tidy", projectId: project.id, mode: "fast", steps: [{ key: "w", role: "Cleaner", objective: "Tidy", executor: { kind: "capability", action: "terminal.exec", params: { command: "rm", args: ["-r", "Keep"] } } }] });
+    assert.equal(made.status, 200, made.text);
+    await v.send(v.token, "mission.approve", { id: made.body.mission.id }); await v.send(v.token, "mission.start", { id: made.body.mission.id });
+    type Seen = { missions: { missions: { requests: { target?: string }[] }[] } };
+    let asked: { target?: string } | undefined;
+    for (let i = 0; i < 100 && !asked; i++) { await new Promise((done) => setTimeout(done, 50)); asked = (JSON.parse(await v.state(v.token)) as Seen).missions.missions[0]!.requests[0]; }
+    assert.match(asked?.target ?? "nothing", /rm -r Keep/);
+    assert.equal((JSON.parse(await v.state(phone)) as Seen).missions.missions[0]!.requests[0]!.target, undefined);
+  } finally { await v.host.close(); }
+});

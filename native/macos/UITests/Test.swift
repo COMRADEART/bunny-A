@@ -638,6 +638,32 @@ extension Test {
     wait { await s.stopActive() }
     precondition(host.sent.isEmpty, "Stop guessed which one was meant")
 
+    // A Stop that did not work does not say "Stopped".
+    host.state = ["missions": ["missions": [["id": "m", "state": "running", "title": "Clean up"]]]]
+    wait { _ = await s.refreshState() }
+    host.answer = { _, _ in FakeHost.no("The Host is busy.") }
+    wait { await s.stopActive() }
+    precondition(s.toastMessage == "It could not be stopped: The Host is busy.", s.toastMessage ?? "nothing")
+    precondition(revokeProblem(FakeHost.no("This phone is locked out now, but")) == "This phone is locked out now, but" && revokeProblem(FakeHost.no("x")) == "Revoke failed: x")
+    precondition(shownText("rm\u{202E} a\nb") == "rm\\u{202e} a\nb", shownText("rm\u{202E} a\nb"))
+
+    // What the owner is asked names what is touched.
+    host.state = ["missions": ["missions": [["id": "m", "state": "waiting_for_user", "title": "Clean up", "requests": [["id": "r", "action": "terminal.exec", "reason": "Why", "target": "rm -r Keep"]]]]]]
+    wait { _ = await s.refreshState() }
+    precondition(s.pendingApprovals.first?.subtitle == "rm -r Keep\nWhy", "\(s.pendingApprovals)")
+
+    // Trash asks before unsaved text goes with the file, and a save lets the owner type on.
+    s.skyDriveSelectedPath = "letter.md"; s.skyDriveFileEncoding = "utf8"; s.skyDriveFileSha256 = "s1"; s.skyDriveSavedContent = "old"; s.skyDriveFileContent = "new"
+    host.sent = []
+    wait { await s.trashSkyDriveFile() }
+    precondition(host.sent.isEmpty && s.skyDriveTrashAsked && s.skyDriveFileContent == "new"); s.skyDriveTrashAsked = false
+    host.answer = { action, _ in
+      if action == "skydrive.versions" { s.skyDriveFileContent = "new and more" }
+      return FakeHost.ok(action == "skydrive.write" ? ["entry": ["sha256": "s2"]] : [:])
+    }
+    wait { await s.saveSkyDriveFile() }
+    precondition(s.skyDriveFileSha256 == "s2" && s.skyDriveFileContent == "new and more" && s.skyDriveUnsaved && s.skyDrivePendingOpen == nil)
+
     // A refused save keeps the owner's text, and another file is not opened over it.
     host.answer = { action, data in
       action == "skydrive.read" ? FakeHost.ok(["content": "by the agent", "encoding": "utf8", "sha256": "s2"]) : action == "skydrive.write" && data["expectedSha256"] != nil ? FakeHost.no("The file changed.") : FakeHost.ok([:])

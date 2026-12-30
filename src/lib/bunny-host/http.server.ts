@@ -1960,7 +1960,7 @@ async function openHost(
       ...base,
       hostIdentity,
       viewer: viewerOf(principal, presence),
-      missions: base.missions ? missions.remoteVerdicts(base.missions) : base.missions,
+      missions: base.missions ? missions.remoteVerdicts(base.missions, principal.kind !== "device") : base.missions,
       agents: base.agents
         ? {
             ...base.agents,
@@ -4006,12 +4006,17 @@ async function openHost(
               ),
             );
             };
-            try { write(); } catch (error) {
+            try { write(); await finish(); } catch (error) {
               if (!passingFault(error)) throw error;
-              containment.background({ subsystem: "persistence" }, async () => { await containment.save(write); await finish(); });
+              containment.background({ subsystem: "persistence" }, async () => {
+                for (;;) {
+                  await containment.saveable();
+                  try { write(); await finish(); return; } catch (again) { if (!passingFault(again)) throw again; }
+                  await new Promise<void>((done) => setTimeout(done, 1_000).unref());
+                }
+              });
               throw new CodedRefusal("NOT_SAVED_YET", "This phone is locked out now, but that could not be saved yet. Bunny saves it as soon as it can. If Bunny restarts before that, revoke the phone again.", 503);
             }
-            await finish();
             break;
           }
           case "resume":
@@ -4084,8 +4089,11 @@ async function openHost(
       // so its operation is "failed" and the client reconciles from canonical state.
       const state: OperationState = code === "FAILED" || code === "HOST_UNAVAILABLE" ? "failed" : "refused";
       if (began && operationId) ledger.finish(actor, operationId, { state, status, code, error: message });
-      if (device && action && code !== "RATE_LIMITED")
-        manager.emit(db.event("audit.device_refused", null, `device ${device.id}: ${action} (${code})`));
+      if (device && action && code !== "RATE_LIMITED") {
+        const note = () => manager.emit(db.event("audit.device_refused", null, `device ${device.id}: ${action} (${code})`));
+        // The phone gets its answer also while nothing can be saved; the note follows.
+        try { note(); } catch (fault) { if (!passingFault(fault)) throw fault; containment.pause(note); }
+      }
       json(
         res,
         {

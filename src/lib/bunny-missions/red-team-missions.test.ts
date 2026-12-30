@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -107,6 +108,22 @@ test("text after a click goes to the page that click opened, also when another b
     await env.allow(await env.ask(id)); const question = await env.ask(id); assert.equal(question.action, "browser.type");
     await until(() => env.view(id).steps[4].state === "completed", "the other branch"); await env.allow(question); await until(() => got.length, "the text"); assert.deepEqual([...new Set(got)], ["/got?new"]);
   } finally { await env.close(); await shop.close(); }
+});
+
+test("a step that writes what another step read, or works in a folder of its own, asks once", { timeout: 60_000 }, async () => {
+  const env = await setup();
+  try {
+    writeFileSync(join(env.root, "seed.txt"), "seed text");
+    for (const action of ["filesystem.write", "git.worktree_add"]) await env.command("capability.grant", { action, policy: "ask_every_time" });
+    const once = async (id: string) => { let asked = 0; for (; asked < 4; asked++) { const open = await until(() => env.view(id).requests.find((one: { resolvedAt: number | null }) => !one.resolvedAt) ?? (/completed|failed/.test(env.view(id).state) ? "end" : null), "a question or the end"); if (open === "end") break; await env.allow(open); } assert.equal(env.view(id).state, "completed"); return asked; };
+    const copied = await env.start([step("filesystem.read", { path: "seed.txt" }, { crossApp: true, verification: [{ kind: "capability", action: "filesystem.exists", params: { path: "seed.txt" }, expect: { field: "exists", equals: true } }] }),
+      step("filesystem.write", { path: "out.txt", content: "", overwrite: true }, { access: "write", dependsOn: [0], crossApp: { inputs: [{ step: 0, parameter: "content", field: "text" }] }, verification: [{ kind: "capability", action: "filesystem.exists", params: { path: "out.txt" }, expect: { field: "exists", equals: true } }] })]);
+    assert.equal(await once(copied), 1); assert.equal(readFileSync(join(env.root, "out.txt"), "utf8"), "seed text");
+    const git = (...args: string[]) => assert.equal(spawnSync("git", ["-C", env.root, "-c", "user.name=x", "-c", "user.email=x@localhost", ...args], { encoding: "utf8" }).stderr, "");
+    git("init", "-q"); git("add", "."); git("commit", "-qm", "x");
+    const own = await env.start([step("filesystem.write", { path: "n.txt", content: "x" }, { access: "write", isolation: "worktree" })]);
+    assert.doesNotMatch((await env.ask(own)).target, /n\.txt/); assert.equal(await once(own), 2, "the folder, then the file");
+  } finally { await env.close(); }
 });
 
 test("Stop and the time limit end a page that never answers, and pop-ups are closed", { timeout: 60_000 }, async () => {

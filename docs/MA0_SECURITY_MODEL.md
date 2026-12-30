@@ -46,7 +46,7 @@ Grant policies stored in `capability_grants`: `always_allow, allow_for_mission, 
 
 Parameter-dependent escalation of `terminal.exec`: git and npm run without another question only for the listed harmless subcommands (`git status/diff/log/add/commit/…`, `npm run/test/ls/…`); any other git subcommand, `git -c` (except the user name and email) and an unknown option in front of the subcommand are DESTRUCTIVE, any other npm subcommand is EXTERNAL_SIDE_EFFECT. DESTRUCTIVE too: `rm/unlink/dd/del/format/reg/…`, `find -delete/-exec`, `rsync --delete`, `sh -c` and programs that start another one (`env`, `xargs`, `sudo`, `timeout` …). EXTERNAL_SIDE_EFFECT too: `npx/bunx/uvx` (unless `--no-install`), installing or publishing with `yarn/pnpm/bun`, `ssh/scp`, and `gh` except for viewing. This is a help against accidents, not a wall: EXECUTE means "any program", and `node -e` or a script can do what these commands do.
 
-A question names what is acted on (`target`, made by the same code that picks the element), the folder of a command and the site of the page. The answer is bound to a SHA-256 of the whole action, because the text shown can be shortened.
+A question names what is acted on (`target`, made by the same code that picks the element), the folder of a command and the site of the page. The answer is bound to a SHA-256 of the whole action, because the text shown can be shortened. That action is the one that really runs, with the text it takes from earlier steps. The exception is a skill: a yes there covers the named kind of action for this one run of the skill.
 
 ## Child model tasks
 

@@ -94,6 +94,18 @@ func jsonBool(_ d: [String: Any], _ key: String, default def: Bool = false) -> B
 func plainLine(_ text: String) -> String {
     String(String.UnicodeScalarView(text.unicodeScalars.map { $0 == "\n" || $0 == "\r" || $0 == "\t" ? " " : $0 }.filter { ![.control, .format].contains($0.properties.generalCategory) || $0 == "\u{200D}" }))
 }
+/// The whole of a text that waits for a yes: what cannot be seen, or turns the reading direction around, is shown by its number.
+func shownText(_ text: String) -> String {
+    text.unicodeScalars.map { char in
+        let hidden = [.control, .format, .lineSeparator, .paragraphSeparator].contains(char.properties.generalCategory) && !"\n\t\u{200D}".unicodeScalars.contains(char)
+        return hidden || ["\u{115F}", "\u{1160}", "\u{2800}", "\u{3164}", "\u{FFA0}"].contains(char) ? "\\u{\(String(char.value, radix: 16))}" : String(char)
+    }.joined()
+}
+/// Locked out but not saved yet is not a failure.
+func revokeProblem(_ result: CommandResult) -> String {
+    let said = result.error ?? "Refresh and try again"
+    return said.hasPrefix("This phone is locked out now") ? said : "Revoke failed: " + said
+}
 func jsonInt(_ d: [String: Any], _ key: String, default def: Int = 0) -> Int {
     if let i = d[key] as? Int { return i }
     if let dbl = d[key] as? Double { return Int(exactly: dbl.rounded(.towardZero)) ?? def } // a number too large for Int would end the app

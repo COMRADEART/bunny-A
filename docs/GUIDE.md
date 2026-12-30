@@ -87,7 +87,7 @@ Type `/` in the input box to see them.
 ### `@` Context Attachments (Type `@` or click **Attach**)
 - `@skydrive:<path>` — Inline a text/Markdown file from your Bunny SkyDrive vault (e.g., `@skydrive:Research/chatgpt-skydive-2026-dossier.md`).
 - `@project:<name>` — Attach a registered project's directory structure and `package.json` scripts.
-- `@file:<relpath>` — Attach a specific file inside the selected registered project (strictly confined to the project root; `..`, symlinks escaping root, binaries, and files made to hold keys, such as `.env`, `.npmrc` or anything in `.ssh`, and settings with a password in them are blocked).
+- `@file:<relpath>` — Attach a specific file inside the selected registered project (strictly confined to the project root; `..`, symlinks escaping root, binaries, and files made to hold keys, such as `.env`, `.npmrc` or anything in `.ssh`, and files in which Bunny sees a key, or settings with a password in them, are blocked).
 
 ### Model & Reasoning Controls
 - **Model Picker:** Leave on **`Auto (Host Router)`** (picks `qwen3.5:9b` automatically) or choose any installed chat model. Embedding-only models (`nomic-embed-text`) are automatically filtered out.

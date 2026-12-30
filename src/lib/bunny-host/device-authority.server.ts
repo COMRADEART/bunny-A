@@ -1,3 +1,4 @@
+import { passingFault } from "./persistence.server.ts";
 import { workTitle } from "../orch/work-title.ts";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -295,11 +296,17 @@ export class DevicePresence {
     this.written.delete(deviceId);
     this.written.set(deviceId, now);
     if (this.written.size > 1000) this.written.delete(this.written.keys().next().value!);
+    try {
     this.db
       .prepare(
         "INSERT INTO device_presence(device_id,last_seen_at,last_action) VALUES(?,?,?) ON CONFLICT(device_id) DO UPDATE SET last_seen_at=excluded.last_seen_at,last_action=excluded.last_action",
       )
       .run(deviceId, now, action.slice(0, 80));
+    } catch (error) {
+      // When it was last seen is not worth refusing what a phone asks, least of all its sign-out.
+      if (!passingFault(error)) throw error;
+      this.written.delete(deviceId);
+    }
   }
   lastSeen(deviceId: string): number | null {
     const row = this.db.prepare("SELECT last_seen_at AS at FROM device_presence WHERE device_id=?").get(deviceId) as
@@ -619,13 +626,15 @@ function deviceTeamMission<T extends Pick<SnapshotMission, "root" | "requestedSc
   };
 }
 
+/** Tells two Missions without a name apart. */
+const startedAt = (at: number) => new Date(at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" });
 export const UNNAMED_MISSION = "Mission from the computer";
 export const OTHER_MISSION_LABEL = "What was asked stays on the workstation.";
 const ON_WORKSTATION = "Details are on the workstation.";
 export const isOwnMission = (mission: { origin: string }, deviceId: string) => mission.origin === `device:${deviceId}`;
 const ownMissionIds = (missions: readonly { id: string; origin: string }[], deviceId: string) =>
   new Set(missions.filter((mission) => isOwnMission(mission, deviceId)).map((mission) => mission.id));
-type DeviceMission = Parameters<typeof deviceTeamMission>[0] & Pick<SnapshotMission, "origin" | "title" | "objective" | "request" | "planning" | "result" | "failure"> & Partial<Pick<SnapshotMission, "steps">>;
+type DeviceMission = Parameters<typeof deviceTeamMission>[0] & Pick<SnapshotMission, "origin" | "title" | "createdAt" | "objective" | "request" | "planning" | "result" | "failure"> & Partial<Pick<SnapshotMission, "steps">>;
 /**
  * A Mission as a paired device may see it. The request of a Mission built on the workstation can carry attached files
  * and the chat before it, and its results are answers, so a device reads the words of its own Missions only. Of any
@@ -637,7 +646,7 @@ export function missionFor<T extends DeviceMission>(mission: T, deviceId: string
   return {
     ...shown,
     // Without a name of its own a Mission is called by the first words of what was asked, and those stay here too.
-    title: (mission as { unnamed?: boolean }).unnamed || mission.title === workTitle(mission.objective) ? UNNAMED_MISSION : mission.title,
+    title: (mission as { unnamed?: boolean }).unnamed || mission.title === workTitle(mission.objective) ? `${UNNAMED_MISSION}, ${startedAt(mission.createdAt)}` : mission.title,
     objective: OTHER_MISSION_LABEL,
     request: OTHER_MISSION_LABEL,
     planning: { ...shown.planning, rationale: [ON_WORKSTATION] },

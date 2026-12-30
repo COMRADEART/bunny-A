@@ -1532,15 +1532,14 @@ export class MissionManager {
     if (step.scope.isolation === "worktree" && !step.workspace && step.scope.access === "write") {
       if (!existsSync(join(mission.root, ".git"))) workspace = mission.root;
       else {
+        const name = `${step.role.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 20)}-${step.id.slice(0, 6)}`;
         const outcome = await this.bus.request(
           this.capabilityRequest(
             mission,
             step,
             envelope,
             "git.worktree_add",
-            {
-              name: `${step.role.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 20)}-${step.id.slice(0, 6)}`,
-            },
+            { name },
             mission.root,
           ),
         );
@@ -1555,6 +1554,7 @@ export class MissionManager {
             outcome.decision.reason,
             "execute",
             outcome.decision,
+            { name },
           );
           return false;
         }
@@ -2067,6 +2067,8 @@ export class MissionManager {
       // M-A-3 T11: a team write takes its content from the producer's verified handoff and its pre-image guard from
       // what this Mission last wrote there; a destination already holding these exact bytes is not written again.
       const write = step.team?.kind === "write_file" && isTeam(mission) ? teamWrite(this, mission, step) : null;
+      // What really runs can hold text from an earlier step: the question is about that, and so is the answer.
+      let ran: Record<string, unknown> | undefined;
       if (write && !("params" in write)) {
         if ("already" in write) {
           result = { ok: true, summary: "The destination already holds exactly the verified content; nothing was written again.", artifactIds: [], runId: null, output: null, permission: null, category: null };
@@ -2077,6 +2079,7 @@ export class MissionManager {
         }
       } else if (step.executor.kind === "capability") {
         const params = write && "params" in write ? write.params : this.crossAppInputs(step);
+        ran = params;
         const prior = this.store
           .steps(missionId)
           .filter((previous) => step.dependsOn.includes(previous.id))
@@ -2213,6 +2216,7 @@ export class MissionManager {
           result.permission.reason,
           "execute",
           result.permission,
+          ran,
         );
         return;
       }
@@ -2738,8 +2742,8 @@ export class MissionManager {
     }
     return null;
   }
-  /** Host verdicts for the phone: which pending answers a paired device may give. Projection only. */
-  remoteVerdicts(snapshot: MissionSnapshot): MissionSnapshot {
+  /** Host verdicts for the phone: which pending answers a paired device may give. Projection only. The owner at the computer also reads what each one touches and why it is asked. */
+  remoteVerdicts(snapshot: MissionSnapshot, owner = false): MissionSnapshot {
     const verdict = (refusal: string | null): RemoteAnswer => ({ answerable: !refusal, reason: refusal });
     return {
       ...snapshot,
@@ -2756,12 +2760,12 @@ export class MissionManager {
           const { desktopGrant: _grant, desktopOperation: _operation, desktopBinding: _binding, promotion: _promotion, digest: _digest, target, ...stripped } = full;
           // The review listing (paths and content of paired-device changes, Host-wide) is for the workstation only, and so
           // is a staged change's promotion review (M-A-3 T9R-F02: destination, digest and content).
-          const request = stripped.remoteReview?.length || _promotion ? { ...stripped, reason: DEVICE_REVIEW_REASON } : stripped;
+          const request = !owner && (stripped.remoteReview?.length || _promotion) ? { ...stripped, reason: DEVICE_REVIEW_REASON } : stripped;
           if (request.resolvedAt) return request;
           const once = this.safeRefusal(() => this.deviceRequestRefusal(request));
           // M-A-3 T9R-F01: a Calculator-bound batch can stay answerable where a single allow is workstation-only.
           const batch = once && request.batchOffer ? this.safeRefusal(() => this.deviceRequestRefusal(request, "allow_batch")) : once;
-          return { ...request, ...(target && !once && !_promotion ? { target } : {}), remote: once && !batch ? { answerable: true, reason: null, batchOnly: true } : verdict(once) };
+          return { ...request, ...(target && (owner || (!once && !_promotion)) ? { target } : {}), remote: once && !batch ? { answerable: true, reason: null, batchOnly: true } : verdict(once) };
         }),
       })),
     };
@@ -4442,14 +4446,14 @@ export class MissionManager {
     risk: PermissionRequest["risk"],
     reason: string,
     phase: "execute" | "verify",
-    desktop: Pick<PermissionDecision, "desktopRequired" | "desktopOperation" | "remoteReview"> & Pick<PermissionRequest, "promotion"> = {},
+    desktop: Pick<PermissionDecision, "desktopRequired" | "desktopOperation" | "remoteReview"> & Pick<PermissionRequest, "promotion" | "target" | "digest"> = {},
     checked?: Record<string, unknown>,
   ) {
     const delegation = this.agentic.forMission(mission.id);
     // M-A-3 T9R-F02: a promotion request is fingerprinted by the staged change it names, never by the executor's params.
     const params = desktop.promotion ? { stagingId: desktop.promotion.stagingId, contentHash: desktop.promotion.contentHash, path: desktop.promotion.destination } : (checked ?? this.agenticRequestParams(step, action, phase));
     const fingerprint = delegation
-      ? agenticFingerprint(action, params, step.workspace ?? mission.root)
+      ? agenticFingerprint(action, phase === "execute" && !desktop.promotion ? this.agenticRequestParams(step, action, phase) : params, step.workspace ?? mission.root)
       : null;
     if (fingerprint && this.agentic.denied(mission.id, fingerprint)) {
       this.stepFailed(
@@ -4474,7 +4478,8 @@ export class MissionManager {
     const deviceChanges = desktop.desktopRequired ? this.remoteChanges(mission) : [];
     if (deviceChanges.length)
       reason = `${reason} Files changed in this Mission under paired-device authority: ${deviceChanges.slice(0, 12).map((path) => JSON.stringify(path)).join(", ")}${deviceChanges.length > 12 ? ` and ${deviceChanges.length - 12} more` : ""}. Review them before allowing.`;
-    const target = this.targetOf(step, action, params, true);
+    // A question asked again names the same action as before.
+    const target = desktop.digest ? desktop.target : this.targetOf(step, action, params, true);
     const request: PermissionRequest = {
       id: crypto.randomUUID(),
       missionId: mission.id,
@@ -4488,7 +4493,7 @@ export class MissionManager {
       resolvedBy: null,
       batchOffer,
       ...(target ? { target } : {}),
-      digest: requestDigest(action, params),
+      digest: desktop.digest ?? requestDigest(action, params),
       ...(phase === "verify" && !desktop.promotion ? { forCheck: true as const } : {}),
       ...(desktop.desktopRequired
         ? {

@@ -215,6 +215,7 @@ final class AppStore: ObservableObject {
     @Published var skyDriveSaveProblem: String? = nil
     /// Another file the owner wants to open while this one is not saved.
     @Published var skyDrivePendingOpen: String? = nil
+    @Published var skyDriveTrashAsked = false
     var skyDriveUnsaved: Bool { !skyDriveSelectedPath.isEmpty && skyDriveFileEncoding == "utf8" && skyDriveFileContent != skyDriveSavedContent }
     @Published var skyDriveFileSha256: String = ""
     @Published var skyDriveFileEncoding: String = "utf8"
@@ -1077,14 +1078,25 @@ final class AppStore: ObservableObject {
             skyDriveFileSha256 = jsonStr(d, "sha256")
             skyDriveFileContent = skyDriveFileEncoding == "utf8" ? jsonStr(d, "content") : "[Binary file · \(jsonInt(d, "size")) bytes · use Export to save locally]"
             skyDriveSavedContent = skyDriveFileContent
-            let vRes = await sendCommand("skydrive.versions", data: ["path": virtualPath])
-            if vRes.ok {
-                let vd = jsonDict(vRes.data, "data") ?? vRes.data
-                skyDriveFileVersions = jsonArray(vd, "versions")
-            }
+            await loadSkyDriveVersions(virtualPath)
         } else {
             showToast("Read failed: \(res.error ?? "error")")
         }
+    }
+    private func loadSkyDriveVersions(_ path: String) async {
+        let res = await sendCommand("skydrive.versions", data: ["path": path])
+        if res.ok && skyDriveSelectedPath == path { skyDriveFileVersions = jsonArray(jsonDict(res.data, "data") ?? res.data, "versions") }
+    }
+    /// Unsaved text would be gone with the file, also when it comes back from the Trash: that is asked first.
+    func trashSkyDriveFile(discard: Bool = false) async {
+        if skyDriveUnsaved && !discard { skyDriveTrashAsked = true; return }
+        let target = skyDriveSelectedPath
+        let res = await sendCommand("skydrive.delete", data: ["path": target])
+        guard res.ok else { showToast("Not moved to Trash: \(res.error ?? "Bunny did not say why.")"); return }
+        if skyDriveSelectedPath == target { skyDriveSelectedPath = ""; skyDriveFileContent = ""; skyDriveFileVersions = [] }
+        showToast("Moved /\(target) to Trash")
+        await loadSkyDrive()
+        await refreshState()
     }
     /// Saves the open file. When the Host refuses, the owner's text stays in the editor.
     func saveSkyDriveFile() async {
@@ -1097,8 +1109,9 @@ final class AppStore: ObservableObject {
             skyDriveSavedContent = text
             skyDriveSaveProblem = nil
             showToast("Saved (prior version snapshotted)")
-            if skyDriveFileContent == text { await openSkyDriveFile(path) }
-            else { skyDriveFileSha256 = jsonStr(jsonDict(jsonDict(res.data, "data") ?? res.data, "entry") ?? [:], "sha256") }
+            // The next save starts from this one. The file is not read again: the owner may be typing on already.
+            skyDriveFileSha256 = jsonStr(jsonDict(jsonDict(res.data, "data") ?? res.data, "entry") ?? [:], "sha256")
+            await loadSkyDriveVersions(path)
         } else {
             skyDriveSaveProblem = res.error ?? "Bunny did not say why."
         }
@@ -2212,6 +2225,8 @@ final class AppStore: ObservableObject {
                         self.chatMessages[placeholderIdx].isStreaming = false
                         if Task.isCancelled {
                             self.chatMessages[placeholderIdx].meta = "ollama · \(streamModel) · stopped"
+                        } else if !needsFallback {
+                            self.chatMessages[placeholderIdx].meta = "Cut off: Bunny stopped before the answer was finished"
                         }
                     }
                 } catch {
@@ -2406,13 +2421,18 @@ final class AppStore: ObservableObject {
             showToast("\(running.count) things are running. Stop the right one in the Missions or Tasks list.")
             return
         }
+        let res: CommandResult
         switch item.kind {
-        case "mission": _ = await sendCommand("mission.stop", data: ["id": item.id])
-        case "ptask": _ = await sendCommand("ptask.cancel", data: ["id": item.id])
-        default: _ = await stopTask(item.id)
+        case "mission": res = await sendCommand("mission.stop", data: ["id": item.id])
+        case "ptask": res = await sendCommand("ptask.cancel", data: ["id": item.id])
+        default: res = await stopTask(item.id)
         }
-        showToast("Stopped: \(item.title.prefix(60))")
-        activeChatTaskId = nil
+        if res.ok {
+            showToast("Stopped: \(item.title.prefix(60))")
+            activeChatTaskId = nil
+        } else {
+            showToast("It could not be stopped: \(res.error ?? "Bunny did not say why.")", seconds: 10)
+        }
         await refreshState()
     }
 

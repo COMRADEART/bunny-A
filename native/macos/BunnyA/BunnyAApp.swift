@@ -120,6 +120,22 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         if store.inFront() { store.sayWaitingReminders() }
     }
 
+    /// Text in the SkyDrive editor lives only in this window until it is saved.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { mayLoseText() ? .terminateNow : .terminateCancel }
+    private var agreedToLose: String?
+    private func mayLoseText() -> Bool {
+        guard store.skyDriveUnsaved, agreedToLose != store.skyDriveFileContent else { return true }
+        let alert = NSAlert()
+        alert.messageText = "“\(plainLine(store.skyDriveSelectedPath))” has changes that are not saved."
+        alert.informativeText = "If you quit now, they are lost."
+        alert.addButton(withTitle: "Keep Editing")
+        alert.addButton(withTitle: "Quit Without Saving")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertSecondButtonReturn else { return false }
+        agreedToLose = store.skyDriveFileContent
+        return true
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         liveSkydive.removeSafetyMonitors()
         store.keepActiveChat()
@@ -128,6 +144,7 @@ final class BunnyAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
 
     /// Ends this app and starts the one that is on disk now.
     private func reopen() {
+        guard mayLoseText() else { return }
         do {
             try AppUpdate.relauncher(app: Bundle.main.bundlePath, after: ProcessInfo.processInfo.processIdentifier).run()
             NSApp.terminate(nil)
