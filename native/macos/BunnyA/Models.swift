@@ -21,6 +21,19 @@ enum NotchEdge: String, CaseIterable, Codable {
     var isHorizontal: Bool { self == .top || self == .bottom }
 }
 
+/// How work that is started in the chat gets its approval. Phones, schedules and what already waits are not affected.
+enum ApprovalMode: String, Codable, CaseIterable {
+    case bypass, auto, ask
+    var label: String { ["bypass": "Bypass", "auto": "Auto-approve", "ask": "Ask me"][rawValue]! }
+    var explanation: String {
+        switch self {
+        case .bypass: return "Work starts at once and Bunny answers its own questions with yes, also before it deletes something or sends it to a website."
+        case .auto: return "Work starts at once. Bunny still asks before risky steps, such as deleting."
+        case .ask: return "Nothing runs before you approve it."
+        }
+    }
+}
+
 struct AppConfiguration: Codable {
     var notchEdge: String = "Top"
     var notchOffsetRatio: Double = 0.5
@@ -32,6 +45,8 @@ struct AppConfiguration: Codable {
     var sidebarCollapsed: Bool = false
     var inspectorOpen: Bool = false
     var workspacePreview = false
+    /// How work from the chat is approved; see ApprovalMode.
+    var approvalMode = ApprovalMode.bypass
     /// The time of the newest crash of this app that the Host knows of, in milliseconds; nil before the first start.
     var crashesToldAt: Double? = nil
 
@@ -78,6 +93,7 @@ extension AppConfiguration {
                   sidebarCollapsed: read(.sidebarCollapsed, standard.sidebarCollapsed),
                   inspectorOpen: read(.inspectorOpen, standard.inspectorOpen),
                   workspacePreview: read(.workspacePreview, standard.workspacePreview),
+                  approvalMode: read(.approvalMode, standard.approvalMode),
                   crashesToldAt: read(.crashesToldAt, standard.crashesToldAt))
     }
 }

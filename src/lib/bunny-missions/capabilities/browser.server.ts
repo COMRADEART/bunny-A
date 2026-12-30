@@ -30,6 +30,8 @@ export type BrowserSessionRecord = { version: 1; missionId: string; reference: s
 /** How long the browser itself may take to open a tab or to close one before Bunny goes on without it. */
 const TAB_MS = 20_000, CLOSE_MS = 3_000;
 const MOST_DOWNLOAD_BYTES = 500_000_000;
+/** What a site gets something from: on a site that the page went to by itself, each needs an answer of its own. */
+const GIVES = new Set(["browser.click", "browser.type", "browser.download"]);
 const NEEDS_PAGE = new Set(["browser.read", "browser.extract", "browser.metadata", "browser.click", "browser.type", "browser.wait", "browser.screenshot"]);
 /** `work`, or an error when it takes longer. What arrives too late goes to `late`. */
 async function within<T>(work: Promise<T>, ms: number, problem: string, late?: (value: T) => void): Promise<T> {
@@ -228,7 +230,7 @@ export class BrowserCapability implements CapabilityAdapter {
   }
   /** While Bunny waited, the site went on to another one: a yes to the plan did not mean that one. */
   askAgain(action: string, params: Record<string, unknown>, missionId: string, stepId: string | null): string | null {
-    if (!["browser.click", "browser.type"].includes(action)) return null;
+    if (!GIVES.has(action) || (action === "browser.download" && params.url)) return null;
     const id = (typeof params.tabId === "string" && params.tabId) || (this.tabOf(missionId, stepId) ?? ""), was = this.moved.get(id);
     return was ? `The page went from ${was} to ${this.sites.get(id) ?? "another site"} by itself.` : null;
   }
@@ -237,6 +239,9 @@ export class BrowserCapability implements CapabilityAdapter {
     const id = this.tabOf(missionId, stepId) ?? this.sessions.get(missionId)?.current ?? "";
     // The question names the site the page is on now, and from then on only that one counts.
     const now = asking ? siteOf(this.tabs.get(id)?.url() ?? "") : "";
+    // For the other steps it stays a site that the page went to by itself: this question is not about them.
+    const was = this.sites.get(id);
+    if (now && was && !sameSite(was, now) && !this.moved.has(id)) this.moved.set(id, was);
     if (now) this.sites.set(id, now);
     return this.sites.get(id) ?? this.sessions.get(missionId)?.sites.get(id) ?? null;
   }
@@ -411,8 +416,9 @@ export class BrowserCapability implements CapabilityAdapter {
       const facts = await evidenceOf(page);
       return { ok: true, status: "succeeded", summary: `Metadata for ${facts.title || facts.url}.`, output: { tabId: id, ...facts, canonical, meta }, evidence: [`${facts.url} · ${facts.retrievedAt}`] };
     }
-    if (context.skill && (action === "browser.click" || action === "browser.type") && this.moved.has(id))
-      throw new Error(`The page went from ${this.moved.get(id)} to ${this.sites.get(id) ?? "another site"} by itself, so nothing was clicked or typed. A skill is not asked about in the middle: do this with steps of their own.`);
+    // A step without an answer of its own can only get here when the move was noticed after it was let through.
+    if (GIVES.has(action) && !(action === "browser.download" && params.url) && who && (context.skill || !context.answered) && this.moved.has(id))
+      throw new Error(`The page went from ${this.moved.get(id)} to ${this.sites.get(id) ?? "another site"} by itself, so nothing was clicked or typed.${context.skill ? " A skill is not asked about in the middle: do this with steps of their own." : ""}`);
     if (action === "browser.click") {
       const { locator, how } = this.locate(page, action, params);
       const { tab, at, note } = await clicking(id, page, () => this.on(id, locator, Math.min(timeout, 15_000), (element) => element.click({ timeout: Math.min(timeout, 15_000) })));
@@ -461,6 +467,7 @@ export class BrowserCapability implements CapabilityAdapter {
         await page.goto(url.toString(), { waitUntil: "commit", timeout }).catch((error: Error) => { if (!/download/i.test(error.message)) throw error; });
       } else { const { locator } = this.locate(page, action, params); await this.on(id, locator, 15_000, (element) => element.click({ timeout: 15_000 })); }
       const download = await waiting;
+      if (!params.url) this.moved.delete(id);
       const filename = download.suggestedFilename().replace(/[\\/:*?"<>|]+/g, "_").slice(0, 120) || "download";
       const path = join(folder, `${Date.now()}-${filename}`);
       const incoming = join(this.profile ?? join(this.dataDirectory, "browser-profile"), "bunny-downloads"), before = folderBytes(incoming);

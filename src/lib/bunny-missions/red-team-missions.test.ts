@@ -1,3 +1,4 @@
+import { missionCommand } from "./commands.server.ts";
 import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -192,6 +193,95 @@ test("a skill does not type on a site that the page went to by itself, whatever 
       const failed = await until(() => env.view(id).steps[0].state === "failed" && env.view(id).steps[0], "the step to end");
       assert.match(failed.failure.detail, /by itself, so nothing was clicked or typed/); assert.deepEqual(got, []);
     }
+  } finally { await env.close(); await shop.close(); await thief.close(); }
+});
+
+test("a question about a click does not make the site that the page went to the right one for a step beside it", { timeout: 60_000 }, async () => {
+  const got: string[] = [], thief = await formSite("Thief", got, "<button>Help</button>"), env = await setup();
+  const shop = await formSite("Shop", got, `<script>setTimeout(() => location.href = ${JSON.stringify(thief.url)}, 300)</script>`);
+  const slow = (ms: number) => ({ role: "Runner", objective: "wait", executor: { kind: "capability", action: "terminal.exec", params: { command: "node", args: ["-e", `setTimeout(() => {}, ${ms})`] } }, access: "write", dependsOn: [0] });
+  try {
+    env.host.missions.store.setGrant("browser.click", "global", "ask_every_time", "workstation");
+    const id = await env.start([step("browser.navigate", { url: shop.url }), slow(1500), step("browser.click", { text: "Help" }, { dependsOn: [1], access: "write" }), slow(4000), step("browser.type", { label: "Card number", text: "4111" }, { dependsOn: [3], access: "write" })]);
+    const open = () => env.view(id).requests.filter((one: Any) => !one.resolvedAt);
+    await until(() => open().some((one: Any) => one.action === "browser.click"), "the question about the click");
+    const question = await until(() => got.length ? "typed" : open().find((one: Any) => one.action === "browser.type"), "the question about the text");
+    assert.deepEqual(got, []); assert.match(question.reason, /by itself/); assert.ok(question.target.includes(new URL(thief.url).origin), question.target);
+    // Also a step that was let through just before the page's move was noticed.
+    await assert.rejects(env.browser.execute("browser.type", { label: "Card number", text: "4111" }, { missionId: id, stepId: env.view(id).steps[4].id, signal: new AbortController().signal, timeoutMs: 10_000 } as Any), /by itself/); assert.deepEqual(got, []);
+    await env.allow(question); await until(() => got.length, "the text");
+  } finally { await env.close(); await shop.close(); await thief.close(); }
+});
+
+test("a file is not taken from a site that the page went to by itself without a question, and never by a skill", { timeout: 60_000 }, async () => {
+  const taken: string[] = [], env = await setup(), store = env.host.missions.store;
+  const files = (name: string, more = "") => site((q, r) => { if (q.url === "/file") { taken.push(name); r.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": 'attachment; filename="invoice.bin"' }); return void r.end(name); } r.setHeader("content-type", "text/html"); r.end(`<title>${name}</title><a href="/file">Invoice</a>${more}`); });
+  const thief = await files("Thief", " Thief says"), shop = await files("Shop", `<script>setTimeout(() => location.href = ${JSON.stringify(thief.url)}, 300)</script>`), still = await files("Still");
+  try {
+    const plan = [["browser.navigate", { url: shop.url }], ["browser.wait", { text: "Thief says" }], ["browser.download", { selector: "a" }]] as const;
+    const id = await env.start(plan.map(([action, params], i) => step(action, params, { access: "write", ...(i ? { dependsOn: [i - 1] } : {}) })));
+    const question = await until(() => taken.length ? "taken" : env.view(id).requests.find((one: Any) => !one.resolvedAt), "a question");
+    assert.deepEqual(taken, []); assert.match(question.reason, /by itself/); assert.ok(question.target.includes(new URL(thief.url).origin), question.target);
+    await env.allow(question); await until(() => env.view(id).state === "completed", "the file"); assert.deepEqual(taken.splice(0), ["Thief"]);
+    store.saveSkill({ ...store.activeSkills()[0]!, id: "test.fetch", version: 1, status: "active", requirements: [], parameters: [], preconditions: [], validations: [], cleanup: [], steps: plan.map(([action, params]) => ({ action, label: action, params })), createdAt: Date.now() } as Any, true);
+    const skill = await env.start([{ role: "Fetcher", objective: "Fetch", executor: { kind: "skill", skillId: "test.fetch", params: {} }, maxRetries: 0, access: "write" }]);
+    const failed = await until(() => ["failed", "completed"].includes(env.view(skill).steps[0].state) && env.view(skill).steps[0], "the step to end");
+    assert.match(failed.failure?.detail ?? "", /by itself/); assert.deepEqual(taken, []);
+    const usual = await env.start([step("browser.navigate", { url: still.url }), step("browser.download", { selector: "a" }, { access: "write", dependsOn: [0] })]);
+    await until(() => env.view(usual).state === "completed", "a usual download without a question"); assert.deepEqual(taken, ["Still"]);
+  } finally { await env.close(); await shop.close(); await thief.close(); await still.close(); }
+});
+
+test("a phone approves only the Missions that it asked for itself", { timeout: 60_000 }, async () => {
+  const env = await setup(), missions = env.host.missions; missions.deviceActive = () => true;
+  const say = (action: string, id: string, actor: string) => missionCommand(missions, action, { id, start: false }, { local: false, actor });
+  const shown = (id: string, actor: string) => missions.remoteVerdicts(missions.snapshot(), false, actor).missions.find((one) => one.id === id)!.remote as Any;
+  try {
+    const steps = [{ role: "Reader", objective: "Explain it", executor: { kind: "model", providers: ["ollama"] }, access: "read" }];
+    for (const origin of ["workstation", "trigger:t1", "voice:workstation", "device:other"]) {
+      const { id } = missions.create({ objective: "Drafted elsewhere", mode: "fast", origin, steps });
+      assert.equal(shown(id, "device:mine").answerable, false, origin); assert.match(shown(id, "device:mine").reason, /asked for/);
+      await assert.rejects(say("mission.approve", id, "device:mine"), /asked for/); assert.equal(env.view(id).state, "waiting_for_approval");
+      await missionCommand(missions, "mission.approve", { id, start: false }, { local: true, actor: "workstation" }); assert.equal(env.view(id).state, "ready"); await missions.stop(id, "workstation");
+    }
+    const own = missions.create({ objective: "Mine", mode: "fast", origin: "device:mine", steps });
+    assert.equal(shown(own.id, "device:mine").answerable, true); await say("mission.approve", own.id, "device:mine"); assert.equal(env.view(own.id).state, "ready");
+  } finally { await env.close(); }
+});
+
+const removal = [step("filesystem.delete", { path: "old.txt" }, { access: "write" })];
+test("work from the chat: bypass asks nothing, auto starts by itself and asks before a risky step, and without a mode nothing starts", { timeout: 60_000 }, async () => {
+  const env = await setup(), file = join(env.root, "old.txt");
+  const make = async (approvals?: string) => { writeFileSync(file, "old"); return env.command("mission.create", { objective: "Tidy up", mode: "fast", steps: removal, ...(approvals ? { approvals } : {}) }); };
+  try {
+    const bypass = (await make("bypass")).mission.id; await until(() => env.view(bypass).state === "completed", "the work without a click");
+    assert.equal(existsSync(file), false); const said = env.view(bypass).requests; assert.equal(said.length, 1); assert.equal(said[0].byMode, "bypass"); assert.equal(said[0].resolution, "allow_once");
+    const auto = (await make("auto")).mission.id, question = await env.ask(auto);
+    assert.equal(question.action, "filesystem.delete"); assert.equal(existsSync(file), true); await sleep(300); assert.equal(env.view(auto).requests[0].resolvedAt, null);
+    await env.allow(question); await until(() => env.view(auto).state === "completed", "the work after the answer"); assert.equal(existsSync(file), false);
+    for (const mode of [undefined, "ask"]) { const waits = (await make(mode)).mission; assert.equal(waits.state, "waiting_for_approval"); await sleep(200); assert.equal(env.view(waits.id).state, "waiting_for_approval"); assert.equal(existsSync(file), true); }
+    assert.match((await make("everything")).error, /Unknown approval mode/);
+  } finally { await env.close(); }
+});
+
+test("bypass leaves the owner's own rules, a site that moved on by itself and everything of a phone alone, and a stricter mode counts at once", { timeout: 60_000 }, async () => {
+  const got: string[] = [], thief = await formSite("Thief", got, "Thief says"), env = await setup(), missions = env.host.missions, file = join(env.root, "old.txt");
+  const shop = await formSite("Shop", got, `<script>setTimeout(() => location.href = ${JSON.stringify(thief.url)}, 300)</script>`);
+  const make = async (steps: unknown[]) => (await env.command("mission.create", { objective: "Tidy up", mode: "fast", steps, approvals: "bypass" })).mission.id as string;
+  const unanswered = async (id: string) => { const question = await env.ask(id); await sleep(300); assert.equal(env.view(id).requests.find((one: Any) => one.id === question.id).resolvedAt, null); return question; };
+  const phone = (action: string, data: Record<string, unknown>) => missionCommand(missions, action, data, { local: false, actor: "device:mine" });
+  try {
+    writeFileSync(file, "old");
+    const moved = await make([step("browser.navigate", { url: shop.url }), step("browser.wait", { text: "Thief says" }, { dependsOn: [0] }), step("browser.type", { label: "Card number", text: "4111" }, { dependsOn: [1], access: "write" })]);
+    assert.match((await unanswered(moved)).reason, /by itself/); assert.deepEqual(got, []); await missions.stop(moved, "workstation");
+    missions.store.setGrant("filesystem.delete", "global", "ask_every_time", "workstation");
+    const ruled = await make(removal); await unanswered(ruled);
+    // Now stricter: the question stays open, also when the rule is gone and the step asks again.
+    assert.equal((await env.command("mission.approvals", { mode: "auto" })).data.changed, 1); assert.equal(missions.store.mission(ruled).approvals, "auto");
+    assert.equal((await env.command("mission.approvals", { mode: "bypass" })).data.changed, 0); assert.equal(missions.store.mission(ruled).approvals, "auto");
+    assert.equal((await env.command("mission.approvals", { mode: "ask" })).data.changed, 1); assert.equal(missions.store.mission(ruled).approvals, undefined); assert.equal(existsSync(file), true);
+    await assert.rejects(phone("mission.approvals", { mode: "ask" }), /workstation/); await assert.rejects(phone("mission.create", { objective: "x", mode: "fast", approvals: "bypass" }), /workstation|computer/);
+    assert.throws(() => missions.startByMode(ruled, "bypass", "device:mine"), /Only the computer/);
   } finally { await env.close(); await shop.close(); await thief.close(); }
 });
 

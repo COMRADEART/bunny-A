@@ -289,7 +289,7 @@ test("F02-E20: a device answer to a plain Mission's offer never transfers to an 
     grantWrites(env);
     const a = startAgent(env, [writeStep("agent.md", "agent")]);
     const askA = await waitAsk(env, a.missionId, "filesystem.write");
-    const plain = env.missions.create({ objective: "Plain write", mode: "fast", origin: "workstation", steps: [{ role: "Write", objective: "plain", dependsOn: [], executor: { kind: "capability", action: "filesystem.write", params: { path: "plain.md", content: "plain", overwrite: true } } }] });
+    const plain = env.missions.create({ objective: "Plain write", mode: "fast", origin: PHONE, steps: [{ role: "Write", objective: "plain", dependsOn: [], executor: { kind: "capability", action: "filesystem.write", params: { path: "plain.md", content: "plain", overwrite: true } } }] });
     await missionCommand(env.missions, "mission.approve", { id: plain.id, start: true }, { local: false, actor: PHONE });
     const askP = await waitAsk(env, plain.id, "filesystem.write");
     // The plain Mission's exact offer is answerable by the device, and only that offer is acted on.
@@ -425,7 +425,7 @@ const modelStep = (role: string, objective: string, access: "read" | "write") =>
 test("F02-E40: a device one-time answer cannot authorize shell through a Claude write, and no Codex route is reachable from it", async () => {
   const env = await setup({ providers: ["claude", "codex"] });
   try {
-    const view = env.missions.create({ objective: "Edit", mode: "fast", origin: "workstation", steps: [modelStep("Coder", "Edit", "write")] });
+    const view = env.missions.create({ objective: "Edit", mode: "fast", origin: PHONE, steps: [modelStep("Coder", "Edit", "write")] });
     await missionCommand(env.missions, "mission.approve", { id: view.id, start: true }, { local: false, actor: PHONE });
     const ask = await waitAsk(env, view.id, "provider.execute");
     const child = env.tasks.db.get(env.missions.store.step(ask.stepId).taskId!);
@@ -440,7 +440,7 @@ test("F02-E40: a device one-time answer cannot authorize shell through a Claude 
 test("F02-E41: a device one-time answer to a terminal command or code execution is refused even inside an approved Mission", async () => {
   const env = await setup();
   try {
-    const view = env.missions.create({ objective: "Run tests", mode: "fast", origin: "workstation", steps: [{ role: "Check", objective: "node check", dependsOn: [], executor: { kind: "capability", action: "terminal.exec", params: { command: "node", args: ["seed.txt"] } } }] });
+    const view = env.missions.create({ objective: "Run tests", mode: "fast", origin: PHONE, steps: [{ role: "Check", objective: "node check", dependsOn: [], executor: { kind: "capability", action: "terminal.exec", params: { command: "node", args: ["seed.txt"] } } }] });
     await missionCommand(env.missions, "mission.approve", { id: view.id, start: true }, { local: false, actor: PHONE });
     const ask = await waitAsk(env, view.id, "terminal.exec");
     await assert.rejects(phoneRespond(env, ask.id, "allow_once"), APPROVAL);
@@ -453,7 +453,7 @@ test("F02-E41: a device one-time answer to a terminal command or code execution 
 test("F02-E42: a tool-free Ollama step cannot be rerouted into shell: the device answer is refused for a Claude route", async () => {
   const env = await setup({ providers: ["ollama", "claude"] });
   try {
-    const view = env.missions.create({ objective: "Summarize locally", mode: "fast", origin: "workstation", localOnly: true, steps: [modelStep("Writer", "Summarize", "read")] });
+    const view = env.missions.create({ objective: "Summarize locally", mode: "fast", origin: PHONE, localOnly: true, steps: [modelStep("Writer", "Summarize", "read")] });
     await missionCommand(env.missions, "mission.approve", { id: view.id, start: true }, { local: false, actor: PHONE });
     await until(() => env.launched.length === 1, "ollama launch");
     const child = env.launched[0].task;
@@ -481,12 +481,12 @@ test("F02-E43: a specialized or local model name cannot increase permissions; un
 test("F02-E44: a provider reroute after a device-approved read does not carry that answer into a write", async () => {
   const env = await setup({ providers: ["ollama", "claude"] });
   try {
-    const view = env.missions.create({ objective: "Read then edit", mode: "fast", origin: "workstation", steps: [modelStep("Writer", "Read", "read")] });
+    const view = env.missions.create({ objective: "Read then edit", mode: "fast", origin: PHONE, steps: [modelStep("Writer", "Read", "read")] });
     await missionCommand(env.missions, "mission.approve", { id: view.id, start: true }, { local: false, actor: PHONE });
     await until(() => env.launched.length === 1, "read launch");
     env.launched[0].finish({ ok: false, output: "failed", exitCode: 1 });
     await settle();
-    const write = env.missions.create({ objective: "Edit", mode: "fast", origin: "workstation", steps: [modelStep("Coder", "Edit", "write")] });
+    const write = env.missions.create({ objective: "Edit", mode: "fast", origin: PHONE, steps: [modelStep("Coder", "Edit", "write")] });
     await missionCommand(env.missions, "mission.approve", { id: write.id, start: true }, { local: false, actor: PHONE });
     const ask = await waitAsk(env, write.id, "provider.execute");
     const child = env.tasks.db.get(env.missions.store.step(ask.stepId).taskId!);

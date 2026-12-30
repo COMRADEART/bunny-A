@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Choose how chat work is approved (Mac):** a menu next to **Local only** offers **Bypass** (the default: work starts at once and Bunny does not ask, also before it deletes or sends something), **Auto-approve** (starts at once, asks before risky steps) and **Ask me** (as before). Your own "ask every time" rules, a website that moved on by itself, and files changed by a phone are still asked about. Phones and schedules are not affected.
+- **A phone approves only Missions that were asked for on that phone:** one drafted on the computer, by a schedule or by another phone is approved on the computer.
+- **Websites that move on by themselves:** a question about a click no longer makes the new site the right one for a step beside it, and a file is not downloaded by a click there without asking.
 - **A refused change to a project no longer stops Bunny:** a line break in the description, too many tags or an old window made the Host refuse all new work until a restart. Now only that change is refused, with the reason, and a description may have several lines.
 - **Phones and Missions:** a paired phone no longer receives what you asked in a Mission, the files and chat you added to it, or what the models answered. It still shows the name, the state, the roles of the steps and checked results.
 - **Private data folder:** other accounts on the same Mac can no longer open Bunny's data folder. Wrong pairing codes from strangers no longer lock out your phone.

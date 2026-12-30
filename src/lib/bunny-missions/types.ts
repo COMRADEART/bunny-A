@@ -68,6 +68,8 @@ export type PermissionDecision = {
   remoteReview?: string[];
   /** M-A-3 T9R-F01: the trusted-desktop grant (its request id) this allow relies on; admission consumes it. */
   desktopGrant?: { id: string };
+  /** Something went another way than planned, as when a website moved on by itself: only the owner can judge it. */
+  unexpected?: true;
 };
 
 export type Budget = {
@@ -291,6 +293,8 @@ export type PermissionRequest = {
   target?: string;
   /** SHA-256 of the whole action: `target` is shortened for reading, this is not. */
   digest?: string;
+  /** Answered by the mode the owner chose for the chat, not by a click. */
+  byMode?: "bypass";
   /** Asked by a check after the work: the answer then covers this one check only. */
   forCheck?: true;
   resolvedBy: string | null;
@@ -409,7 +413,12 @@ export type MissionAccounting = {
   tokensReported: boolean;
 };
 
+/** How the owner wants work from the chat approved: "bypass" answers every ordinary question with yes, "auto" only starts the work. */
+export type ApprovalMode = "bypass" | "auto";
+
 export type Mission = {
+  /** Chosen on the computer for work started in its chat. Absent: the owner is asked. */
+  approvals?: ApprovalMode;
   /** MA4 task/agent pins persist with this mission, never as a global model preference. */
   modelSelection?: import("../bunny-host/ma4/selection.ts").ModelSelection;
   /** M-A-3 T9R-F01: the paired device that started or resumed this Mission (its changes are reviewed as such). */

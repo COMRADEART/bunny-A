@@ -21,7 +21,7 @@ import { DeviceStaging, destinationState, escapedText, writePromoted, type Stagi
 import { boundedTestResources } from "./capabilities/bounded-terminal.server.ts";
 import { batchActionLabel, batchOffer, batchView, consultBatch, currentBatchEpoch, type BatchPlanEntry ,
 } from "./batches.server.ts";
-import type { ApprovalBatch, PermissionBatchOffer } from "./types.ts";
+import type { ApprovalBatch, ApprovalMode, PermissionBatchOffer } from "./types.ts";
 import { CapabilityBus, type CapabilityAdapter, type CapabilityRequest ,
 } from "./capabilities/bus.server.ts";
 import { BrowserLive } from "./capabilities/browser-live.server.ts";
@@ -1015,7 +1015,7 @@ export class MissionManager {
       }
     }
     if (isDeviceActor(by)) {
-      const refusal = this.deviceMissionRefusal(mission);
+      const refusal = this.deviceMissionRefusal(mission, by);
       if (refusal) throw new WorkstationRequiredError(refusal);
       // M-A-3 T9R: once a plan has been replaced, a device must name the plan it reviewed; an unbound approval
       // could otherwise accept a replanned scope the phone never saw.
@@ -2075,7 +2075,7 @@ export class MissionManager {
         runId: string | null;
         category: FailureCategory | null;
         output: unknown;
-        permission: ({ action: string; risk: string; reason: string } & Pick<PermissionDecision, "desktopRequired" | "desktopOperation" | "remoteReview"> & Pick<PermissionRequest, "target" | "digest">) | null;
+        permission: ({ action: string; risk: string; reason: string } & Pick<PermissionDecision, "desktopRequired" | "desktopOperation" | "remoteReview" | "unexpected"> & Pick<PermissionRequest, "target" | "digest">) | null;
         /** M-A-3 T9R-F02 (D2): the executor's write was staged, not applied; the step waits for workstation promotion. */
         staged?: string | null;
         /** M-A-3 T13.3 N-C: why a failed non-read run's outcome is unknown (null when it is known or enforced-idempotent). */
@@ -2132,6 +2132,7 @@ export class MissionManager {
                   desktopRequired: outcome.decision.desktopRequired,
                   desktopOperation: outcome.decision.desktopOperation,
                   remoteReview: outcome.decision.remoteReview,
+                  unexpected: outcome.decision.unexpected,
                 }
               : null,
           category:
@@ -2177,6 +2178,7 @@ export class MissionManager {
                 desktopRequired: run.permission.desktopRequired,
                 desktopOperation: run.permission.desktopOperation,
                 remoteReview: run.permission.remoteReview,
+                unexpected: run.permission.unexpected,
               }
             : null,
           category: run.ok
@@ -2726,7 +2728,9 @@ export class MissionManager {
     return null;
   }
   /** Why a paired device may not approve this pending Mission plan, or null. */
-  deviceMissionRefusal(mission: Mission): string | null {
+  deviceMissionRefusal(mission: Mission, by: string): string | null {
+    // A phone answers for its own requests only; what was drafted on the computer, by a schedule or by another phone is the owner's to start.
+    if (mission.origin !== by) return "Only what was asked for on this phone can be approved here. Approve this one on the computer.";
     if (this.agentic.exists(mission.id) || mission.origin.startsWith("agent:"))
       return "Agent Missions are started from their Agent on the Windows Host.";
     const scope = mission.requestedScope;
@@ -2764,7 +2768,7 @@ export class MissionManager {
     return null;
   }
   /** Host verdicts for the phone: which pending answers a paired device may give. Projection only. The owner at the computer also reads what each one touches and why it is asked. */
-  remoteVerdicts(snapshot: MissionSnapshot, owner = false): MissionSnapshot {
+  remoteVerdicts(snapshot: MissionSnapshot, owner = false, viewer = ""): MissionSnapshot {
     const verdict = (refusal: string | null): RemoteAnswer => ({ answerable: !refusal, reason: refusal });
     return {
       ...snapshot,
@@ -2773,7 +2777,7 @@ export class MissionManager {
         ...(mission.state === "waiting_for_approval"
           ? {
               planReference: this.agenticPlanReference(mission.id),
-              remote: { ...verdict(this.safeRefusal(() => this.deviceMissionRefusal(mission))), desktopFollowUp: this.remoteDesktopFollowUp(mission) },
+              remote: { ...verdict(this.safeRefusal(() => this.deviceMissionRefusal(mission, viewer))), desktopFollowUp: this.remoteDesktopFollowUp(mission) },
             }
           : {}),
         requests: mission.requests.map((full) => {
@@ -4469,7 +4473,7 @@ export class MissionManager {
     risk: PermissionRequest["risk"],
     reason: string,
     phase: "execute" | "verify",
-    desktop: Pick<PermissionDecision, "desktopRequired" | "desktopOperation" | "remoteReview"> & Pick<PermissionRequest, "promotion" | "target" | "digest"> = {},
+    desktop: Pick<PermissionDecision, "desktopRequired" | "desktopOperation" | "remoteReview" | "unexpected"> & Pick<PermissionRequest, "promotion" | "target" | "digest"> = {},
     checked?: Record<string, unknown>,
   ) {
     const delegation = this.agentic.forMission(mission.id);
@@ -4565,6 +4569,54 @@ export class MissionManager {
       `Mission ${mission.id} request ${request.id}: ${step.role} needs permission for ${action} (${risk}): ${reason}`,
     );
     this.schedule(mission.id);
+    if (!desktop.unexpected && this.bypasses(mission.id, request))
+      this.tasks.containment.background({ subsystem: "missions", missionId: mission.id, stepId: step.id }, () => this.answerByMode(request.id));
+  }
+  /**
+   * Whether the owner's "bypass" answers this question. Their own rule "ask every time" still counts, and so does what a
+   * phone changed or started: the mode is for work from the chat on this computer. A question that keeps coming back is theirs.
+   */
+  private bypasses(missionId: string, request: PermissionRequest): boolean {
+    const mission = this.store.mission(missionId);
+    if (mission.approvals !== "bypass" || mission.deviceDriven || request.remoteReview?.length || request.promotion || request.action === "project.context") return false;
+    const envelope = mission.authorizationId ? this.store.authorization(mission.authorizationId) : null;
+    if (!envelope || envelope.revokedAt || isRemoteEnvelope(envelope)) return false;
+    if (this.store.grants().some((grant) => grant.policy === "ask_every_time" && matches([grant.action], request.action) && (grant.scope === "global" || grant.scope === `mission:${missionId}`))) return false;
+    return this.store.requests(missionId).filter((one) => one.stepId === request.stepId && one.action === request.action && one.byMode).length < 10;
+  }
+  private async answerByMode(requestId: string): Promise<void> {
+    const request = this.store.request(requestId);
+    // The mode may have been changed, or the work stopped, in the meantime.
+    if (request.resolvedAt || !this.bypasses(request.missionId, request)) return;
+    this.store.saveRequest({ ...request, byMode: "bypass" });
+    try { await this.respond(requestId, "allow_once", "workstation"); }
+    catch (error) {
+      if (!(error instanceof CommandRefusedError)) throw error;
+      // It stays open, or was replaced by a new question: the owner decides.
+      const open = this.store.request(requestId);
+      if (!open.resolvedAt) this.store.saveRequest({ ...open, byMode: undefined });
+    }
+  }
+  /** Starts work from the chat without a click on its plan. What cannot start now keeps waiting under Approvals. */
+  startByMode(id: string, approvals: ApprovalMode, by: string): MissionView {
+    if (!isTrustedLocalActor(by)) throw new WorkstationRequiredError("Only the computer decides how work is approved.");
+    this.store.saveMission({ ...this.store.mission(id), approvals, updatedAt: Date.now() });
+    this.emit("approval.mode", `Mission ${id} was started from the chat in the mode "${approvals}".`, id);
+    try { return this.approve(id, by, true); }
+    catch (error) {
+      if (!(error instanceof CommandRefusedError || error instanceof WorkstationRequiredError)) throw error;
+      return this.view(this.store.mission(id));
+    }
+  }
+  /** A stricter mode counts at once, also for work under way. A looser one is for new work only. */
+  tightenApprovals(mode: ApprovalMode | "ask"): number {
+    let changed = 0;
+    for (const mission of this.store.missions(Number.MAX_SAFE_INTEGER)) {
+      if (!mission.approvals || ["completed", "stopped"].includes(mission.state)) continue;
+      const next = mode === "ask" ? undefined : mode === "auto" ? "auto" : mission.approvals;
+      if (next !== mission.approvals) { this.store.saveMission({ ...mission, approvals: next, updatedAt: Date.now() }); changed++; }
+    }
+    return changed;
   }
   /** Gate T9: create the batch strictly from the stored Host-computed offer; client data may only shrink it. */
   createBatchFromOffer(

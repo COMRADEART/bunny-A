@@ -213,9 +213,11 @@ test("T9R client-only connection loss during admitted work leaves the same Host 
 type MissionRow = { id: string; state: string; planReference?: string; remote?: { answerable: boolean; reason: string | null }; artifacts: { id: string }[] };
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 const readStep = (role: string, path = "seed.txt") => ({ role, objective: role, access: "read", executor: { kind: "capability", action: "filesystem.read", params: { path } }, dependsOn: [], verification: [] });
-async function plainMission(f: Fixture, objective: string, steps: unknown[]) {
+async function plainMission(f: Fixture, objective: string, steps: unknown[], phone = f.device.deviceId) {
   const created = await f.api("mission.create", { objective, mode: "fast", steps });
   assert.equal(created.status, 200, created.body.error);
+  // Asked for on the phone, as far as Bunny knows: only then the phone may approve it.
+  f.host.missions.store.saveMission({ ...f.host.missions.store.mission(created.body.mission.id), origin: `device:${phone}` });
   return created.body.mission.id as string;
 }
 async function missionRow(f: Fixture, id: string, token?: string): Promise<MissionRow> {
@@ -278,8 +280,8 @@ test("T9R F-03: after a replan, a device approval must name the reviewed plan; a
 test("T9R F-02: workstation revocation ends Mission approvals the lost device granted, including a failed Mission's Retry", async () => {
   const f = await fixture();
   try {
-    const approveAs = async (token: string | undefined, objective: string, steps: unknown[] = [readStep("Inspect")], start = false) => {
-      const id = await plainMission(f, objective, steps);
+    const approveAs = async (token: string | undefined, objective: string, steps: unknown[] = [readStep("Inspect")], start = false, phone?: string) => {
+      const id = await plainMission(f, objective, steps, phone);
       const view = await missionRow(f, id, token);
       const approved = await f.api("mission.approve", { id, start, ...(token ? { plan: view.planReference } : {}) }, token);
       assert.equal(approved.status, 200, approved.body.error);
@@ -295,7 +297,7 @@ test("T9R F-02: workstation revocation ends Mission approvals the lost device gr
     f.host.missions.store.saveMission({ ...f.host.missions.store.mission(parked), state: "failed", finishedAt: Date.now(), failure: { category: "invalid_plan", detail: "T9R simulated failure", stepId: null } });
     const owner = await approveAs(undefined, "Approved on the workstation");
     const other = await f.pair("Second phone");
-    const signedOut = await approveAs(other.token, "Approved by a phone that signs itself out");
+    const signedOut = await approveAs(other.token, "Approved by a phone that signs itself out", undefined, false, other.deviceId);
     const envelope = (id: string) => f.host.missions.store.authorization(f.host.missions.store.mission(id).authorizationId!)!;
     assert.equal(envelope(lost).grantedBy, `device:${f.device.deviceId}`);
     const runsBefore = f.host.missions.store.runs({ missionId: failed }).length;

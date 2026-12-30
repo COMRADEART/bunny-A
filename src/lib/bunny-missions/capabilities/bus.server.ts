@@ -20,6 +20,8 @@ export type ExecutionContext = {
   missionActive?: () => boolean;
   /** A step of a skill, which is not asked about in the middle. */
   skill?: true;
+  /** The owner said yes to exactly this step, or runs it themselves. */
+  answered?: true;
   /** Host-provided, minimal environment for exact Agentic terminal commands. */
   boundedEnvironment?: NodeJS.ProcessEnv;
   boundedDelegation?: boolean;
@@ -211,7 +213,7 @@ export class CapabilityBus {
     const base = decide({ ...found.manifest, risk }, request.params, { envelope: request.envelope, missionId: request.missionId, grants: this.store.grants(), oneTime: request.oneTime || (!!request.oneTimeAction && request.oneTimeAction === request.action), direct: request.direct, base: request.cwd, executable, agenticViolation: violation, desktopGrant: !!grant });
     if (base.desktopRequired) return { ...base, desktopOperation: capabilityOperation(request.action, request.params, request.cwd, executable) }; // never batch-rescued
     const again = base.decision === "allow" && request.missionId && !request.direct && !request.oneTime && !request.skill && request.oneTimeAction !== request.action ? found.adapter.askAgain?.(request.action, request.params, request.missionId, request.stepId) : null;
-    if (again) return { decision: "ask", risk, reason: again };
+    if (again) return { decision: "ask", risk, reason: again, unexpected: true };
     if (attributedDelete && !grant && base.decision !== "deny")
       return { decision: "ask", risk, reason: `${DESKTOP_REQUIRED} A paired-device delete cannot be staged for review; the Windows Host approves this exact delete.`, desktopRequired: true, desktopOperation: capabilityOperation(request.action, request.params, request.cwd, executable) };
     if (grant && base.decision === "allow") return { ...base, desktopGrant: { id: grant } };
@@ -384,7 +386,7 @@ export class CapabilityBus {
       const currentViolation = delegated.revalidate?.();
       if (currentViolation) throw new Error(currentViolation);
       started = true;
-      result = await found.adapter.execute(request.action, request.params, { ...delegated, resourceValidation: path => this.resourceValidation?.(request,path) ?? null, missionId: request.missionId, stepId: request.stepId, ...(request.agentId ? { agentId: request.agentId } : {}), capabilityRunId:base.id, ...(request.skill ? { skill: true as const } : {}), processOwnership, cwd: request.cwd, roots: request.roots, dataDirectory: this.dataDirectory, signal: controller.signal, timeoutMs, executable, desktopBatch: delegated.desktopBatch ?? desktopBatch, boundedEnvironment, boundedDelegation: !!agenticAdmission.id, boundedScriptHash: admitted?.scriptHash, remoteAuthority: !!request.envelope && isRemoteEnvelope(request.envelope) });
+      result = await found.adapter.execute(request.action, request.params, { ...delegated, resourceValidation: path => this.resourceValidation?.(request,path) ?? null, missionId: request.missionId, stepId: request.stepId, ...(request.agentId ? { agentId: request.agentId } : {}), capabilityRunId:base.id, ...(request.skill ? { skill: true as const } : {}), ...(request.direct || request.oneTime || request.oneTimeAction === request.action ? { answered: true as const } : {}), processOwnership, cwd: request.cwd, roots: request.roots, dataDirectory: this.dataDirectory, signal: controller.signal, timeoutMs, executable, desktopBatch: delegated.desktopBatch ?? desktopBatch, boundedEnvironment, boundedDelegation: !!agenticAdmission.id, boundedScriptHash: admitted?.scriptHash, remoteAuthority: !!request.envelope && isRemoteEnvelope(request.envelope) });
       if(processOwnership.length) result={...result,output:{...(result.output && typeof result.output === "object" ? result.output : {value:result.output}),processOwnership}};
     } catch (error) {
       const message = safeError(error).message;

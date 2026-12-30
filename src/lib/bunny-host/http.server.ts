@@ -18,7 +18,7 @@ import type { Mode, OrchTask, Project, ProviderId, TaskConstraints } from "../or
 import { ModelApprovalRequired } from "./ma4/selection.ts";
 import type { AgentSession, HostSnapshot } from "./contracts.ts";
 import { MissionManager, type MissionManagerOptions } from "../bunny-missions/manager.server.ts";
-import { MISSION_ACTIONS, missionCommand } from "../bunny-missions/commands.server.ts";
+import { approvalMode, MISSION_ACTIONS, missionCommand } from "../bunny-missions/commands.server.ts";
 import { MISSION_ACTIVE } from "../bunny-missions/machine.ts";
 import { hostStatePaths, refreshStateMarker } from "./state-paths.server.ts";
 import { seedZeroCostFirstRun } from "./freemesh.server.ts";
@@ -1970,7 +1970,7 @@ async function openHost(
       ...base,
       hostIdentity,
       viewer: viewerOf(principal, presence),
-      missions: base.missions ? missions.remoteVerdicts(base.missions, principal.kind !== "device") : base.missions,
+      missions: base.missions ? missions.remoteVerdicts(base.missions, principal.kind !== "device", actorOf(principal)) : base.missions,
       agents: base.agents
         ? {
             ...base.agents,
@@ -2594,8 +2594,9 @@ async function openHost(
         const category = local && input.action === "mission.create" && typeof data.categoryId === "string" ? categories.find(data.categoryId) : null;
         // The category's agent does the work. With every place taken Bunny coordinates it itself, so a category never holds work up.
         if (category?.slot && agents.store.countActive() < AGENT_LIMITS.maxActiveAgents) {
-          const { created } = await giveWork(category.slot, data, actor);
-          extra = { mission: missions.mission(created.missionId!) };
+          const { approvals: wanted, ...work } = data, approvals = approvalMode(wanted);
+          const { created } = await giveWork(category.slot, work, actor);
+          extra = { mission: approvals ? missions.startByMode(created.missionId!, approvals, actor) : missions.mission(created.missionId!) };
         } else {
           const work = () => missionCommand(missions, input.action as string, data, { local, actor });
           extra = await (input.action === "mission.stop" ? unsaved.track({ kind: "mission.stop", id: String(data.id ?? "").slice(0, 200), actor }, work) : work());

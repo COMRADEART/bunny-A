@@ -592,6 +592,7 @@ test("T9 F17/G7: Mission approvals bind to the reviewed plan; Agent Missions nev
     const readPlan = [op("Inspect", "filesystem.read", { path: "seed.txt" })];
     const first = (await f.api("mission.create", { objective: "Read only", mode: "fast", steps: readPlan })).body.mission as unknown as { id: string };
     const second = (await f.api("mission.create", { objective: "Read only again", mode: "fast", steps: [op("Inspect again", "filesystem.read", { path: "seed.txt" })] })).body.mission as unknown as { id: string };
+    for (const { id } of [first, second]) f.host.missions.store.saveMission({ ...f.host.missions.store.mission(id), origin: `device:${device.deviceId}` });
     const view = (await f.state(device.token)).body as unknown as { missions: { missions: { id: string; planReference?: string; remote?: { answerable: boolean } }[] } };
     const firstView = view.missions.missions.find((m) => m.id === first.id)!;
     const secondView = view.missions.missions.find((m) => m.id === second.id)!;
@@ -603,6 +604,7 @@ test("T9 F17/G7: Mission approvals bind to the reviewed plan; Agent Missions nev
     assert.equal(approved.status, 200, approved.body.error);
     // A plan containing an always-ask capability needs the Windows Host.
     const destructive = (await f.api("mission.create", { objective: "Delete", mode: "fast", steps: [op("Delete", "filesystem.delete", { path: "seed.txt" })] })).body.mission as unknown as { id: string };
+    f.host.missions.store.saveMission({ ...f.host.missions.store.mission(destructive.id), origin: `device:${device.deviceId}` });
     const refused = await f.api("mission.approve", { id: destructive.id, start: false }, device.token);
     assert.equal(refused.body.code, "WORKSTATION_REQUIRED");
     const destructiveView = ((await f.state(device.token)).body as unknown as typeof view).missions.missions.find((m) => m.id === destructive.id)!;

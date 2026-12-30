@@ -157,18 +157,19 @@ async function f02Host() {
 type F02 = Awaited<ReturnType<typeof f02Host>>;
 
 /** Workstation creates a single-step filesystem.write Mission; the write is staged when a paired device runs it. */
-async function writeMission(f: F02, path: string, content: string) {
+async function writeMission(f: F02, path: string, content: string, phone?: { deviceId: string }) {
   const created = await f.api("mission.create", {
     objective: `F02 write ${path}`,
     mode: "fast",
     steps: [{ role: "Write", objective: "w", dependsOn: [], executor: { kind: "capability", action: "filesystem.write", params: { path, content, overwrite: true } }, verification: [{ kind: "file_exists", path, contains: content }] }],
   });
   assert.equal(created.status, 200, JSON.stringify(created.body));
+  if (phone) f.host.missions.store.saveMission({ ...f.host.missions.store.mission(created.body.mission.id), origin: `device:${phone.deviceId}` });
   return created.body.mission.id as string;
 }
 
-async function phoneApprovedPromotion(f: F02, phone: { token: string }, path: string, content: string) {
-  const id = await writeMission(f, path, content);
+async function phoneApprovedPromotion(f: F02, phone: { token: string; deviceId: string }, path: string, content: string) {
+  const id = await writeMission(f, path, content, phone);
   const approved = await f.api("mission.approve", { id }, phone.token);
   assert.equal(approved.status, 200, JSON.stringify(approved.body));
   const ask = await waitFor(() => f.promotionAsk(id), "promotion ask");
@@ -212,7 +213,7 @@ test("F02-E26: phone body identity fields never become workstation authority in 
     const phone = await f.pair();
     const { id, ask } = await phoneApprovedPromotion(f, phone, "e26.md", "phone body");
     // Every device-allowed action, carrying forged identity fields, is either accepted as the device or refused.
-    const approveForged = await f.api("mission.approve", { id: await writeMission(f, "e26-second.md", "second"), ...FORGED_IDENTITY }, phone.token);
+    const approveForged = await f.api("mission.approve", { id: await writeMission(f, "e26-second.md", "second", phone), ...FORGED_IDENTITY }, phone.token);
     assert.equal(approveForged.status, 200, JSON.stringify(approveForged.body));
     const respondForged = await f.api("mission.respond", { requestId: ask.id, decision: "allow_once", ...FORGED_IDENTITY }, phone.token);
     assert.notEqual(respondForged.status, 200, "a respond with extra identity fields is refused");
@@ -591,7 +592,7 @@ test("F02-E50: /state, /events and command results never disclose the Host or de
   try {
     const phone = await f.pair("F02 disclosure phone");
     const other = await f.pair("F02 other phone");
-    const id = await writeMission(f, "e50.md", "disclosure");
+    const id = await writeMission(f, "e50.md", "disclosure", phone);
     assert.equal((await f.api("mission.approve", { id }, phone.token)).status, 200);
     const secrets = [f.host.token, phone.token, other.token];
     const state = await f.state(phone.token);

@@ -417,7 +417,7 @@ test("MA0R/T9R-F01: phone approval keeps the Host-owned scope, ignores client sc
   const env = await setup();
   try {
     const plan = [model("A", "Inspect", [], { access: "read" }), model("B", "Edit", [0], { access: "write" })];
-    const view = env.missions.create({ objective: "Inspect then edit", mode: "fast", origin: "workstation", steps: plan });
+    const view = env.missions.create({ objective: "Inspect then edit", mode: "fast", origin: "device:paired-phone", steps: plan });
     const before = JSON.parse(JSON.stringify(view.requestedScope));
     assert.equal(before.providers.sessions.writeIncludesShell, true, "the displayed request states that write sessions use a shell");
     await missionCommand(env.missions, "mission.approve", { id: view.id, start: false, scope: { projectRoots: ["C:/"], providers: { execution: true } } }, { local: false, actor: "device:paired-phone" });
@@ -786,7 +786,7 @@ test("places: a Try again refused for want of one leaves the owner's desktop gra
   try {
     noRetries(env);
     // Approved from a phone, so the file change is staged for the desktop and the coding step asks the desktop first.
-    const { id } = env.missions.create({ objective: "Write and edit", mode: "balanced", origin: "workstation", steps: [
+    const { id } = env.missions.create({ objective: "Write and edit", mode: "balanced", origin: "device:phone", steps: [
       { role: "Note", objective: "write a note", access: "write", executor: { kind: "capability", action: "filesystem.write", params: { path: "note.txt", content: "new", overwrite: true } } },
       model("Coding", "edit", [], { access: "write" }),
     ] });

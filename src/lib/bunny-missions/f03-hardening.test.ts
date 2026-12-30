@@ -66,7 +66,8 @@ async function setup(options: { broadRoot?: boolean } = {}) {
 }
 type Env = Awaited<ReturnType<typeof setup>>;
 
-const phoneApprove = (env: Env, id: string, start = true, plan?: string) => missionCommand(env.missions, "mission.approve", { id, start, ...(plan ? { plan } : {}) }, { local: false, actor: PHONE });
+/** A phone approves only what it asked for itself. */
+const phoneApprove = (env: Env, id: string, start = true, plan?: string) => (env.missions.store.saveMission({ ...env.missions.store.mission(id), origin: PHONE }), missionCommand(env.missions, "mission.approve", { id, start, ...(plan ? { plan } : {}) }, { local: false, actor: PHONE }));
 const writeStep = (path: string, content: string, extra: Record<string, unknown> = {}) => ({
   key: "write", role: "Write", objective: `write ${path}`, dependsOn: [], executor: { kind: "capability", action: "filesystem.write", params: { path, content, overwrite: true } },
   verification: [{ kind: "file_exists", path, contains: content }], maxRetries: 0, ...extra,
