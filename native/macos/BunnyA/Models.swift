@@ -64,7 +64,10 @@ struct AppConfiguration: Codable {
     }
 
     static func load() -> AppConfiguration {
-        guard let data = try? Data(contentsOf: configURL) else { return AppConfiguration() }
+        let data: Data
+        do { data = try Data(contentsOf: configURL) }
+        catch CocoaError.fileReadNoSuchFile { return AppConfiguration() }
+        catch { data = Data() }
         if let cfg = try? JSONDecoder().decode(AppConfiguration.self, from: data) { return cfg }
         // What the owner had chosen can no longer be read, so the careful mode it is.
         var unreadable = AppConfiguration()
