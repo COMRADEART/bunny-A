@@ -55,8 +55,8 @@ Toggle the left sidebar anytime with the sidebar button or **`⌘\`**.
 
 ### How work is approved (menu next to Local only)
 This is for work you start in the chat on the Mac. It does not change schedules, phones or work that already waits.
-- **`Bypass`** (default) — Work starts at once, and Bunny answers its own questions with yes. That includes deleting files, running commands and sending text to websites, so a mistake or a hostile website can do more harm than in the other modes. Web research starts without a click too, and so do requests to a cloud model when **Local only** is off.
-- **`Auto-approve`** — Work and web research start at once, but Bunny still asks before risky steps, such as deleting, and before anything outside the plan.
+- **`Bypass`** (default) — Work starts at once, and Bunny answers its own questions with yes. That includes deleting files, writing outside the project folder, running commands and sending text to websites, so a mistake or a hostile website can do more harm than in the other modes. Web research starts without a click too, and so do requests to a cloud model when **Local only** is off.
+- **`Auto-approve`** — Work and web research start at once, and so do requests to a cloud model when **Local only** is off, but Bunny still asks before risky steps, such as deleting, and before anything outside the plan.
 - **`Ask me`** — Nothing runs before you approve it.
 
 In every mode Bunny still asks when a website moved on to another one by itself, before it runs code over files that a phone changed, and where you set a rule to ask every time. Changing to a stricter mode also counts for work under way; changing to a looser one counts for new work only.
@@ -279,7 +279,7 @@ One shared memory for the chat, every task, every Mission, Goals, and all four a
 - **Only for one agent:** choose an agent instead of *Every agent*. Only that agent is given the note, also when Claude or Codex does its work.
 - **Suggestions:** when you say something that holds for later too ("always export as GLB"), or a finished Mission found something out, Bunny asks under the newest message whether to remember that sentence. **Keep** makes it a note, **Drop** ends it for good. Nothing is remembered without Keep, and it is always the exact sentence. A model on this Mac looks for them after the answer, never a cloud model. Open ones wait on the Memory page.
 - **Categories:** type `/category 3D for Gada: models and scenes in Blender`, or use the Memory page. The agent and the description may be left out.
-  - Work from the chat finds its category by itself. Its card then says, for example, `3D · Gada`: Gada does the work and is given the notes of that category. Nothing runs before you approve it.
+  - Work from the chat finds its category by itself. Its card then says, for example, `3D · Gada`: Gada does the work and is given the notes of that category. It starts as [How work is approved](#how-work-is-approved-menu-next-to-local-only) says.
   - Notes are sorted by themselves too. Under Memory you can put a note somewhere else; your choice stays.
   - The same name again changes a category, `/category` lists them, `/category forget 3D` removes one. Its notes stay in the memory.
   - A model on this Mac sorts, never a cloud model. It is sometimes wrong (3 of 26 requests and 4 of 47 notes when we measured it); then a Mission only gets fewer fitting notes or another agent.

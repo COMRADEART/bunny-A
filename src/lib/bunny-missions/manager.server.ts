@@ -4515,6 +4515,10 @@ export class MissionManager {
       reason = `${reason} Files changed in this Mission under paired-device authority: ${deviceChanges.slice(0, 12).map((path) => JSON.stringify(path)).join(", ")}${deviceChanges.length > 12 ? ` and ${deviceChanges.length - 12} more` : ""}. Review them before allowing.`;
     // A question asked again names the same action as before.
     const target = desktop.digest ? desktop.target : this.targetOf(step, action, params, true);
+    // Whatever else the question is about: on a site that the page went to by itself, the owner is told so and answers.
+    const browser = action.startsWith("browser.") ? (this.bus.adapters.get("browser") as BrowserCapability | undefined) : undefined;
+    const strayed = browser?.askAgain?.(action, params, mission.id, step.id) ?? null;
+    if (strayed && !reason.includes(strayed)) reason = `${strayed} ${reason}`;
     const request: PermissionRequest = {
       id: crypto.randomUUID(),
       missionId: mission.id,
@@ -4569,7 +4573,7 @@ export class MissionManager {
       `Mission ${mission.id} request ${request.id}: ${step.role} needs permission for ${action} (${risk}): ${reason}`,
     );
     this.schedule(mission.id);
-    if (!desktop.unexpected && this.bypasses(mission.id, request))
+    if (!desktop.unexpected && !strayed && this.bypasses(mission.id, request))
       this.tasks.containment.background({ subsystem: "missions", missionId: mission.id, stepId: step.id }, () => this.answerByMode(request.id));
   }
   /**
@@ -4578,11 +4582,14 @@ export class MissionManager {
    */
   private bypasses(missionId: string, request: PermissionRequest): boolean {
     const mission = this.store.mission(missionId);
-    if (mission.approvals !== "bypass" || mission.deviceDriven || request.remoteReview?.length || request.promotion || request.action === "project.context") return false;
+    if (mission.approvals !== "bypass" || mission.deviceDriven || request.desktopRequired || request.remoteReview?.length || request.promotion || request.action === "project.context") return false;
     const envelope = mission.authorizationId ? this.store.authorization(mission.authorizationId) : null;
     if (!envelope || envelope.revokedAt || isRemoteEnvelope(envelope)) return false;
     if (this.store.grants().some((grant) => grant.policy === "ask_every_time" && matches([grant.action], request.action) && (grant.scope === "global" || grant.scope === `mission:${missionId}`))) return false;
-    return this.store.requests(missionId).filter((one) => one.stepId === request.stepId && one.action === request.action && one.byMode).length < 10;
+    const asked = this.store.requests(missionId);
+    if (asked.some((one) => one.resolvedBy?.startsWith("device:") && one.resolution !== "deny")) return false;
+    const answered = asked.filter((one) => one.stepId === request.stepId && one.action === request.action && one.byMode);
+    return answered.length < 10 && answered.filter((one) => one.digest === request.digest).length < 3;
   }
   private async answerByMode(requestId: string): Promise<void> {
     const request = this.store.request(requestId);

@@ -27,8 +27,8 @@ enum ApprovalMode: String, Codable, CaseIterable {
     var label: String { ["bypass": "Bypass", "auto": "Auto-approve", "ask": "Ask me"][rawValue]! }
     var explanation: String {
         switch self {
-        case .bypass: return "Work starts at once and Bunny answers its own questions with yes, also before it deletes something or sends it to a website."
-        case .auto: return "Work starts at once. Bunny still asks before risky steps, such as deleting."
+        case .bypass: return "Work starts at once and Bunny answers its own questions with yes, also before it deletes something, writes outside the project or sends something to a website."
+        case .auto: return "Work, web research and requests to a cloud model start at once. Bunny still asks before risky steps, such as deleting."
         case .ask: return "Nothing runs before you approve it."
         }
     }
@@ -64,11 +64,12 @@ struct AppConfiguration: Codable {
     }
 
     static func load() -> AppConfiguration {
-        guard let data = try? Data(contentsOf: configURL),
-              let cfg = try? JSONDecoder().decode(AppConfiguration.self, from: data) else {
-            return AppConfiguration()
-        }
-        return cfg
+        guard let data = try? Data(contentsOf: configURL) else { return AppConfiguration() }
+        if let cfg = try? JSONDecoder().decode(AppConfiguration.self, from: data) { return cfg }
+        // What the owner had chosen can no longer be read, so the careful mode it is.
+        var unreadable = AppConfiguration()
+        unreadable.approvalMode = .ask
+        return unreadable
     }
 
     func save() {
@@ -93,7 +94,7 @@ extension AppConfiguration {
                   sidebarCollapsed: read(.sidebarCollapsed, standard.sidebarCollapsed),
                   inspectorOpen: read(.inspectorOpen, standard.inspectorOpen),
                   workspacePreview: read(.workspacePreview, standard.workspacePreview),
-                  approvalMode: read(.approvalMode, standard.approvalMode),
+                  approvalMode: file.contains(.approvalMode) ? read(.approvalMode, .ask) : standard.approvalMode,
                   crashesToldAt: read(.crashesToldAt, standard.crashesToldAt))
     }
 }

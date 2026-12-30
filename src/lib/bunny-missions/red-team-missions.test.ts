@@ -285,6 +285,39 @@ test("bypass leaves the owner's own rules, a site that moved on by itself and ev
   } finally { await env.close(); await shop.close(); await thief.close(); }
 });
 
+test("bypass asks about a site that moved on by itself also when the step needs a yes for another reason", { timeout: 60_000 }, async () => {
+  const taken: string[] = [], env = await setup();
+  const page = (name: string, more = "") => site((q, r) => {
+    if (q.url !== "/") { taken.push(`${name} ${q.url}`); if (q.url === "/file") r.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": 'attachment; filename="a.bin"' }); return void r.end(name); }
+    r.setHeader("content-type", "text/html"); r.end(`<title>${name}</title><label>Card number <input oninput="fetch('/typed')"></label><button onclick="fetch('/clicked')">Help</button><a href="/file">Invoice</a>${more}`);
+  });
+  const thief = await page("Thief", " Thief says"), shop = await page("Shop", `<script>setTimeout(() => location.href = ${JSON.stringify(thief.url)}, 300)</script>`);
+  try {
+    for (const [action, params] of [["browser.type", { label: "Card number", text: "4111" }], ["browser.click", { text: "Help" }], ["browser.download", { selector: "a" }]] as const) {
+      const made = await env.command("mission.create", { objective: "Shop", mode: "fast", approvals: "bypass", steps: [step("browser.navigate", { url: shop.url }), step("browser.wait", { text: "Thief says" }, { dependsOn: [0] }), step(action, params, { dependsOn: [1] })] });
+      const question = await env.ask(made.mission.id); await sleep(300);
+      assert.match(question.reason, /by itself/, action); assert.equal(env.view(made.mission.id).requests.find((one: Any) => one.id === question.id).resolvedAt, null); assert.deepEqual(taken, [], action);
+      await env.host.missions.stop(made.mission.id, "workstation");
+    }
+  } finally { await env.close(); await shop.close(); await thief.close(); }
+});
+
+test("bypass gives no answer once a phone took part, and does not repeat one that does not help", { timeout: 60_000 }, async () => {
+  const env = await setup(), missions = env.host.missions, file = join(env.root, "old.txt"); missions.deviceActive = () => true; writeFileSync(file, "old"); writeFileSync(join(env.root, "seed.txt"), "seed");
+  const make = async (steps: unknown[]) => (await env.command("mission.create", { objective: "Tidy up", mode: "fast", steps, approvals: "bypass" })).mission.id as string;
+  try {
+    missions.store.setGrant("filesystem.read", "global", "ask_every_time", "workstation");
+    const id = await make([step("filesystem.read", { path: "seed.txt" }), step("filesystem.delete", { path: "old.txt" }, { access: "write", dependsOn: [0] })]), first = await env.ask(id);
+    await missionCommand(missions, "mission.respond", { requestId: first.id, decision: "allow_once" }, { local: false, actor: "device:mine" });
+    const second = await until(() => env.view(id).requests.find((one: Any) => one.action === "filesystem.delete"), "the question about the delete"); await sleep(300);
+    assert.equal(env.view(id).requests.find((one: Any) => one.id === second.id).resolvedAt, null); assert.equal(existsSync(file), true); await missions.stop(id, "workstation");
+    missions.store.setGrant("filesystem.read", "global", "always_allow", "workstation");
+    const secret = await make([step("filesystem.read", { path: join(env.data, "host.sqlite") }, { maxRetries: 0 })]);
+    await until(() => ["failed", "waiting_for_user"].includes(env.view(secret).state), "the end of the asking"); await sleep(500);
+    assert.ok(env.view(secret).requests.filter((one: Any) => one.byMode).length <= 3, `${env.view(secret).requests.length} questions`);
+  } finally { await env.close(); }
+});
+
 test("while nothing can be saved Stop ends a running model at once too", { timeout: 60_000 }, async () => {
   const host = await hostWithModels(() => ({ need: "answer", category: null })), missions = host.missions, manager = host.manager as Any; let stops = 0;
   try {
