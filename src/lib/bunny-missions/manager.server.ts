@@ -713,7 +713,7 @@ export class MissionManager {
     try { this.tasks.projects.verify(project); return null; }
     catch (error) {
       if (["EPERM", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")) return `Bunny is not allowed to open the folder of the project “${project.name}”. Allow it in the settings of this computer, then send the request again.`;
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !/CONTEXT_CHANGED|NEEDS_RELINK|accessible directory/.test(String(error))) return null;
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !/CONTEXT_CHANGED|NEEDS_RELINK|accessible directory|symlinks/.test(String(error))) return null;
       return `the folder of the project “${project.name}” is gone, or another folder is in its place. ${again}`;
     }
   }

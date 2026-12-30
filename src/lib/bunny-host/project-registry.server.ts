@@ -107,7 +107,8 @@ export class ProjectRegistry {
       const seen = new Map<string, RegisteredProject>();
       for (const row of identities) {
         const p = JSON.parse(row.record) as RegisteredProject;
-        if (!p.rootIdentity) continue;
+        // Only a project that still finds its folder can be the same directory as another one.
+        if (!p.rootIdentity || !this.holds(p)) continue;
         const prior = seen.get(p.rootIdentity);
         if (prior && prior.id !== p.id) {
           for (const item of [prior, p]) {
@@ -220,9 +221,6 @@ export class ProjectRegistry {
     const duplicate = this.withRoot(root);
     if (duplicate) {
       const known = this.get(duplicate);
-      // The folder was moved here.
-      if (known.path !== root.path && !this.holds(known))
-        return this.relink(known.id, root.path, known.revision, true);
       if (known.lifecycle === "ACTIVE") return known;
       // The owner adds a folder that was removed, switched off or refused: it is wanted again.
       return this.save({ ...known, lifecycle: "ACTIVE", updatedAt: Date.now(), revision: known.revision + 1 });
@@ -320,8 +318,9 @@ export class ProjectRegistry {
     }
   }
   /**
-   * The project of this folder, also when the disk got another number since it was registered. A copy of a whole disk
-   * keeps the other two numbers: while the project's own folder is still in its place, a folder elsewhere is another one.
+   * The project of this folder, also when the disk got another number since it was registered. Elsewhere it is only the
+   * same folder while the project still finds it in its own place too: another stick or the copy of a disk can carry the
+   * very same numbers, and a project never moves to another place by itself.
    */
   private withRoot(root: RootIdentity, except = ""): string | undefined {
     const rows = this.host.db
@@ -329,10 +328,9 @@ export class ProjectRegistry {
         "SELECT id,json_extract(record,'$.path') path,json_extract(record,'$.rootIdentity') rootIdentity FROM projects WHERE id<>? AND json_valid(record)",
       )
       .all(except) as { id: string; path: string; rootIdentity: string | null }[];
-    return rows.find(
-      (row) =>
-        row.rootIdentity === root.identity ||
-        (sameIdentity(row.rootIdentity, root.identity) && (row.path === root.path || !this.holds(row))),
+    return (
+      rows.find((row) => row.path === root.path && sameIdentity(row.rootIdentity, root.identity)) ??
+      rows.find((row) => row.rootIdentity === root.identity && this.holds(row))
     )?.id;
   }
   relink(id: string, path: string, revision: number, confirmed: boolean): RegisteredProject {

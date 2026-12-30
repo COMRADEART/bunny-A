@@ -289,7 +289,7 @@ check("T7 P29b the same folder is still the project after the Mac restarted, als
     assert.equal(f.registry.get(f.project.id).lifecycle, "ACTIVE", open);
   }
 }, elsewhere);
-check("T7 P29d two disks are never one project, a moved folder stays one, and an inactive project stays inactive", (f) => {
+check("T7 P29d two disks are never one project, no project moves by itself, and an inactive project stays inactive", (f) => {
   assert.equal(sameIdentity("5:5:0", "6:5:0"), false, "FAT disks have no birth time: only the disk number tells them apart");
   // A copy of a whole disk keeps the folder's number and birth time. Both are there, so they are two projects.
   const shop = inspectRoot(f.b).identity.split(":"), p = f.registry.get(f.project.id);
@@ -301,7 +301,11 @@ check("T7 P29d two disks are never one project, a moved folder stays one, and an
   f.registry.update(p.id, { lifecycle: "INACTIVE" }, p.revision);
   const moved = join(f.parent, "moved"); renameSync(f.a, moved);
   assert.equal(f.registry.refresh(p.id).lifecycle, "INACTIVE");
-  const again = f.registry.register("Moved", moved); assert.equal(again.id, p.id); assert.equal(again.path, moved); assert.equal(again.lifecycle, "ACTIVE");
+  // Another stick in the same slot carries the very same numbers, so a folder found elsewhere is a new project.
+  const again = f.registry.register("Moved", moved); assert.notEqual(again.id, p.id); assert.equal(again.path, moved);
+  assert.equal(f.registry.get(p.id).path, f.a); assert.equal(f.registry.register("Moved", moved).id, again.id);
+  const next = new ProjectRegistry(f.host, f.workspace);
+  assert.equal(next.forExecution(again.id).lifecycle, "ACTIVE", "also after the next start of Bunny");
 }, elsewhere);
 check("T7 P29e what was approved before a restart is still valid after it", (f) => {
   const a = f.binding(); writeFileSync(join(f.a, "README.md"), "hello"); f.workspaces.acquire(a.agentId, a.missionId, f.project.id);
