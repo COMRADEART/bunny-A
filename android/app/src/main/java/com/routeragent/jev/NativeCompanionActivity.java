@@ -912,7 +912,7 @@ public final class NativeCompanionActivity extends Activity {
         add(body,pair,18);
         code.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         code.setOnEditorActionListener((view,action,event) -> action==EditorInfo.IME_ACTION_DONE && pair.performClick());
-        centered(body,text("Android Keystore protects your sign-in. The QR code pairs a browser only.",13,MUTED),18);
+        centered(body,text("Android Keystore protects your sign-in. Scanning the QR code opens your browser and pairs the browser, not this app.",13,MUTED),18);
     }
 
     // ==========================================
