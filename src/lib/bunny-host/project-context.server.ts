@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, dirname, sep } from "node:path";
 import type { HostDatabase } from "./persistence.server.ts";
 import type { MissionStore } from "../bunny-missions/store.server.ts";
@@ -7,13 +7,18 @@ import type { ProjectRegistry } from "./project-registry.server.ts";
 import type { AgentWorkspaceStore } from "./agent-workspace.server.ts";
 import type { ProjectContextSnapshot } from "./project-types.ts";
 import type { AgenticAuthorizationEnvelope } from "../bunny-missions/agentic-types.ts";
-import { contained, fileIdentity, noLinks, validateIdentity } from "./project-paths.server.ts";
-import { privateHostPath } from "../bunny-missions/paths.server.ts";
+import { contained, fileIdentity, noLinks, sameIdentity, validateIdentity } from "./project-paths.server.ts";
+import { canonical, privateHostPath } from "../bunny-missions/paths.server.ts";
 import { rootIdentity } from "../bunny-missions/agentic-store.server.ts";
 
 const hash = (value: Buffer | string) => createHash("sha256").update(value).digest("hex");
 const sensitive =
   /(^|[\\/])(\.env(?:\..*)?|credentials?(?:\..*)?|secrets?(?:\..*)?|id_rsa|id_ed25519|\.ssh|\.aws|host\.sqlite(?:-.*)?|.*\.(?:pem|key|pfx))($|[\\/])/i;
+/** The disk's own name of a place, as projects are kept: /private/var for /var, the long name for a Windows short one (RUNNER~1). */
+const placeOf = (path: string) => canonical(noLinks(path), realpathSync.native);
+/** Whether another project's folder holds a path. Most Mac and Windows disks ignore upper and lower case; elsewhere this only refuses more. */
+const holdsAnyCase = (root: string, path: string) =>
+  process.platform === "linux" ? contained(root, path) : contained(root.toLowerCase(), path.toLowerCase());
 /** Bounded references only. Project files never become authority or automatic cloud prompt bodies. */
 export class ProjectContextResolver {
   host: HostDatabase;
@@ -45,27 +50,29 @@ export class ProjectContextResolver {
     additionalBytes = 0,
     agentId: string | null = null,
   ): void {
-    noLinks(path);
+    path = placeOf(path);
     if (existsSync(path) && statSync(path).isFile() && statSync(path).nlink !== 1) throw new Error("File links cannot be Project resources.");
     if (privateHostPath(this.dataDirectory, path) || sensitive.test(path))
       throw new Error("Private or secret-bearing resource is not Project context.");
     // M-A-3 T11: a team step may use only its own Agent's scratch; another member's scratch is refused like any Agent's.
     this.workspaces.assertResource(missionId, path, additionalBytes, agentId);
-    if (projectId) this.projects.forExecution(projectId);
+    const own = projectId ? this.projects.forExecution(projectId).path : null;
     const ancestors: string[] = []; for (let p = path; ; p = dirname(p)) { ancestors.push(p.toLowerCase()); if (dirname(p) === p) break; if (ancestors.length > 128) throw new Error("Path depth bound exceeded."); }
     const rows = this.host.db.prepare(`SELECT id,record FROM projects WHERE json_valid(record) AND display_name<>'' AND lower(json_extract(record,'$.path')) IN (${ancestors.map(() => "?").join(",")}) LIMIT 101`).all(...ancestors) as { id: string; record: string }[];
     if (rows.length > 100) throw new Error("Project identity ambiguity bound exceeded.");
     for (const row of rows) {
       if (row.id === projectId) continue;
       const p = JSON.parse(row.record);
-      if (!contained(p.path, path)) continue;
+      if (!holdsAnyCase(p.path, path)) continue;
+      // The project's own files are its own, also when its folder lies in another project or was registered before.
+      if (own && contained(own, path) && contained(p.path, own)) continue;
       const scope = envelope?.permitted_resource_scopes.find(
         (ref) => ref.root === p.path && ref.identity,
       );
       if (!scope || !p.rootIdentity)
         throw new Error("Cross-project access requires an explicit current T5 resource scope.");
       validateIdentity({ path: p.path, identity: p.rootIdentity });
-      if (scope.identity !== rootIdentity(p.path)) throw new Error("Cross-project scope identity is stale.");
+      if (!sameIdentity(scope.identity, rootIdentity(p.path))) throw new Error("Cross-project scope identity is stale.");
     }
   }
   assertScan(
@@ -75,21 +82,33 @@ export class ProjectContextResolver {
     envelope: AgenticAuthorizationEnvelope | null,
     agentId: string | null = null,
   ): void {
+    path = placeOf(path);
     this.assertResource(projectId, missionId, path, envelope, 0, agentId);
     if (
-      contained(path, this.dataDirectory) ||
+      contained(path, placeOf(this.dataDirectory)) ||
       contained(path, join(this.workspaces.base, "agents"))
     )
       throw new Error("Recursive project metadata cannot include private Host or Agent state.");
     const roots = this.host.db.prepare("SELECT id,record FROM projects WHERE id IS NOT ? AND json_valid(record) AND display_name<>'' AND (lower(json_extract(record,'$.path'))=? OR instr(lower(json_extract(record,'$.path')),?)=1) LIMIT 101").all(projectId, path.toLowerCase(), path.toLowerCase() + sep) as { id: string; record: string }[];
     if (roots.length > 100) throw new Error("Recursive Project scope bound exceeded.");
+    const own = projectId ? this.projects.get(projectId).path : null;
     for (const row of roots) {
       const p = JSON.parse(row.record);
+      if (p.path === own) continue;
       if (
-        contained(path, p.path) &&
+        holdsAnyCase(path, p.path) &&
         !envelope?.permitted_resource_scopes.some((scope) => scope.root === p.path)
       )
         throw new Error("Recursive access would include another Project.");
+    }
+  }
+  /** Git works on the whole repository. When that is larger than the project, all of it has to be the project's to use. */
+  assertRepository(projectId: string | null, missionId: string, path: string, envelope: AgenticAuthorizationEnvelope | null, agentId: string | null = null): void {
+    path = placeOf(path);
+    this.assertScan(projectId, missionId, path, envelope, agentId);
+    for (let top = path; ; top = dirname(top)) {
+      if (existsSync(join(top, ".git"))) { if (top !== path) this.assertScan(projectId, missionId, top, envelope, agentId); return; }
+      if (dirname(top) === top) return;
     }
   }
   resolve(
@@ -181,7 +200,7 @@ export class ProjectContextResolver {
       // A fresh reviewed T5 revision/generation establishes a new observation. Existing consent
       // cannot silently follow a branch change between Tasks.
       if (prior.consentReference?.id === envelope.id && prior.consentReference.revision === envelope.revision && prior.consentReference.generation === envelope.host_generation &&
-          (prior.workspaceRef.identity !== project.rootIdentity || prior.repositoryRefs[0]?.head !== (project.projectType === "repository" ? headRef : undefined)))
+          (!sameIdentity(prior.workspaceRef.identity, project.rootIdentity) || prior.repositoryRefs[0]?.head !== (project.projectType === "repository" ? headRef : undefined)))
         throw new Error("CONTEXT_CHANGED: repository or Project identity changed; fresh review is required.");
     }
     const snapshot: ProjectContextSnapshot = {
@@ -242,7 +261,7 @@ export class ProjectContextResolver {
     for (const ref of snapshot.selectedFileRefs) {
       const path = join(snapshot.workspaceRef.path, ref.path);
       const info = statSync(path); if (!info.isFile() || info.nlink !== 1 || info.size > 64 * 1024) throw new Error("CONTEXT_CHANGED: file size or link identity changed.");
-      if (fileIdentity(path) !== ref.identity || hash(readFileSync(path)) !== ref.sha256)
+      if (!sameIdentity(fileIdentity(path), ref.identity) || hash(readFileSync(path)) !== ref.sha256)
         throw new Error("CONTEXT_CHANGED: selected file drifted.");
     }
     for (const ref of snapshot.repositoryRefs) {

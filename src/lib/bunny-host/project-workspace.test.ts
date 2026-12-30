@@ -22,7 +22,7 @@ import { HostDatabase } from "./persistence.server.ts";
 import { ProjectRegistry } from "./project-registry.server.ts";
 import { AgentWorkspaceStore } from "./agent-workspace.server.ts";
 import { ProjectContextResolver } from "./project-context.server.ts";
-import { contained, inspectRoot } from "./project-paths.server.ts";
+import { contained, inspectRoot, sameIdentity } from "./project-paths.server.ts";
 import { MissionStore } from "../bunny-missions/store.server.ts";
 import { AgentStore } from "./agent-store.server.ts";
 import type { AgenticAuthorizationEnvelope } from "../bunny-missions/agentic-types.ts";
@@ -117,8 +117,8 @@ function fixture() {
     cleanup,
   };
 }
-function check(name: string, work: (f: ReturnType<typeof fixture>) => void) {
-  test(name, () => {
+function check(name: string, work: (f: ReturnType<typeof fixture>) => void, skip: string | false = false) {
+  test(name, { skip }, () => {
     const f = fixture();
     try {
       work(f);
@@ -272,6 +272,60 @@ check("T7 P29 directory replacement after registration requires relink", (f) => 
   mkdirSync(f.a);
   assert.throws(() => f.registry.forExecution(f.project.id), /CONTEXT_CHANGED/);
   assert.equal(f.registry.get(f.project.id).lifecycle, "NEEDS_RELINK");
+});
+// macOS may give a disk another number after every restart. The folder's own number and its birth time stay.
+const afterRestart = (f: ReturnType<typeof fixture>, change: (parts: string[]) => string[] = ([, ...rest]) => ["1", ...rest], lifecycle: "ACTIVE" | "NEEDS_RELINK" = "ACTIVE") => {
+  const p = f.registry.get(f.project.id), rootIdentity = change(p.rootIdentity!.split(":")).join(":");
+  f.registry.save({ ...p, rootIdentity, lifecycle });
+};
+const elsewhere = process.platform === "win32" ? "on Windows the disk number is the disk's own and stays" : false;
+check("T7 P29b the same folder is still the project after the Mac restarted, also when it was refused before", (f) => {
+  afterRestart(f);
+  assert.equal(f.registry.forExecution(f.project.id).lifecycle, "ACTIVE");
+  assert.equal(f.registry.register("Again", f.a).id, f.project.id, "no second project for the same folder");
+  for (const open of ["forExecution", "refresh"] as const) {
+    afterRestart(f, undefined, "NEEDS_RELINK");
+    assert.equal(f.registry[open](f.project.id).lifecycle, "ACTIVE", open);
+    assert.equal(f.registry.get(f.project.id).lifecycle, "ACTIVE", open);
+  }
+}, elsewhere);
+check("T7 P29d two disks are never one project, no project moves by itself, and an inactive project stays inactive", (f) => {
+  assert.equal(sameIdentity("5:5:0", "6:5:0"), false, "FAT disks have no birth time: only the disk number tells them apart");
+  // A copy of a whole disk keeps the folder's number and birth time. Both are there, so they are two projects.
+  const shop = inspectRoot(f.b).identity.split(":"), p = f.registry.get(f.project.id);
+  const isB = { ...p, id: "copy", name: "Copy", path: f.b, rootIdentity: ["1", ...shop.slice(1)].join(":") };
+  f.registry.save({ ...f.registry.get(f.other.id), rootIdentity: null }); f.registry.save(isB);
+  const holds = (f.registry as unknown as { withRoot(root: { path: string; identity: string }): string | undefined }).withRoot.bind(f.registry);
+  assert.equal(holds({ path: join(f.parent, "elsewhere"), identity: shop.join(":").replace(/^\d+/, "2") }), undefined);
+  assert.equal(holds({ path: f.b, identity: shop.join(":") }), "copy");
+  f.registry.update(p.id, { lifecycle: "INACTIVE" }, p.revision);
+  const moved = join(f.parent, "moved"); renameSync(f.a, moved);
+  assert.equal(f.registry.refresh(p.id).lifecycle, "INACTIVE");
+  // Another stick in the same slot carries the very same numbers, so a folder found elsewhere is a new project.
+  const again = f.registry.register("Moved", moved); assert.notEqual(again.id, p.id); assert.equal(again.path, moved);
+  assert.equal(f.registry.get(p.id).path, f.a); assert.equal(f.registry.register("Moved", moved).id, again.id);
+  const next = new ProjectRegistry(f.host, f.workspace);
+  assert.equal(next.forExecution(again.id).lifecycle, "ACTIVE", "also after the next start of Bunny");
+}, elsewhere);
+check("T7 P29e what was approved before a restart is still valid after it", (f) => {
+  const a = f.binding(); writeFileSync(join(f.a, "README.md"), "hello"); f.workspaces.acquire(a.agentId, a.missionId, f.project.id);
+  const other = (identity: string) => identity.replace(/^\d+/, "1");
+  const snapshot = f.context.resolve(f.project.id, a.missionId, a.stepId, a.envelope, ["README.md"]);
+  afterRestart(f);
+  f.context.resolve(f.project.id, a.missionId, a.stepId, a.envelope, ["README.md"]);
+  f.context.revalidate({ ...snapshot, workspaceRef: { ...snapshot.workspaceRef, identity: other(snapshot.workspaceRef.identity) }, selectedFileRefs: snapshot.selectedFileRefs.map((file) => ({ ...file, identity: other(file.identity) })) });
+}, elsewhere);
+check("T7 P29c another folder at the same place is still refused after a restart", (f) => {
+  for (const change of [([d, , b]: string[]) => [d!, "7", b!], ([d, i]: string[]) => [d!, i!, "7"], ([, , b]: string[]) => ["1", "7", b!]]) {
+    const before = f.registry.get(f.project.id).rootIdentity!;
+    afterRestart(f, change);
+    assert.throws(() => f.registry.forExecution(f.project.id), /CONTEXT_CHANGED/);
+    assert.throws(() => f.registry.forExecution(f.project.id), /CONTEXT_CHANGED|relink/);
+    assert.equal(f.registry.refresh(f.project.id).lifecycle, "NEEDS_RELINK");
+    f.registry.save({ ...f.registry.get(f.project.id), rootIdentity: before, lifecycle: "ACTIVE" });
+  }
+  f.registry.update(f.project.id, { lifecycle: "ARCHIVED" }, f.registry.get(f.project.id).revision);
+  assert.throws(() => f.registry.forExecution(f.project.id), /inactive|relink/, "a removed project stays removed");
 });
 check("T7 P30 private Host authority files cannot be context", (f) => {
   const a = f.binding();

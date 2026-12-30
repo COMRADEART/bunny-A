@@ -131,7 +131,8 @@ export class DeviceStaging {
     const before = lstatSync(file, { bigint: true });
     if (before.isSymbolicLink() || !before.isFile()) throw new Error("The staged file is no longer a regular file.");
     if (before.nlink !== 1n) throw new Error("The staged file gained another hard link.");
-    if (String(before.dev) !== record.fileIdentity.dev || String(before.ino) !== record.fileIdentity.ino || Number(before.size) !== record.fileIdentity.size)
+    // macOS and Linux may give the disk another number after a restart; the content itself is compared below in any case.
+    if ((process.platform === "win32" && String(before.dev) !== record.fileIdentity.dev) || String(before.ino) !== record.fileIdentity.ino || Number(before.size) !== record.fileIdentity.size)
       throw new Error("The staged file was replaced after it was staged.");
     const bytes = readFileSync(file);
     if (bytes.length !== record.contentSize || sha256(bytes) !== record.contentHash) throw new Error("The staged content no longer matches its recorded SHA-256.");

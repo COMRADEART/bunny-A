@@ -7,6 +7,7 @@ import type { ActionManifest, AuthorizationEnvelope, Budget, DesktopGrant, Deskt
 import type { AgenticAuthorizationEnvelope } from "./agentic-types.ts";
 import { canonical } from "./paths.server.ts";
 import { digest, fileDigest, rootIdentity } from "./agentic-store.server.ts";
+import { sameIdentity } from "../bunny-host/project-paths.server.ts";
 import { boundedTestResources } from "./capabilities/bounded-terminal.server.ts";
 import { operationDigest, calculatorOperation } from "./batches.server.ts";
 import { operationContract } from "./cross-app.ts";
@@ -34,7 +35,7 @@ function domainAllowed(domains: string[] | "public", host: string) {
  * The scope a mission asks for, derived from its planned steps. Nothing is granted until the user
  * approves the mission; approval turns this request into a persisted envelope.
  */
-export function scopeFor(steps: (Pick<MissionStep, "executor" | "requiredCapabilities" | "verification" | "scope" | "providerConstraints" | "crossApp"> & { id?: string })[], root: string, mode: Mode, options: { localOnly?: boolean; providers?: ProviderId[] | null; budget?: Budget; skillSteps?: (skillId: string) => { action: string; params: Record<string, unknown> }[] } = {}): ScopeRequest {
+export function scopeFor(steps: (Pick<MissionStep, "executor" | "requiredCapabilities" | "verification" | "scope" | "providerConstraints" | "crossApp"> & { timeoutMs?: number; id?: string })[], root: string, mode: Mode, options: { localOnly?: boolean; providers?: ProviderId[] | null; budget?: Budget; skillSteps?: (skillId: string) => { action: string; params: Record<string, unknown> }[] } = {}): ScopeRequest {
   const actions = new Set<string>(["notifications.send", "filesystem.read", "filesystem.list", "filesystem.exists"]);
   const commands = new Set<string>(); const executables = new Map<string, { command: string; file: string; prefix: string[] }>();
   const approveCommand = (command: string) => {
@@ -70,6 +71,9 @@ export function scopeFor(steps: (Pick<MissionStep, "executor" | "requiredCapabil
     if (action === "filesystem.write" || action === "git.commit" || action === "git.merge") write = true;
   }
   if (write) risks.add("WRITE");
+  // Building may take its whole step, and the rest of the Mission keeps the time of its mode.
+  const building = Math.max(0, ...steps.filter((step) => step.executor.kind === "model" && step.scope.access === "write").map((step) => step.timeoutMs ?? 0));
+  const inMode = MODE_BUDGET[mode], budget = options.budget ?? { ...inMode, maxRuntimeMs: Math.min(2 * 60 * 60_000, inMode.maxRuntimeMs + building) };
   if (execution) risks.add("EXECUTE");
   return {
     projectRoots: [root],
@@ -86,7 +90,7 @@ export function scopeFor(steps: (Pick<MissionStep, "executor" | "requiredCapabil
     git: { actions: [...git].sort() },
     network: { allowed: network },
     computer: { enabled: computer },
-    budget: options.budget ?? MODE_BUDGET[mode],
+    budget,
     alwaysAsk: [...ALWAYS_ASK],
   };
 }
@@ -484,7 +488,7 @@ export function agenticScopeViolation(e: AgenticAuthorizationEnvelope, action: s
   if (e.cross_app && action !== "provider.execute" && (!operationContract(action) || !stepId || !e.cross_app.operations.some(op => op.stepId === stepId && op.action === action && op.digest === agenticOperationDigest(action, params)))) return "Cross-app operation differs from the exact reviewed Mission step or postcondition.";
   try {
     const roots = e.permitted_resource_scopes;
-    for (const root of roots) if (canonical(root.root) !== root.root || rootIdentity(root.root) !== root.identity) return "Approved root identity changed; fresh review required.";
+    for (const root of roots) if (canonical(root.root) !== root.root || !sameIdentity(rootIdentity(root.root), root.identity)) return "Approved root identity changed; fresh review required.";
     if (!withinAny(roots.map(r => r.root), cwd)) return "Agent working directory escaped the approved project.";
     if (action.startsWith("filesystem.")) {
       if (typeof params.path !== "string" && action !== "filesystem.list") return "Filesystem action has no concrete resource.";

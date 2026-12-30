@@ -1,9 +1,10 @@
 import { missionCommand } from "./commands.server.ts";
 import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
+import { execFileSync } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type RequestListener } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -335,6 +336,65 @@ test("bypass lets a skill open a page of its own after another page moved on by 
       else { assert.equal(last().state, "failed"); assert.match(last().failure.detail, /by itself/); assert.deepEqual(got, []); }
     }
   } finally { await env.close(); await shop.close(); await own.close(); await thief.close(); }
+});
+
+test("after a restart of the Mac work in a project starts as before, and another folder in its place is said in plain words", { skip: process.platform === "win32", timeout: 60_000 }, async () => {
+  const env = await setup(), folder = join(env.root, "project-h"); mkdirSync(folder);
+  const other = (identity: string) => { const [disk, ...own] = identity.split(":"); return [Number(disk) + 3, ...own].join(":"); };
+  const registry = env.host.missions.tasks.projects;
+  const ask = () => env.command("mission.create", { objective: "can u create super powerfull sub agents", mode: "fast", projectId: registry.list().projects[0]!.id });
+  try {
+    const project = registry.register("project-h", folder);
+    // As it was found on 30 December: the disk has another number and the project had been refused.
+    registry.save({ ...project, rootIdentity: other(project.rootIdentity!), lifecycle: "NEEDS_RELINK" });
+    const made = await ask(); assert.ok(made.mission, JSON.stringify(made));
+    const view = env.view(made.mission.id); assert.equal(view.steps[0].timeoutMs, 60 * 60_000); assert.equal(view.requestedScope.budget.maxRuntimeMs, 90 * 60_000);
+    await env.host.missions.stop(made.mission.id, "workstation");
+    // A file that waits for the owner is still the same one, and still refused when it was replaced.
+    const staging = env.host.missions.staging, kept = staging.stage({ missionId: made.mission.id, destination: join(folder, "a.txt"), destinationRoot: folder } as Any, "hello", [folder]);
+    assert.equal(staging.readVerified({ ...kept, fileIdentity: { ...kept.fileIdentity, dev: "1" } }).toString(), "hello");
+    assert.throws(() => staging.readVerified({ ...kept, fileIdentity: { ...kept.fileIdentity, ino: "1" } }), /replaced/);
+    rmSync(folder, { recursive: true }); mkdirSync(join(env.root, "taken"));
+    // First gone, then another folder in its place.
+    for (const there of [false, true]) { if (there) mkdirSync(folder); const refused = await ask(); assert.match(String(refused.error), /Nothing was started: the folder of the project “project-h” is gone, or another folder is in its place/); }
+    // Doing what the message says helps, also for a project that was removed or switched off.
+    const added = registry.register("project-h", folder); assert.ok((await env.command("mission.create", { objective: "Explain the project", mode: "fast", projectId: added.id })).mission);
+    for (const lifecycle of ["ARCHIVED", "INACTIVE"] as const) {
+      registry.update(added.id, { lifecycle }, registry.get(added.id).revision);
+      const refused = await env.command("mission.create", { objective: "Explain the project", mode: "fast", projectId: added.id }); assert.match(String(refused.error), /“project-h” was removed or switched off/);
+      assert.equal(registry.register("project-h", folder).id, added.id); assert.equal(registry.get(added.id).lifecycle, "ACTIVE");
+    }
+  } finally { await env.close(); }
+});
+
+test("file steps run in a project that lies in another one, and in a folder that was added again; other projects stay closed", { timeout: 60_000 }, async () => {
+  const env = await setup(), outer = join(realpathSync.native(env.root), "projects"), inner = join(outer, "project-h"), beside = join(outer, "beside"); for (const folder of [outer, inner, beside]) mkdirSync(folder);
+  const registry = env.host.missions.tasks.projects;
+  const run = async (projectId: string, file: string, more: unknown[] = []) => {
+    const made = await env.command("mission.create", { objective: "Write a file", mode: "fast", projectId, approvals: "bypass", steps: [step("filesystem.write", { path: file, content: "x" }, { access: "write", maxRetries: 0 }), ...more] }); assert.ok(made.mission, JSON.stringify(made));
+    await until(() => ["completed", "failed"].includes(env.view(made.mission.id).state) || env.view(made.mission.id).requests.some((one: Any) => !one.resolvedAt), "the end or a question");
+    const state = env.view(made.mission.id).state; await env.host.missions.stop(made.mission.id, "workstation").catch(() => {}); return state;
+  };
+  try {
+    const all = registry.register("projects", outer), one = registry.register("project-h", inner); registry.register("beside", beside);
+    const list = step("filesystem.list", { path: inner }, { dependsOn: [0] });
+    assert.equal(await run(one.id, join(inner, "a.txt"), [list]), "completed"); assert.equal(existsSync(join(inner, "a.txt")), true);
+    // From outside, or from the project around it, another project's files are still not reached.
+    for (const [from, file] of [[one.id, join(beside, "b.txt")], [all.id, join(inner, "c.txt")], [one.id, join(outer, "d.txt")],
+      // The same places in another spelling: on a Mac /var is /private/var, on Windows RUNNER~1 is a longer name.
+      [one.id, join(env.root, "projects", "beside", "f.txt")], [all.id, join(env.root, "projects", "project-h", "g.txt")]] as const) { assert.notEqual(await run(from, file), "completed", file); assert.equal(existsSync(file), false, file); }
+    // On a disk that ignores upper and lower case, another spelling is still the other project's file.
+    if (existsSync(inner.replace("project-h", "PROJECT-H"))) { assert.notEqual(await run(all.id, join(outer, "PROJECT-H", "h.txt")), "completed"); assert.equal(existsSync(join(inner, "h.txt")), false); }
+    // Git works on the whole repository, so in a part of one that holds other projects it stays closed.
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8" });
+    const read = async (action: string) => { const made = await env.command("mission.create", { objective: "Look", mode: "fast", projectId: one.id, approvals: "bypass", steps: [step(action, {}, { maxRetries: 0 })] }); await until(() => ["completed", "failed"].includes(env.view(made.mission.id).state) || env.view(made.mission.id).requests.some((q: Any) => !q.resolvedAt), "the end or a question"); const { state } = env.view(made.mission.id); await env.host.missions.stop(made.mission.id, "workstation").catch(() => {}); return state; };
+    git(outer, "init", "-q"); writeFileSync(join(beside, "secret.txt"), "beside"); git(outer, "add", "beside/secret.txt");
+    for (const action of ["git.status", "git.diff"]) assert.notEqual(await read(action), "completed", action);
+    git(inner, "init", "-q"); assert.equal(await read("git.status"), "completed", "a repository of its own");
+    rmSync(inner, { recursive: true }); mkdirSync(join(env.root, "taken")); mkdirSync(inner);
+    const again = registry.register("project-h", inner); assert.notEqual(again.id, one.id);
+    assert.equal(await run(again.id, join(inner, "e.txt"), [list]), "completed"); assert.equal(existsSync(join(inner, "e.txt")), true);
+  } finally { await env.close(); }
 });
 
 test("while nothing can be saved Stop ends a running model at once too", { timeout: 60_000 }, async () => {

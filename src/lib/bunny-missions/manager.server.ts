@@ -13,6 +13,7 @@ import { ArtifactStore } from "./artifacts.server.ts";
 import { agenticFingerprint, agenticOperationDigest, agenticScopeViolation, capabilityOperation, DESKTOP_GRANT_MAX_USES, DESKTOP_GRANT_TTL_MS, DESKTOP_REQUIRED, desktopGrantViolation, envelopeFrom, derivedEnvelope, derivedScopeViolations, isRemoteEnvelope, isTrustedLocalActor, matches, MODE_BUDGET, classifyDeviceWrite, PHONE_SAFE_CLASSES, providerScopeViolation, providerSessionAuthority, REMOTE_SESSION_CEILING, remoteExecutionRefusal, redactReviewListing, DEVICE_REVIEW_REASON, remoteSessionViolation, runsCode, scopeFor, scopeViolation, sessionOperation, taskViolation, type DesktopGrantContext,
 } from "./authorization.server.ts";
 import { AgenticStore, digest, fileDigest, rootIdentity } from "./agentic-store.server.ts";
+import { sameIdentity } from "../bunny-host/project-paths.server.ts";
 import { AGENTIC_POLICY_VERSION, type AgenticAdjustment, type AgenticAuthorizationEnvelope, type CommandBinding ,
 } from "./agentic-types.ts";
 import { resolveCommand, type Resolved } from "./capabilities/process.server.ts";
@@ -703,13 +704,34 @@ export class MissionManager {
     };
   }
 
+  /** Why no work can start in a project, in words the owner can act on. */
+  private projectRefusal(id: string): string | null {
+    let project: ReturnType<typeof this.tasks.projects.get>;
+    try { project = this.tasks.projects.get(id); } catch { return null; }
+    const again = "Add the folder again under Projects and choose it, then send the request again.";
+    if (["ARCHIVED", "INACTIVE"].includes(project.lifecycle)) return `the project “${project.name}” was removed or switched off. ${again}`;
+    try { this.tasks.projects.verify(project); return null; }
+    catch (error) {
+      if (["EPERM", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")) return `Bunny is not allowed to open the folder of the project “${project.name}”. Allow it in the settings of this computer, then send the request again.`;
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !/CONTEXT_CHANGED|NEEDS_RELINK|accessible directory|symlinks/.test(String(error))) return null;
+      return `the folder of the project “${project.name}” is gone, or another folder is in its place. ${again}`;
+    }
+  }
+
   // ── create / plan / approve ───────────────────────────────────────────────
   create(input: CreateMission): MissionView {
     this.requireEnabled();
     const objective = input.objective.trim();
     if (!objective || objective.length > 8000)
       throw new CommandRefusedError("Mission objective must be 1–8,000 characters.");
-    const project = input.projectId ? this.tasks.projects.forExecution(input.projectId) : null;
+    let project: ReturnType<typeof this.tasks.projects.forExecution> | null = null;
+    try {
+      if (input.projectId) project = this.tasks.projects.forExecution(input.projectId);
+    } catch (error) {
+      const why = this.projectRefusal(input.projectId!);
+      if (!why) throw error;
+      throw new CommandRefusedError(`Nothing was started: ${why}`);
+    }
     if (input.projectId && !project) throw new Error("Project is not registered on this Host.");
     const now = Date.now();
     // M-A-3 T11: a Team Mission's success is defined by the user's requirements; its writes land only in a fresh
@@ -3409,7 +3431,7 @@ export class MissionManager {
     if (e.plan_reference !== this.agenticPlanReference(missionId))
       throw new CommandRefusedError("Plan changed; historical scope cannot be reauthorized.");
     for (const root of e.permitted_resource_scopes)
-      if (canonical(root.root) !== root.root || rootIdentity(root.root) !== root.identity)
+      if (canonical(root.root) !== root.root || !sameIdentity(rootIdentity(root.root), root.identity))
         throw new CommandRefusedError("Approved root changed.");
     for (const command of e.commands)
       if (
@@ -3715,10 +3737,9 @@ export class MissionManager {
         request.action.startsWith("git.") ||
         request.action === "terminal.exec"
       ) {
-        if (
-          ["filesystem.search", "filesystem.list"].includes(request.action) ||
-          request.action.startsWith("git.")
-        )
+        if (request.action.startsWith("git."))
+          this.projectContext.assertRepository(mission.projectId, mission.id, path, e, this.stepOwner(request.stepId));
+        else if (["filesystem.search", "filesystem.list"].includes(request.action))
           this.projectContext.assertScan(mission.projectId, mission.id, path, e, this.stepOwner(request.stepId));
         else
           this.projectContext.assertResource(
