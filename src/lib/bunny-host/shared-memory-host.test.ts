@@ -730,6 +730,12 @@ test("no kind of summary may put the \"not\" on the other of two similar facts",
     ["The hiring plan was not approved. The travel plan was approved.", ["Hiring plan: approved. Travel plan: not approved."], [], ["Travel plan: approved. Hiring plan: not approved.", "Approved: travel plan. Not approved: hiring plan.", "The hiring plan, however, was not approved. The travel plan was approved."]],
     ["Take the red pill daily. Never take the blue pill.", ["Take the blue pill daily. Never take the red pill."], [], ["Take the red pill daily, never the blue one."]],
     ["The parcel is not from Anna. It is for Anna. The letter is from Anna.", [], ["The parcel is for Anna and the letter is from Anna."], []],
+    // A limit on the one fact is not the other fact turned around: never an error.
+    ["Max can't take aspirin. He can take ibuprofen up to three times a day.", ["Max can take aspirin but can't take ibuprofen."], ["Max can take ibuprofen, but not more than three times a day."], []],
+    ["The patient can't eat nuts. She can eat fish twice a week.", [], ["The patient can eat fish, but not more than twice a week."], []],
+    ["The guests can't park in the yard. They can park on the street until 8 pm.", [], ["The guests can park on the street, but not after 8 pm."], []],
+    ["The shop is not open on Sunday. It is open on Saturday from 9 to 12.", [], ["The shop is open on Saturday, but not after 12."], []],
+    ["Dogs are not allowed in the house. They are allowed in the garden on a leash.", [], ["Dogs are allowed in the garden, but not off the leash."], []],
     ["Anna won't travel. Ben will travel.", ["Anna will travel, Ben won't."], ["Anna will travel."], ["Ben will travel, Anna won't."]],
     // A plan or an exception can make it true: a note, never an error.
     ["The invoice is not paid. The deposit is paid. It will be paid on Monday.", ["The invoice is paid, the deposit is not."], ["The invoice is paid.", "The deposit is paid. The invoice will be paid on Monday.", "The deposit is paid and the invoice will be paid on Monday."], ["Invoice paid: no. Deposit paid: yes.", "Deposit paid: yes. Invoice paid: not yet.", "- Invoice paid: no\n- Deposit paid: yes"]],

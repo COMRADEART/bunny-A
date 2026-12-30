@@ -445,10 +445,10 @@ function swappedFact(source: string, text: string): "clear" | "perhaps" | undefi
           if (![...words].every((one) => has(own.words, one) || has(twin.words, one))) continue;
           // Before the negation only a subject counts: "Maya and Jo have no tickets", not "Jo has tickets, Maya none".
           if (denies && i < at && (!HELPER.test(all[at - 1] ?? "") || all.slice(i + 1, at).some((between) => has(both, between)))) continue;
-          // The other fact, turned around as well: "... but not nuts".
+          // The other fact, turned around as well: "... but not nuts". A limit in other words, "not more than twice a week", is none.
           const still = denies ? draft.denied : draft.stated;
           const item = [...twin.words].filter((one) => !has(own.words, one) && !has(still, one));
-          if (draft.facts.some((fact) => fact.denies !== denies && item.some((one) => has(fact.words, one)))) return "clear";
+          if (draft.facts.some((fact) => fact.denies !== denies && item.some((one) => has(fact.words, one)) && [...fact.words].every((one) => has(own.words, one) || has(twin.words, one)))) return "clear";
           found = "perhaps";
         }
       }
