@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type RequestListener } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,7 @@ import { startHost } from "../bunny-host/http.server.ts";
 import type { BrowserCapability } from "./capabilities/browser.server.ts";
 import { TerminalCapability } from "./capabilities/local.server.ts";
 import { agentPrompt } from "./context.ts";
+import { requestTarget } from "./request-target.ts";
 
 // Found by attacking Bunny on purpose: what each test names could happen before.
 type Any = any;
@@ -38,7 +39,7 @@ test("approved text goes to the page the owner was asked about, not to the page 
   try {
     const a = await env.start([step("browser.navigate", { url: shop.url }), step("browser.type", { label: "Card number", text: "4111" }, { dependsOn: [0] })]);
     const question = await env.ask(a);
-    assert.equal(question.target, `4 characters into “Card number” on ${new URL(shop.url).origin}`);
+    assert.equal(question.target, `4 characters into the field “Card number” on ${new URL(shop.url).origin}`);
     const b = await env.start([step("browser.navigate", { url: other.url }), step("browser.read", {}, { dependsOn: [0] })]);
     await until(() => env.view(b).state === "completed", "the other Mission");
     await env.allow(question); await until(() => env.view(a).state === "completed", "the first Mission"); await until(() => got.length, "the text");
@@ -96,7 +97,29 @@ test("a check that needs permission can be answered, and one answer covers one c
     const two = await env.ask(id); assert.equal(two.target, "rm -f second.txt"); assert.deepEqual(left(), ["second"], "the second check waits for its own answer");
     await env.allow(two); await until(() => env.view(id).state === "completed", "the Mission"); assert.deepEqual(left(), []);
     assert.equal(env.view(id).requests.length, 2);
+    // Each runs once, also when a later one has to ask.
+    const add = (letter: string) => ({ kind: "command", command: "bash", args: ["-c", `echo ${letter} >> log.txt`] });
+    const three = await env.start([step("notifications.send", { title: "hi" }, { verification: ["a", "b", "c"].map(add) })]);
+    for (const _ of "abc") await env.allow(await env.ask(three));
+    await until(() => env.view(three).state === "completed", "the second Mission"); assert.equal(readFileSync(join(env.root, "log.txt"), "utf8"), "a\nb\nc\n");
   } finally { await env.close(); }
+});
+
+test("the question names the element that is acted on, whatever else the step says", () => {
+  const say = (action: string, params: Record<string, unknown>) => requestTarget(action, params, "https://a.example");
+  assert.equal(say("browser.click", { role: "button", name: "Delete account", label: "Read more", url: "https://help.example" }), "the button “Delete account” on https://a.example");
+  assert.equal(say("browser.click", { role: "button", text: "Read more" }), "the first button on the page on https://a.example");
+  assert.equal(say("browser.type", { role: "textbox", name: "Card", label: "Comment", text: "x\u202Ey", submit: true }), "3 characters into the textbox “Card” on https://a.example, then Enter");
+  assert.equal(say("terminal.exec", { command: "rm", args: ["a b", "x\u202Egpj.exe"] }), 'rm "a b" "x\\u{202e}gpj.exe"');
+});
+
+test("a site that goes on to its sign-in page by itself can be used once Bunny has waited for it", { timeout: 60_000 }, async () => {
+  const got: string[] = [], login = await formSite("Login", got), env = await setup(), app = await formSite("App", got, `<script>setTimeout(() => location.href = ${JSON.stringify(login.url)}, 200)</script>`);
+  try {
+    const id = await env.start([step("browser.navigate", { url: app.url }), step("browser.wait", { selector: "title:text-is('Login'), input", state: "attached" }, { dependsOn: [0] }), step("browser.wait", { state: "networkidle" }, { dependsOn: [1] }), step("browser.type", { label: "Card number", text: "me" }, { dependsOn: [2] })]);
+    const question = await env.ask(id); assert.match(question.target, new RegExp(`on ${new URL(login.url).origin}$`));
+    await env.allow(question); await until(() => env.view(id).state === "completed", "the Mission");
+  } finally { await env.close(); await app.close(); await login.close(); }
 });
 
 test("commands are rated by what they do, also behind options", () => {

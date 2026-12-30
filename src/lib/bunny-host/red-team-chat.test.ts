@@ -68,8 +68,8 @@ test("a goal with a further step gets no total that Bunny worked out for the fir
 });
 
 test("passwords in plain words are not kept, and ordinary sentences about them are", () => {
-  for (const secret of ["The wifi password is Sommer2026!", "The router API key is 9f8e7d6c5b4a39281706f5e4d3c2b1a0", "Passwort: Sommer", "my PIN is 4711", "password hunter2", "card 4111 1111 1111 1111"]) assert.equal(looksSecret(secret), true, secret);
-  for (const fine of ["The password is wrong", "The token is valid for 30 days", "I pin my notes to the wall", "My password manager is on the laptop", "Order number 4000 1234 5678 9010", "The secret is a slow oven", "Pin 3 photos to the wall"]) assert.equal(looksSecret(fine), false, fine);
+  for (const secret of ["The wifi password is Sommer2026!", "The router API key is 9f8e7d6c5b4a39281706f5e4d3c2b1a0", "Passwort: Sommer", "my PIN is 4711", "PIN: 4711", "my pin 4711", "pin code 4711", "password hunter2", "card 4111 1111 1111 1111"]) assert.equal(looksSecret(secret), true, secret);
+  for (const fine of ["The password is wrong", "The token is valid for 30 days", "I pin my notes to the wall", "My password manager is on the laptop", "Order number 4000 1234 5678 9010", "The secret is a slow oven", "Pin 3 photos to the wall", "The password is wrong!", "The secret is patience!", "The access key is missing!", "Drop a pin 500 m north", "pin 2024 goals", "Safety pin 1000 pack"]) assert.equal(looksSecret(fine), false, fine);
 });
 
 test("an answer that turns its source around needs a review", () => {
@@ -141,4 +141,9 @@ test("a sentence said again with Local only stays on this computer", () => {
     suggestions.add({ ...about, localOnly: false }, 3);
     assert.equal(suggestions.open()[0]!.localOnly, true);
   } finally { db.close(); }
+});
+
+test("the same figure said in another way is no mistake, a changed one still is", () => {
+  for (const [notes, told] of [["at 14:00 in Berlin", "at 2 pm in Berlin"], ["The rent is 1.200 Euro", "The rent is 1,200 euros"], ["for 7 days", "for 1 week"], ["takes 90 minutes", "takes 1.5 hours"]] as const) assert.equal(changedFigure(notes, told, true), undefined, told);
+  for (const [notes, told] of [["at 14:00 in Berlin", "at 3 pm in Berlin"], ["The rent is 1.200 Euro", "The rent is 1,300 euros"], ["for 7 days", "for 2 weeks"], ["takes 90 minutes", "takes 2.5 hours"], ["takes 5 mg", "takes 5 g"]] as const) assert.ok(changedFigure(notes, told, true), told);
 });

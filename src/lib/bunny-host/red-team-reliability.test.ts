@@ -29,6 +29,10 @@ test("while nothing can be saved Bunny pauses, and then notes what ended and goe
   await sleep(2_300); assert.equal(host.allows("task"), false, "still full");
   disk = "free"; await sleep(2_300);
   assert.deepEqual([ended, host.snapshot().operationalState, host.allows("task")], [["t"], "healthy", true]);
+  // The fault of one part passes with the pause; a real one that comes during it stays.
+  disk = "full"; await host.contain(full(), "boundary", { owner: { subsystem: "browser" }, failureClass: "SUBSYSTEM_FAILURE" });
+  disk = "free"; await sleep(2_300); assert.equal(host.allows("browser"), true);
+  host.pause(); host.degrade("noca", "broken"); await sleep(2_300); assert.deepEqual([host.allows("noca"), host.allows("task"), host.snapshot().reason], [false, true, "broken"]);
   await host.contain(new Error("a real bug"), "unhandledRejection"); await sleep(300); assert.deepEqual(exits, [70], "anything else still ends it");
 });
 

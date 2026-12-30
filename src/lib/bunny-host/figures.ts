@@ -17,7 +17,23 @@ const unitOf = (word: string | undefined) => {
 const SPELLED = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".split(" ");
 const SMALL_WORDS = new Set("a an and any are as at be been by for from has have had he her his in is it its of on or our she so that the their them there they this to was we were will with you per each about only".split(" "));
 
-type Figure = { value: number; unit: string | null; words: Set<string> };
+/** Units of one kind in its smallest one: 90 minutes are 1.5 hours. */
+const SIZES: Record<string, [kind: string, size: number]> = {
+  second: ["time", 1], minute: ["time", 60], hour: ["time", 3_600], day: ["time", 86_400], week: ["time", 604_800],
+  "µg": ["mass", 1], mg: ["mass", 1e3], g: ["mass", 1e6], kg: ["mass", 1e9], t: ["mass", 1e12],
+  ml: ["volume", 1], cl: ["volume", 10], l: ["volume", 1e3], mm: ["length", 1], cm: ["length", 10], m: ["length", 1e3], km: ["length", 1e6],
+};
+/** The same figure said in another way. */
+function sameFigure(one: Figure, two: Figure): boolean {
+  const near = (a: number, b: number) => Math.abs(a - b) <= 1e-9 * Math.max(Math.abs(a), Math.abs(b));
+  if (one.unit === two.unit && (one.thousands === two.value || two.thousands === one.value || (one.thousands !== null && one.thousands === two.thousands))) return true;
+  if (one.unit === "pm" && two.unit !== "pm" && two.unit !== "am") return two.unit === null && one.value < 12 && two.value === one.value + 12;
+  if (two.unit === "pm" && one.unit !== "pm" && one.unit !== "am") return one.unit === null && two.value < 12 && one.value === two.value + 12;
+  const a = SIZES[one.unit ?? ""], b = SIZES[two.unit ?? ""];
+  return !!a && !!b && a[0] === b[0] && near(one.value * a[1], two.value * b[1]);
+}
+
+type Figure = { /** "1.200" can also be the German way to write 1200. */ thousands: number | null; value: number; unit: string | null; words: Set<string> };
 
 const valueOf = (raw: string) => Number(/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(raw) ? raw.replaceAll(",", "") : raw.replace(",", "."));
 
@@ -32,7 +48,7 @@ function figuresOf(text: string): Figure[] {
       const month = before && MONTHS.includes(before.toLowerCase()) ? before.toLowerCase() : null;
       // Two figures in one part: which words belong to which of them is not certain.
       const words = here.length > 1 ? [] : (part.toLowerCase().match(/\p{L}{2,}/gu) ?? []).filter((word) => !SMALL_WORDS.has(word) && !unitOf(word));
-      found.push({ value, unit: month ?? unitOf(after), words: new Set(words) });
+      found.push({ thousands: /^\d{1,3}(?:\.\d{3})+$/.test(raw!) ? Number(raw!.replaceAll(".", "")) : null, value, unit: month ?? unitOf(after), words: new Set(words) });
     }
   }
   return found;
@@ -49,7 +65,9 @@ export function changedFigure(source: string, text: string, added = false): "uni
   const byValue = new Map<number, Figure[]>();
   for (const figure of known) byValue.set(figure.value, [...(byValue.get(figure.value) ?? []), figure]);
   const spelled = new Set((source.toLowerCase().match(/\p{L}+/gu) ?? []).map((word) => SPELLED.indexOf(word)).filter((value) => value >= 0));
-  for (const { value, unit } of told) {
+  for (const figure of told) {
+    const { value, unit } = figure;
+    if (known.length <= 200 && known.some((one) => sameFigure(one, figure))) continue;
     const same = byValue.get(value);
     if (same) { if (unit && same.every((one) => one.unit && one.unit !== unit)) return "unit"; continue; }
     if (!added || spelled.has(value)) continue;

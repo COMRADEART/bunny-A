@@ -4,6 +4,7 @@ import type { ActionManifest, CapabilityResult } from "../types.ts";
 import type { CapabilityAdapter, ExecutionContext } from "./bus.server.ts";
 import { approvedOrigin, blockedHost, checkingProxy, safeUrl, type NetworkOptions } from "./browser-network.server.ts";
 import { operationContract } from "../cross-app.ts";
+import { locatorOf } from "../request-target.ts";
 import { HostContainment, type SafeError } from "../../bunny-host/failure.server.ts";
 import type { BrowserLive, LiveOwner, LivePage } from "./browser-live.server.ts";
 export { blockedHost, safeUrl } from "./browser-network.server.ts";
@@ -61,6 +62,8 @@ export class BrowserCapability implements CapabilityAdapter {
   /** The site each tab was on after Bunny's own last step there. A page can go elsewhere by itself afterwards. */
   private sites = new Map<string, string>();
   private wanted = new Set<PwPage>();
+  /** Whether one of these Missions waits for an answer: its page then stays open. */
+  asked: ((missionIds: string[]) => boolean) | null = null;
   /** Pages that Bunny opened. Any other one was opened by a website. */
   private opened = new WeakSet<PwPage>();
   /** The owner's view of the work, and whose work it is when no Mission is named. */
@@ -140,7 +143,7 @@ export class BrowserCapability implements CapabilityAdapter {
     })().finally(() => { this.starting = null; });
     return this.starting;
   }
-  keepAlive() { if (this.idle) clearTimeout(this.idle); this.idle = setTimeout(() => this.containment.background({subsystem:"browser"},()=>this.close(),undefined,"SUBSYSTEM_FAILURE"), 5 * 60_000); this.idle.unref?.(); }
+  keepAlive() { if (this.idle) clearTimeout(this.idle); this.idle = setTimeout(() => this.asked?.([...new Set(this.owners.values())]) ? this.keepAlive() : this.containment.background({subsystem:"browser"},()=>this.close(),undefined,"SUBSYSTEM_FAILURE"), 5 * 60_000); this.idle.unref?.(); }
   page(tabId?: unknown, who = "", fresh = false): Promise<{ id: string; page: PwPage }> {
     const acquiring = (async () => {
       const context = await this.ensure();
@@ -207,14 +210,15 @@ export class BrowserCapability implements CapabilityAdapter {
     if (!this.network.allowedOrigins && before && !sameSite(before, now)) throw new Error(`The page went from ${before} to ${now || "another place"} by itself, so nothing was clicked or typed. Open the right address in a step of its own.`);
     return handle;
   }
-  locate(page: PwPage, params: Record<string, unknown>): { locator: PwLocator; how: string } {
-    const s = (key: string) => (typeof params[key] === "string" && params[key] ? params[key] as string : null);
-    if (s("role")) return { locator: page.getByRole(s("role")!, s("name") ? { name: s("name")! } : undefined).first(), how: `role=${s("role")}${s("name") ? ` name="${s("name")}"` : ""}` };
-    if (s("label")) return { locator: page.getByLabel(s("label")!).first(), how: `label="${s("label")}"` };
-    if (s("placeholder")) return { locator: page.getByPlaceholder(s("placeholder")!).first(), how: `placeholder="${s("placeholder")}"` };
-    if (s("text")) return { locator: page.getByText(s("text")!).first(), how: `text="${s("text")}"` };
-    if (s("selector")) return { locator: page.locator(s("selector")!).first(), how: `css=${s("selector")}` };
-    throw new Error("Provide role(+name), label, placeholder, text or selector.");
+  locate(page: PwPage, action: string, params: Record<string, unknown>): { locator: PwLocator; how: string } {
+    const found = locatorOf(action, params);
+    if (!found) throw new Error("Provide role(+name), label, placeholder, text or selector.");
+    const { by, value, name } = found;
+    if (by === "role") return { locator: page.getByRole(value, name ? { name } : undefined).first(), how: `role=${value}${name ? ` name="${name}"` : ""}` };
+    if (by === "label") return { locator: page.getByLabel(value).first(), how: `label="${value}"` };
+    if (by === "placeholder") return { locator: page.getByPlaceholder(value).first(), how: `placeholder="${value}"` };
+    if (by === "text") return { locator: page.getByText(value).first(), how: `text="${value}"` };
+    return { locator: page.locator(value).first(), how: `css=${value}` };
   }
   async execute(action: string, params: Record<string, unknown>, context: ExecutionContext): Promise<CapabilityResult> {
     this.containment.assertAccepting("browser");
@@ -341,7 +345,7 @@ export class BrowserCapability implements CapabilityAdapter {
       return { ok: true, status: "succeeded", summary: `Metadata for ${facts.title || facts.url}.`, output: { tabId: id, ...facts, canonical, meta }, evidence: [`${facts.url} · ${facts.retrievedAt}`] };
     }
     if (action === "browser.click") {
-      const { locator, how } = this.locate(page, params);
+      const { locator, how } = this.locate(page, action, params);
       await this.on(id, locator, Math.min(timeout, 15_000), (element) => element.click({ timeout: Math.min(timeout, 15_000) }));
       await page.waitForLoadState("domcontentloaded", { timeout: 10_000 }).catch(() => {});
       safeUrl(page.url(), this.allowLoopback);
@@ -350,7 +354,7 @@ export class BrowserCapability implements CapabilityAdapter {
     }
     if (action === "browser.type") {
       const text = typeof params.text === "string" ? params.text : null; if (text === null) throw new Error("text is required.");
-      const { locator, how } = this.locate(page, { label: params.label, placeholder: params.placeholder, selector: params.selector, role: params.role, name: params.name });
+      const { locator, how } = this.locate(page, action, params);
       await this.on(id, locator, Math.min(timeout, 15_000), (field) => field.fill(text, { timeout: Math.min(timeout, 15_000) }));
       if (params.submit === true) { await (await this.hold(id, locator, 5_000)).press("Enter", { timeout: 5_000 }); await page.waitForLoadState("domcontentloaded", { timeout: 10_000 }).catch(() => {}); arrived(id, page); }
       return { ok: true, status: "succeeded", summary: `Filled ${how} (${text.length} characters)${params.submit === true ? " and pressed Enter" : ""}.`, output: { tabId: id, url: page.url() }, evidence: [`fill ${how}`] };
@@ -359,6 +363,7 @@ export class BrowserCapability implements CapabilityAdapter {
       if (typeof params.selector === "string" && params.selector) await page.locator(params.selector).first().waitFor({ timeout, state: "visible" });
       else if (typeof params.text === "string" && params.text) await page.getByText(params.text).first().waitFor({ timeout, state: "visible" });
       else await page.waitForLoadState(["load", "domcontentloaded", "networkidle"].includes(String(params.state)) ? String(params.state) : "load", { timeout });
+      arrived(id, page); // the plan waited for this page, also when the site itself went on to it
       return { ok: true, status: "succeeded", summary: "Condition met.", output: { tabId: id, url: page.url() }, evidence: [`wait satisfied on ${page.url()}`] };
     }
     if (action === "browser.screenshot") {
@@ -380,7 +385,7 @@ export class BrowserCapability implements CapabilityAdapter {
         const url = safeUrl(params.url, this.allowLoopback);
         // Navigating to a file URL raises "Download is starting"; the download event still fires.
         await page.goto(url.toString(), { waitUntil: "commit", timeout }).catch((error: Error) => { if (!/download/i.test(error.message)) throw error; });
-      } else { const { locator } = this.locate(page, params); await this.on(id, locator, 15_000, (element) => element.click({ timeout: 15_000 })); }
+      } else { const { locator } = this.locate(page, action, params); await this.on(id, locator, 15_000, (element) => element.click({ timeout: 15_000 })); }
       const download = await waiting;
       const filename = download.suggestedFilename().replace(/[\\/:*?"<>|]+/g, "_").slice(0, 120) || "download";
       const path = join(folder, `${Date.now()}-${filename}`);

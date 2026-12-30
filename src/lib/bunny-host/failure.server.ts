@@ -264,7 +264,7 @@ export class HostContainment {
   fatalExit: Promise<void> | null = null;
   recording = false;
   /** While nothing can be saved: what was unavailable before, and the work that could not note its end. */
-  private paused: { before: string[]; notes: (() => unknown)[]; timer: ReturnType<typeof setInterval> } | null = null;
+  private paused: { before: string[]; reason: string | null; notes: (() => unknown)[]; timer: ReturnType<typeof setInterval> } | null = null;
   records = 0;
   lastReports = new Map<string, number>();
   pendingRecovery: {
@@ -355,13 +355,14 @@ export class HostContainment {
       }
       // First of all: fail() may write the event of the same happening, and that is then known already.
       this.report(error, incident, boundary);
-      if (policy.action === "DEGRADE")
+      const passing = !!this.options.probe && passingFault(error);
+      if (passing) this.pause();
+      else if (policy.action === "DEGRADE")
         this.degrade(
           boundary.owner.subsystem,
           "A Host subsystem is unavailable; dependent execution is refused.",
         );
       const { fail } = boundary;
-      if (passingFault(error)) this.pause();
       if (fail)
         try { await fail(incident.error); }
         catch (failed) {
@@ -395,7 +396,7 @@ export class HostContainment {
     if (!this.options.probe || ["draining", "fatal"].includes(this.health.operationalState)) return;
     if (!this.paused) {
       const timer = setInterval(() => this.resume(), 2_000); timer.unref();
-      this.paused = { before: this.health.unavailableSubsystems, notes: [], timer };
+      this.paused = { before: this.health.unavailableSubsystems, reason: this.health.reason, notes: [], timer };
       this.health = { ...this.health, operationalState: "degraded", unavailableSubsystems: ["*"], reason: "Bunny cannot save right now: the disk is full, or another program holds its database. It goes on by itself once saving works." };
     }
     if (note && this.paused.notes.length < 1_000) this.paused.notes.push(note);
@@ -407,14 +408,19 @@ export class HostContainment {
     try { this.options.probe!(); } catch { return; }
     clearInterval(paused.timer);
     this.paused = null;
-    this.health = { ...this.health, operationalState: paused.before.length ? "degraded" : "healthy", unavailableSubsystems: paused.before, reason: paused.before.length ? "A Host subsystem is unavailable; dependent execution is refused." : null };
+    this.health = { ...this.health, operationalState: paused.before.length ? "degraded" : "healthy", unavailableSubsystems: paused.before, reason: paused.before.length ? paused.reason : null };
     for (const note of paused.notes) this.background({ subsystem: "persistence" }, async () => { try { await note(); } catch (error) { if (!passingFault(error)) throw error; this.pause(note); } });
   }
   degrade(subsystem: string, reason: string) {
     if (["draining", "fatal"].includes(this.health.operationalState)) return;
     const scope = !subsystem || subsystem === "unknown" ? "*" : subsystem;
-    if (this.health.unavailableSubsystems.includes(scope)) return;
-    this.health = {
+    if (this.paused) {
+      // A real fault while nothing can be saved: it stays when the pause ends.
+      if (this.paused.before.includes(scope)) return;
+      this.paused.before = [...this.paused.before, scope];
+      this.paused.reason = reason;
+    } else if (this.health.unavailableSubsystems.includes(scope)) return;
+    else this.health = {
       ...this.health,
       operationalState: "degraded",
       reason,
@@ -449,12 +455,11 @@ export class HostContainment {
         this.options.persist(type, summary, incident.owner);
       } catch (error) {
         if (passingFault(error) && this.options.probe) this.pause();
-        else this.health = {
-          ...this.health,
-          operationalState: "degraded",
-          reason: "Diagnostic persistence failed; execution is refused until Host recovery.",
-          unavailableSubsystems: ["*"],
-        };
+        else {
+          const reason = "Diagnostic persistence failed; execution is refused until Host recovery.";
+          if (this.paused) Object.assign(this.paused, { before: ["*"], reason });
+          this.health = { ...this.health, operationalState: "degraded", reason, unavailableSubsystems: ["*"] };
+        }
       } finally {
         this.recording = false;
       }

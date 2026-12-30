@@ -8,14 +8,31 @@ export const visible = (text: string) =>
 const short = (text: string) => (text.length <= MOST ? text : `${text.slice(0, MOST - 200)} \u2026 [${text.length - MOST + 50} characters not shown] \u2026 ${text.slice(-150)}`);
 const word = (value: unknown) => { const text = String(value); return /^[\w@%+=:,./-]+$/.test(text) ? text : JSON.stringify(text); };
 
+/** Which of the given parameters finds the element on a page. The browser and the question to the owner both ask here. */
+export type Locator = { by: "role" | "label" | "placeholder" | "text" | "selector"; value: string; name?: string };
+export function locatorOf(action: string, params: Record<string, unknown>): Locator | null {
+  const said = (key: string) => (typeof params[key] === "string" && params[key] ? (params[key] as string) : null);
+  const role = said("role"), name = said("name");
+  if (role) return { by: "role", value: role, ...(name ? { name } : {}) };
+  // In a type step "text" is what gets typed, not where.
+  for (const by of ["label", "placeholder", "text", "selector"] as const) { const value = by === "text" && action === "browser.type" ? null : said(by); if (value) return { by, value }; }
+  return null;
+}
+const element = (found: Locator | null) => {
+  if (!found) return "the page";
+  const { by, value, name } = found, quoted = (text: string) => `\u201c${text}\u201d`;
+  if (by === "role") return name ? `the ${value} ${quoted(name)}` : `the first ${value} on the page`;
+  return by === "label" ? `the field ${quoted(value)}` : by === "placeholder" ? `the field with the hint ${quoted(value)}` : by === "text" ? `the text ${quoted(value)}` : `the element ${quoted(value)}`;
+};
+
 export function requestTarget(action: string, params: Record<string, unknown>, site: string | null): string | undefined {
   const said = (key: string) => (typeof params[key] === "string" && params[key] ? (params[key] as string) : null);
   let target: string | null = null;
   if (action.startsWith("browser.")) {
-    const what = said("url") ?? said("query") ?? ["label", "name", "placeholder", "text", "selector", "role"].filter((key) => key !== "text" || action !== "browser.type").map(said).find(Boolean) ?? null;
-    const typed = action === "browser.type" && said("text") ? `${said("text")!.length} characters into ` : "";
-    const element = what && !said("url") && !said("query") ? `\u201c${what}\u201d` : what;
-    target = `${typed}${element ?? "the page"}${said("url") || said("query") ? "" : ` on ${site ?? "a page that is not open yet"}`}${params.submit === true ? ", then Enter" : ""}`;
+    // The address counts only where the browser uses it: next to a click it would name the wrong thing.
+    const address = ["browser.navigate", "browser.download"].includes(action) ? said("url") : action === "browser.search" ? said("query") : null;
+    const typed = action === "browser.type" ? `${(said("text") ?? "").length} characters into ` : "";
+    target = address ?? `${typed}${element(locatorOf(action, params))} on ${site ?? "a page that is not open yet"}${action === "browser.type" && params.submit === true ? ", then Enter" : ""}`;
   } else if (said("command")) target = [said("command")!, ...(Array.isArray(params.args) ? params.args : [])].map(word).join(" ");
   else {
     const places = ["path", "from", "source", "to", "destination", "target", "url", "app", "branch", "name", "title"].map((key) => said(key)).filter((one): one is string => !!one);

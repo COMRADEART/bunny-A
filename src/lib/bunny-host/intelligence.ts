@@ -298,9 +298,10 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /\b(?:api[_-]?key|apikey|access[_-]?key|client[_-]?secret|password|passwd|pwd|secret|token)\s*[:=]/i,
   // In plain words: "the wifi password is Sommer2026!", "Passwort: ...", "my PIN is 4711", "password hunter2".
   /\b(?:passwort|kennwort|passcode|passphrase|cvc|cvv)\s*[:=]/i,
-  /\b(?:api[ _-]?key|access[ _-]?key|client[ _-]?secret|pass(?:word|code|phrase|wort)|passwd|pwd|kennwort|secret|token)\s+(?:is|was|ist|lautet)\s*:?\s*["'“„]?(?=\S*[\d!@#$%^&*])\S{5,}/i,
+  /\b(?:api[ _-]?key|access[ _-]?key|client[ _-]?secret|pass(?:word|code|phrase|wort)|passwd|pwd|kennwort|secret|token)\s+(?:is|was|ist|lautet)\s*:?\s*["'“„]?(?=\S*(?:\d|[!@#$%^&*]\S*\w))\S{5,}/i,
   /\b(?:password|passwort|kennwort|passcode)\s+(?=\S*\d)(?=\S*[a-z])\S{6,}/i,
-  /\b(?:pin|cvc|cvv)(?:[ -]?(?:code|number|nummer))?(?:\s+(?:is|ist|lautet)|\s*[:=])?\s+\d{3,8}\b/i,
+  /\b(?:pin|cvc|cvv)(?:[ -]?(?:code|number|nummer))?(?:\s+(?:is|ist|lautet)\s*:?|\s*[:=])\s*\d{3,8}\b/i,
+  /\b(?:(?:my|mein|card|bank|sim|phone|door)\s+pin|pin[ -]?(?:code|number|nummer)|cvc|cvv)\s+\d{3,8}\b/i,
   /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,
   /\bgh[pousr]_[A-Za-z0-9]{20,}/,
   /\bgithub_pat_[A-Za-z0-9_]{20,}/,

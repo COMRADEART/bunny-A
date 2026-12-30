@@ -268,6 +268,8 @@ export class MissionManager {
     // M-A-3 T9R-F02 (D2): a paired-device file change is staged, never written into the project directly.
     this.bus.stageRemoteWrite = (request, runId) => this.stageRemoteWrite(request, runId);
     // M-A-3 T9R-F02 (section 12): the step's one-time answer is CONSUMED when it authorizes an admitted run.
+    const browser = this.bus.adapters.get("browser") as BrowserCapability | undefined;
+    if (browser) browser.asked = (ids) => ids.some((id) => { try { return this.store.steps(id).some((step) => step.state === "waiting_for_approval"); } catch { return false; } });
     this.bus.onceAdmitted = (request) => {
       if (!request.stepId || request.oneTimeAction !== request.action) return;
       try {
@@ -3925,11 +3927,14 @@ export class MissionManager {
       task,
     });
   }
+  /** How far the checks of a step got before one of them had to ask. */
+  private checksDone = new Map<string, { attempt: number; next: number; passed: boolean; checks: string[]; runs: string[]; artifactIds: string[] }>();
   /** Bunny's own checks after a step reports success. Provider prose is never a check. */
   async verifyAndComplete(
     mission: Mission,
     step: MissionStep,
     result: { summary: string; artifactIds: string[]; output: unknown; task: OrchTask | null },
+    resumed = false,
   ) {
     const interrupted = () =>
       this.closed ||
@@ -3956,7 +3961,14 @@ export class MissionManager {
         "mission.step.verifying",
         `Bunny is checking ${step.role}'s result itself.`,
       );
-    for (const check of step.verification) {
+    // After an answer the checks go on where they stopped: a command that ran under an earlier answer does not run again.
+    const progress = resumed ? this.checksDone.get(step.id) : undefined;
+    this.checksDone.delete(step.id);
+    const from = progress?.attempt === step.attempts.length ? progress.next : 0;
+    if (from) { passed = progress!.passed; checks.push(...progress!.checks); verificationRunIds.push(...progress!.runs); result.artifactIds = [...new Set([...result.artifactIds, ...progress!.artifactIds])]; }
+    for (const [index, check] of step.verification.entries()) {
+      if (index < from) continue;
+      this.checksDone.set(step.id, { attempt: step.attempts.length, next: index, passed, checks: [...checks], runs: [...verificationRunIds], artifactIds: [...result.artifactIds] });
       if (check.kind === "capability") {
         const outcome = await this.bus.request(this.capabilityRequest(mission, step, envelope, check.action, check.params, cwd),
         );
@@ -4090,6 +4102,7 @@ export class MissionManager {
         checks.push(`artifact ${check.type}: ${ok ? "present" : "missing"}`);
       }
     }
+    this.checksDone.delete(step.id);
     step = this.store.step(step.id);
     if (interrupted() || !["running", "verifying"].includes(step.state)) return;
     if (!passed) {
@@ -4404,8 +4417,8 @@ export class MissionManager {
     return requestTarget(action, params, browser?.siteFor?.(missionId) ?? null);
   }
   /**
-   * The owner's answers to checks of this step in this attempt. Each covers the one check it named. After each answer the
-   * checks start again from the first, so an answer still counts for that same check until the attempt ends.
+   * The owner's answers to checks of this step in this attempt. Each covers the one check it named, and counts until
+   * the attempt ends: a check of a team can need several.
    */
   private checkAllowed(step: MissionStep, action: string, params: Record<string, unknown>) {
     const target = this.targetOf(step.missionId, action, params), since = step.attempts.at(-1)?.startedAt ?? 0;
@@ -4792,7 +4805,7 @@ export class MissionManager {
                 .map((a) => a.id),
             output: null,
             task,
-          }),
+          }, !!request.forCheck),
         (error) => this.containMission(mission.id, error),
       );
       return this.view(this.store.mission(mission.id));
