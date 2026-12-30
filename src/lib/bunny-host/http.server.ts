@@ -156,7 +156,9 @@ const PROVIDERS: ProviderId[]=["codex","claude","ollama","opencode","cline","cur
 function record(value: unknown): Record<string,unknown> {if(!value || typeof value!=="object" || Array.isArray(value)) throw new CommandRefusedError("Expected an object.");return value as Record<string,unknown>;}
 /** A phone says its own name, and the owner reads it next to an approval: one plain line, without hidden or turning characters. */
 function deviceName(value: unknown): string {
-  return text(visible(text(value, 100)).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").replace(/\s+/g, " ").trim() || "Phone", 100);
+  // Joiners stay: emoji and some scripts need them. Other letters that show nothing go.
+  const name = text(value, 100).replace(/[\p{Cc}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800\u034f\u17b4\u17b5]|(?![\u200c\u200d])\p{Cf}/gu, " ").replace(/\s+/g, " ").trim();
+  return /[\p{L}\p{N}\p{P}\p{S}]/u.test(name) ? name : "Phone";
 }
 /** An answer of a model server, up to a size that no real one reaches: a broken server cannot fill the memory. */
 async function boundedJson(response: Response, most = 16_000_000): Promise<unknown> {
@@ -1294,6 +1296,7 @@ async function openHost(
       });
       if (!payload || (payload.error && nearest)) break;
       if (payload.error) throw new CodedRefusal("INFERENCE_FAILED", localModelProblem(payload.error) ?? payload.error, 502);
+      if (payload.done === false) payload.done_reason = "length"; // broken off in the middle
       tokenUse.add("chat", payload.prompt_eval_count, payload.eval_count);
       promptTokens += payload.prompt_eval_count ?? 0;
       outputTokens += payload.eval_count ?? 0;
@@ -1302,7 +1305,7 @@ async function openHost(
         const said = (payload.message?.content ?? "").trim();
         if (!said) throw new CodedRefusal("INFERENCE_FAILED", "The model gave no answer. Try again, or choose another model.", 502);
         // In the text itself: every app that shows the answer then shows that it is not whole.
-        if (payload.done_reason === "length" || payload.done === false) payload.message = { ...payload.message, content: `${said}\n\n(The answer was cut off here.)` };
+        if (payload.done_reason === "length") payload.message = { ...payload.message, content: `${said}\n\n(The answer was cut off here.)` };
       }
       if (!problem && (!input.revision || payload.done_reason !== "length")) {
         return { ...payload, prompt_eval_count: promptTokens, eval_count: outputTokens };
@@ -1990,7 +1993,7 @@ async function openHost(
         const lastSeenAt = presence.lastSeen(row.id);
         const revokedAt = "revokedAt" in row ? (row as { revokedAt?: number | null }).revokedAt : null;
         const { revokedAt: _hidden, ...rest } = row as typeof row & { revokedAt?: number | null };
-        return { ...rest, revoked: revokedAt != null, lastSeenAt, expiresAt: deviceExpiresAt(row.createdAt, lastSeenAt) };
+        return { ...rest, revoked: revokedAt != null || lockedOut(db.db).has(row.id), lastSeenAt, expiresAt: deviceExpiresAt(row.createdAt, lastSeenAt) };
       }),
     };
     // Voice is workstation-only: a device projection never carries it.
@@ -4080,6 +4083,8 @@ async function openHost(
               : error instanceof CommandRefusedError
                 ? "REFUSED"
                 : "FAILED";
+      // The rest of a request that was too large is not read, so nothing else can come over this connection.
+      if (code === "REQUEST_TOO_LARGE" && !res.headersSent) res.setHeader("connection", "close");
       const message =
         error instanceof HostUnavailableError
           ? error.message
@@ -4221,6 +4226,7 @@ async function openHost(
   const close = () => {
     if (closed) return closed;
     closing = true;
+    containment.leave();
     // Said first: whoever waits for this Host may lose patience and kill it, and it still was a clean stop.
     reports.goodbye();
     sortingStops.abort();

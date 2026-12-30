@@ -61,6 +61,7 @@ const SUMMARY = "host:summary";
  * an explicit list of scopes; deciding which scopes a caller may read is the Host's job, never the model's. Every change
  * keeps a revision row so corrections and summaries stay versioned until the memory itself is forgotten.
  */
+const LOCAL_NOTES = "bunny-a.lotus.local-notes.v1";
 export class LotusStore {
   host: HostDatabase;
   constructor(host: HostDatabase) {
@@ -74,6 +75,12 @@ export class LotusStore {
       INSERT OR IGNORE INTO migrations(key) VALUES('${LOTUS_SCHEMA}');`);
     if (!(host.db.prepare("PRAGMA table_info(lotus_memories)").all() as { name: string }[]).some((column) => column.name === "local_only"))
       host.db.exec("ALTER TABLE lotus_memories ADD COLUMN local_only INTEGER NOT NULL DEFAULT 0");
+    // Once: notes about a password from before the mark existed get it too. The owner can still take it away.
+    if (!host.db.prepare("SELECT 1 FROM migrations WHERE key=?").get(LOCAL_NOTES)) host.transaction(() => {
+      for (const row of host.db.prepare("SELECT id, key, value FROM lotus_memories WHERE scope='shared' AND local_only=0").all() as { id: string; key: string; value: string }[])
+        if (speaksOfSecret(`${row.key} ${row.value}`)) host.db.prepare("UPDATE lotus_memories SET local_only=1 WHERE id=?").run(row.id);
+      host.db.prepare("INSERT INTO migrations(key) VALUES(?)").run(LOCAL_NOTES);
+    });
   }
   get db() { return this.host.db; }
 

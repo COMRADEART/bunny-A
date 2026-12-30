@@ -149,6 +149,12 @@ test("a Mission without a name does not show a phone the first words of what was
     const made = await v.send(v.token, "mission.create", { objective: "CANARY-ASK write to the doctor", projectId: project.id, mode: "fast" });
     assert.equal(made.status, 200, made.text);
     await v.send(v.token, "agent.create", { name: "Helper", objective: "CANARY-AGENT call the lawyer", projectId: project.id });
+    // The permissions of an Agent repeat its request, and its question names the file it touches.
+    const worker = await v.send(v.token, "agent.create", { name: "Writer", objective: "CANARY-CONSENT call the lawyer", projectId: project.id, steps: [{ role: "Writer", objective: "CANARY-STEP", executor: { kind: "capability", action: "filesystem.write", params: { path: "CANARY-file.txt", content: "x" } } }] });
+    const agent = worker.body.agents.agents.find((one: { name: string }) => one.name === "Writer");
+    const offered = await v.send(v.token, "agent.authorization.propose", { id: agent.id, maximumActions: 5 }); assert.equal(offered.status, 200, offered.text);
+    assert.match(await v.state(v.token), /CANARY-CONSENT/);
+    for (const [action, id] of [["agent.get", agent.id], ["mission.get", agent.missionId]] as const) assert.deepEqual(leaks((await v.send(phone, action, { id })).text, /CANARY/), [], action);
     assert.deepEqual(leaks(await v.state(phone), /CANARY/), []);
     for (const [action, id] of [["mission.get", made.body.mission.id], ["project.get", project.id]] as const) assert.deepEqual(leaks((await v.send(phone, action, { id })).text, /CANARY/), [], action);
     assert.match(await v.state(v.token), /CANARY-ASK/);

@@ -51,6 +51,8 @@ export interface CapabilityAdapter {
   /** Parameter-dependent escalation (e.g. `git reset --hard` is DESTRUCTIVE even though terminal.exec is EXECUTE). */
   riskFor?(action: string, params: Record<string, unknown>): RiskClass | null;
   close?(): Promise<void>;
+  /** Why this action needs an answer of its own although such actions are allowed. */
+  askAgain?(action: string, params: Record<string, unknown>, missionId: string, stepId: string | null): string | null;
   prepareBatchAction?(action: string, params: Record<string, unknown>, batch: ApprovalBatch): Promise<NonNullable<ApprovalBatch["windowIdentity"]> | null>;
 }
 
@@ -204,6 +206,8 @@ export class CapabilityBus {
     const grant = remote ? this.desktopGrantFor?.(request, executable) ?? null : null;
     const base = decide({ ...found.manifest, risk }, request.params, { envelope: request.envelope, missionId: request.missionId, grants: this.store.grants(), oneTime: request.oneTime || (!!request.oneTimeAction && request.oneTimeAction === request.action), direct: request.direct, base: request.cwd, executable, agenticViolation: violation, desktopGrant: !!grant });
     if (base.desktopRequired) return { ...base, desktopOperation: capabilityOperation(request.action, request.params, request.cwd, executable) }; // never batch-rescued
+    const again = base.decision === "allow" && request.missionId && !request.direct && !request.oneTime && request.oneTimeAction !== request.action ? found.adapter.askAgain?.(request.action, request.params, request.missionId, request.stepId) : null;
+    if (again) return { decision: "ask", risk, reason: again };
     if (attributedDelete && !grant && base.decision !== "deny")
       return { decision: "ask", risk, reason: `${DESKTOP_REQUIRED} A paired-device delete cannot be staged for review; the Windows Host approves this exact delete.`, desktopRequired: true, desktopOperation: capabilityOperation(request.action, request.params, request.cwd, executable) };
     if (grant && base.decision === "allow") return { ...base, desktopGrant: { id: grant } };
@@ -389,6 +393,8 @@ export class CapabilityBus {
     // M-A-3 T13.3 N-C: once the adapter was asked to act, any non-success (a non-zero exit after writing, the adapter's own
     // timeout, a read-back mismatch) is uncertain unless the adapter certified that it changed nothing.
     if (started && !result.ok && !result.noEffect && !["denied", "unavailable", "unconfigured", "unsupported"].includes(result.status)) result = { ...result, uncertain: true };
+    // The work is done: what it brought waits until it can be saved, and is not taken for a failure.
+    await this.containment.saveable();
     const artifactIds: string[] = [];
     if (request.missionId && request.stepId && (() => { const step = this.store.step(request.stepId!); return !!(step.crossApp || step.team); })() && result.ok) {
       const artifact = await this.artifacts.create({ missionId: request.missionId, stepId: request.stepId, type: "structured_result", title: `${request.action} observation`, inline: JSON.stringify(semanticOutput(request.action, result.output)), mediaType: "application/json", provenance: `bunny:capability:${base.id}`, verification: "unverified" });
@@ -400,7 +406,7 @@ export class CapabilityBus {
     }
     const stopped=processOwnership.length>0 && controller.signal.aborted && !/timed out/i.test(String(controller.signal.reason));
     if (decision.batch && result?.output) this.reviewBatchObserved(request, decision.batch.id, result);
-    return finish(stopped ? "stopped" : result.status, result.summary, result, artifactIds);
+    return await this.containment.save(() => finish(stopped ? "stopped" : result.status, result.summary, result, artifactIds));
     } catch(error) {
       if(terminal) return terminal;
       const message=safeError(error).message;

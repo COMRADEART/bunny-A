@@ -1,3 +1,4 @@
+import type { AgenticProjection } from "../bunny-missions/agentic-types.ts";
 import { passingFault } from "./persistence.server.ts";
 import { workTitle } from "../orch/work-title.ts";
 import { randomUUID } from "node:crypto";
@@ -547,7 +548,7 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
               .filter((agent) => FINISHED_AGENT.has(agent.state))
               .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
               .slice(0, DEVICE_AGENT_HISTORY),
-          ].map((agent) => ({ ...agent, objective: OTHER_MISSION_LABEL, authorization: agent.authorization ? { ...agent.authorization, roots: agent.authorization.roots.map(() => "[Project folder on the Windows Host]"), commands: agent.authorization.commands.map((command) => ({ ...command, cwd: "[Project folder on the Windows Host]" })) } : agent.authorization })),
+          ].map((agent) => ({ ...agent, objective: OTHER_MISSION_LABEL, authorization: agent.authorization ? consentFor(agent.authorization) : agent.authorization })),
         }
       : snapshot.agents,
     // MA4-S2-T1: codes and states reach the phone; free-text failure details (which may quote executor errors) stay on the PC.
@@ -612,6 +613,8 @@ export function longTaskReplyFor(reply: unknown, tasks: readonly OrchTask[], dev
 }
 
 type SnapshotMission = NonNullable<HostSnapshot["missions"]>["missions"][number];
+/** The requirements of a team are the owner's words: a device gets their number. */
+const numbered = <R extends { text: string }>(team: { requirements: R[]; outputDir: string }) => ({ requirements: team.requirements.map((one, at) => ({ ...one, text: `Requirement ${at + 1}` })), outputDir: "[Folder on the Windows Host]" });
 function deviceTeamMission<T extends Pick<SnapshotMission, "root" | "requestedScope" | "team"> & Partial<Pick<SnapshotMission, "steps" | "artifacts" | "teamView" | "planning" | "recovery">>>(mission: T): T {
   const rejected = (list: { at: number; reasons: string[] }[]) => list.map((entry) => ({ at: entry.at, reasons: [REJECTION_DEVICE_LABEL] }));
   return {
@@ -622,12 +625,19 @@ function deviceTeamMission<T extends Pick<SnapshotMission, "root" | "requestedSc
     ...(mission.requestedScope ? { requestedScope: { ...mission.requestedScope, projectRoots: mission.requestedScope.projectRoots.map(() => "[Project folder on the Windows Host]"), filesystem: { read: mission.requestedScope.filesystem.read.map(() => "[Project folder on the Windows Host]"), write: mission.requestedScope.filesystem.write.map(() => "[Project folder on the Windows Host]") } } } : {}),
     ...(mission.steps ? { steps: mission.steps.map((step) => ({ ...step, scope: { ...step.scope, root: step.scope.root === null ? null : "[Project folder on the Windows Host]" }, workspace: null })) } : {}),
     ...(mission.artifacts ? { artifacts: mission.artifacts.map((artifact) => ({ ...artifact, location: { kind: artifact.location.kind, mediaType: artifact.location.mediaType } as typeof artifact.location })) } : {}),
-    ...(mission.team ? { team: { ...mission.team, revisionNote: null, browserFixture: null, offerFiles: [], rejected: rejected(mission.team.rejected) } } : {}),
-    ...(mission.teamView ? { teamView: { ...mission.teamView, rejected: rejected(mission.teamView.rejected),
+    ...(mission.team ? { team: { ...mission.team, revisionNote: null, browserFixture: null, offerFiles: [], ...numbered(mission.team), rejected: rejected(mission.team.rejected) } } : {}),
+    ...(mission.teamView ? { teamView: { ...mission.teamView, ...numbered(mission.teamView), rejected: rejected(mission.teamView.rejected),
+      requirementResults: mission.teamView.requirementResults.map((one, at) => ({ ...one, text: `Requirement ${at + 1}`, detail: null })),
       findings: mission.teamView.findings.map((review) => ({ ...review, findings: review.findings.map((finding) => ({ ...finding, summary: "Advisory Reviewer finding (full text on the Windows Host)." })) })) } } : {}),
   };
 }
 
+/** An Agent's permissions as a paired device may see them: what was asked, the commands and what a question touches stay here. */
+const consentFor = (consent: AgenticProjection): AgenticProjection => ({
+  ...consent, objective: OTHER_MISSION_LABEL, roots: consent.roots.map(() => "[Project folder on the Windows Host]"),
+  commands: consent.commands.map((command) => ({ ...command, command: "[Command on the Windows Host]", args: [], cwd: "[Project folder on the Windows Host]" })),
+  pending: consent.pending.map(({ resource: _resource, ...ask }) => ask),
+});
 /** Tells two Missions without a name apart. */
 const startedAt = (at: number) => new Date(at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" });
 export const UNNAMED_MISSION = "Mission from the computer";
@@ -648,7 +658,7 @@ export function missionFor<T extends DeviceMission>(mission: T, deviceId: string
   return {
     ...shown,
     // Without a name of its own a Mission is called by the first words of what was asked, and those stay here too.
-    title: (mission as { unnamed?: boolean }).unnamed || mission.title === workTitle(mission.objective) ? `${UNNAMED_MISSION}, ${startedAt(mission.createdAt)}` : mission.title,
+    title: (mission as { unnamed?: boolean }).unnamed || [mission.objective, mission.request].some((words) => mission.title === workTitle(words)) ? `${UNNAMED_MISSION}, ${startedAt(mission.createdAt)}` : mission.title,
     objective: OTHER_MISSION_LABEL,
     request: OTHER_MISSION_LABEL,
     planning: { ...shown.planning, rationale: [ON_WORKSTATION] },
@@ -686,7 +696,7 @@ export function deviceProjectDetail(detail: ProjectDetail, deviceId: string): Pr
     project: { ...detail.project, path: folder },
     missions: detail.missions.map((mission) => missionFor(mission, deviceId)),
     tasks: detail.tasks.map((task) => publicTask(taskFor(task, deviceId, ownMissions))),
-    agents: detail.agents.map((agent) => ({ ...agent, objective: OTHER_MISSION_LABEL, authorization: agent.authorization ? { ...agent.authorization, roots: agent.authorization.roots.map(() => folder), commands: agent.authorization.commands.map((command) => ({ ...command, cwd: folder })) } : agent.authorization })),
+    agents: detail.agents.map((agent) => ({ ...agent, objective: OTHER_MISSION_LABEL, authorization: agent.authorization ? consentFor(agent.authorization) : agent.authorization })),
     workspaces: detail.workspaces.map((workspace) => ({ ...workspace, root: { ...workspace.root, path: folder }, scratch: { ...workspace.scratch, path: folder }, workspaceRoot: { ...workspace.workspaceRoot, path: folder }, ownershipMarker: "[Ownership evidence on the Windows Host]" })),
     artifacts: detail.artifacts.map((artifact) => ({ ...artifact, location: { kind: artifact.location.kind, mediaType: artifact.location.mediaType } as typeof artifact.location })),
   };

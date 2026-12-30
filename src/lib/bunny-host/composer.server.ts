@@ -475,6 +475,8 @@ function resolveSkyDriveRef(
       };
     }
     const cut = truncateContent(read.content, MAX_ATTACHMENT_BYTES);
+    if (isSecretFile(clean) || holdsKeys(clean, cut.content))
+      return { ref, kind: "skydrive", label: read.path, resolvedPath: null, bytes: 0, lines: 0, content: "", truncated: false, ok: false, error: "This file seems to hold a password or a key, so it was not attached. Copy the part you need into the message." };
     return {
       ref,
       kind: "skydrive",

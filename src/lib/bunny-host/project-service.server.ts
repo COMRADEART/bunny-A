@@ -212,7 +212,7 @@ export class ProjectService {
       missions: missions.map((m) => ({
         ...m,
         // The request is left out here, so say whether the name was made from it: a phone must not read it then.
-        unnamed: m.title === workTitle(m.objective),
+        unnamed: [m.objective, m.request].some((words) => m.title === workTitle(words)),
         request: "[Retained on Host]",
         objective: "[Retained on Host]",
         result: null,

@@ -8,6 +8,7 @@ import { changedFigure } from "./figures.ts";
 import { hostWithModels } from "./host-with-models.fixture.ts";
 import { looksSecret } from "./intelligence.ts";
 import { admit } from "./lotus.ts";
+import { LotusStore } from "./lotus.server.ts";
 import { reportCalculation } from "./report-calculation.ts";
 import { evidenceFor } from "./research-evidence.ts";
 import { HostDatabase } from "./persistence.server.ts";
@@ -160,6 +161,27 @@ test("a note that speaks of a password stays on this Mac, and blank lines cost n
   const before = performance.now(), blank = `x${"\n".repeat(200_000)}y`;
   prepareComposerPrompt({ input: blank, projects: [] } as never); changedFigure(blank, blank, true);
   assert.ok(performance.now() - before < 1_000, `${performance.now() - before} ms`);
+});
+
+test("one long line of numbers costs no time, and password notes from before the mark get it once", () => {
+  const before = performance.now(), row = Array.from({ length: 60_000 }, (_, at) => at % 997).join(" ");
+  changedFigure(row, "It holds 5 and 7.", true); revisionLimit(`Summarize this in at most 60 words: ${row}`, [])?.problem("It holds 5 and 7.");
+  assert.ok(performance.now() - before < 1_500, `${performance.now() - before} ms`);
+  const db = new HostDatabase(":memory:");
+  try {
+    const add = (store: LotusStore, value: string) => store.write({ scope: "shared", layer: "outer", key: "note", value, trust: "user", provenance: "test" }, 1).memory.id;
+    const first = new LotusStore(db), secret = add(first, "The guest wifi password is lavender field stone"), plain = add(first, "Export: always GLB");
+    db.db.exec("UPDATE lotus_memories SET local_only=0; DELETE FROM migrations WHERE key='bunny-a.lotus.local-notes.v1'");
+    const again = new LotusStore(db); assert.equal(again.get(secret)!.localOnly, true); assert.ok(!again.get(plain)!.localOnly);
+    // What the owner decides after that stays.
+    db.db.exec("UPDATE lotus_memories SET local_only=0"); assert.ok(!new LotusStore(db).get(secret)!.localOnly);
+  } finally { db.close(); }
+});
+
+test("a SkyDrive file that holds a key is not attached either", () => {
+  const drive = (content: string) => ({ read: (path: string) => ({ path, content, encoding: "utf8" }) });
+  const ask = (name: string, text: string) => prepareComposerPrompt({ input: `see @skydrive:${name}`, projects: [], skyDrive: drive(text) } as never).attachments[0]!;
+  assert.equal(ask("server.yml", "password: Sommer2026").ok, false); assert.equal(ask("notes.md", "Buy milk").ok, true);
 });
 
 test("files that hold keys are not attached, by their name or by what is in them", () => {

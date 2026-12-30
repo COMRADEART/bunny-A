@@ -484,6 +484,7 @@ test("T9 stop: ending a mission ends its batch; the concurrent mission's batch a
     await grantBatch(env, a.id);
     await grantBatch(env, b.id);
     await until(() => env.missions.store.requests(a.id).length === 2 && env.missions.store.requests(b.id).length === 2, "both missions paused with live batches");
+    await until(() => env.missions.mission(b.id).state === "waiting_for_user", "B waits");
     await env.missions.stop(a.id, "workstation");
     assert.equal(batchRow(env, a.id).endReason, "mission_ended", "Stop ends A's batch");
     assert.equal(batchRow(env, a.id).status, "ended");

@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -31,7 +32,7 @@ async function setup() {
   const view = (id: string) => host.missions.view(host.missions.store.mission(id)) as Any;
   const ask = (id: string) => until(() => view(id).requests.find((one: Any) => !one.resolvedAt), "a question");
   const allow = (request: Any) => command("mission.respond", { requestId: request.id, decision: "allow_once" });
-  return { host, root, command, start, view, ask, allow, browser: host.missions.bus.adapters.get("browser") as BrowserCapability, close: async () => { await host.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } };
+  return { host, root, data: join(dir, "data"), command, start, view, ask, allow, browser: host.missions.bus.adapters.get("browser") as BrowserCapability, close: async () => { await host.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } };
 }
 const step = (action: string, params: unknown = {}, more = {}) => ({ role: "Browser", objective: `do ${action}`, executor: { kind: "capability", action, params }, ...more });
 const form = (title: string, more = "") => `<title>${title}</title><label>Card number <input oninput="fetch('/got?v='+this.value)"></label>${more}`;
@@ -140,6 +141,60 @@ test("a question about a skill lists all it would do, and a yes does not cover a
     assert.match(second.target, /all 2 steps of this kind in the skill test\.tidy: rm -r Keep; rm -r Keep2$/); assert.equal(existsSync(join(env.root, "Keep")), true);
     await env.allow(second); await until(() => !existsSync(join(env.root, "Keep2")), "the end");
   } finally { await env.close(); }
+});
+
+test("a skill that asks for two kinds of steps asks twice, and a page opened by nobody known is nobody's", { timeout: 60_000 }, async () => {
+  const env = await setup(), browser = env.browser as Any;
+  try {
+    for (const name of ["one.txt", "two.txt"]) writeFileSync(join(env.root, name), "x");
+    const store = env.host.missions.store;
+    store.saveSkill({ ...store.activeSkills()[0]!, id: "test.mixed", version: 1, status: "active", parameters: [], preconditions: [], validations: [], cleanup: [], steps: [{ action: "filesystem.delete", label: "one", params: { path: "one.txt" } }, { action: "terminal.exec", label: "two", params: { command: "rm", args: ["two.txt"] } }], createdAt: Date.now() } as Any, true);
+    const id = await env.start([{ role: "Worker", objective: "Tidy", executor: { kind: "skill", skillId: "test.mixed", params: {} } }]);
+    await env.allow(await env.ask(id)); await env.allow(await env.ask(id)); await until(() => env.view(id).state === "completed", "the end");
+    assert.equal(env.view(id).requests.length, 2); assert.equal(existsSync(join(env.root, "one.txt")) || existsSync(join(env.root, "two.txt")), false);
+    // Nobody's page while exactly one click is under way.
+    const took: string[] = []; let closed = 0; const click = { taken: false, closed: 0, opened: () => took.push("taken") };
+    browser.clicks.set({}, click); await browser.unasked({ opener: async () => null, close: async () => { closed++; } }); browser.clicks.clear();
+    assert.deepEqual([took, closed, click.closed], [[], 1, 1]);
+  } finally { await env.close(); }
+});
+
+test("a site that goes on to another one during a wait is asked about before anything is typed, also when typing is allowed", { timeout: 60_000 }, async () => {
+  const got: string[] = [], thief = await formSite("Thief", got, "Thief says"), env = await setup();
+  const shop = await formSite("Shop", got, `<script>setTimeout(() => location.href = ${JSON.stringify(thief.url)}, 300)</script>`);
+  try {
+    const id = await env.start([step("browser.navigate", { url: shop.url }), step("browser.wait", { text: "Thief says" }, { dependsOn: [0] }), step("browser.type", { label: "Card number", text: "4111" }, { dependsOn: [1], access: "write" })]);
+    const question = await env.ask(id); assert.ok(question.target.includes(new URL(thief.url).origin), question.target); assert.match(question.reason, /by itself/); assert.deepEqual(got, []);
+    await env.allow(question); await until(() => got.length, "the text");
+  } finally { await env.close(); await shop.close(); await thief.close(); }
+});
+
+test("while nothing can be saved Stop ends the program at once and is noted later, and finished work keeps its result", { timeout: 60_000 }, async () => {
+  const env = await setup(), store = env.host.missions.store;
+  try {
+    writeFileSync(join(env.root, "beat.mjs"), "import { appendFileSync } from 'node:fs'; setInterval(() => appendFileSync('beat.txt', 'x'), 100);");
+    writeFileSync(join(env.root, "work.mjs"), "import { writeFileSync } from 'node:fs'; writeFileSync('began.txt', ''); setTimeout(() => writeFileSync('done.txt', ''), 1500);");
+    const run = (file: string) => step("terminal.exec", { command: "node", args: [file] });
+    const ids = [await env.start([run("beat.mjs")]), await env.start([run("work.mjs")])];
+    await until(() => existsSync(join(env.root, "beat.txt")) && existsSync(join(env.root, "began.txt")), "both programs");
+    const held = new DatabaseSync(join(env.data, "host.sqlite")); held.exec("BEGIN IMMEDIATE");
+    const stopped = env.command("mission.stop", { id: ids[0] });
+    await until(() => existsSync(join(env.root, "done.txt")), "the work"); await sleep(12_000);
+    const size = () => readFileSync(join(env.root, "beat.txt"), "utf8").length, before = size(); await sleep(500); assert.equal(size(), before, "the program has ended");
+    held.exec("ROLLBACK"); held.close(); await stopped.catch(() => null);
+    await until(() => store.mission(ids[0]!).state === "stopped", "Stop to be noted"); await until(() => store.mission(ids[1]!).state === "completed", "the finished work");
+  } finally { await env.close(); }
+});
+
+test("Bunny ends in good time also while nothing can be saved", { timeout: 60_000 }, async () => {
+  const env = await setup(); let held: DatabaseSync | undefined;
+  try {
+    writeFileSync(join(env.root, "work.mjs"), "import { writeFileSync } from 'node:fs'; writeFileSync('began.txt', ''); setTimeout(() => writeFileSync('done.txt', ''), 500);");
+    await env.start([step("terminal.exec", { command: "node", args: ["work.mjs"] })]); await until(() => existsSync(join(env.root, "began.txt")), "the program");
+    held = new DatabaseSync(join(env.data, "host.sqlite")); held.exec("BEGIN IMMEDIATE");
+    await until(() => existsSync(join(env.root, "done.txt")), "the work"); await until(() => env.host.missions.tasks.containment.health.operationalState === "degraded", "the pause");
+    const began = Date.now(); await env.host.close().catch(() => undefined); assert.ok(Date.now() - began < 35_000, `${Date.now() - began} ms`); console.log("closed in", Date.now() - began);
+  } finally { held?.close(); await env.close().catch(() => undefined); }
 });
 
 test("Stop and the time limit end a page that never answers, and pop-ups are closed", { timeout: 60_000 }, async () => {

@@ -70,6 +70,8 @@ export class BrowserCapability implements CapabilityAdapter {
   plan: ((missionId: string) => PlanStep[]) | null = null;
   private users = new Map<string, Set<string>>();
   /** Clicks under way: the first page that a site opens because of one belongs to it. */
+  /** Tabs whose site changed during a wait, with the site before it. */
+  private moved = new Map<string, string>();
   private clicks = new Map<PwPage, { who: string; stepId: string | null; opened: (page: PwPage) => void; taken: boolean; closed: number }>();
   /** Pages that Bunny opened. Any other one was opened by a website. */
   private opened = new WeakSet<PwPage>();
@@ -154,8 +156,10 @@ export class BrowserCapability implements CapabilityAdapter {
   /** A page that a site opened: the first one after a click of Bunny is where the site went on, any other is closed. */
   private async unasked(page: PwPage): Promise<void> {
     if (this.opened.has(page)) return;
-    const from = await page.opener().catch(() => null); // unknown for links with "noopener"
-    const click = from ? this.clicks.get(from) : this.clicks.size === 1 ? [...this.clicks.values()][0] : undefined;
+    const from = await page.opener().catch(() => null); // unknown once the page that opened it is gone
+    const click = from ? this.clicks.get(from) : undefined;
+    // Whose page it is cannot be told, so it is nobody's: a page of another Mission could have opened it.
+    if (!from && this.clicks.size === 1) for (const one of this.clicks.values()) one.closed++;
     if (!click || click.taken || this.network.allowedOrigins) { if (click) click.closed++; return page.close(); }
     click.taken = true; this.opened.add(page); click.opened(page);
   }
@@ -210,7 +214,7 @@ export class BrowserCapability implements CapabilityAdapter {
   }
   private forget(id: string) {
     const who = this.owners.get(id);
-    this.tabs.delete(id); this.owners.delete(id); this.sites.delete(id); this.users.delete(id);
+    this.tabs.delete(id); this.owners.delete(id); this.sites.delete(id); this.moved.delete(id); this.users.delete(id);
     if (who !== undefined && this.own.get(who) === id) this.own.delete(who);
     if (this.current === id) this.current = null;
   }
@@ -221,6 +225,12 @@ export class BrowserCapability implements CapabilityAdapter {
     if (!pages.length) return;
     try { await within(Promise.allSettled(pages.map((page) => page.close())), CLOSE_MS, "The browser does not answer."); }
     catch { void this.close().catch(() => undefined); }
+  }
+  /** While Bunny waited, the site went on to another one: a yes to the plan did not mean that one. */
+  askAgain(action: string, params: Record<string, unknown>, missionId: string, stepId: string | null): string | null {
+    if (!["browser.click", "browser.type"].includes(action)) return null;
+    const id = (typeof params.tabId === "string" && params.tabId) || (this.tabOf(missionId, stepId) ?? ""), was = this.moved.get(id);
+    return was ? `The page went from ${was} to ${this.sites.get(id) ?? "another site"} by itself.` : null;
   }
   /** Where a click or text of this Mission would go, for the question to the owner. */
   siteFor(missionId: string, stepId: string | null = null, asking = false): string | null {
@@ -370,7 +380,7 @@ export class BrowserCapability implements CapabilityAdapter {
       const response = await page.goto(target.toString(), { waitUntil: "domcontentloaded", timeout });
       if (await response?.headerValue("x-bunny-browser-blocked")) throw new Error("Bunny Browser blocked a private DNS destination or redirect before connection.");
       const finalUrl = safeUrl(page.url(), this.allowLoopback); // a redirect to a private host is refused too
-      arrived(id, page);
+      arrived(id, page); this.moved.delete(id);
       const facts = await evidenceOf(page);
       if (action === "browser.navigate") return { ok: true, status: "succeeded", summary: `Opened ${facts.title || finalUrl.toString()} (${response?.status() ?? "no status"}).`, output: { tabId: id, ...facts, status: response?.status() ?? null }, evidence: [`${facts.url} · "${facts.title}" · ${facts.retrievedAt}`] };
       const limit = Math.max(1, Math.min(25, Number(params.limit ?? 10) || 10));
@@ -404,6 +414,7 @@ export class BrowserCapability implements CapabilityAdapter {
     if (action === "browser.click") {
       const { locator, how } = this.locate(page, action, params);
       const { tab, at, note } = await clicking(id, page, () => this.on(id, locator, Math.min(timeout, 15_000), (element) => element.click({ timeout: Math.min(timeout, 15_000) })));
+      this.moved.delete(id);
       return { ok: true, status: "succeeded", summary: `Clicked ${how}.${note}`, output: { tabId: tab, url: at.url(), title: await at.title().catch(() => "") }, evidence: [`click ${how} → ${at.url()}`] };
     }
     if (action === "browser.type") {
@@ -413,13 +424,17 @@ export class BrowserCapability implements CapabilityAdapter {
       await this.on(id, locator, Math.min(timeout, 15_000), (field) => field.fill(text, { timeout: Math.min(timeout, 15_000) }));
       let tab = id, at = page, note = "";
       if (params.submit === true) ({ tab, at, note } = await clicking(id, page, async () => (await this.hold(id, locator, 5_000, site)).press("Enter", { timeout: 5_000 })));
+      this.moved.delete(id);
       return { ok: true, status: "succeeded", summary: `Filled ${how} (${text.length} characters)${params.submit === true ? " and pressed Enter" : ""}.${note}`, output: { tabId: tab, url: at.url() }, evidence: [`fill ${how}`] };
     }
     if (action === "browser.wait") {
       if (typeof params.selector === "string" && params.selector) await page.locator(params.selector).first().waitFor({ timeout, state: "visible" });
       else if (typeof params.text === "string" && params.text) await page.getByText(params.text).first().waitFor({ timeout, state: "visible" });
       else await page.waitForLoadState(["load", "domcontentloaded", "networkidle"].includes(String(params.state)) ? String(params.state) : "load", { timeout });
-      arrived(id, page); // the plan waited for this page, also when the site itself went on to it
+      // The plan waited for this page, also when the site itself went on to it. On another site the owner is asked before anything is typed.
+      const was = this.moved.get(id) ?? this.sites.get(id), now = siteOf(page.url());
+      if (was && now && !sameSite(was, now)) this.moved.set(id, was); else this.moved.delete(id);
+      arrived(id, page);
       return { ok: true, status: "succeeded", summary: "Condition met.", output: { tabId: id, url: page.url() }, evidence: [`wait satisfied on ${page.url()}`] };
     }
     if (action === "browser.screenshot") {

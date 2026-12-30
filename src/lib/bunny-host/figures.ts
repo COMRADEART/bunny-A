@@ -54,6 +54,7 @@ function figuresOf(text: string, source = false): Figure[] {
   for (const part of clean.split(/[.!?;,](?=\s|$)|\n|\b(?:and|but|while|whereas|then)\b/i)) {
     const here = [...part.matchAll(/(?<![\p{L}\d])(?:(\p{L}+)\s+)?([-\u2212](?=\d))?([$€£])?(\d+(?:[.,]\d+)*)\s*-?(%|[$€£]|°\s?[CF]\b|[\p{L}]+)?((?:\s+per\s+|\s*\/\s*)(?:kg|ml|l|day|hour|week|month|year|person)\b)?/giu)];
     const first = here[0], start = first ? content(part.slice(0, first.index! + (first[1]?.length ?? 0))) : [];
+    const total = here.length > 0 && /\b(?:totals?|together|altogether|combined|overall|sum|in all|insgesamt|zusammen|gesamt)\b/i.test(part);
     // "5 mg in the morning and 10 mg in the evening": who takes it stands only before the first.
     if (start.length) lead = start;
     for (const [, before, minus, money, raw, after, per] of here) {
@@ -65,7 +66,7 @@ function figuresOf(text: string, source = false): Figure[] {
       // Two figures in one part: which words belong to which of them is not certain.
       const words = here.length > 1 ? [] : [...(start.length ? [] : lead), ...content(part)];
       const side = /^(?:from)$/i.test(before ?? "") ? "from" : /^(?:to|until|till)$/i.test(before ?? "") ? "to" : null;
-      found.push({ value, unit, thousands: grouped(raw!, unit), words: new Set(words), side, total: /\b(?:totals?|together|altogether|combined|overall|sum|in all|insgesamt|zusammen|gesamt)\b/i.test(part) });
+      found.push({ value, unit, thousands: grouped(raw!, unit), words: new Set(words), side, total });
     }
   }
   return found;
@@ -80,7 +81,7 @@ const meets = (words: ReadonlySet<string>, own: ReadonlySet<string>, other: Read
 export function changedFigure(source: string, text: string, added = false): "unit" | "swap" | "added" | undefined {
   const known = figuresOf(source, true), told = figuresOf(text);
   const byValue = new Map<number, Figure[]>();
-  for (const figure of known) byValue.set(figure.value, [...(byValue.get(figure.value) ?? []), figure]);
+  for (const figure of known) { const same = byValue.get(figure.value); if (same) same.push(figure); else byValue.set(figure.value, [figure]); }
   const spelled = new Set((source.toLowerCase().match(/\p{L}+/gu) ?? []).map((word) => SPELLED.indexOf(word)).filter((value) => value >= 0));
   // Comparing every figure of a very long list with every other would hold up the Host. Then it stays undecided.
   if (known.length * told.length > 200_000) return added ? "added" : undefined;

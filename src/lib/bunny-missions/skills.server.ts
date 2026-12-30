@@ -101,7 +101,7 @@ export class SkillLibrary {
     };
   }
   /** Runs the active (or a given) version. `request` supplies the mission context for every action. */
-  async run(id: string, input: Record<string, unknown>, request: Omit<CapabilityRequest, "action" | "params">, version?: number): Promise<SkillRunResult> {
+  async run(id: string, input: Record<string, unknown>, request: Omit<CapabilityRequest, "action" | "params"> & { oneTimeActions?: string[] }, version?: number): Promise<SkillRunResult> {
     const skill = version ? this.store.skill(id, version) : this.store.skill(id);
     if (!skill) throw new Error(`Unknown skill ${id}${version ? ` v${version}` : ""}.`);
     if (!version && skill.status !== "active") throw new Error(`Skill ${id} v${skill.version} is an unverified candidate; verify it before use.`);
@@ -109,22 +109,24 @@ export class SkillLibrary {
     const blocked = this.preconditions(skill, request.cwd);
     if (blocked) { this.emit("skill.failed", `${id} v${skill.version} precondition: ${blocked}`, request.missionId); return { ...base, failure: { step: -1, label: "preconditions", status: "failed", summary: blocked } }; }
     const params = this.params(skill, input);
+    const { oneTimeActions, ...given } = request;
+    const asked = (step: Pick<SkillStep, "action" | "params">) => ({ ...given, action: step.action, params: fill(step.params, params) as Record<string, unknown>, ...(oneTimeActions ? { oneTimeAction: oneTimeActions.includes(step.action) ? step.action : null } : {}) });
     const runs: (CapabilityRun | null)[] = []; const outputs: unknown[] = []; const artifactIds: string[] = [];
     // T13.3 N-C: every step's permission is settled before any step runs, so the re-run an approved ask causes never
     // repeats a write that already landed.
     for (const [index, step] of skill.steps.entries()) {
-      const ask = this.bus.preflight({ ...request, action: step.action, params: fill(step.params, params) as Record<string, unknown> });
+      const ask = this.bus.preflight(asked(step));
       if (ask) return { ...base, runs: [], outputs, artifactIds, permission: { step: index, action: step.action, reason: ask.reason, risk: ask.risk, desktopRequired: ask.desktopRequired, desktopOperation: ask.desktopOperation, remoteReview: ask.remoteReview } };
     }
     for (const [index, step] of skill.steps.entries()) {
-      const outcome = await this.bus.request({ ...request, action: step.action, params: fill(step.params, params) as Record<string, unknown> });
+      const outcome = await this.bus.request(asked(step));
       if (outcome.decision.decision === "ask") return { ...base, runs: runs.filter(Boolean) as CapabilityRun[], outputs, artifactIds, permission: { step: index, action: step.action, reason: outcome.decision.reason, risk: outcome.decision.risk, desktopRequired: outcome.decision.desktopRequired, desktopOperation: outcome.decision.desktopOperation, remoteReview: outcome.decision.remoteReview } };
       runs.push(outcome.run); outputs.push(outcome.result?.output ?? null); artifactIds.push(...outcome.artifactIds);
       if (!outcome.run || outcome.run.status !== "succeeded") {
         // Unsafe continuation stops here: later steps assumed this one worked.
         const failure = { step: index, label: step.label, status: outcome.run?.status ?? "failed", summary: outcome.run?.summary ?? "No run recorded." };
         const cleanupRuns: CapabilityRun[] = [];
-        for (const cleanup of skill.cleanup) { const done = await this.bus.request({ ...request, action: cleanup.action, params: fill(cleanup.params, params) as Record<string, unknown> }).catch(() => null); if (done?.run) cleanupRuns.push(done.run); }
+        for (const cleanup of skill.cleanup) { const done = await this.bus.request(asked(cleanup)).catch(() => null); if (done?.run) cleanupRuns.push(done.run); }
         this.recordOutcome(skill, false);
         const environmental = ["denied", "unavailable", "unconfigured", "unsupported"].includes(failure.status);
         this.emit("skill.failed", `${id} v${skill.version} stopped at step ${index + 1} (${step.label}): ${failure.summary}${environmental ? "" : " Repair candidate needed; the last-known-good version is unchanged."}`, request.missionId);

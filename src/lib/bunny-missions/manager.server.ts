@@ -127,6 +127,9 @@ export class NewPlanNeeded extends CommandRefusedError {}
 /** M-A-3 T11: how long team model work waits for the local provider to become ready before failing normally. */
 const TEAM_PROVIDER_WAIT_MS = 120_000;
 
+/** The file or command of an Agent's question, with its folder, stays on the computer. */
+const withoutResource = <T extends Pick<PermissionRequest, "agentic">>(request: T): T => (request.agentic ? { ...request, agentic: { ...request.agentic, resource: "" } } : request);
+
 export class MissionManager {
   projectContext: ProjectContextResolver | null = null;
   agentic: AgenticStore;
@@ -2041,11 +2044,17 @@ export class MissionManager {
       ...(step.team?.agentId ? { agentId: step.team.agentId } : {}),
     };
   }
-  /** The answer an earlier question about this skill got, as long as the skill still does the same. */
-  private skillAnswer(step: MissionStep): string | null {
-    if (!step.approvedOnce || step.executor.kind !== "skill") return null;
-    const { action, requestId } = step.approvedOnce, { digest } = this.store.request(requestId);
-    return !digest || digest === this.skills.covered(step.executor.skillId, step.executor.params, action).digest ? action : null;
+  /** The kinds of steps of this skill that the owner allowed for this attempt, as long as the skill still does the same. */
+  private skillAnswers(step: MissionStep): string[] {
+    if (step.executor.kind !== "skill") return [];
+    const { skillId, params } = step.executor, since = Math.max(0, ...step.attempts.filter((one) => ["failed", "stopped", "interrupted"].includes(one.outcome)).map((one) => one.finishedAt ?? 0),
+      // Nothing runs before all is answered; once something ran, those answers are used up.
+      ...this.store.runs({ missionId: step.missionId, stepId: step.id, limit: 500 }).map((run) => run.startedAt));
+    const same = (request: PermissionRequest) => !request.digest || request.digest === this.skills.covered(skillId, params, request.action).digest;
+    const earlier = this.store.requests(step.missionId).filter((request) => request.stepId === step.id && !request.forCheck && (!request.lifecycle || request.lifecycle.state === "WITHDRAWN") && request.resolution === "allow_once" && request.createdAt >= since
+      && isTrustedLocalActor(request.resolvedBy) && (!request.agentic || request.agentic.revision === this.agentic.forMission(step.missionId)?.revision));
+    const last = step.approvedOnce ? this.store.request(step.approvedOnce.requestId) : null;
+    return [...new Set([...earlier, ...(last ? [last] : [])].filter(same).map((request) => request.action))];
   }
   async runDeterministic(
     missionId: string,
@@ -2141,7 +2150,7 @@ export class MissionManager {
           origin: `mission:${missionId}`,
           cwd: workspace,
           roots: envelope.projectRoots,
-          oneTimeAction: this.skillAnswer(step),
+          oneTimeActions: this.skillAnswers(step),
           timeoutMs: step.timeoutMs,
         });
         const covered = run.permission ? this.skills.covered(step.executor.skillId, step.executor.params, run.permission.action) : null;
@@ -2180,6 +2189,7 @@ export class MissionManager {
                   : "capability_failed",
         };
       } else return;
+      await this.tasks.containment.saveable();
       step = this.store.step(stepId);
       if (
         this.closed ||
@@ -2769,7 +2779,7 @@ export class MissionManager {
           const { desktopGrant: _grant, desktopOperation: _operation, desktopBinding: _binding, promotion: _promotion, digest: _digest, target, ...stripped } = full;
           // The review listing (paths and content of paired-device changes, Host-wide) is for the workstation only, and so
           // is a staged change's promotion review (M-A-3 T9R-F02: destination, digest and content).
-          const request = !owner && (stripped.remoteReview?.length || _promotion) ? { ...stripped, reason: DEVICE_REVIEW_REASON } : stripped;
+          const request = owner ? stripped : withoutResource(stripped.remoteReview?.length || _promotion ? { ...stripped, reason: DEVICE_REVIEW_REASON } : stripped);
           if (request.resolvedAt) return request;
           const once = this.safeRefusal(() => this.deviceRequestRefusal(request));
           // M-A-3 T9R-F01: a Calculator-bound batch can stay answerable where a single allow is workstation-only.
@@ -2842,7 +2852,7 @@ export class MissionManager {
   deviceMissionData<T extends { mission: MissionView }>(data: T): T {
     return redactReviewListing({
       ...data,
-      mission: { ...data.mission, requests: data.mission.requests.map(({ desktopGrant: _g, desktopOperation: _o, desktopBinding: _b, target: _t, digest: _d, ...request }) => request.remoteReview?.length ? { ...request, reason: DEVICE_REVIEW_REASON } : request) },
+      mission: { ...data.mission, requests: data.mission.requests.map(({ desktopGrant: _g, desktopOperation: _o, desktopBinding: _b, target: _t, digest: _d, ...rest }) => { const request = withoutResource(rest); return request.remoteReview?.length ? { ...request, reason: DEVICE_REVIEW_REASON } : request; }) },
     });
   }
   /** M-A-3 T9R-F01: the parts of a plan a remote approval leaves for trusted-desktop approval. Projection only. */
@@ -4897,8 +4907,27 @@ export class MissionManager {
     const mission = this.store.mission(id);
     if (["completed", "stopped"].includes(mission.state))
       throw new CommandRefusedError("Mission has already ended.");
-    if (this.stopping.has(id)) throw new CommandRefusedError("Mission Stop is already in progress.");
+    if (this.stopping.has(id)) throw new CommandRefusedError("Bunny is already stopping this Mission, and notes it as soon as it can save.");
     this.stopping.add(id);
+    try {
+      // What runs ends at once. Writing it down waits while nothing can be saved, and is not given up halfway.
+      this.leavePages(id);
+      void this.bus.cancel({ missionId: id }).catch(() => undefined);
+      for (;;) {
+        await this.tasks.containment.saveable();
+        try { return await this.stopNow(id, by); }
+        catch (error) {
+          if (!passingFault(error) || !this.tasks.containment.options.probe || this.tasks.containment.leaving || ["draining", "fatal"].includes(this.tasks.containment.health.operationalState)) throw error;
+          this.tasks.containment.pause();
+        }
+      }
+    } finally {
+      this.stopping.delete(id);
+      this.leavePages(id);
+    }
+  }
+  private async stopNow(id: string, by: string): Promise<MissionView> {
+    const mission = this.store.mission(id);
     this.revokeDesktopGrants(id, `Mission stopped by ${by}`);
     this.withdrawStaged(id, by, `Mission stopped by ${by}.`);
     try {
@@ -4908,7 +4937,8 @@ export class MissionManager {
         !["REVOKED", "EXPIRED", "EXHAUSTED", "COMPLETED"].includes(delegation.current_state)
       )
         this.agentic.state(delegation.id, "REVOKED");
-    } catch {
+    } catch (error) {
+      if (passingFault(error)) throw error;
       this.emit(
         "agent.action_denied",
         "Corrupt Agentic authority remains blocked; Stop still cancels admitted work.",
@@ -4918,75 +4948,70 @@ export class MissionManager {
     const activeRuns = new Set(
       this.store.runs({ missionId: id, status: "running", limit: 500 }).map((run) => run.id),
     );
-    try {
-      await this.cancelChildren(id, `Mission stopped by ${by}.`);
-      for (const batch of this.store.endMissionBatches(id, "mission_ended", by))
-        this.emit(
-          "approval.batch_ended",
-          `Small approval batch ended because the mission stopped by ${by} (${batch.usedCount} / ${batch.maxActions} actions used); no further covered action will run.`,
-          id,
-        );
-      for (const step of this.store.steps(id))
-        if (!["completed", "skipped", "stopped", "failed"].includes(step.state)) {
-          const attempts = step.attempts.map((attempt, index) =>
-            index === step.attempts.length - 1 && attempt.outcome === "running"
-              ? {
-                  ...attempt,
-                  finishedAt: Date.now(),
-                  outcome: "stopped" as const,
-                  category: "user_stopped" as const,
-                  detail: `Stopped by ${by}`,
-                }
-              : attempt,
-          );
-          this.setStep(step, {
-            state: "stopped",
-            stoppedWrite: this.stoppedWrite(mission, step),
-            finishedAt: Date.now(),
-            attempts,
-            failure: { category: "user_stopped", detail: `Stopped by ${by}.` },
-            ...(step.approvedOnce ? { approvedOnce: null } : {}),
-          });
-        }
-      // M-A-3 T9R-F02 (round 4): a failed step's unused one-time answer ends with the Mission too.
-      for (const step of this.store.steps(id))
-        if (step.state === "failed" && step.approvedOnce) this.setStep(step, { approvedOnce: null });
-      for (const request of this.store.requests(id))
-        if (!request.resolvedAt)
-          this.store.saveRequest({
-            ...request,
-            resolvedAt: Date.now(),
-            resolution: "deny",
-            resolvedBy: `${by} (mission stopped)`,
-          });
-      this.workspace.releaseMission(id);
-      this.inbox.resolve(id);
-      const cleanupFailures = this.store
-        .runs({ missionId: id, limit: 500 })
-        .filter((run) => activeRuns.has(run.id) && run.cleanup?.ok === false);
-      const cleanupDetail = cleanupFailures.length
-        ? ` Cleanup needs attention: ${cleanupFailures.map((run) => run.cleanup!.detail).join(" ")}`
-        : " Active capability cleanup finished.";
-      const stopped = this.setMission(
-        this.store.mission(id),
-        {
-          state: "stopped",
-          finishedAt: Date.now(),
-          failure: {
-            category: "user_stopped",
-            detail: `Stopped by ${by}.${cleanupDetail}`,
-            stepId: null,
-          },
-          accounting: this.accounting(id),
-        },
-        "mission.stopped",
-        `Mission "${mission.title}" stopped by ${by}; child tasks stopped, nothing will be retried.${cleanupDetail}`,
+    await this.cancelChildren(id, `Mission stopped by ${by}.`);
+    for (const batch of this.store.endMissionBatches(id, "mission_ended", by))
+      this.emit(
+        "approval.batch_ended",
+        `Small approval batch ended because the mission stopped by ${by} (${batch.usedCount} / ${batch.maxActions} actions used); no further covered action will run.`,
+        id,
       );
-      return this.view(stopped);
-    } finally {
-      this.stopping.delete(id);
-      this.leavePages(id);
-    }
+    for (const step of this.store.steps(id))
+      if (!["completed", "skipped", "stopped", "failed"].includes(step.state)) {
+        const attempts = step.attempts.map((attempt, index) =>
+          index === step.attempts.length - 1 && attempt.outcome === "running"
+            ? {
+                ...attempt,
+                finishedAt: Date.now(),
+                outcome: "stopped" as const,
+                category: "user_stopped" as const,
+                detail: `Stopped by ${by}`,
+              }
+            : attempt,
+        );
+        this.setStep(step, {
+          state: "stopped",
+          stoppedWrite: this.stoppedWrite(mission, step),
+          finishedAt: Date.now(),
+          attempts,
+          failure: { category: "user_stopped", detail: `Stopped by ${by}.` },
+          ...(step.approvedOnce ? { approvedOnce: null } : {}),
+        });
+      }
+    // M-A-3 T9R-F02 (round 4): a failed step's unused one-time answer ends with the Mission too.
+    for (const step of this.store.steps(id))
+      if (step.state === "failed" && step.approvedOnce) this.setStep(step, { approvedOnce: null });
+    for (const request of this.store.requests(id))
+      if (!request.resolvedAt)
+        this.store.saveRequest({
+          ...request,
+          resolvedAt: Date.now(),
+          resolution: "deny",
+          resolvedBy: `${by} (mission stopped)`,
+        });
+    this.workspace.releaseMission(id);
+    this.inbox.resolve(id);
+    const cleanupFailures = this.store
+      .runs({ missionId: id, limit: 500 })
+      .filter((run) => activeRuns.has(run.id) && run.cleanup?.ok === false);
+    const cleanupDetail = cleanupFailures.length
+      ? ` Cleanup needs attention: ${cleanupFailures.map((run) => run.cleanup!.detail).join(" ")}`
+      : " Active capability cleanup finished.";
+    const stopped = this.setMission(
+      this.store.mission(id),
+      {
+        state: "stopped",
+        finishedAt: Date.now(),
+        failure: {
+          category: "user_stopped",
+          detail: `Stopped by ${by}.${cleanupDetail}`,
+          stepId: null,
+        },
+        accounting: this.accounting(id),
+      },
+      "mission.stopped",
+      `Mission "${mission.title}" stopped by ${by}; child tasks stopped, nothing will be retried.${cleanupDetail}`,
+    );
+    return this.view(stopped);
   }
   /** What a Mission opened in the browser ends with it, and does not go on working unseen. */
   private leavePages(missionId: string) {
