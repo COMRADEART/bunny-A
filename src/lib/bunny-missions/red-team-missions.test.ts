@@ -99,6 +99,16 @@ test("a page that a site opens because of an allowed click is where the work goe
   } finally { await env.close(); await shop.close(); }
 });
 
+test("text after a click goes to the page that click opened, also when another branch used the old one since", { timeout: 60_000 }, async () => {
+  const got: string[] = [], env = await setup();
+  const shop = await site((q, r) => { if (q.url!.startsWith("/got")) got.push(q.url!); r.setHeader("content-type", "text/html"); const where = q.url === "/form" ? "new" : "old"; r.end(`<title>${where}</title><a href="/form" target="_blank">Open form</a><label>Note <input oninput="fetch('/got?${where}')"></label>`); });
+  try {
+    const id = await env.start([step("browser.navigate", { url: shop.url }), step("browser.click", { text: "Open form" }, { dependsOn: [0] }), step("browser.type", { label: "Note", text: "x" }, { dependsOn: [1] }), step("notifications.send", { title: "hi" }, { dependsOn: [1] }), step("browser.metadata", {}, { dependsOn: [0, 3] })]);
+    await env.allow(await env.ask(id)); const question = await env.ask(id); assert.equal(question.action, "browser.type");
+    await until(() => env.view(id).steps[4].state === "completed", "the other branch"); await env.allow(question); await until(() => got.length, "the text"); assert.deepEqual([...new Set(got)], ["/got?new"]);
+  } finally { await env.close(); await shop.close(); }
+});
+
 test("Stop and the time limit end a page that never answers, and pop-ups are closed", { timeout: 60_000 }, async () => {
   const silent = await site((q, r) => { if (q.url === "/never") return; r.setHeader("content-type", "text/html"); r.end(`<title>x</title><button onclick="window.open('/pop')">Open</button><script>setTimeout(() => { for(;;); }, ${q.url === "/busy" ? 300 : 1e9})</script>`); }), env = await setup();
   const run = (action: string, params: Record<string, unknown>, ms: number, missionId = "m") => { const signal = AbortSignal.timeout(ms); return env.browser.execute(action, params, { signal, timeoutMs: ms, missionId, dataDirectory: env.root } as never); };
@@ -169,11 +179,11 @@ test("a site that goes on to its sign-in page by itself can be used once Bunny h
 
 test("commands are rated by what they do, also behind options", () => {
   const rate = (command: string, ...args: string[]) => new TerminalCapability().riskFor("terminal.exec", { command, args });
-  for (const args of [["--no-pager", "clean", "-fd"], ["-C", "x", "reset", "--hard"], ["-c", "a.b=c", "push"], ["--unknown", "status"], ["stash", "clear"], ["rm", "-rf", "."], ["reflog", "expire"], ["switch", "--discard-changes", "x"], ["worktree", "remove", "x"], ["tag", "-d", "v1"], ["-c", "alias.x=!rm", "x"], ["config", "x", "y"]]) assert.equal(rate("git", ...args), "DESTRUCTIVE", args.join(" "));
+  for (const args of [["--no-pager", "clean", "-fd"], ["-C", "x", "reset", "--hard"], ["-c", "a.b=c", "push"], ["--unknown", "status"], ["stash", "clear"], ["rm", "-rf", "."], ["reflog", "expire"], ["switch", "--discard-changes", "x"], ["worktree", "remove", "x"], ["tag", "-d", "v1"], ["-c", "alias.x=!rm", "x"], ["-C", "status", "-c", "core.pager=x", "status"], ["branch", "-D", "x"], ["config", "x", "y"]]) assert.equal(rate("git", ...args), "DESTRUCTIVE", args.join(" "));
   for (const args of [["--silent", "publish"], ["--prefix", "x", "install"], ["add", "x"], ["it"], ["exec", "x"], ["dist-tag", "add"]]) assert.equal(rate("npm", ...args), "EXTERNAL_SIDE_EFFECT", args.join(" "));
   assert.equal(rate("find", ".", "-delete"), "DESTRUCTIVE"); assert.equal(rate("find", ".", "-exec", "rm", "{}", ";"), "DESTRUCTIVE"); assert.equal(rate("bash", "-c", "rm -rf x"), "DESTRUCTIVE"); for (const [command, ...args] of [["env", "rm", "x"], ["timeout", "5", "rm", "x"], ["caffeinate", "rm", "x"], ["unlink", "x"], ["dd", "of=x"], ["rsync", "-a", "--delete", "a", "b"]]) assert.equal(rate(command!, ...args), "DESTRUCTIVE", command);
   for (const [command, ...args] of [["npx", "-y", "x"], ["ssh", "h", "rm"], ["yarn", "publish"], ["pnpm", "publish"], ["gh", "repo", "delete", "x"]]) assert.equal(rate(command!, ...args), "EXTERNAL_SIDE_EFFECT", command);
-  for (const [command, ...args] of [["git", "status"], ["git", "commit", "-m", "x"], ["git", "worktree", "list"], ["git", "-c", "user.name=x", "commit"], ["npx", "--no-install", "tsc"], ["yarn", "build"], ["gh", "pr", "view"], ["npm", "run", "x", "--", "publish"], ["git", "--no-pager", "log"], ["npm", "test"], ["npm", "--silent", "run", "build"], ["find", ".", "-name", "x"], ["node", "-e", "1"]]) assert.equal(rate(command!, ...args), null, [command, ...args].join(" "));
+  for (const [command, ...args] of [["git", "status"], ["git", "commit", "-m", "x"], ["git", "worktree", "list"], ["git", "branch", "--show-current"], ["git", "config", "--get", "user.name"], ["git", "remote", "get-url", "origin"], ["git", "-c", "user.name=x", "commit"], ["npx", "--no-install", "tsc"], ["yarn", "build"], ["gh", "pr", "view"], ["npm", "run", "x", "--", "publish"], ["git", "--no-pager", "log"], ["npm", "test"], ["npm", "--silent", "run", "build"], ["find", ".", "-name", "x"], ["node", "-e", "1"]]) assert.equal(rate(command!, ...args), null, [command, ...args].join(" "));
 });
 
 test("what a website says reaches the next agent marked as outside text that it cannot close", () => {

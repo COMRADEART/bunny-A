@@ -177,14 +177,17 @@ function withoutOptions(command: string, args: string[]): string[] | null {
 /** What git and npm do without asking again. Everything else asks: a list of the harmful ones always misses some. */
 const PLAIN_GIT = new Set("status diff log show blame grep ls-files ls-tree rev-parse rev-list describe cat-file shortlog name-rev merge-base diff-tree for-each-ref count-objects version help add commit init mv fetch clone merge".split(" "));
 const PLAIN_NPM = new Set("run run-script test t start ls list ll view info show outdated pack help why explain root prefix version".split(" "));
-function gitAsks([sub, ...rest]: string[], given: string[]): boolean {
+function gitAsks([sub, ...rest]: string[], front: string[]): boolean {
   if (!sub) return false;
   // "-c alias.x=!rm" and the like make git start any program.
-  if (given.some((arg, at) => (arg === "-c" && !/^user\.(?:name|email)=/.test(given[at + 1] ?? "") && at < given.indexOf(sub)) || /^--(?:config-env|exec-path|output|upload-pack|ext-diff)\b/.test(arg))) return true;
+  if (front.some((arg, at) => arg === "-c" && !/^user\.(?:name|email)=/.test(front[at + 1] ?? ""))) return true;
+  if ([...front, ...rest].some((arg) => /^--(?:config-env|exec-path|output|upload-pack|ext-diff)\b/.test(arg))) return true;
+  if (sub === "branch") return rest.some((arg) => !/^(?:--show-current|--list|-l|-a|--all|-r|--remotes|-vv?|--verbose)$/.test(arg));
+  if (sub === "config") return !/^(?:--get|--get-all|--list|-l|get|list)$/.test(rest[0] ?? "");
   if (sub === "worktree") return !["list", "add"].includes(rest[0] ?? "");
   if (sub === "stash") return !["list", "show"].includes(rest[0] ?? "");
   if (sub === "tag") return rest.length > 0 && !["-l", "--list"].includes(rest[0]!);
-  if (sub === "remote") return rest.length > 0 && rest[0] !== "-v";
+  if (sub === "remote") return rest.length > 0 && !["-v", "get-url", "show"].includes(rest[0]!);
   return !PLAIN_GIT.has(sub);
 }
 export class TerminalCapability implements CapabilityAdapter {
@@ -207,7 +210,7 @@ export class TerminalCapability implements CapabilityAdapter {
     if (/^(?:ba|z|da|k|fi|c|tc)?sh$|^(?:cmd|powershell|pwsh)$/.test(command) && given.some((arg) => /^[-/]\w*c/i.test(arg))) return "DESTRUCTIVE";
     if (command === "find" && given.some((arg) => /^-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)$/.test(arg))) return "DESTRUCTIVE";
     if (["env", "xargs", "sudo", "doas", "nohup", "nice", "time", "command", "timeout", "gtimeout", "caffeinate", "stdbuf", "setsid", "chroot", "script", "unbuffer"].includes(command) && given.length) return "DESTRUCTIVE";
-    if (command.endsWith("git") && gitAsks(args, given)) return "DESTRUCTIVE";
+    if (command.endsWith("git") && gitAsks(args, given.slice(0, given.length - args.length))) return "DESTRUCTIVE";
     if (command === "rsync" && given.some((arg) => /^--(?:del|remove-source)/.test(arg))) return "DESTRUCTIVE";
     if (/(^|[\\/])(rm|rmdir|unlink|shred|truncate|dd|trash|del|format|shutdown|reg|diskpart|takeown|icacls|sc|bcdedit|cipher)$/.test(command)) return "DESTRUCTIVE";
     if (command === "npm" && args.length && (!PLAIN_NPM.has(args[0]!) || (args[0] === "version" && args.length > 1))) return "EXTERNAL_SIDE_EFFECT";

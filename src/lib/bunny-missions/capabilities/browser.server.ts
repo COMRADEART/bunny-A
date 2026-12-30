@@ -343,6 +343,8 @@ export class BrowserCapability implements CapabilityAdapter {
       try { await act(); next = await Promise.race([other, new Promise<null>((done) => setTimeout(done, 400, null))]); }
       finally { this.clicks.delete(page); if (!next && click.taken) void other.then((late) => late.close()).catch(() => undefined); }
       context.signal.throwIfAborted();
+      // From here on this step stands for the new page only, whatever another branch does with the old one.
+      if (next && context.stepId) this.users.get(id)?.delete(context.stepId);
       const at = next ?? page, tab = next ? this.add(next, who, context.stepId) : id;
       if (next) shows?.(next as unknown as LivePage, this.channel ?? "");
       await at.waitForLoadState("domcontentloaded", { timeout: 10_000 }).catch(() => {});

@@ -289,19 +289,13 @@ export function parseJevPolicy(raw: unknown): JevPolicy {
   };
 }
 
-const SECRET_PATTERNS: readonly RegExp[] = [
+/** A key by its own form, whatever stands around it. */
+const KEY_FORMS: readonly RegExp[] = [
   /-----BEGIN [A-Z0-9 ]{2,40}-----/i,
   /\bsk-[\w-]{8,}/,
   /\bts[-_][\w-]{16,}/,
   /\bxai-[A-Za-z0-9]{20,}/,
   /\bBearer\s+\S{8,}/i,
-  /\b(?:api[_-]?key|apikey|access[_-]?key|client[_-]?secret|password|passwd|pwd|secret|token)\s*[:=]/i,
-  // In plain words: "the wifi password is Sommer2026!", "Passwort: ...", "my PIN is 4711", "password hunter2".
-  /\b(?:passwort|kennwort|passcode|passphrase|cvc|cvv)\s*[:=]/i,
-  /\b(?:api[ _-]?key|access[ _-]?key|client[ _-]?secret|pass(?:word|code|phrase|wort)|passwd|pwd|kennwort|secret|token)\s+(?:is|was|ist|lautet)\s*:?\s*["'“„]?(?=\S*(?:\d|[!@#$%^&*]\S*\w))\S{5,}/i,
-  /\b(?:password|passwort|kennwort|passcode)\s+(?=\S*\d)(?=\S*[a-z])\S{6,}/i,
-  /\b(?:pin|cvc|cvv)(?:[ -]?(?:code|number|nummer))?(?:\s+(?:is|ist|lautet)\s*:?|\s*[:=])\s*\d{3,8}\b/i,
-  /\b(?:(?:my|mein|card|bank|sim|phone|door)\s+pin|pin[ -]?(?:code|number|nummer)|cvc|cvv)\s+\d{3,8}\b/i,
   /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,
   /\bgh[pousr]_[A-Za-z0-9]{20,}/,
   /\bgithub_pat_[A-Za-z0-9_]{20,}/,
@@ -312,6 +306,16 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /(?<=\beyJ[A-Za-z0-9_-]{8,})\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
   /[a-z0-9+.-]:\/\/[^\s:/@]+:[^\s@/]+@/i,
 ];
+const SECRET_PATTERNS: readonly RegExp[] = [
+  ...KEY_FORMS,
+  /\b(?:api[_-]?key|apikey|access[_-]?key|client[_-]?secret|password|passwd|pwd|secret|token)\s*[:=]/i,
+  // In plain words: "the wifi password is Sommer2026!", "Passwort: ...", "my PIN is 4711", "password hunter2".
+  /\b(?:passwort|kennwort|passcode|passphrase|cvc|cvv)\s*[:=]/i,
+  /\b(?:api[ _-]?key|access[ _-]?key|client[ _-]?secret|pass(?:word|code|phrase|wort)|passwd|pwd|kennwort|secret|token)\s+(?:is|was|ist|lautet)\s*:?\s*["'“„]?(?=\S*(?:\d|[!@#$%^&*]\S*\w))\S{5,}/i,
+  /\b(?:password|passwort|kennwort|passcode)\s+(?=\S*\d)(?=\S*[a-z])\S{6,}/i,
+  /\b(?:pin|cvc|cvv)(?:[ -]?(?:code|number|nummer))?(?:\s+(?:is|ist|lautet)\s*:?|\s*[:=])\s*\d{3,8}\b/i,
+  /\b(?:(?:my|mein|card|bank|sim|phone|door)\s+pin|pin[ -]?(?:code|number|nummer)|cvc|cvv)\s+\d{3,8}\b/i,
+];
 
 /** True when text contains something shaped like a credential; such text is never sent to a hosted service. */
 /** A payment card number: 13 to 19 digits in groups that pass the check every card number passes. */
@@ -321,6 +325,9 @@ const cardNumber = (text: string) =>
     const sum = [...digits].reverse().reduce((total, digit, at) => { const twice = Number(digit) * (at % 2 ? 2 : 1); return total + (twice > 9 ? twice - 9 : twice); }, 0);
     return digits.length >= 13 && digits.length <= 19 && sum % 10 === 0;
   });
+export const holdsKey = (text: string) => KEY_FORMS.some((pattern) => pattern.test(text));
+/** Speaks of a password or a code without being clearly one: such a note is kept, but only on this computer. */
+export const speaksOfSecret = (text: string) => /\b(?:pass(?:word|code|phrase|wort|wörter|words)|kennwort|pwd|pin|cvc|cvv|api[ _-]?keys?|(?:secret|private|access)[ _-]?(?:access )?keys?|(?:recovery|seed) (?:phrase|code|words)|(?:alarm|door|gate|entry|access|security|lock)[ -]?code)\b/i.test(text);
 export const looksSecret = (text: string) => SECRET_PATTERNS.some((pattern) => pattern.test(text)) || cardNumber(text);
 
 /**

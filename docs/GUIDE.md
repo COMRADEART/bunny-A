@@ -87,7 +87,7 @@ Type `/` in the input box to see them.
 ### `@` Context Attachments (Type `@` or click **Attach**)
 - `@skydrive:<path>` — Inline a text/Markdown file from your Bunny SkyDrive vault (e.g., `@skydrive:Research/chatgpt-skydive-2026-dossier.md`).
 - `@project:<name>` — Attach a registered project's directory structure and `package.json` scripts.
-- `@file:<relpath>` — Attach a specific file inside the selected registered project (strictly confined to the project root; `..`, symlinks escaping root, binaries, and files made to hold keys, such as `.env`, `.npmrc` or anything in `.ssh`, are blocked).
+- `@file:<relpath>` — Attach a specific file inside the selected registered project (strictly confined to the project root; `..`, symlinks escaping root, binaries, and files made to hold keys, such as `.env`, `.npmrc` or anything in `.ssh`, and settings with a password in them are blocked).
 
 ### Model & Reasoning Controls
 - **Model Picker:** Leave on **`Auto (Host Router)`** (picks `qwen3.5:9b` automatically) or choose any installed chat model. Embedding-only models (`nomic-embed-text`) are automatically filtered out.
@@ -265,7 +265,7 @@ Your private local-first file vault stored at **`~/BunnySkyDrive/`** (synced acr
 
 One shared memory for the chat, every task, every Mission, Goals, and all four agents. What you tell Bunny once, they all know.
 
-- **Add something:** type `/remember Export: always GLB` in the chat, or fill in a name and a text under Memory. Passwords, PINs, card numbers and keys are refused.
+- **Add something:** type `/remember Export: always GLB` in the chat, or fill in a name and a text under Memory. Passwords, PINs, card numbers and keys are refused when Bunny recognises them. A note that only speaks of a password or a code is marked "Stays on this Mac", so no cloud model gets it. Better do not write passwords here at all.
 - **How it is used:** before a request starts, Bunny looks for entries that fit its meaning and adds at most six of them. It prefers one note too many to a missed one. A Mission gets the eight closest, because a rule can matter for work that hardly mentions it. The chat shows them as `Memory: …`. A request that needs none stays as you typed it.
 - **Stays on this Mac:** an entry with this mark is only given to models that run on this computer, never to Claude, Codex or another cloud model. Bunny also does not pass on an answer that a local model wrote with it. Text that you copy yourself, or a plan that you turn into a Mission, does go along.
 - **Only for one agent:** choose an agent instead of *Every agent*. Only that agent is given the note, also when Claude or Codex does its work.

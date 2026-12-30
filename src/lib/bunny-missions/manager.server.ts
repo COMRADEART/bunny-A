@@ -2023,7 +2023,7 @@ export class MissionManager {
     // An answer to a check covers that check, not every check with the same action.
     const answered = (() => { try { return step.approvedOnce ? this.store.request(step.approvedOnce.requestId) : null; } catch { return null; } })();
     const sameTarget = (!answered?.target || answered.target === this.targetOf(step, action, params)) && (!answered?.digest || answered.digest === requestDigest(action, params));
-    const allowed = (step.approvedOnce?.action === action && (sameTarget || (!answered?.forCheck && !action.startsWith("browser.")))) || (step.state === "verifying" && this.checkAllowed(step, action, params));
+    const allowed = (step.approvedOnce?.action === action && sameTarget) || (step.state === "verifying" && this.checkAllowed(step, action, params));
     const roots = once
       ? [...envelope.projectRoots, dirname(resolve(cwd, params.path as string))]
       : envelope.projectRoots;

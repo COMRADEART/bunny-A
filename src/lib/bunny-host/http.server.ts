@@ -1287,7 +1287,7 @@ async function openHost(
       if (!response) break;
       if (!response.ok && nearest) break; // a later correction failed: the earlier short answer still stands
       if (!response.ok) throw new CodedRefusal("INFERENCE_FAILED", localModelProblem(await response.text().catch(() => "")) ?? `Local model returned HTTP ${response.status}.`, 502);
-      const payload = await (boundedJson(response) as Promise<ChatAnswer & { done_reason?: string; error?: string }>).catch((error: unknown) => {
+      const payload = await (boundedJson(response) as Promise<ChatAnswer & { done?: boolean; done_reason?: string; error?: string }>).catch((error: unknown) => {
         if (nearest && !input.signal.aborted) return null; // the connection broke while the correction was read
         throw error;
       });
@@ -1297,6 +1297,12 @@ async function openHost(
       promptTokens += payload.prompt_eval_count ?? 0;
       outputTokens += payload.eval_count ?? 0;
       const problem = input.revision?.problem(payload.message?.content ?? "");
+      if (!input.revision) {
+        const said = (payload.message?.content ?? "").trim();
+        if (!said) throw new CodedRefusal("INFERENCE_FAILED", "The model gave no answer. Try again, or choose another model.", 502);
+        // In the text itself: every app that shows the answer then shows that it is not whole.
+        if (payload.done_reason === "length" || payload.done === false) payload.message = { ...payload.message, content: `${said}\n\n(The answer was cut off here.)` };
+      }
       if (!problem && (!input.revision || payload.done_reason !== "length")) {
         return { ...payload, prompt_eval_count: promptTokens, eval_count: outputTokens };
       }

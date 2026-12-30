@@ -15,7 +15,7 @@ import {
   type LotusScope,
 } from "./lotus.ts";
 import { clean } from "./personal-agents.ts";
-import { looksSecret } from "./intelligence.ts";
+import { looksSecret, speaksOfSecret } from "./intelligence.ts";
 
 type Row = {
   id: string;
@@ -119,7 +119,8 @@ export class LotusStore {
     const text = clean(value, LOTUS_LIMITS.value, "Memory");
     if (!text) throw new Error("A corrected memory needs a value.");
     if (looksSecret(text)) throw new Error("This looks like a credential. Lotus memory never stores credentials.");
-    return this.revise(current, { value: text, trust: "user", provenance: "user:correction" }, now);
+    if (current.scope === "shared" && speaksOfSecret(text)) this.setLocalOnly(id, true);
+    return this.revise(this.require(id), { value: text, trust: "user", provenance: "user:correction" }, now);
   }
 
   promote(id: string, to: LotusLayer, actor: "user" | "host", now: number): LotusMemory {

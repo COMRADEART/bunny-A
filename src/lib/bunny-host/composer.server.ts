@@ -1,4 +1,5 @@
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { holdsKey } from "./intelligence.ts";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { SkyDriveVault } from "./skydrive.server.ts";
 import type { Exchange } from "./request-need.server.ts";
@@ -85,13 +86,18 @@ const MAX_ATTACHMENTS = 4;
 const MAX_ATTACHMENT_BYTES = 6 * 1024;
 const MAX_TOTAL_CONTEXT_BYTES = 18 * 1024;
 const BLOCKED_BASENAMES = new Set([".env", ".env.local", ".env.production", "credentials.json", "id_rsa", "id_ed25519"]);
-const SECRET_FILE = /^(?:\.(?:npmrc|yarnrc\.yml|netrc|git-credentials|envrc|pgpass|htpasswd|pypirc)$|_netrc$|\.env(?:\.|$)|id_(?:rsa|dsa|ecdsa|ed25519)|service[-_]account)|(?:^|[._-])(?:secrets?|credentials?|passwords?)(?:[_-]\w+|\.(?:prod|production|dev|development|test|staging|local))*(?:\.(?:json|ya?ml|toml|ini|txt|env|conf|cfg|properties|csv))?$/;
+const SECRET_FILE = /^(?:\.(?:npmrc|yarnrc\.yml|netrc|git-credentials|envrc|pgpass|htpasswd|pypirc)$|_netrc$|\.env(?:\.|$)|id_(?:rsa|dsa|ecdsa|ed25519)|service[-_]account)|(?:^|[._-])(?:secrets?|credentials?|passwords?)(?:[_-]\w+|\.(?:prod|production|dev|development|test|staging|local))*(?:\.(?:json|ya?ml|toml|ini|txt|md|xml|env|conf|cfg|properties|csv))?$|\.(?:env|tfvars|tfstate)$|^(?:\.s3cfg|\.vault-token|kubeconfig|wp-config\.php|auth\.json|tokens?\.json|\.\w+_history)$|firebase-adminsdk/;
 const SECRET_FOLDERS = new Set([".aws", ".ssh", ".gnupg", ".kube", ".docker"]);
 /** Files made to hold keys. `path` is relative to the project; code about secrets ("secret-store.ts") is not one of them. */
 const isSecretFile = (path: string) => {
-  const parts = path.toLowerCase().split(/[\\/]/), name = parts.pop()!;
-  return BLOCKED_BASENAMES.has(name) || SECRET_FILE.test(name) || parts.some((part) => SECRET_FOLDERS.has(part));
+  // The Mac takes some letters for others, such as a long s: compare what it would open.
+  const parts = path.normalize("NFKC").toLowerCase().split(/[\\/]/), name = parts.pop()!;
+  return BLOCKED_BASENAMES.has(name) || SECRET_FILE.test(name) || parts.some((part) => SECRET_FOLDERS.has(part)) || (parts.at(-1) === ".m2" && name === "settings.xml") || (parts.at(-1) === "gh" && name === "hosts.yml");
 };
+const SETTINGS_FILE = /\.(?:json|ya?ml|toml|ini|env|conf|cfg|properties|xml)$/i;
+/** Settings with a value behind the name of a key. In code such names are everywhere and mean nothing. */
+const KEY_LINE = /(?:^|[{,])[^\S\n]*["'<]?[\w.-]{0,60}(?:password|passwd|secret|token|api[_-]?key|private[_-]?key)["']?[^\S\n]*[:=>][^\S\n]*["']?[^\s"'<>{}$*]{6,}/im;
+const holdsKeys = (path: string, text: string) => holdsKey(text) || (SETTINGS_FILE.test(path) && KEY_LINE.test(text));
 const BLOCKED_EXTENSIONS = new Set([".pem", ".key", ".p12", ".pfx", ".jks", ".sqlite", ".db", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov", ".zip", ".dmg", ".exe", ".dll", ".dylib", ".bin"]);
 const IGNORED_DIRS = new Set([".git", "node_modules", "dist", "build", ".next", "target", "__pycache__", ".venv", ".idea"]);
 
@@ -189,7 +195,7 @@ export function parseSlashAndMentions(raw: string, fallbackMode: ComposerMode = 
   const mentionRe = /@(skydrive|project|file):([^\s,;'"<>]+)/gi;
   let m: RegExpExecArray | null;
   // A quoted line is somebody else's text: what it names is not attached.
-  const own = body.replace(/^\s*>.*$/gm, "");
+  const own = body.replace(/^[^\S\n]*>.*$/gm, "");
   while ((m = mentionRe.exec(own)) !== null) {
     const token = `@${m[1].toLowerCase()}:${m[2]}`;
     if (!seen.has(token)) {
@@ -400,6 +406,8 @@ function resolveProjectFile(relPath: string, project: ComposerProjectRef | null)
       };
     }
     const cut = truncateContent(buf.toString("utf8"), MAX_ATTACHMENT_BYTES);
+    if (holdsKeys(candidate, cut.content))
+      return { ref, kind: "file", label: cleanRel, resolvedPath: null, bytes: 0, lines: 0, content: "", truncated: false, ok: false, error: "This file seems to hold a password or a key, so it was not attached. Copy the part you need into the message." };
     return {
       ref,
       kind: "file",

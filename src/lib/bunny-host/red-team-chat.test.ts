@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import test from "node:test";
 import { changedFigure } from "./figures.ts";
 import { hostWithModels } from "./host-with-models.fixture.ts";
 import { looksSecret } from "./intelligence.ts";
+import { admit } from "./lotus.ts";
 import { reportCalculation } from "./report-calculation.ts";
 import { evidenceFor } from "./research-evidence.ts";
 import { HostDatabase } from "./persistence.server.ts";
@@ -63,7 +65,7 @@ test("a goal with a further step gets no total that Bunny worked out for the fir
   const goal = (what: string) => `Use from-chat.md to write a short report in result.md. ${what} Include one line beginning Total: followed by the result.`;
   const seed = "Desk: 100. Chair: 200.";
   assert.equal(reportCalculation(goal("Calculate the sum of both amounts."), seed)?.expected, "Total: 300");
-  for (const what of ["Calculate the sum of both amounts and add 19% tax.", "Calculate the sum of the monthly costs, then multiply it by 12 for the year.", "Calculate the sum and round it.", "Calculate the average price per person."])
+  for (const what of ["Calculate the sum of both amounts and add 19% tax.", "Calculate the sum of the monthly costs, then multiply it by 12 for the year.", "Calculate the sum and round it.", "Calculate the average price per person.", "Calculate the sum still to pay after deducting the deposit.", "Calculate the sum and convert it to cents.", "Calculate the sum of the squares.", "Calculate the sum, less the deposit."])
     assert.equal(reportCalculation(goal(what), seed), undefined, what);
 });
 
@@ -144,6 +146,28 @@ test("a sentence said again with Local only stays on this computer", () => {
 });
 
 test("the same figure said in another way is no mistake, a changed one still is", () => {
-  for (const [notes, told] of [["at 14:00 in Berlin", "at 2 pm in Berlin"], ["The rent is 1.200 Euro", "The rent is 1,200 euros"], ["for 7 days", "for 1 week"], ["takes 90 minutes", "takes 1.5 hours"]] as const) assert.equal(changedFigure(notes, told, true), undefined, told);
-  for (const [notes, told] of [["at 14:00 in Berlin", "at 3 pm in Berlin"], ["The rent is 1.200 Euro", "The rent is 1,300 euros"], ["for 7 days", "for 2 weeks"], ["takes 90 minutes", "takes 2.5 hours"], ["takes 5 mg", "takes 5 g"]] as const) assert.ok(changedFigure(notes, told, true), told);
+  for (const [notes, told] of [["at 14:00 in Berlin", "at 2 pm in Berlin"], ["The rent is 1.200 Euro", "The rent is 1,200 euros"], ["for 7 days", "for 1 week"], ["takes 90 minutes", "takes 1.5 hours"], ["Anna takes 5 mg in the morning and 10 mg in the evening", "In the evening Anna takes 10 mg"], ["Anna takes 5 mg in the morning and 10 mg in the evening", "Anna takes 10 mg in the evening and 5 mg in the morning"],
+    ["Rent is $800 and food $200", "Rent and food are 1000 dollars in total"], ["on 2027-03-04 at 9:30", "on 4 March 2027 at 9:30"], ["Pages 5-10 are missing", "Pages 5 to 10 are missing"], ["three tablets a day", "3 tablets a day"], ["rose to 5 million euros", "rose to €5 million"], ["We meet at 3 pm", "We meet at 15:00"], ["Walk 5 m, then rest 5 min", "Walk 5 metres, then rest 5 minutes"]] as const) assert.equal(changedFigure(notes, told, true), undefined, told);
+  for (const [notes, told] of [["at 14:00 in Berlin", "at 3 pm in Berlin"], ["The rent is 1.200 Euro", "The rent is 1,300 euros"], ["for 7 days", "for 2 weeks"], ["takes 90 minutes", "takes 2.5 hours"], ["takes 5 mg", "takes 5 g"],
+    ["takes 0.125 mg", "takes 125 mg"], ["1.250 ml slowly", "1250 ml slowly"], ["5 mg in the morning and 10 mg in the evening", "10 mg in the morning"], ["5 mg in the morning and 10 mg in the evening", "15 mg in the morning"], ["In room 5 she takes 5 mg", "She takes 5 g"],
+    ["from 5 mg to 10 mg", "from 10 mg to 5 mg"], ["2 tablets 3 times a day", "3 tablets 2 times a day"], ["at -20 °C", "at 20 °C"], ["$500 for the car", "€500 for the car"], ["100 IU insulin", "100 ml insulin"], ["5 mg per kg", "5 mg"], ["on 2027-03-04", "on 2027-04-03"], ["takes 5 mg", "takes fifty mg"], ["Anna pays 300 euros. Ben pays 200 euros.", "Ben pays 300 euros."]] as const) assert.ok(changedFigure(notes, told, true), told);
+});
+
+test("a note that speaks of a password stays on this Mac, and blank lines cost no time", () => {
+  const note = (value: string) => admit({ scope: "shared", layer: "outer", key: "note", value, trust: "user", provenance: "test" });
+  for (const value of ["The password for the wifi is Sommer2026!", "PIN for my bank card: 4711", "The alarm code is 4711", "Recovery phrase: apple banana cherry"]) assert.equal(note(value).localOnly, true, value);
+  for (const value of ["Export: always GLB", "I pin my notes to the wall"]) assert.equal(note(value).localOnly, value.includes("pin") ? true : undefined, value);
+  const before = performance.now(), blank = `x${"\n".repeat(200_000)}y`;
+  prepareComposerPrompt({ input: blank, projects: [] } as never); changedFigure(blank, blank, true);
+  assert.ok(performance.now() - before < 1_000, `${performance.now() - before} ms`);
+});
+
+test("files that hold keys are not attached, by their name or by what is in them", () => {
+  const dir = mkdtempSync(join(tmpdir(), "bunny-red-keys-")); mkdirSync(join(dir, "config"));
+  const ask = (name: string, text: string) => { writeFileSync(join(dir, name), text); return prepareComposerPrompt({ input: `see @file:${name}`, projectId: "p", projects: [{ id: "p", name: "p", path: dir }] } as never).attachments[0]!; };
+  try {
+    for (const name of ["prod.env", "terraform.tfvars", "wp-config.php", "auth.json", "passwords.md", "config/\u017fecrets.yml"]) assert.equal(ask(name, "x").ok, false, name);
+    for (const [name, text] of [["app.yml", "db:\n  password: Sommer2026"], ["notes.txt", "key AKIAABCDEFGHIJKLMNOP"], ["a.json", '{"apiKey": "9f8e7d6c5b4a"}']] as const) assert.match(ask(name, text).error ?? "", /password or a key/, name);
+    for (const [name, text] of [["login.ts", "const password: string = input;"], ["app.yaml", "password: ${DB_PASSWORD}\nport: 80"], ["README.md", "Set a password in the settings."]] as const) assert.equal(ask(name, text).ok, true, name);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

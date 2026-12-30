@@ -77,7 +77,7 @@ export class HostDatabase {
       if (bad.includes("agents") && tables.includes("missions")) move("missions", `id IN (SELECT mission_id FROM agents WHERE ${unreadable})`);
       for (const name of bad) move(name, unreadable);
       // Notices of a Mission that is no longer there would ask for something nobody can do.
-      if (tables.includes("missions") && tables.includes("inbox_events")) this.db.exec("UPDATE inbox_events SET acknowledged_at=strftime('%s','now')*1000 WHERE acknowledged_at IS NULL AND mission_id IS NOT NULL AND mission_id NOT IN (SELECT id FROM missions)");
+      if (tables.includes("missions") && tables.includes("inbox_events")) this.db.exec("UPDATE inbox_events SET acknowledged_at=strftime('%s','now')*1000, record=json_set(record,'$.acknowledgedAt',strftime('%s','now')*1000) WHERE acknowledged_at IS NULL AND mission_id IS NOT NULL AND mission_id NOT IN (SELECT id FROM missions)");
       this.db.exec("COMMIT");
     } catch (error) { this.damaged = []; try { this.db.exec("ROLLBACK"); } catch { /* the first error counts */ } throw error; }
     finally { this.db.exec("PRAGMA foreign_keys=ON"); }
