@@ -113,7 +113,7 @@ export class ActionLedger {
         .run(entry.at, entry.taskId, entry.stepId, entry.kind, entry.event, entry.payloadSha256, entry.resultSha256, entry.detail, prevSha256, entrySha256);
       db.exec("COMMIT");
       return { seq: Number(r.lastInsertRowid), ...entry, prevSha256, entrySha256 };
-    } catch (error) { db.exec("ROLLBACK"); throw error; }
+    } catch (error) { if (db.isTransaction) db.exec("ROLLBACK"); throw error; }
   }
   list(taskId: string, limit = 200): ReceiptRow[] {
     return this.host.db.prepare("SELECT seq,at,task_id AS taskId,step_id AS stepId,kind,event,payload_sha256 AS payloadSha256,result_sha256 AS resultSha256,detail,prev_sha256 AS prevSha256,entry_sha256 AS entrySha256 FROM ma4_action_receipts WHERE task_id=? ORDER BY seq DESC LIMIT ?").all(taskId, limit).reverse() as ReceiptRow[];

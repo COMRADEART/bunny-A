@@ -108,7 +108,7 @@ export class LotusStore {
       this.db.exec("COMMIT");
       return written;
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw error;
     }
   }
@@ -152,7 +152,7 @@ export class LotusStore {
       this.db.exec("COMMIT");
       return seen.size;
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw error;
     }
   }

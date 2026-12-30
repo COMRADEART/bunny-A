@@ -524,8 +524,13 @@ async function openHost(
   const lost = !options.ephemeral && (statSync(paths.database, { throwIfNoEntry: false })?.size ?? 0) === 0 && ["goals.json", "skydive.json"].some((name) => existsSync(join(dataDirectory, name)));
   const db = new HostDatabase(options.ephemeral ? ":memory:" : paths.database);
   undo.push(() => db.close());
+  // Each try waits for a held database, and nobody is answered meanwhile: 5 s are for once, not for every try of a pause.
+  let patience = 5_000;
+  const wait = (ms: number) => db.db.exec(`PRAGMA busy_timeout=${ms}`);
+  containment.options.waiting = (paused) => wait(patience = paused ? 100 : 5_000);
   containment.options.probe = () => {
-    db.db.exec("BEGIN IMMEDIATE");
+    wait(100);
+    try { db.db.exec("BEGIN IMMEDIATE"); } finally { wait(patience); }
     try { db.db.prepare("INSERT INTO migrations(key) VALUES(?)").run(`probe ${"x".repeat(8_192)}`); db.db.exec("DELETE FROM migrations WHERE key LIKE 'probe %'; COMMIT"); }
     catch (error) { try { db.db.exec("ROLLBACK"); } catch { /* the first error counts */ } throw error; }
   };
@@ -933,7 +938,7 @@ async function openHost(
               signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
             });
             if (chatRes.ok) {
-              const data = (await chatRes.json()) as { message?: { content?: string }; model?: string; done_reason?: string; prompt_eval_count?: number; eval_count?: number };
+              const data = (await boundedJson(chatRes)) as { message?: { content?: string }; model?: string; done_reason?: string; prompt_eval_count?: number; eval_count?: number };
               tokenUse.add("skydive", data.prompt_eval_count, data.eval_count);
               const content = (data.message?.content ?? "").trim();
               if (content) {
@@ -2305,6 +2310,7 @@ async function openHost(
                 looked = said.length;
                 if (repeats(said)) broken ??= "The model kept repeating itself, so Bunny stopped it.";
               }
+              if (buf.length > 500_000 || said.length > 4_000_000) broken ??= "The model's answer was far too long and was stopped.";
               if (broken) break; // leaving closes the connection, which stops the model
             }
             buf += decoder.decode();

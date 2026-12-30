@@ -10,6 +10,8 @@ import { startHost } from "./http.server.ts";
 import { HostDatabase } from "./persistence.server.ts";
 import { SkyDriveVault } from "./skydrive.server.ts";
 import { SkyDiveEngine } from "./skydive.server.ts";
+import { TaskStore } from "./ma4/task-store.server.ts";
+import { CapabilityBus } from "../bunny-missions/capabilities/bus.server.ts";
 import type { OrchTask } from "../orch/types.ts";
 
 // Found by attacking Bunny on purpose: what each test names could happen before.
@@ -78,5 +80,33 @@ test("a damaged SkyDive or SkyDrive list is kept for recovery", () => {
 test("screens get the newest tasks and every unfinished one, not all there ever were", () => {
   const db = new HostDatabase(":memory:"), put = db.db.prepare("INSERT INTO tasks VALUES(?,?)");
   for (let n = 0; n < 500; n++) put.run(`t${n}`, JSON.stringify({ id: `t${n}`, createdAt: n, state: n === 3 ? "waiting_for_approval" : "completed" } as Partial<OrchTask>));
-  const ids = db.recentTasks().map((task) => task.id); assert.equal(ids.length, 301); assert.equal(ids[0], "t499"); assert.equal(ids.at(-1), "t3"); db.close();
+  const ids = db.recentTasks().map((task) => task.id); assert.equal(ids.length, 301); assert.equal(ids[0], "t499"); assert.equal(ids.at(-1), "t3");
+  // A decision that waits for the owner never slides out of view.
+  put.run("open", JSON.stringify({ id: "open", createdAt: 1, state: "failed", reconciliation: { required: true } })); assert.ok(db.recentTasks().some((task) => task.id === "open")); db.close();
+});
+
+test("a task that was only queued when Bunny ended does not keep it from starting", { timeout: 30_000 }, async () => {
+  const dir = folder(); await (await open(dir)).close();
+  const db = new DatabaseSync(join(dir, "data", "host.sqlite")), put = db.prepare("INSERT INTO tasks VALUES(?,?)");
+  put.run("q1", JSON.stringify({ id: "q1", createdAt: 1, state: "queued", prompt: "x", provider: "ollama", logs: [], decision: {} })); put.run("odd", JSON.stringify({ id: "odd", createdAt: 2, state: "running" }));
+  db.exec("INSERT INTO missions SELECT 'm', state, created_at, updated_at, 'null' FROM (SELECT 'running' AS state, 1 AS created_at, 1 AS updated_at)"); db.close();
+  const host = await open(dir);
+  try { assert.deepEqual([host.manager.db.get("q1").state, host.missions.store.missions().length], ["failed", 0]); assert.match(host.manager.db.get("q1").error!, /Nothing of it ran/); } finally { await host.close(); }
+  clean(dir);
+});
+
+test("finished work waits until it can be saved, and its result is kept", { timeout: 20_000 }, async () => {
+  let disk = "full", tries = 0; const waiting: boolean[] = [], host = new HostContainment({ probe: () => { if (disk === "full") throw full(); }, waiting: (on) => { waiting.push(on); } });
+  const saved = host.save(() => { tries++; if (disk === "full") throw full(); return "the answer"; });
+  await sleep(300); assert.deepEqual([tries, host.allows("task")], [1, false], "one try, then it waits"); disk = "free";
+  assert.equal(await saved, "the answer"); assert.deepEqual([tries, waiting, host.allows("task")], [2, [true, false], true]);
+  await assert.rejects(host.save(() => { throw new Error("a real bug"); }), /real bug/);
+});
+
+test("a full disk while a Mission or a persistent task notes something is a pause, not the end", () => {
+  const exits: number[] = [], containment = new HostContainment({ probe: () => { throw full(); }, exit: (code) => { exits.push(code); } });
+  const bus = new CapabilityBus({} as never, {} as never, "/x", () => { throw full(); }, containment);
+  assert.throws(() => bus.emit("a", "b", null), /full/); assert.deepEqual([exits, containment.fatalExit, containment.allows("task")], [[], null, false]);
+  const db = new HostDatabase(":memory:"), store = new TaskStore(db) as unknown as { tx(work: () => void): void };
+  assert.throws(() => store.tx(() => { db.db.exec("ROLLBACK"); throw full(); }), (error: Error) => !(error instanceof AggregateError)); db.close();
 });

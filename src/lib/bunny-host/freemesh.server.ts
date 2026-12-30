@@ -135,7 +135,7 @@ export class FreeMeshStore {
         this.db.db.prepare("UPDATE freemesh_state SET record=? WHERE model=?").run(JSON.stringify(s), row.model);
       }
       this.db.db.exec("COMMIT");
-    } catch (e) { this.db.db.exec("ROLLBACK"); throw e; }
+    } catch (e) { if (this.db.db.isTransaction) this.db.db.exec("ROLLBACK"); throw e; }
   }
   revoke(vendor: FreeVendor) { this.db.db.prepare("DELETE FROM freemesh_attestations WHERE vendor=?").run(vendor); }
   state(model: string): EndpointState {
@@ -176,7 +176,7 @@ export class FreeMeshStore {
       const result = this.db.db.prepare("INSERT INTO freemesh_usage(at,vendor,model,tokens,units,outcome) VALUES(?,?,?,?,?,'pending')").run(now, vendor, model, tokens, units);
       this.db.db.exec("COMMIT");
       return Number(result.lastInsertRowid);
-    } catch (e) { this.db.db.exec("ROLLBACK"); throw e; }
+    } catch (e) { if (this.db.db.isTransaction) this.db.db.exec("ROLLBACK"); throw e; }
   }
   settle(id: number, outcome: "completed" | "failed" | "uncertain", input: number | null, output: number | null, latencyMs: number | null) {
     this.db.db.prepare("UPDATE freemesh_usage SET outcome=?,input_tokens=?,output_tokens=?,latency_ms=? WHERE id=? AND outcome='pending'").run(outcome, input, output, latencyMs, id);

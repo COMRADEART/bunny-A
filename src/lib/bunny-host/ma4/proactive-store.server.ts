@@ -107,7 +107,8 @@ export class ProactiveStore {
   private tx<T>(work: () => T): T {
     this.db.exec("BEGIN IMMEDIATE");
     try { const result = work(); this.db.exec("COMMIT"); return result; }
-    catch (error) { try { this.db.exec("ROLLBACK"); } catch (rollback) { throw new AggregateError([error, rollback], "Proactive store transaction and rollback failed."); } throw error; }
+    catch (error) { // A full disk makes SQLite take everything back by itself.
+      if (this.db.isTransaction) try { this.db.exec("ROLLBACK"); } catch (rollback) { throw new AggregateError([error, rollback], "Proactive store transaction and rollback failed."); } throw error; }
   }
   private row(kind: Kind, id: string) { return this.db.prepare("SELECT kind,id,state,version,record,record_sha256 FROM ma4_proactive WHERE kind=? AND id=?").get(kind, id) as Row | undefined; }
 

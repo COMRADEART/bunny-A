@@ -53,7 +53,7 @@ export class IntelligenceStore {
       this.db.db.prepare("DELETE FROM ma4_models").run();
       for (const m of admitted) this.db.db.prepare("INSERT INTO ma4_models VALUES(?,?)").run(m.id, JSON.stringify({ ...m, enabled: false }));
       this.db.db.exec("COMMIT");
-    } catch (e) { this.db.db.exec("ROLLBACK"); throw e; }
+    } catch (e) { if (this.db.db.isTransaction) this.db.db.exec("ROLLBACK"); throw e; }
   }
   cooldownUntil(): number {
     const row = this.db.db.prepare("SELECT value FROM settings WHERE key='ma4_cooldown_v1'").get() as { value: string } | undefined;
@@ -75,7 +75,7 @@ export class IntelligenceStore {
       if (minute.n >= c.requestsPerMinute || minute.tokens + tokens > c.tokensPerMinute || daily.n >= c.requestsPerDay || daily.usd + usd > c.maxUsdPerDay) throw new Error("rate_limited: provider request/token/cost budget exhausted.");
       const result = this.db.db.prepare("INSERT INTO ma4_usage(at,model,tokens,reserved_usd) VALUES(?,?,?,?)").run(now, model, tokens, usd);
       this.db.db.exec("COMMIT"); return Number(result.lastInsertRowid);
-    } catch (e) { this.db.db.exec("ROLLBACK"); throw e; }
+    } catch (e) { if (this.db.db.isTransaction) this.db.db.exec("ROLLBACK"); throw e; }
   }
   recordUsage(id: number, input: number | null, output: number | null) {
     this.db.db.prepare("UPDATE ma4_usage SET input_tokens=?,output_tokens=? WHERE id=?").run(input, output, id);
@@ -110,7 +110,7 @@ export class IntelligenceStore {
         this.db.db.prepare("INSERT INTO ma4_reliability VALUES(?,?,?,?,?,?)").run(r.provider, r.model, r.category, r.passes, r.samples, source);
       }
       this.db.db.exec("COMMIT");
-    } catch (e) { this.db.db.exec("ROLLBACK"); throw e; }
+    } catch (e) { if (this.db.db.isTransaction) this.db.db.exec("ROLLBACK"); throw e; }
   }
   /** H2: a verified runtime outcome (pass or fail) adds one sample under the "runtime" source. */
   recordOutcome(provider: string, model: string, category: ReliabilityCategory, passed: boolean) {

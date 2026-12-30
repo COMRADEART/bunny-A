@@ -241,6 +241,8 @@ type ContainmentOptions = {
   secrets?: string[];
   /** Writes and takes back something small; throws while nothing can be saved. */
   probe?: () => void;
+  /** Told when a pause begins and ends: nothing then waits long for the database. */
+  waiting?: (paused: boolean) => void;
   persist?: (type: string, detail: string, owner: FailureOwner) => void;
   shutdown?: () => Promise<void>;
   exit?: (code: number) => void;
@@ -396,10 +398,24 @@ export class HostContainment {
     if (!this.options.probe || ["draining", "fatal"].includes(this.health.operationalState)) return;
     if (!this.paused) {
       const timer = setInterval(() => this.resume(), 2_000); timer.unref();
+      this.options.waiting?.(true);
       this.paused = { before: this.health.unavailableSubsystems, reason: this.health.reason, notes: [], timer };
       this.health = { ...this.health, operationalState: "degraded", unavailableSubsystems: ["*"], reason: "Bunny cannot save right now: the disk is full, or another program holds its database. It goes on by itself once saving works." };
     }
     if (note && this.paused.notes.length < 1_000) this.paused.notes.push(note);
+  }
+  /** Before the end of finished work is written: waits until it can be saved, so that its result is not lost. */
+  async saveable(): Promise<void> {
+    if (!this.options.probe) return;
+    if (!this.paused) try { this.options.probe(); return; } catch (error) { if (!passingFault(error)) return; this.pause(); }
+    while (this.paused && !["draining", "fatal"].includes(this.health.operationalState)) await new Promise<void>((done) => setTimeout(done, 200));
+  }
+  /** The same for one write that is taken back whole when it fails. */
+  async save<T>(write: () => T): Promise<T> {
+    for (;;) {
+      try { return write(); }
+      catch (error) { if (!this.options.probe || !passingFault(error) || ["draining", "fatal"].includes(this.health.operationalState)) throw error; this.pause(); await this.saveable(); }
+    }
   }
   private resume() {
     const paused = this.paused;
@@ -407,6 +423,7 @@ export class HostContainment {
     if (["draining", "fatal"].includes(this.health.operationalState)) { clearInterval(paused.timer); return; }
     try { this.options.probe!(); } catch { return; }
     clearInterval(paused.timer);
+    this.options.waiting?.(false);
     this.paused = null;
     this.health = { ...this.health, operationalState: paused.before.length ? "degraded" : "healthy", unavailableSubsystems: paused.before, reason: paused.before.length ? paused.reason : null };
     for (const note of paused.notes) this.background({ subsystem: "persistence" }, async () => { try { await note(); } catch (error) { if (!passingFault(error)) throw error; this.pause(note); } });

@@ -58,9 +58,10 @@ export class HostDatabase {
    */
   damaged: { table: string; rows: number }[] = [];
   private setAside() {
+    const unreadable = "CASE WHEN json_valid(record) THEN json_type(record)<>'object' ELSE 1 END";
     const named = (sql: string) => (this.db.prepare(sql).all() as { name: string }[]).map((row) => row.name);
     const tables = named("SELECT name FROM sqlite_master WHERE type='table'").filter((name) => ["projects", "policies", "skill_versions", "inbox_events", "missions", "mission_steps", "agents"].includes(name));
-    const bad = tables.filter((name) => this.db.prepare(`SELECT 1 FROM ${name} WHERE NOT json_valid(record) LIMIT 1`).get());
+    const bad = tables.filter((name) => this.db.prepare(`SELECT 1 FROM ${name} WHERE ${unreadable} LIMIT 1`).get());
     if (!bad.length) return;
     this.db.exec("CREATE TABLE IF NOT EXISTS damaged_records(source TEXT NOT NULL, at INTEGER NOT NULL, content TEXT NOT NULL); PRAGMA foreign_keys=OFF;");
     try {
@@ -71,20 +72,21 @@ export class HostDatabase {
       };
       this.db.exec("BEGIN IMMEDIATE");
       // A Mission without one of its steps could look finished, so it goes as a whole.
-      if (bad.includes("mission_steps") && tables.includes("missions")) move("missions", "id IN (SELECT mission_id FROM mission_steps WHERE NOT json_valid(record))");
+      if (bad.includes("mission_steps") && tables.includes("missions")) move("missions", `id IN (SELECT mission_id FROM mission_steps WHERE ${unreadable})`);
       // The work of an agent that cannot be read does not go on without it.
-      if (bad.includes("agents") && tables.includes("missions")) move("missions", "id IN (SELECT mission_id FROM agents WHERE NOT json_valid(record))");
-      for (const name of bad) move(name, "NOT json_valid(record)");
+      if (bad.includes("agents") && tables.includes("missions")) move("missions", `id IN (SELECT mission_id FROM agents WHERE ${unreadable})`);
+      for (const name of bad) move(name, unreadable);
       // Notices of a Mission that is no longer there would ask for something nobody can do.
       if (tables.includes("missions") && tables.includes("inbox_events")) this.db.exec("UPDATE inbox_events SET acknowledged_at=strftime('%s','now')*1000 WHERE acknowledged_at IS NULL AND mission_id IS NOT NULL AND mission_id NOT IN (SELECT id FROM missions)");
       this.db.exec("COMMIT");
     } catch (error) { this.damaged = []; try { this.db.exec("ROLLBACK"); } catch { /* the first error counts */ } throw error; }
     finally { this.db.exec("PRAGMA foreign_keys=ON"); }
   }
-  /** The newest tasks and all that are not over yet: what a screen needs, however many there have been. */
+  /** The newest tasks, all that are not over yet and all that wait for a decision of the owner: what a screen needs, however many there have been. */
   recentTasks(limit = 300): OrchTask[] {
     const rows = this.db.prepare(`SELECT id,record FROM tasks WHERE json_valid(record) AND id IN (SELECT id FROM tasks WHERE json_valid(record) ORDER BY json_extract(record,'$.createdAt') DESC LIMIT ?)
-      UNION SELECT id,record FROM tasks WHERE json_valid(record) AND json_extract(record,'$.state') NOT IN ('completed','failed','stopped')`).all(limit) as { id: string; record: string }[];
+      UNION SELECT id,record FROM tasks WHERE json_valid(record) AND json_extract(record,'$.state') NOT IN ('completed','failed','stopped')
+      UNION SELECT id,record FROM tasks WHERE json_valid(record) AND json_extract(record,'$.reconciliation.required')=1`).all(limit) as { id: string; record: string }[];
     return rows.map((row) => ({ id: row.id, task: JSON.parse(row.record) as OrchTask })).filter(({ id, task }) => task?.id === id && typeof task.createdAt === "number").map(({ task }) => task).sort((a, b) => b.createdAt - a.createdAt);
   }
   /** Ids of task rows whose record is not a task; startup reports them instead of the Host refusing to boot on one bad row. */

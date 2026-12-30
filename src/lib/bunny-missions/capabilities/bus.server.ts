@@ -1,4 +1,5 @@
 import type { ArtifactStore } from "../artifacts.server.ts";
+import { passingFault } from "../../bunny-host/persistence.server.ts";
 import { capabilityOperation, decide, DESKTOP_REQUIRED, isRemoteEnvelope, matches, remoteExecutionRefusal, runsCode } from "../authorization.server.ts";
 import { consultBatch, currentBatchEpoch, extractObservedPid, targetLabelOf } from "../batches.server.ts";
 import { redact, type MissionStore } from "../store.server.ts";
@@ -129,7 +130,7 @@ export class CapabilityBus {
   clearCancellation(missionId: string) { this.cancelledMissions.delete(missionId); }
   constructor(store: MissionStore, artifacts: ArtifactStore, dataDirectory: string, emit: (type: string, detail: string, missionId: string | null) => void, containment=new HostContainment()) {
     this.store = store; this.artifacts = artifacts; this.dataDirectory = dataDirectory; this.containment=containment;
-    this.emit=(type,detail,missionId)=>{try {emit(type,detail,missionId);} catch(error) {containment.fatal(error,{subsystem:"capability-event-persistence",...(missionId ? {missionId} : {})});throw error;}};
+    this.emit=(type,detail,missionId)=>{try {emit(type,detail,missionId);} catch(error) {if(passingFault(error) && containment.options.probe) containment.pause(); else containment.fatal(error,{subsystem:"capability-event-persistence",...(missionId ? {missionId} : {})});throw error;}};
   }
   register(adapter: CapabilityAdapter) {
     if (this.adapters.has(adapter.manifest.id)) throw new Error(`Capability ${adapter.manifest.id} is already registered.`);
@@ -404,7 +405,7 @@ export class CapabilityBus {
       if(terminal) return terminal;
       const message=safeError(error).message;
       try {return finish("failed",message,{ok:false,status:"failed",summary:message,output:null,evidence:[],errorCategory:"capability_failed",...(started ? { uncertain: true as const } : {})});}
-      catch(persistenceError) {this.containment.fatal(persistenceError,{subsystem:"persistence",capabilityRunId:base.id});throw persistenceError;}
+      catch(persistenceError) {if(passingFault(persistenceError) && this.containment.options.probe) this.containment.pause(); else this.containment.fatal(persistenceError,{subsystem:"persistence",capabilityRunId:base.id});throw persistenceError;}
     } finally { clearTimeout(timer); this.inFlight.delete(base.id); this.liveCode.delete(base.id); this.settling.delete(base.id); settled(); }
   }
   /**

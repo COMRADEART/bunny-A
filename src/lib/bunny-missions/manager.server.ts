@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { passingFault } from "../bunny-host/persistence.server.ts";
 import { requestDigest, requestTarget } from "./request-target.ts";
 import { liveHostCodeRuns } from "../bunny-host/owned-process-group.server.ts";
 import { createHash } from "node:crypto";
@@ -506,7 +507,8 @@ export class MissionManager {
     try {
       this.tasks.emit(this.tasks.db.event(type, null, detail, missionId));
     } catch (error) {
-      this.tasks.containment.fatal(error, {
+      if (passingFault(error) && this.tasks.containment.options.probe) this.tasks.containment.pause();
+      else this.tasks.containment.fatal(error, {
         subsystem: "persistence",
         ...(missionId ? { missionId } : {}),
       });

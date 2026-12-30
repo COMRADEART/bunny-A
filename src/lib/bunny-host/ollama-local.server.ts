@@ -160,6 +160,7 @@ export async function streamLocalChat(input: { base: string; model: string; mess
       const lines = buffer.split("\n");
       buffer = lines.pop()!;
       for (const line of lines) take(line);
+      if (buffer.length > 500_000 || text.length > 4_000_000) throw new Error("The model's answer was far too long and was stopped.");
       if (think === "minimal" && !text && thought > CIRCLES) return { text, truncated: false, outputTokens: Math.ceil(thought / 3), model: input.model, looped: true };
       if (text.length - looked < 400) continue;
       looked = text.length;
