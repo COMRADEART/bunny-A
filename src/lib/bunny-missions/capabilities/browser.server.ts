@@ -61,6 +61,8 @@ export class BrowserCapability implements CapabilityAdapter {
   /** The site each tab was on after Bunny's own last step there. A page can go elsewhere by itself afterwards. */
   private sites = new Map<string, string>();
   private wanted = new Set<PwPage>();
+  /** Pages that Bunny opened. Any other one was opened by a website. */
+  private opened = new WeakSet<PwPage>();
   /** The owner's view of the work, and whose work it is when no Mission is named. */
   live: BrowserLive | null; owner: LiveOwner | null;
   asyncFailure:SafeError|null=null;
@@ -125,7 +127,7 @@ export class BrowserCapability implements CapabilityAdapter {
           });
           for (const page of context.pages()) await page.close().catch(() => {});
           // Pages that a site opens by itself are in no step and no list, and would go on working unseen.
-          context.on("page", (page) => { void Promise.allSettled([...this.acquiring]).then(() => { if (![...this.tabs.values()].includes(page)) return page.close(); }).catch(() => undefined); });
+          context.on("page", (page) => { void Promise.allSettled([...this.acquiring]).then(() => { if (!this.opened.has(page)) return page.close(); }).catch(() => undefined); });
           this.context = context; return context;
         } catch (error) {
           // A browser may have launched before route setup failed; do not lose ownership of it.
@@ -146,7 +148,7 @@ export class BrowserCapability implements CapabilityAdapter {
       if (id && this.owners.get(id) === who && this.tabs.has(id) && !this.tabs.get(id)!.isClosed()) { this.current = id; this.own.set(who, id); return { id, page: this.tabs.get(id)! }; }
       if (typeof tabId === "string" && tabId) throw new Error(`Unknown or closed tab ${tabId}.`);
       if (this.network.allowedOrigins && this.tabs.size >= 3) throw new Error("Mission tab limit reached.");
-      const page = await within(context.newPage(), TAB_MS, "The browser did not open a tab in time.", (late) => void late.close().catch(() => undefined));
+      const page = await this.newPage(context);
       const created = crypto.randomUUID().slice(0, 8);
       // A file that no step asked for is not taken.
       page.on("download", (download) => { if (!this.wanted.has(page)) void download.cancel().catch(() => undefined); });
@@ -155,6 +157,18 @@ export class BrowserCapability implements CapabilityAdapter {
     this.acquiring.add(acquiring);
     void acquiring.then(() => this.acquiring.delete(acquiring), () => this.acquiring.delete(acquiring));
     return acquiring;
+  }
+  private async newPage(context: PwContext): Promise<PwPage> {
+    const page = await within(context.newPage(), TAB_MS, "The browser did not open a tab in time.", (late) => void late.close().catch(() => undefined));
+    this.opened.add(page);
+    return page;
+  }
+  /** A page in no list, for a caller that closes it itself. */
+  ownPage(): Promise<PwPage> {
+    const opening = (async () => this.newPage(await this.ensure()))();
+    this.acquiring.add(opening);
+    void opening.then(() => this.acquiring.delete(opening), () => this.acquiring.delete(opening));
+    return opening;
   }
   private forget(id: string) {
     const who = this.owners.get(id);

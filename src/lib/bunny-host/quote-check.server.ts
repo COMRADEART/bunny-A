@@ -72,7 +72,7 @@ export function pageReader(options: { allowLoopback?: boolean } = {}): PageReade
     async read(url, signal) {
       signal.throwIfAborted();
       const address = safeUrl(url, options.allowLoopback).toString();
-      const page = await (await browser().ensure()).newPage();
+      const page = await browser().ownPage();
       const stop = () => void page.close().catch(() => undefined);
       signal.addEventListener("abort", stop, { once: true });
       const saved = page.waitForEvent("download", { timeout: 25_000 }).catch(() => null);

@@ -52,11 +52,14 @@ export class HostDatabase {
     if (!eventColumns.has("mission_id")) this.db.exec("ALTER TABLE events ADD COLUMN mission_id TEXT");
     this.db.exec("CREATE INDEX IF NOT EXISTS events_mission ON events(mission_id, sequence)");
   }
-  /** Records that no longer read as JSON, by table. They would stop the start or the whole view, so they are kept apart. */
+  /**
+   * Records that no longer read as JSON, by table. They would stop the start or the whole view, so they are kept apart.
+   * Only tables that hold content: a damaged permission, grant or checkpoint stays where it is and goes on stopping the work.
+   */
   damaged: { table: string; rows: number }[] = [];
   private setAside() {
     const named = (sql: string) => (this.db.prepare(sql).all() as { name: string }[]).map((row) => row.name);
-    const tables = named("SELECT name FROM sqlite_master WHERE type='table'").filter((name) => /^[a-z_]+$/.test(name) && !["tasks", "damaged_records"].includes(name) && named(`PRAGMA table_info(${name})`).includes("record"));
+    const tables = named("SELECT name FROM sqlite_master WHERE type='table'").filter((name) => ["projects", "policies", "skill_versions", "inbox_events", "missions", "mission_steps", "agents"].includes(name));
     const bad = tables.filter((name) => this.db.prepare(`SELECT 1 FROM ${name} WHERE NOT json_valid(record) LIMIT 1`).get());
     if (!bad.length) return;
     this.db.exec("CREATE TABLE IF NOT EXISTS damaged_records(source TEXT NOT NULL, at INTEGER NOT NULL, content TEXT NOT NULL); PRAGMA foreign_keys=OFF;");
@@ -69,6 +72,8 @@ export class HostDatabase {
       this.db.exec("BEGIN IMMEDIATE");
       // A Mission without one of its steps could look finished, so it goes as a whole.
       if (bad.includes("mission_steps") && tables.includes("missions")) move("missions", "id IN (SELECT mission_id FROM mission_steps WHERE NOT json_valid(record))");
+      // The work of an agent that cannot be read does not go on without it.
+      if (bad.includes("agents") && tables.includes("missions")) move("missions", "id IN (SELECT mission_id FROM agents WHERE NOT json_valid(record))");
       for (const name of bad) move(name, "NOT json_valid(record)");
       this.db.exec("COMMIT");
     } catch (error) { this.damaged = []; try { this.db.exec("ROLLBACK"); } catch { /* the first error counts */ } throw error; }
