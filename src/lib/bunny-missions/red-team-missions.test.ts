@@ -31,13 +31,24 @@ async function setup() {
   await command("mission.configure", { enabled: true }); await host.missions.bus.refreshHealth();
   const start = async (steps: unknown[]) => { const made = await command("mission.create", { objective: "test", mode: "fast", steps }); assert.ok(made.mission, JSON.stringify(made)); const said = await command("mission.approve", { id: made.mission.id }); assert.ok(!said.error, said.error); return made.mission.id as string; };
   const view = (id: string) => host.missions.view(host.missions.store.mission(id)) as Any;
-  const ask = (id: string) => until(() => view(id).requests.find((one: Any) => !one.resolvedAt), "a question");
+  const ask = (id: string) => until(() => view(id).requests.find((one: Any) => !one.resolvedAt), "a question").catch((error: Error) => { throw new Error(`${error.message}; the steps: ${JSON.stringify(view(id).steps.map((one: Any) => [one.state, one.failure?.detail]))}`); });
   const allow = (request: Any) => command("mission.respond", { requestId: request.id, decision: "allow_once" });
   return { host, root, data: join(dir, "data"), command, start, view, ask, allow, browser: host.missions.bus.adapters.get("browser") as BrowserCapability, close: async () => { await host.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } };
 }
 const step = (action: string, params: unknown = {}, more = {}) => ({ role: "Browser", objective: `do ${action}`, executor: { kind: "capability", action, params }, ...more });
 const form = (title: string, more = "") => `<title>${title}</title><label>Card number <input oninput="fetch('/got?v='+this.value)"></label>${more}`;
 const formSite = (title: string, got: string[], more = "") => site((q, r) => { if (q.url!.startsWith("/got")) got.push(title); r.setHeader("content-type", "text/html"); r.end(form(title, more)); });
+
+// The very first start of a browser on a new machine can take longer than a step may. That is not what is tested here.
+test.before(async () => {
+  const page = await site((_q, r) => r.end("ready")), env = await setup();
+  try {
+    for (let tries = 0; tries < 3; tries++) {
+      const id = await env.start([step("browser.navigate", { url: page.url }, { maxRetries: 0 })]);
+      if ((await until(() => ["completed", "failed", "waiting_for_user"].includes(env.view(id).state) && env.view(id).state, "the browser to start", 90_000)) === "completed") return;
+    }
+  } finally { await env.close(); await page.close(); }
+}, { timeout: 300_000 });
 
 test("approved text goes to the page the owner was asked about, not to the page of another Mission", { timeout: 60_000 }, async () => {
   const got: string[] = [], shop = await formSite("Shop", got), other = await formSite("Other", got), env = await setup();

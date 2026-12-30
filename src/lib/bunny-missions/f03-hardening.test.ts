@@ -197,6 +197,7 @@ test("F03-L3: Replan ends the replaced steps' unused one-time answers (WITHDRAWN
     const ask = openRequests(env, view.id).find((request) => request.action === "filesystem.write")!;
     const step = stepsOf(env, view.id)[0];
     env.missions.store.saveStep({ ...step, approvedOnce: { requestId: ask.id, action: "filesystem.write" } });
+    await until(() => env.missions.mission(view.id).state !== "running", "the Mission waits"); // written just after the question
     await env.missions.replan(view.id, "workstation");
     assert.equal(env.missions.store.request(ask.id).lifecycle?.state, "WITHDRAWN");
     assert.equal(existsSync(join(env.root, "replanned.md")), false);
@@ -274,6 +275,7 @@ test("F03-R1-7: Replan withdraws unused answers but never rewrites a completed s
     env.missions.store.saveStep({ ...done, approvedOnce: { requestId: first.id, action: "filesystem.write" } });
     const waiting = stepsOf(env, view.id).find((step) => step.id !== done.id)!;
     env.missions.store.saveStep({ ...waiting, approvedOnce: { requestId: second.id, action: "filesystem.write" } });
+    await until(() => env.missions.mission(view.id).state !== "running", "the Mission waits"); // written just after the question
     await env.missions.replan(view.id, "workstation");
     assert.equal(env.missions.store.request(first.id).lifecycle?.state, "CONSUMED", "completed history is kept");
     assert.equal(env.missions.store.request(second.id).lifecycle?.state, "WITHDRAWN");
