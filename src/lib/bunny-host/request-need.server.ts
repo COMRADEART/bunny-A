@@ -40,11 +40,25 @@ const LIVE_FACTS = [
   `(?:when|what time) (?:does|will) ${VENUE} (?:open|close) ${DAY}`,
 ].map((form) => new RegExp(`^${form}[?.!]{0,3}$`, "iu"));
 const NOT_PUBLIC = /\b(?:my|our|your|his|her|their|this (?!morning|afternoon|evening|weekend)|that|photos?|images?|pictures?|apps?|plugins?|extensions?|files?|folders?|games?|novels?|story|stories|movies?|fictional|simulated|virtual|local)\b/i;
-const asksTodaysPriceOrHours = (text: string) => text.length <= 160 && !NOT_PUBLIC.test(text) && LIVE_FACTS.some((form) => form.test(text));
+const PERSONAL = /\b(?:mine|surgery|operation|treat(?:ment|ing)|therapy|diagnos\w+|divorce|custody|salary|wages?|accounts?|debts?|loan|mortgage)\b/i;
+const PRIVATE_CONTEXT = /\b(?:key[ -]?stores?|keychains?|password (?:vaults?|managers?)|pull requests?|merge requests?|repositories|repository|servers?|sockets?|databases?|timesheets?|payroll|invoices?|positions?|job applications?|vacancies|weddings?|babysitters?|named|owes?)\b/i;
+const SECOND_REQUEST = /(?:[,;.!?]|\b(?:and|then|also)\b)\s*(?:then\s+)?(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:e-?mail|send|text|call|message|book|reserve|buy|order|pay|share|forward|post)\b/i;
+const DECLINES_SEARCH = /\b(?:from memory|no (?:web|online|search|research)|without (?:searching|browsing|looking)|(?:do not|don['’]t|never) (?:search|browse|look up))\b/i;
+
+// Apply to both model votes as well as the fast path. A public price in a request to
+// contact someone is not permission to offer their name as part of a research query.
+function keepLocal(text: string) {
+  return FOR_ONE_DAY.test(text) && OPEN_OR_PRICED.test(text) && (
+    NOT_PUBLIC.test(text) || PERSONAL.test(text) || PRIVATE_CONTEXT.test(text) ||
+    DECLINES_SEARCH.test(text) || SECOND_REQUEST.test(text) || ALSO_AN_ACTION.test(text)
+  );
+}
+
+const asksTodaysPriceOrHours = (text: string) => text.length <= 160 && !keepLocal(text) && LIVE_FACTS.some((form) => form.test(text));
 
 /** Whether something is open or what it costs on one day: too loose for Research, but the sorter has to see it. */
 const FOR_ONE_DAY = new RegExp(`\\b${DAY}\\b`, "i");
-const OPEN_OR_PRICED = /\b(?:open|opens|closed?|closes|hours|tickets?|admission|fees?|prices?|costs?)\b/i;
+const OPEN_OR_PRICED = /\b(?:open|opens|closed?|closes|hours|tickets?|admission|fees?|fares?|day pass(?:es)?|prices?|costs?)\b/i;
 
 // Narrow, explicit requests can be offered even if the local model is unavailable.
 // A mention in the middle of a sentence is not enough. Neither route grants permission.
@@ -112,7 +126,6 @@ const ONE_DAY_KINDS = ["sight", "business", "transport", "market", "person", "so
 const PUBLIC_KINDS: readonly string[] = ["sight", "business", "transport", "market"];
 /** The owner wants several places read, or means "open" as in open source: the first reply counts. */
 const ASKS_TO_SEARCH = /\b(?:sources?|studies|reports?|citations|compare|find|search|look up|research|articles?|news|analysts?|experts|open[- ](?:models?|weights?|data|standards?))\b/i;
-const PERSONAL = /\b(?:mine|surgery|operation|treat(?:ment|ing)|therapy|diagnos\w+|divorce|custody|salary|wages?|accounts?|debts?|loan|mortgage)\b/i;
 /** One plain question: no second wish, nothing the owner said, and no word against searching. */
 const PLAIN_QUESTION = /^(?:what|when|how much|is|are|does|do|will)\b(?!.*(?:,|\b(?:and|i|me|we|no|not|without|memory)\b))/i;
 const oneDayQuestion = (text: string) => text.length <= 200 && FOR_ONE_DAY.test(text) && OPEN_OR_PRICED.test(text) && !MULTIPLE_SENTENCES.test(text) && !ASKS_TO_SEARCH.test(text);
@@ -166,10 +179,11 @@ export async function decideNeed(input: Question): Promise<Decision> {
   const leans = !!input.before && leansOnChat(input.text);
   const said = await choose(input, RULES, "needs", KINDS, leans);
   let needs = said === "told" ? "answer" : said;
-  if ((needs === "answer" || needs === "research") && !leans && oneDayQuestion(input.text.trim())) {
+  if ((needs === "answer" || needs === "research") && keepLocal(input.text)) needs = "answer";
+  else if ((needs === "answer" || needs === "research") && !leans && oneDayQuestion(input.text.trim())) {
     const about = await choose(input, ONE_DAY_RULES, "about", ONE_DAY_KINDS, false);
     if (about && !PUBLIC_KINDS.includes(about)) needs = "answer";
-    else if (about && PLAIN_QUESTION.test(input.text.trim()) && !NOT_PUBLIC.test(input.text) && !PERSONAL.test(input.text)) needs = "research";
+    else if (about && PLAIN_QUESTION.test(input.text.trim())) needs = "research";
   }
   return needs ? { needs, by: "model", leans } : { needs: "answer", by: "unsure", leans };
 }

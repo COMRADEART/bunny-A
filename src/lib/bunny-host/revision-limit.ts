@@ -77,10 +77,50 @@ export function revisionLimit(
     const sourceWords = source ? wordCount(source) : 0;
     const sparse = Boolean(strict && prose && sourceWords < min);
     const plan = sparse
-      ? `Write ${min} to ${max} words, about ${target}. Give each fact its own full, separate sentence, including each thing that is missing. Name the subject in the first sentence. Keep what was decided apart from what is still open.`
+      ? `Write ${min} to ${max} words, about ${target}. Give each fact its own full, separate sentence, including each thing that is missing. Name the subject in the first sentence. State the decision and the unresolved issue directly. Keep negations with their original facts. Do not comment on the summary or its structure.`
       : prose
         ? `Write about ${sentences} full sentences of ${Math.round(target / sentences)} words each.`
         : `Write just the requested text. Target ${target} words, minimum ${min}, maximum ${max}.`;
+    const negative = sparse ? negativeFacts(source) : "";
+    // "There are no dates" may be restated as "The project has no dates".
+    // If the notes do name a possessor, preserve it instead.
+    const implicit =
+      sparse &&
+      /\bthere (?:are|is|were|was) no\b/i.test(source) &&
+      !/\b(?:has|have|had) no\b/i.test(source)
+        ? contentWords(source)
+        : undefined;
+    // A model may finish a complete draft with a stock remark just to reach the
+    // minimum. Only consider the prefix if every original content word survives.
+    const beforeClosing = (text: string) => {
+      if (!sparse) return;
+      const lines = text.trim().split(/(?<=[.!?])\s+/);
+      const original = lines.length;
+      while (lines.length > 1 && isRecap(lines.at(-1)!)) lines.pop();
+      if (lines.length === original) return;
+      const rest = lines.join(" ");
+      const kept = contentWords(rest);
+      if ([...contentWords(source)].every((word) => kept.has(word))) return rest;
+    };
+    const sparseProblem = (text: string) => {
+      if (!sparse) return;
+      if (negativeFacts(text, implicit) !== negative)
+        return "Keep each negation on the original subject and fact. Copy the negative wording from the notes.";
+      const urgency = /\b(?:urgent(?:ly)?|immediate(?:ly)?|asap|requires? attention|right away)\b/i;
+      if (urgency.test(text) && !urgency.test(source))
+        return "Remove any suggestion of urgency. Keep only what the notes say.";
+      const commentary =
+        /\b(?:this summary|the word count|word limit|requested length|removing filler|original negations)\b/i;
+      if ((commentary.test(text) && !commentary.test(source)) || beforeClosing(text))
+        return "Remove commentary about the summary and its length. Give only the facts.";
+      const clauses = text
+        .toLowerCase()
+        .split(/[.!?;]+|,\s+(?=with\b)/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      if (new Set(clauses).size < clauses.length)
+        return "Do not repeat sentences. State each fact once.";
+    };
     const problem = (text: string) => {
       const count = wordCount(text);
       const issues: string[] = [];
@@ -100,6 +140,8 @@ export function revisionLimit(
         );
       }
       if (digits && numbers(text).join("|") !== values.join("|")) issues.push(digits);
+      const mismatch = sparseProblem(text);
+      if (mismatch) issues.push(mismatch);
       if (strict) {
         const extra = unsupportedPurpose(text, source);
         if (extra)
@@ -117,6 +159,8 @@ export function revisionLimit(
       problem,
       /** Drops one sentence with no word of the source, no figure and no negation, when the rest holds every word of the source and fits. */
       withoutFiller(text: string) {
+        const prefix = beforeClosing(text);
+        if (prefix && !problem(prefix)) return prefix;
         if (!sparse || wordCount(text) <= max) return;
         const said = text.trim().split(/(?<=[.!?])\s+/);
         const facts = contentWords(source);
@@ -131,17 +175,18 @@ export function revisionLimit(
         }
       },
       /** When no draft fits, a correct answer that is only too short is still worth more than an error. */
-      shortfall(text: string) {
+      shortfall(draft: string) {
+        const text = beforeClosing(draft) ?? draft;
         const count = wordCount(text);
         if (!sparse || count >= min) return;
         // Most of what the notes say has to be there. This compares words and does not prove the text right.
         const facts = contentWords(source);
         const said = contentWords(text);
         if ([...facts].filter((word) => said.has(word)).length < facts.size * 0.7) return;
-        if (NEGATION.test(source) !== NEGATION.test(text)) return;
+        if (sparseProblem(text)) return;
         if (digits && numbers(text).join("|") !== values.join("|")) return;
         if (unsupportedPurpose(text, source)) return;
-        return { count, note: SHORTFALL_NOTE };
+        return { count, text: text.trim(), note: SHORTFALL_NOTE };
       },
     };
   }
@@ -150,6 +195,14 @@ export function revisionLimit(
   if (!max) return;
   const expected = keepNumbers ? numbers(source) : [];
   const details = command + " " + directives;
+  // Only infer a material and item from an unambiguous short noun phrase
+  // after the sole quantity. Do not impose it on ordinary shortening.
+  const item =
+    expected.length === 1 && /\bmaterials?\b/i.test(details) && /\bitems?\b/i.test(details)
+      ? /\b\d+\s+([\p{L}-]+)\s+([\p{L}-]+)(?=[.,;:]|\s*$)/u.exec(source)
+      : null;
+  const required = item ? contentWords(item[0].replace(/^\d+\s+/, "")) : undefined;
+  const retain = item && required?.size === 2 ? " Keep the phrase " + item[0] + "." : "";
   const issue = /\b(?:open|unresolved|pending) (?:issues?|questions?|items?)\b/i.test(details);
   const guidance =
     issue &&
@@ -160,13 +213,17 @@ export function revisionLimit(
     max,
     shortfall: undefined,
     withoutFiller: undefined,
-    instruction: `Return only the revision, at most ${max} words. Aim for ${Math.max(1, Math.floor(max * 0.7))} words. Use the original key terms for the facts and open issues the user asked to retain. Remove filler and secondary details. Do not add assumptions, numbers or a preamble.${guidance}`,
+    instruction: `Return only the revision, at most ${max} words. Aim for ${Math.max(1, Math.floor(max * 0.7))} words. Use the original key terms for the facts and open issues the user asked to retain. Remove filler and secondary details. Do not add assumptions, numbers or a preamble.${guidance}${retain}`,
     problem(text: string): string | undefined {
       const count = wordCount(text);
       if (!count || count > max)
         return `The last revision had ${count} words. Use telegram style, without filler. Keep only requested details. Target ${Math.max(1, Math.floor(max * 0.55))} words.`;
       if (expected.length && numbers(text).join("|") !== expected.join("|"))
         return "Preserve the original numbers exactly, with no additional numbers.";
+      if (retain && required) {
+        const said = contentWords(text);
+        if (![...required].every((word) => said.has(word))) return retain.trim();
+      }
     },
   };
 }
@@ -182,6 +239,65 @@ function contentWords(text: string) {
   return new Set(words.filter((word) => word.length > 1 && !FUNCTION_WORDS.has(word)));
 }
 
+// Whole closing remarks only. A line mentioning a figure, a person or
+// anything beyond these generic descriptions must stay for validation.
+function isRecap(line: string) {
+  const text = line.replace(/[.!]$/, "");
+  return (
+    /^(?:these|those) (?:missing )?(?:details|items|facts) (?:persist|remain(?: open| unresolved)?)(?: issues| without (?:further (?:specification|information)|resolution))?$/i.test(text) ||
+    /^the decision stands (?:as stated without further elaboration|(?:but|while) (?:financial |scheduling |and |execution |specific |the )*details (?:are|remain) missing)$/i.test(text) ||
+    /^the (?:issue|matter|agreement|decision) lacks specific (?:completion )?timelines(?: (?:or|and) responsible (?:individuals|parties))?$/i.test(text) ||
+    /^all facts are presented exactly as supplied$/i.test(text)
+  );
+}
+
+// A single "not" in both texts says nothing about which fact was denied.
+// For short English notes compare local wording, allowing reordered clauses,
+// contractions and "no A or B" split into "no A" and "no B". This is a
+// conservative retry signal, not a general entailment check.
+function negativeFacts(text: string, implicit?: ReadonlySet<string>) {
+  if (!NEGATION.test(text)) return "";
+  const facts = new Set<string>();
+  const normalized = text.toLowerCase().replace(/\b(?:\w+n['’]t|cannot)\b/g, "not");
+  for (const clause of normalized.split(/[.!?;,:]|\b(?:but|while|whereas)\b/)) {
+    const tokens = clause.match(/[\p{L}\d]+/gu) ?? [];
+    for (const [index, token] of tokens.entries()) {
+      // Possession changes the meaning even if the missing object stays the same.
+      if (
+        token === "no" &&
+        /^(?:has|have|had)$/.test(tokens[index - 1] ?? "") &&
+        !implicit?.has(tokens[index - 2] ?? "")
+      )
+        facts.add([tokens[index - 2], "has no", tokens[index + 1]].join(" "));
+    }
+    const words = tokens.filter(
+      (word) =>
+        (word === "or" || !FUNCTION_WORDS.has(word)) &&
+        !/^(?:do|does|did|can|could|would|should|yet|also)$/.test(word),
+    );
+    for (const [i, word] of words.entries()) {
+      if (!NEGATION.test(word)) continue;
+      const next = words[i + 1] ?? "";
+      if (word === "no" || word === "without" || word === "neither") {
+        let j = i;
+        do {
+          j++;
+          if (
+            /^(?:assigned|designated|specific|confirmed|named)$/.test(words[j] ?? "") &&
+            words[j + 1]
+          )
+            j++;
+          facts.add("no " + (words[j] ?? ""));
+          j++;
+        } while (words[j] === "or" || words[j] === "nor");
+      } else if (word !== "nor") {
+        facts.add([words[i - 1] ?? "", word, next].join(" "));
+      }
+    }
+  }
+  return [...facts].sort().join("|");
+}
+
 function wordCount(text: string) {
   return text.match(/\S+/g)?.length ?? 0;
 }
@@ -195,7 +311,7 @@ function numbers(text: string) {
 function unsupportedPurpose(draft: string, source: string) {
   const words = new Set(source.toLowerCase().match(/[a-z]+/g));
   for (const match of draft.matchAll(
-    /\b(?:for (?:the|an?|their|its)|in order to|to(?= [a-z]+ (?:the|an?|their|its) )) ([a-z]+)(?: ([a-z]+))?/gi,
+    /\b(?:for (?:the|an?|their|its)|for(?= (?:purchase|sale|resale|[a-z]+ purposes?)\b)|in order to|to(?= [a-z]+ (?:the|an?|their|its) )) ([a-z]+)(?: ([a-z]+))?/gi,
   )) {
     const head = match[1]!.toLowerCase();
     if (

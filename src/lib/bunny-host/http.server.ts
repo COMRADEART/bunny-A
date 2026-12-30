@@ -1264,7 +1264,7 @@ async function openHost(
       if (trimmed) return { ...payload, message: { ...payload.message, content: trimmed }, prompt_eval_count: promptTokens, eval_count: outputTokens };
       const short = payload.done_reason === "length" ? undefined : input.revision?.shortfall?.(draft);
       if (short && short.count > (nearest?.count ?? 0)) {
-        nearest = { count: short.count, answer: { ...payload, message: { ...payload.message, content: `${draft.trim()}\n\n${short.note}` } } };
+        nearest = { count: short.count, answer: { ...payload, message: { ...payload.message, content: `${short.text}\n\n${short.note}` } } };
       }
       feedback = problem ?? "Finish the revision without truncation.";
     }

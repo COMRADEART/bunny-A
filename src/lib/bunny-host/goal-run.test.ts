@@ -914,3 +914,35 @@ test("goal: pause after an unchanged failed page repair, resume with corrected c
     assert.match(inFolder(r.files,paused.folder,"index.html")!,/fixed/);
   } finally {await r.clean();}
 });
+
+const meanReport = {
+  goal: "Use from-chat.md to write a short Markdown report in result.md. Include both labels and one line beginning Total: followed by the result. Operation: average the two numbers.",
+  seed: "Reading. East: 24. West: 12.",
+};
+const correct = "# Reading\nEast: 24\nWest: 12\nTotal: 18";
+
+test("goal: a stalled report repair gets one focused attempt, never another round or a false success", async () => {
+  let reviews = 0;
+  const r = rig(ask => ask.kind === "plan" ? plan("report") : ask.kind === "review"
+    ? verdict(false, "Polish layout " + ++reviews, "Add extra examples") : file("result.md", correct));
+  try {
+    const run = await r.until(r.engine.start(meanReport).id, "paused");
+    assert.equal(reviews, 2);
+    assert.equal(r.asks.filter(a => a.kind === "step").length, 2);
+    assert.match(run.reason!, /unchanged/i);
+    assert.equal(inFolder(r.files, run.folder, "result.md"), correct + "\n");
+  } finally { await r.clean(); }
+});
+
+test("goal: verified arithmetic still needs a review and a missing label can be repaired", async () => {
+  let reviews = 0;
+  const r = rig(ask => ask.kind === "plan" ? plan("report") : ask.kind === "review"
+    ? ++reviews === 1 ? verdict(false, "Include missing West label") : verdict(true)
+    : file("result.md", reviews ? correct : "# Reading\nEast: 24\nTotal: 18"));
+  try {
+    const run = await r.until(r.engine.start(meanReport).id, "completed");
+    assert.equal(reviews, 2);
+    assert.equal(inFolder(r.files, run.folder, "result.md"), correct + "\n");
+    assert.match(r.asks.find(a => a.kind === "review")!.prompt, /verified.*Total: 18/i);
+  } finally { await r.clean(); }
+});

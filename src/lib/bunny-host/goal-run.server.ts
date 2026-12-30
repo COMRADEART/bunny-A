@@ -725,13 +725,16 @@ export class GoalEngine {
   }
 
   private async work(run: GoalRun, signal: AbortSignal) {
+    // A resume starts a new attempt. Within one attempt, do not chase renamed
+    // fixes for a report we already tried to repair in exactly this state.
+    const reviewedReports = new Set<string>();
     for (;;) {
       signal.throwIfAborted();
       if (run.activeMs >= run.limitMs) throw new Error(`The time limit of ${run.limitMs < 3_600_000 ? `${Math.round(run.limitMs / 60_000)} minutes` : `${Math.round(run.limitMs / 3_600_000)} hours`} was reached. Continue to give it more.`);
       const next = run.steps.find((step) => step.state === "pending");
       if (!run.steps.some((step) => !step.title.startsWith("Your note: "))) await this.plan(run, signal);
       else if (next) await this.step(run, next, signal);
-      else if (await this.review(run, signal)) return;
+      else if (await this.review(run, signal, reviewedReports)) return;
     }
   }
 
@@ -1149,7 +1152,7 @@ export class GoalEngine {
     return { id: randomUUID(), title: clip(`Repair: ${wrong[0]!.expected}`, 120), detail: `The page was used in a real browser and did not do what the goal asks:\n${wrong.map((check) => `- ${log[check.line - 1]}\n  expected: ${clip(String(check.expected), 300)}\n  happened: ${clip(String(check.happened), 300)}`).join("\n")}\nFind the cause in the code and correct it. If the code already does this correctly, reply with the NOTES block only.`, files: [...this.ownFiles(run).keys()].slice(0, 8), state: "pending", note: null, check: true };
   }
   /** True when the goal is met. Otherwise the missing work has become new steps. */
-  private async review(run: GoalRun, signal: AbortSignal): Promise<boolean> {
+  private async review(run: GoalRun, signal: AbortSignal, reviewedReports: Set<string>): Promise<boolean> {
     run.activity = "Checking the result against the goal";
     this.update(run, "goal.review", `Reviewing: ${clip(run.goal, 80)}`);
     const files = this.contents(run), needsMarkdown = markdownUpdate(run, files);
@@ -1179,14 +1182,27 @@ export class GoalEngine {
     for (const [name, content] of files) certain.push(...(await checkFile(name, content)));
     const model = this.modelFor(run, "review");
     const { reply, fit } = await this.window(model, signal), memory = await this.recall(run, model, signal);
-    const task = `TASK:\nCheck the files above strictly against the goal, as the owner would. ${certain.length ? `These problems are certain:\n${certain.slice(0, 12).map((item) => `- ${item}`).join("\n")}\n` : ""}Set complete to true only if everything asked for is there, works together and is finished well. Otherwise list 1 to 6 steps that fix the most important gaps, naming the files. In summary, say in at most 3 sentences what exists now and what is missing.`;
-    const answer = await this.askJson<{ complete?: unknown; summary?: unknown; steps?: unknown }>(run, model, fit((chars) => `${this.brief(run, memory, chars - task.length, [])}\n\n${task}`), signal, Math.min(reply, 3000), REVIEW_SCHEMA, (value) => typeof value.complete === "boolean");
+    const report = needsMarkdown && calculation;
+    const scope = report
+      ? (problem ? "" : 'The result line in ' + report.target + ' is verified: "' + report.expected + '". ') +
+        "Check the requested headings, original data and remaining explicit requirements. Do not request extra explanations, styling, files or another calculation unless required by the goal. If complete, return no steps. Otherwise give one concrete correction for the missing requirement."
+      : "Otherwise list 1 to 6 steps that fix the most important gaps, naming the files.";
+    const task = `TASK:\nCheck the files above strictly against the goal, as the owner would. ${certain.length ? `These problems are certain:\n${certain.slice(0, 12).map((item) => `- ${item}`).join("\n")}\n` : ""}Set complete to true only if everything asked for is there, works together and is finished well. ${scope} In summary, say in at most 3 sentences what exists now and what is missing.`;
+    const answer = await this.askJson<{ complete?: unknown; summary?: unknown; steps?: unknown }>(run, model, fit((chars) => `${this.brief(run, memory, chars - task.length, [])}\n\n${task}`), signal, Math.min(reply, report ? 600 : 3000), REVIEW_SCHEMA, (value) => typeof value.complete === "boolean");
     const summary = clip(typeof answer.summary === "string" ? answer.summary.trim() : "", 800);
     // Work already done twice under the same name is not worth a third time, nor a fourth time in other words ("every hero" is never reached), and looking again is what this review does.
     const proposed = this.toSteps(answer.steps).slice(0, 6);
     const done = (step: GoalStep, same: (a: string, b: string) => boolean) => run.steps.filter((old) => old.state === "done" && same(old.title, step.title)).length;
     let steps = proposed.filter((step) => !onlyLooks(step.title) && done(step, sameWork) < 2 && done(step, sameAim) < 3);
-    const complete = !certain.length && (answer.complete === true || (proposed.length > 0 && !steps.length));
+    const complete = !certain.length && (answer.complete === true || (!report && proposed.length > 0 && !steps.length));
+    if (report && !complete) {
+      // Preserve any owner note that arrived while the reviewer was thinking.
+      if (run.steps.some(step => step.state === "pending")) return false;
+      const state = createHash("sha256").update(JSON.stringify([run.guidance, [...files].sort(([a], [b]) => a.localeCompare(b))])).digest("hex");
+      if (reviewedReports.has(state)) throw new Error("Paused: the report is unchanged after a correction. Check the saved files or add a note to continue.");
+      reviewedReports.add(state);
+      steps = steps.slice(0, 1);
+    }
     if (!complete && !steps.length) steps = this.toSteps([{ title: "Fix remaining problems", detail: certain.join("\n") || `Finish what is missing: ${summary}`, files: [...files.keys()].slice(0, 4) }]);
     if (!complete && last) throw new Error(`Paused after ${GOAL_LIMITS.rounds} rounds of improvement. ${certain[0] ?? summary}`);
     run.round++;

@@ -214,6 +214,9 @@ test("a price or hours on one day: a second question tells public places from pr
   const ask = async (text: string, before: typeof shop | null = null) => { env.asked.length = 0; return (await decideNeed({ text, before, base: env.base, model: "m", context: null, signal })).needs; };
   try {
     for (about of ["sight", "business", "transport", "market"]) assert.equal(await ask("Is the Uffizi Gallery open tomorrow?"), "research", about);
+    about = "transport";
+    for (const text of ["What is the fare for the airport bus in Lisbon today?", "How much is a day pass for the Berlin U-Bahn today?"])
+      assert.equal(await ask(text), "research", text);
     first = "research";
     for (about of ["person", "software", "fiction", "own", "task"]) assert.equal(await ask("How much does the wedding of Lena cost now?"), "answer", about);
     // Not one plain question, or the owner's own: the model's "public" alone never sends it to Research.
@@ -227,5 +230,28 @@ test("a price or hours on one day: a second question tells public places from pr
     for (const text of ["Find independent articles on ticket fees today", "What are analysts saying about closing prices on Wall Street today?", "What open models are the best now?"]) assert.equal(await ask(text), "research", text);
     // Without a usable second reply the first one counts.
     first = "research"; about = "nonsense"; assert.equal(await ask("Is the Uffizi Gallery open tomorrow?"), "research");
+  } finally { env.close(); }
+});
+
+test("private and mixed price or hours questions stay local even if both model votes say public", async () => {
+  let needs = "research";
+  const env = await ollama(body => JSON.stringify(body.format.properties.about ? { about: "business" } : { needs }));
+  const ask = async (text: string, before: typeof shop | null = null) =>
+    (await decideNeed({ text, before, base: env.base, model: "m", context: null, signal })).needs;
+  try {
+    for (const text of [
+      "Is the key store closed now?", "Is the password vault open today?",
+      "Is my bank account closed now?", "What is the cost of Leila's surgery today?",
+      "What is the price of gold today and email Anna Miller the total",
+      "Check whether the Tate Modern is open tonight and book two seats",
+      "Is the museum open today? Then send the hours to Chris.",
+      "What is the price of gold today, no web search please",
+      "Is the account with the pharmacy closed now?",
+    ]) assert.equal(await ask(text), "answer", text);
+    assert.equal(await ask("Is our museum open this afternoon?", shop), "answer");
+    assert.equal(await ask("What are the opening hours of the Prado Museum tomorrow?"), "research");
+    assert.equal(await ask("Is the furniture store open now?"), "research");
+    needs = "work";
+    assert.equal(await ask("Check today's prices and save the result to my file."), "work");
   } finally { env.close(); }
 });

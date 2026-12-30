@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { after, mock } from "node:test";
 import assert from "node:assert/strict";
 import { realpathSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -11,10 +11,33 @@ import { providerBase } from "./adapters.server.ts";
 import type { AdapterResult, HostSnapshot, ProviderAdapter } from "./contracts.ts";
 import { pageSnapshot } from "./presentation.ts";
 import type { OrchTask, ProviderId, ProviderLive } from "../orch/types.ts";
-import { probeOllama } from "../orch/exec.server.ts";
 import type { AgentSnapshot } from "./agent-types.ts";
 import { FilesystemCapability, GitCapability, TerminalCapability } from "../bunny-missions/capabilities/local.server.ts";
 import { DEVICE_ANSWER_LENGTH, DEVICE_ANSWERS, DEVICE_IDLE_MS, DEVICE_SESSION_MS, hidePaths, longTaskReplyFor, modelsStoredHere, NOCA_DEVICE_LABEL, OperationLedger, OTHER_DEVICE_REQUEST_LABEL, OTHER_LONG_TASK_LABEL, taskFor, WindowLimiter, withOwnAnswers, WORKSTATION_REQUEST_LABEL } from "./device-authority.server.ts";
+
+// A failed probe is normally treated as offline. Record attempts even when the caller catches the error.
+// Model Lab asks OLLAMA_HOST directly. Use a non-routable port and handle its listing in memory.
+const previousHost = process.env.OLLAMA_HOST;
+const fixtureHost = "http://127.0.0.1:0";
+process.env.OLLAMA_HOST = fixtureHost;
+const unexpectedProbes = new Set<string>();
+const realFetch = globalThis.fetch;
+const fetchGuard = mock.method(globalThis, "fetch", async (...args: Parameters<typeof fetch>) => {
+  const [input] = args;
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  if (url.origin === fixtureHost && url.pathname === "/api/tags") return Response.json({ models: [] });
+  if (url.origin === fixtureHost || url.port === "11434") {
+    unexpectedProbes.add(url.pathname);
+    throw new Error("Device tests must use the fixture model");
+  }
+  return realFetch(...args);
+});
+after(() => {
+  fetchGuard.mock.restore();
+  if (previousHost === undefined) delete process.env.OLLAMA_HOST;
+  else process.env.OLLAMA_HOST = previousHost;
+  assert.deepEqual([...unexpectedProbes], [], "Contacted the workstation Ollama service");
+});
 
 /**
  * M-A-3 T9: the paired-device boundary at the real Host HTTP surface, with real paired device credentials on
@@ -30,16 +53,25 @@ async function freePort() {
   await new Promise<void>((resolve) => server.close(() => resolve()));
   return port;
 }
+const localModel = "llama-test";
+const modelProbes = {
+  ollamaProbe: async () => ({ up: true, models: [localModel], remote: [] }),
+  ollamaShow: async () => ({ capabilities: ["completion"] }),
+  ollamaPs: async () => null,
+  codexLaunch: () => null,
+  codexCatalog: async () => ({ model: "none", models: [], limited: false, usageRead: false }),
+};
+const offlineProbes = { ...modelProbes, ollamaProbe: async () => ({ up: false, models: [] }) };
+
 function fakeAdapter(id: ProviderId, model: string) {
   const launched: OrchTask[] = [];
   const adapter: ProviderAdapter = {
     id,
-    // The Host model registry probes the real local Ollama listing; the fake lists the same models so routing
-    // revalidation sees a consistent provider, while every launch stays inside this fake.
-    detect: async () => {
-      const listed = id === "ollama" ? (await probeOllama()).models : [];
-      return { ...providerBase(id), installed: true, authenticated: true, availability: "ready", capabilities: id === "ollama" ? ["text"] : ["filesystem", "terminal", "text"], current_model: listed[0] ?? model, models: listed.length ? listed : [model] };
-    },
+    detect: async () => ({
+      ...providerBase(id), installed: true, authenticated: true, availability: "ready",
+      capabilities: id === "ollama" ? ["text"] : ["filesystem", "terminal", "text"],
+      current_model: model, models: [model],
+    }),
     launch: (task) => {
       launched.push(task);
       let finish!: (result: AdapterResult) => void;
@@ -59,12 +91,13 @@ async function fixture(options: { agentic?: boolean } = {}) {
   writeFileSync(join(root, "seed.txt"), "seed");
   const port = await freePort();
   const claude = fakeAdapter("claude", "claude-test");
-  const ollama = fakeAdapter("ollama", "llama-test");
+  const ollama = fakeAdapter("ollama", localModel);
   const host = await startHost({
     dataDirectory: directory,
     root,
     port,
     adapters: [claude.adapter, ollama.adapter],
+    modelProbes,
     ...(options.agentic ? { missions: { adapters: [new FilesystemCapability(), new TerminalCapability(), new GitCapability(directory)] } } : {}),
     sample: async () => ({ at: Date.now(), cpu: { utilization: null, clockMhz: null, temperatureC: null }, memory: { usedBytes: 0, availableBytes: 1, totalBytes: 1 }, gpus: [], notes: ["T9 disposable telemetry"] }),
   });
@@ -710,7 +743,7 @@ test("damaged state: one unreadable task row is reported and skipped; a damaged 
   const directory = mkdtempSync(join(realpathSync(tmpdir()), "bunny-damaged-state-"));
   const root = join(directory, "project");
   mkdirSync(root);
-  const start = async () => startHost({ dataDirectory: directory, root, port: await freePort(), adapters: [fakeAdapter("claude", "claude-test").adapter],
+  const start = async () => startHost({ dataDirectory: directory, root, port: await freePort(), modelProbes: offlineProbes, adapters: [fakeAdapter("claude", "claude-test").adapter],
     sample: async () => ({ at: Date.now(), cpu: { utilization: null, clockMhz: null, temperatureC: null }, memory: { usedBytes: 0, availableBytes: 1, totalBytes: 1 }, gpus: [], notes: ["disposable"] }) });
   try {
     let host = await start();
@@ -929,13 +962,13 @@ test("a phone still gets its answer when Bunny restarts while Ollama is closed",
     await until(async () => (await f.state(phone.token)).body.tasks.some((task) => task.id === id && task.output === "done"), "the answer");
     await f.host.close();
     const closed: ProviderAdapter = { ...f.ollama.adapter, detect: async () => ({ ...providerBase("ollama"), installed: true, availability: "offline", models: [], remoteModels: [] }) };
-    again = await startHost({ dataDirectory: f.directory, root: f.root, port: Number(new URL(f.base).port), adapters: [closed] });
+    again = await startHost({ dataDirectory: f.directory, root: f.root, port: Number(new URL(f.base).port), modelProbes: offlineProbes, adapters: [closed] });
     await until(async () => again!.manager.live().some((row) => row.id === "ollama" && row.availability === "offline"), "Ollama to be found closed");
     assert.equal((await f.state(phone.token)).body.tasks.find((task) => task.id === id)!.output, "done");
     await again.close();
     // A damaged list means that nothing is known: no answer, and no failure either.
     writeFileSync(join(f.directory, "stored-models.json"), "{");
-    again = await startHost({ dataDirectory: f.directory, root: f.root, port: Number(new URL(f.base).port), adapters: [closed] });
+    again = await startHost({ dataDirectory: f.directory, root: f.root, port: Number(new URL(f.base).port), modelProbes: offlineProbes, adapters: [closed] });
     assert.equal((await f.state(phone.token)).body.tasks.find((task) => task.id === id)!.output, "");
   } finally {
     await again?.close();

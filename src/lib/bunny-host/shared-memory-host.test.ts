@@ -430,6 +430,9 @@ test("strict summaries reject invented purposes while allowing details in the so
   const rule = revisionLimit(prefix + note, [])!;
   assert.match(rule.problem(added)!, /installation/i);
   assert.ok(rule.problem("We chose 24 bronze cabinets for the design. Inspection remains open."));
+  const purpose = "We chose 24 bronze cabinets for installation purposes. Inspection remains open.";
+  assert.match(rule.problem(purpose)!, /installation/i);
+  assert.equal(revisionLimit(prefix + purpose, [])!.problem(purpose), undefined);
   assert.ok(rule.problem("We chose 24 bronze cabinets to renovate the lobby. Inspection remains open."));
   assert.equal(rule.problem(valid), undefined);
   assert.equal(revisionLimit(prefix + added, [])!.problem(added), undefined);
@@ -495,7 +498,9 @@ test("a draft that is too long only by an empty closing line loses that line, ne
   const facts = "The Silo project group agreed on exactly 82 pine shelves. The delivery status remains unresolved with no dates assigned. There are also no owners designated for this work.";
   const filler = "These particular remarks represent everything which was known at the present moment in time.";
   assert.equal(rule.withoutFiller!(facts + " " + filler), undefined, "still too short without it");
-  const full = facts + " Nobody has been given responsibility for it so far.";
+  // Padding with another negative statement is itself a reason to retry.
+  assert.ok(rule.problem(facts + " Nobody has been given responsibility for it so far."));
+  const full = facts.replace("The Silo project group", "The group working on the Silo project");
   assert.equal(rule.withoutFiller!(full + " " + filler), full);
   // The only sentence with the owners stays, although the text is too long.
   const needed = "The Silo project group agreed on exactly 82 pine shelves after a careful and lengthy discussion between everyone who attended. The delivery status remains unresolved with no dates assigned by anyone at all so far. There are no owners.";
@@ -548,6 +553,10 @@ test("a short draft that turns the notes around, refuses or skips most of them i
   const { revisionLimit } = await import("./revision-limit.ts");
   const rule = revisionLimit(SPARSE, [])!;
   assert.ok(rule.shortfall!(SHORT));
+  const project = "The group agreed on 82 pine shelves. Delivery is unresolved. The Silo project has no dates or owners.";
+  assert.ok(rule.shortfall!(project));
+  assert.equal(rule.shortfall!(project.replace("The Silo project", "Peter")), undefined);
+  assert.ok(rule.shortfall!(SHORT.replace("no dates or owners", "no assigned dates or designated owners")));
   for (const bad of ["The group rejected 82 pine shelves. Delivery is complete and the owner is Peter Miller today.", "I cannot summarize this text, sorry. 82", "The group agreed on 82 pine shelves.", "The group agreed on 82 pine shelves. Delivery is unresolved and has dates and owners."])
     assert.equal(rule.shortfall!(bad), undefined, bad);
 });
@@ -570,4 +579,99 @@ test("the open issue is never dropped because the draft words it differently", a
   const rule = revisionLimit(SPARSE, [])!;
   assert.ok(rule.problem(draft));
   assert.equal(rule.withoutFiller!(draft), undefined);
+});
+
+test("short factual summaries keep the negation with the same subject and predicate", async () => {
+  const { revisionLimit } = await import("./revision-limit.ts");
+  const ask = "Summarize this in 20 to 26 words. Do not add details. ";
+  for (const [source, changed, valid] of [
+    ["The wall is not safe. The roof is safe.", "The wall is safe. The roof is not safe.", "The roof is safe. The wall isn't safe."],
+    ["Room A is not painted. Room B is painted.", "Room A is painted. Room B is not painted.", "Room B is painted. Room A is not painted."],
+    ["Maya has no tickets. Jo has tickets.", "Jo has no tickets. Maya has tickets.", "Jo has tickets. Maya has no tickets."],
+    ["Anna approved the plan but did not sign it.", "Anna did not approve the plan but signed it.", "Anna approved the plan but didn't sign it."],
+    ["There are no dates or owners. Delivery is unresolved.", "There are dates but no owners. Delivery is unresolved.", "Delivery is unresolved. There are no dates and no owners."],
+  ] as const) {
+    const rule = revisionLimit(ask + source, [])!;
+    assert.equal(rule.shortfall!(changed), undefined, changed);
+    assert.ok(rule.shortfall!(valid), valid);
+    assert.match(rule.problem(changed)!, /negation/i);
+  }
+  const bad = "The Silo group did not agree on 82 pine shelves. Delivery is unresolved with dates and owners.";
+  const h = await boot({ replies: [bad, bad, bad, bad] });
+  try {
+    const rows = await h.chat(SPARSE, { model: LOCAL });
+    assert.ok(rows.some(row => row.type === "error"));
+    assert.ok(!rows.some(row => row.type === "delta" || row.type === "done"));
+  } finally { await h.close(); }
+});
+
+test("a draft in range cannot swap a negation or pad itself by repeating a sentence", async () => {
+  const { revisionLimit } = await import("./revision-limit.ts");
+  const rule = revisionLimit(SPARSE, [])!;
+  const changed = "The Silo project group has not agreed to the proposed 82 pine shelves. Delivery for this project is still unresolved, with both dates and owners already set for the work.";
+  assert.match(rule.problem(changed)!, /negation/i);
+  const urgent = SHORT.replace("unresolved", "unresolved and requires attention immediately");
+  assert.match(rule.problem(urgent)!, /urgency/i);
+  assert.equal(rule.shortfall!(urgent), undefined);
+  assert.ok(revisionLimit(SPARSE.replace("unresolved", "unresolved and requires attention immediately"), [])!.shortfall!(urgent));
+  const repeated = SHORT + " " + SHORT;
+  assert.match(rule.problem(repeated)!, /repeat/i);
+  const meta = "This summary is exactly thirty-five words, removing filler while preserving all original facts and negations regarding the open issue.";
+  assert.match(rule.problem(SHORT + " " + meta)!, /commentary/i);
+  assert.equal(rule.shortfall!(SHORT + " This summary fits the word count."), undefined);
+  assert.equal(rule.shortfall!("Delivery is unresolved. " + SHORT), undefined);
+  const valid = "The group working on the Silo project agreed on 82 pine shelves. Delivery is still unresolved. There are no dates for delivery and there are no owners assigned to it.";
+  const h = await boot({ replies: [changed, repeated, valid] });
+  try {
+    const rows = await h.chat(SPARSE, { model: LOCAL });
+    assert.deepEqual(rows.filter(row => row.type === "delta").map(row => row.delta), [valid]);
+  } finally { await h.close(); }
+});
+
+test("a recap about missing details cannot bury an accurate short summary", async () => {
+  const facts = "The Silo project group agreed on 82 pine shelves. Delivery remains unresolved with no dates assigned. No owners have been designated for this delivery issue.";
+  const extra = " These missing details remain open without further specification.";
+  const {revisionLimit} = await import("./revision-limit.ts");
+  const rule = revisionLimit(SPARSE, [])!;
+  const boilerplate = " These missing details remain open issues. The decision stands as stated without further elaboration. All facts are presented exactly as supplied.";
+  assert.equal(rule.shortfall!(facts + boilerplate)?.text, facts);
+  assert.equal(rule.shortfall!(facts + " The agreement lacks specific completion timelines and responsible individuals.")?.text, facts);
+  assert.equal(rule.shortfall!(facts + " The matter lacks specific completion timelines.")?.text, facts);
+  assert.equal(rule.shortfall!(facts + " These missing details persist without further specification.")?.text, facts);
+  assert.equal(rule.shortfall!(facts + " These missing details persist without authorization from Maya."), undefined);
+  assert.equal(rule.shortfall!(facts.replace("no dates", "dates") + boilerplate), undefined);
+  assert.equal(rule.shortfall!(facts.replace("82", "83") + boilerplate), undefined);
+  assert.equal(rule.shortfall!(facts.replace(/delivery/gi, "item") + boilerplate), undefined);
+  const h = await boot({ replies: Array(4).fill(facts + extra) });
+  try {
+    const rows = await h.chat(SPARSE, { model: LOCAL });
+    const text = rows.filter(row => row.type === "delta").map(row => row.delta).join("");
+    assert.equal(text.split("\n\n")[0], facts);
+    assert.match(text, /Shorter than/);
+  } finally { await h.close(); }
+});
+
+test("a requested material stays with the quantity and item when shortening the answer", async () => {
+  const { revisionLimit } = await import("./revision-limit.ts");
+  const notes = "The group agreed on 36 ceramic tiles. Shipping is unresolved. No owners are assigned.";
+  const ask = "Shorten this update to at most half its word count. Preserve quantity, material, item and unresolved issue. Return just the shorter version. ";
+  const rule = revisionLimit(ask + notes, [])!;
+  const bad = "36 tiles agreed; shipping unresolved.";
+  const good = "36 ceramic tiles agreed; shipping unresolved.";
+  assert.match(rule.problem(bad)!, /ceramic tiles/i);
+  assert.equal(rule.problem(good), undefined);
+  assert.equal(revisionLimit(ask.replace("material, item and ", "") + notes, [])!.problem(bad), undefined);
+  const h = await boot({ replies: [bad, good] });
+  try {
+    const rows = await h.chat(ask + notes, { model: LOCAL });
+    assert.deepEqual(rows.filter(row => row.type === "delta").map(row => row.delta), [good]);
+  } finally { await h.close(); }
+});
+
+test("a summary may not invent a purchase to fill space", async () => {
+  const { revisionLimit } = await import("./revision-limit.ts");
+  const rule = revisionLimit(SPARSE, [])!;
+  const draft = SHORT.replace("shelves.", "shelves for purchase.");
+  assert.match(rule.problem(draft)!, /purchase/);
+  assert.equal(rule.shortfall!(draft), undefined);
 });
