@@ -432,7 +432,7 @@ export class PersistentTaskRuntime {
     const now = this.now(), { record } = this.store.get(id);
     if (TERMINAL_TASK_STATES.includes(record.state)) throw new TaskConflictError(`The task is already ${record.state}.`);
     const running = this.active.get(id);
-    if (running || this.ending.has(id)) { this.ending.add(id); running?.abort.abort("revoked"); this.write(id, { actor: WORKSTATION, reason: "authority revoked", now, mutate: r => { r.revokedAt = now; r.controls.cancelRequested = true; } }); this.ending.delete(id); return this.view(id) as TaskView; }
+    if (running || (this.ending.has(id) && record.state === "RUNNING")) { this.ending.add(id); running?.abort.abort("revoked"); this.write(id, { actor: WORKSTATION, reason: "authority revoked", now, mutate: r => { r.revokedAt = now; r.controls.cancelRequested = true; } }); this.ending.delete(id); return this.view(id) as TaskView; }
     const result = this.write(id, { actor: WORKSTATION, reason: "authority revoked", now, to: "FAILED", leaseOp: { kind: "fence" },
       mutate: r => { r.revokedAt = now; r.failure = { code: "AUTHORITY_REVOKED", detail: "The owner revoked this task's authority." }; } });
     return taskView(result.record, result.version);
@@ -819,9 +819,11 @@ export class PersistentTaskRuntime {
         envelope: record.envelope, approval: record.actionApprovals?.find(x => x.stepId === spec.id) ?? null, outputOf: stepId => this.store.output(id, stepId)?.content ?? null, now: () => this.now(), resolveRoot: (rootId: string) => this.resolveRoot(rootId) });
     } catch (error) { result = { ok: false, error: shortError(error), dispatched: true, definite: false }; }
     fault("after-effect");
-    await this.deps.saveable?.(); // what the step gave is not lost because it cannot be saved right now
+    const workMs = Math.max(0, this.now() - started); // the work, and not the wait after it
     if (this.dead) return;
-    const workMs = Math.max(0, this.now() - started);
+    // What the step gave is not lost because it cannot be saved right now. The lease may have run out meanwhile: it is
+    // renewed, unless somebody else has the job by now.
+    if (this.deps.saveable) { await this.deps.saveable(); if (this.dead) return; this.store.renew(id, a.lease, this.leaseMs, this.now()); }
     if (result.ok) {
       const reg = ch.register(result.output);
       const outAdmission = ch.send(role, "Coordinator", spec.id, {

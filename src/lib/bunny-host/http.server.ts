@@ -590,6 +590,7 @@ async function openHost(
   // What the owner stopped or paused before Bunny ended, and the database does not know: held back until it does.
   const unsaved = new UnsavedStops(join(paths.runtime, "unsaved-stops.json")), left = unsaved.left();
   agents.unsaved = unsaved;
+  const heldMissions = new Set(left.filter((stop) => stop.kind === "mission.stop").map((stop) => stop.id));
   for (const stop of left) if (stop.kind.startsWith("agent.")) agents.holdBack(stop.id);
   undo.push(() => agents.close());
   // MA4-S2-T1: work continues with no window open only while this Host runs, and only under the owner's policy.
@@ -1224,7 +1225,7 @@ async function openHost(
   };
   missions.missionPauseGate = (missionId) => {
     const parent = workerStore.byChild(missionId)?.parentMissionId;
-    return agents.blockedForMission(parent ?? missionId) || (!!parent && parentReconciling(parent));
+    return heldMissions.has(missionId) || agents.blockedForMission(parent ?? missionId) || (!!parent && parentReconciling(parent));
   };
   /** What a Mission asks the shared memory. Null for a phone's Mission, and for team steps and workers: they have their own fixed input. */
   const missionQuestion = (missionId: string): { text: string; allHere: boolean } | null => {
@@ -2595,7 +2596,10 @@ async function openHost(
         if (category?.slot && agents.store.countActive() < AGENT_LIMITS.maxActiveAgents) {
           const { created } = await giveWork(category.slot, data, actor);
           extra = { mission: missions.mission(created.missionId!) };
-        } else extra = await missionCommand(missions, input.action, data, { local, actor });
+        } else {
+          const work = () => missionCommand(missions, input.action as string, data, { local, actor });
+          extra = await (input.action === "mission.stop" ? unsaved.track({ kind: "mission.stop", id: String(data.id ?? "").slice(0, 200), actor }, work) : work());
+        }
         if (category) categories.setMission((extra as { mission: { id: string } }).mission.id, category.id);
       }
       else if (typeof input.action === "string" && input.action.startsWith("project.")) {
@@ -4226,10 +4230,11 @@ async function openHost(
   for (const stop of left)
     containment.background({ subsystem: "unsaved-stops" }, async () => {
       try {
-        if (stop.kind.startsWith("agent.")) await agentCommand(agents, stop.kind, { id: stop.id }, stop.actor);
+        if (stop.kind === "mission.stop") await unsaved.track({ ...stop }, () => missions.stop(stop.id, stop.actor));
+        else if (stop.kind.startsWith("agent.")) await agentCommand(agents, stop.kind, { id: stop.id }, stop.actor);
         else await ptaskCommand(ptasks, stop.kind, { id: stop.id }, stop.actor, connected, proactive, saveStop(stop.actor));
       } catch (error) { if (!(error instanceof CommandRefusedError)) throw error; } // it has ended by itself
-      unsaved.done(stop); agents.letGo(stop.id);
+      unsaved.done(stop); agents.letGo(stop.id); heldMissions.delete(stop.id);
       if (stop.kind.startsWith("ptask.")) await ptasks.takeUp(stop.id);
     });
   undo.push(() => proactive.close());

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { HostContainment } from "./failure.server.ts";
 import { startHost } from "./http.server.ts";
+import { providerBase } from "./adapters.server.ts";
 import { hostWithModels } from "./host-with-models.fixture.ts";
 import { HostDatabase } from "./persistence.server.ts";
 import { SkyDriveVault } from "./skydrive.server.ts";
@@ -158,7 +159,9 @@ test("a Stop that could not be saved stands beside the database, also after a se
     await assert.rejects(first.track({ ...stop }, async () => { throw new Error("already stopped"); })); give(full()); await assert.rejects(waits);
     const next = new UnsavedStops(path); assert.deepEqual(next.left(), [stop]); next.done(stop); assert.deepEqual(new UnsavedStops(path).left(), []);
     await next.track(stop, async () => "saved"); assert.deepEqual(new UnsavedStops(path).left(), []); assert.equal(readFileSync(path).length, size, "it never needs more room");
-    writeFileSync(path, "damaged"); assert.deepEqual(new UnsavedStops(path).left(), []);
+    writeFileSync(path, "damaged ".repeat(9_000)); const again = new UnsavedStops(path); assert.deepEqual(again.left(), []); assert.equal(readFileSync(path).length, size);
+    void again.track(stop, () => new Promise(() => {})); for (let i = 0; i < 90; i++) void again.track({ kind: "agent.stop", id: `${i}\u0001`.repeat(40), actor: "device:phone" }, () => new Promise(() => {}));
+    assert.ok(new UnsavedStops(path).left().some((one) => one.id === "a"), "a phone cannot push out what the owner stopped"); assert.equal(readFileSync(path).length, size);
   } finally { clean(dir); }
 });
 
@@ -203,4 +206,19 @@ test("a job keeps what its step gave until it can be saved, and Pause and Revoke
       await until(() => state(made.id) === ends); assert.deepEqual(ran, action ? ["a"] : ["a", "b"], ends);
     }
   } finally { disk = "free"; await host.close(); clean(dir); }
+});
+
+test("Stop of a Mission holds after a restart too, when Bunny could not save it before", { timeout: 60_000 }, async () => {
+  const dir = folder(), port = await freePort(); let launched = 0;
+  const adapters = [{ id: "claude", detect: async () => ({ ...providerBase("claude"), installed: true, authenticated: true, availability: "ready", current_model: "fixture", capabilities: ["text", "code", "filesystem", "shell"] }), launch: () => { launched++; let finish!: (result: unknown) => void; const done = new Promise((resolve) => { finish = resolve; }); return { done, stop: async () => finish({ ok: false, output: "", stopped: true }) }; } }] as never;
+  const boot = () => startHost({ dataDirectory: join(dir, "data"), root: dir, port, adapters });
+  let host = await boot(); const post = async (action: string, data: unknown) => { const r = await fetch(`http://127.0.0.1:${port}/command`, { method: "POST", headers: { authorization: `Bearer ${host.token}`, "content-type": "application/json" }, body: JSON.stringify({ action, data }) }); return (await r.json()) as { mission: { id: string } }; };
+  try {
+    await sleep(300); await post("mission.configure", { enabled: true }); const model = { role: "Writer", objective: "Write", executor: { kind: "model" }, providers: ["claude"] };
+    await post("agent.create", { name: "Ann", role: "Helper", objective: "Write", steps: [model, { ...model, dependsOn: [0] }] });
+    const id = host.missions.store.missionsIn(["waiting_for_approval"])[0]!.id; await post("mission.approve", { id });
+    for (let i = 0; i < 100 && !launched; i++) await sleep(50); assert.equal(launched, 1);
+    const free = hold({ directory: join(dir, "data") }); void post("mission.stop", { id }).catch(() => undefined); await sleep(300); await host.close(); free();
+    launched = 0; host = await boot(); await sleep(2_000); assert.deepEqual([host.missions.store.mission(id).state, launched], ["stopped", 0]);
+  } finally { await host.close(); clean(dir); }
 });

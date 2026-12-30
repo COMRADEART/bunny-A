@@ -1,10 +1,10 @@
-import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { passingFault } from "./persistence.server.ts";
 
-export type StopKind = "agent.stop" | "agent.pause" | "ptask.cancel" | "ptask.revoke" | "ptask.pause";
+export type StopKind = "agent.stop" | "agent.pause" | "mission.stop" | "ptask.cancel" | "ptask.revoke" | "ptask.pause";
 export type UnsavedStop = { kind: StopKind; id: string; actor: string };
-const KINDS = new Set<string>(["agent.stop", "agent.pause", "ptask.cancel", "ptask.revoke", "ptask.pause"]);
+const KINDS = new Set<string>(["agent.stop", "agent.pause", "mission.stop", "ptask.cancel", "ptask.revoke", "ptask.pause"]);
 /** The file always has this size, so that writing into it needs no new space on a full disk. */
 const SIZE = 16_384;
 
@@ -29,7 +29,12 @@ export class UnsavedStops {
   /** Does `work`, which notes the stop in the database. Until that is done the stop stands in the file. */
   async track<T>(stop: UnsavedStop, work: () => Promise<T>): Promise<T> {
     // Pressed twice it stands here twice: a refusal of the second press must not take away the first.
-    this.stops = [...this.stops, stop].slice(-60); this.write();
+    this.stops = [...this.stops, stop];
+    // Too many for the file: those of phones make room first, so that they cannot push out the owner's own.
+    while (this.stops.length > 60 || Buffer.byteLength(JSON.stringify(this.stops)) > SIZE) {
+      const phone = this.stops.findIndex((one) => one.actor.startsWith("device:")); this.stops.splice(Math.max(phone, 0), 1);
+    }
+    this.write();
     let open = false;
     try { return await work(); }
     catch (error) { open = passingFault(error) || /database is not open/.test(String((error as Error)?.message)); throw error; }
@@ -39,7 +44,7 @@ export class UnsavedStops {
   /** Over what is there, in place. */
   private write(): boolean {
     let file: number | null = null;
-    try { file = openSync(this.path, "r+"); writeSync(file, this.text(), 0); return true; }
+    try { file = openSync(this.path, "r+"); writeSync(file, this.text(), 0); ftruncateSync(file, SIZE); return true; }
     catch { return false; }
     finally { if (file !== null) closeSync(file); }
   }

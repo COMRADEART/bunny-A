@@ -245,6 +245,15 @@ test("T1-2 pause and resume: pause lands at a step boundary, resume re-verifies 
   } finally { cleanup(e); }
 });
 
+test("a result that waits longer than the lease and the budget to be saved is kept, and each step runs once", async () => {
+  const e = env();
+  try {
+    (e.rt as unknown as { deps: RuntimeDeps }).deps.saveable = async () => { e.clock.t += 45_000; };
+    const t = e.rt.create({ spec: spec([{ id: "a", kind: "local.read" }, { id: "b", kind: "local.read" }]), envelope: envelope({ sideEffects: false, background: false, budgets: { maxModelCalls: 1, maxWallMs: 20_000 } }) }, "workstation");
+    await settle(e); assert.deepEqual([state(e, t.id), e.world.reads], ["COMPLETED", 2]);
+  } finally { cleanup(e); }
+});
+
 test("cancel while nothing can be saved: the step ends at once, and the job is not taken up again before that is noted", async () => {
   const e = env(), update = e.store.update.bind(e.store); let full = true;
   try {
