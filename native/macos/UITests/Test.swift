@@ -478,6 +478,7 @@ import SwiftUI
     checkPreviewLogic(wait: wait)
     for trial in 1...3 { checkRecovery(wait: wait, trial: trial) }
     checkCorrections(s, wait: wait)
+    checkRedTeam(s, wait: wait)
     checkNotices(s, wait: wait, capture: { capture(w.contentView!, $0) })
     checkAutomations(s, wait: wait, resize: { w.setContentSize($0) }, capture: { capture(w.contentView!, $0) })
     checkSidebarAndStudio(s, wait: wait, resize: { w.setContentSize($0) }, capture: { capture(w.contentView!, $0) })
@@ -608,6 +609,61 @@ import SwiftUI
 typealias Waiting = (@escaping @MainActor () async -> Void) -> Void
 
 extension Test {
+  /// Found by attacking Bunny on purpose: each of these could go wrong before.
+  @MainActor static func checkRedTeam(_ s: AppStore, wait: @escaping Waiting) {
+    let host = FakeHost(), kept = (s.snapshot, s.connected, s.chatMessages, s.selectedApprovalKey)
+    s.standIn = host.standIn
+    defer { s.standIn = nil; s.snapshot = kept.0; s.connected = kept.1; s.chatMessages = kept.2; s.selectedApprovalKey = kept.3; s.skyDriveSelectedPath = ""; s.skyDriveFileContent = ""; s.skyDriveSavedContent = ""; s.skyDriveSaveProblem = nil; s.skyDrivePendingOpen = nil }
+    func task(_ id: String, _ state: String) -> [String: Any] { ["id": id, "state": state, "title": id, "prompt": id] }
+
+    // A double click decides one request once, and never the next one.
+    host.state = ["tasks": [task("safe", "waiting_for_approval"), task("risky", "waiting_for_approval")]]
+    wait { _ = await s.refreshState() }
+    let safe = s.pendingApprovals.first { $0.targetId == "safe" }!, risky = s.pendingApprovals.first { $0.targetId == "risky" }!
+    host.sent = []
+    s.standIn = HostStandIn(command: { action, data, order in try? await Task.sleep(nanoseconds: 50_000_000); host.sent.append((action, data, order)); return FakeHost.ok([:]) }, state: { host.state })
+    wait { async let a: Void = s.decideApproval(safe, approve: true); async let b: Void = s.decideApproval(safe, approve: true); async let c: Void = s.decideApproval(risky, approve: true); _ = await (a, b, c) }
+    precondition(host.sent.map(\.action) == ["approve"] && host.sent[0].data["id"] as? String != nil && s.decidingApproval == nil, "\(host.sent.map(\.action))")
+    s.standIn = host.standIn
+
+    // Stop leaves a waiting plan alone, stops the one thing that runs, and asks when there are more.
+    host.state = ["missions": ["missions": [["id": "plan", "state": "waiting_for_approval", "title": "Plan"]]], "tasks": [task("runs", "running")]]
+    wait { _ = await s.refreshState() }
+    host.sent = []
+    wait { await s.stopActive() }
+    precondition(host.sent.map(\.action) == ["stop"] && host.sent[0].data["id"] as? String == "runs", "\(host.sent)")
+    host.state = ["tasks": [task("one", "running"), task("two", "running")]]
+    wait { _ = await s.refreshState() }
+    host.sent = []
+    wait { await s.stopActive() }
+    precondition(host.sent.isEmpty, "Stop guessed which one was meant")
+
+    // A refused save keeps the owner's text, and another file is not opened over it.
+    host.answer = { action, data in
+      action == "skydrive.read" ? FakeHost.ok(["content": "by the agent", "encoding": "utf8", "sha256": "s2"]) : action == "skydrive.write" && data["expectedSha256"] != nil ? FakeHost.no("The file changed.") : FakeHost.ok([:])
+    }
+    s.skyDriveSelectedPath = "letter.md"; s.skyDriveFileEncoding = "utf8"; s.skyDriveFileSha256 = "s1"; s.skyDriveSavedContent = "old"; s.skyDriveFileContent = "AN HOUR OF MY WRITING"
+    wait { await s.saveSkyDriveFile() }
+    precondition(s.skyDriveFileContent == "AN HOUR OF MY WRITING" && s.skyDriveSaveProblem != nil)
+    wait { await s.openSkyDriveFile("other.md") }
+    precondition(s.skyDriveFileContent == "AN HOUR OF MY WRITING" && s.skyDrivePendingOpen == "other.md")
+    host.sent = []
+    wait { await s.saveSkyDriveCopy() }
+    precondition(host.sent[0].data["content"] as? String == "AN HOUR OF MY WRITING" && (host.sent[0].data["path"] as! String).hasPrefix("letter (my copy") && s.skyDriveSaveProblem == nil)
+
+    // An answer about another run is not shown under this one.
+    host.answer = { _, _ in s.selectedNocaRunId = "B"; return FakeHost.ok(["run": ["id": "A"]]) }
+    s.selectedNocaRunDetail = [:]
+    wait { await s.loadNocaRun("A") }
+    precondition(s.selectedNocaRunDetail.isEmpty)
+
+    // Links: only web links, with their site. Numbers and names that are too much do no harm.
+    func links(_ text: String) -> (String, Int) { let out = InlineMarkdownText.honestLinks(try! AttributedString(markdown: text)); return (String(out.characters), out.runs.filter { $0.link != nil }.count) }
+    precondition(links("[Open](file:///System/Applications/Calculator.app)") == ("Open", 0) && links("[Run](shortcuts://run)") == ("Run", 0))
+    precondition(links("[apple.com](https://evil.example/x)") == ("apple.com (evil.example)", 1), "\(links("[apple.com](https://evil.example/x)"))")
+    precondition(jsonInt(["n": 1e300], "n") == 0 && jsonInt(["n": -1e300], "n", default: 7) == 7 && jsonInt(["n": 3.9], "n") == 3)
+    precondition(plainLine("a\u{202E}exe.txt\nb") == "aexe.txt b")
+  }
   @MainActor static func checkNotices(_ s: AppStore, wait: @escaping Waiting, capture: (String) -> Void) {
     // A config.json from before this setting keeps everything the owner chose, and one odd value costs only itself.
     let file = AppConfiguration.configURL, kept = s.config

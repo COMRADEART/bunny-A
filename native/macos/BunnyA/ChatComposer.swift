@@ -147,6 +147,25 @@ struct InlineMarkdownText: View {
     let weight: Font.Weight
     let color: Color
 
+    /// Only web links work, and each shows the site it leads to: the words of an answer can come from a page or a file.
+    static func honestLinks(_ text: AttributedString) -> AttributedString {
+        var out = AttributedString()
+        let runs = Array(text.runs)
+        for (index, run) in runs.enumerated() {
+            var piece = AttributedString(text[run.range])
+            guard let link = run.link else { out += piece; continue }
+            guard ["http", "https"].contains(link.scheme?.lowercased() ?? ""), let host = link.host, !host.isEmpty else {
+                piece.link = nil
+                out += piece
+                continue
+            }
+            out += piece
+            if index + 1 < runs.count, runs[index + 1].link == link { continue }
+            if String(piece.characters) != link.absoluteString { out += AttributedString(" (\(host))") }
+        }
+        return out
+    }
+
     init(_ text: String, size: CGFloat = 13, weight: Font.Weight = .regular, color: Color = BunnyPalette.text) {
         self.text = text
         self.size = size
@@ -156,7 +175,7 @@ struct InlineMarkdownText: View {
 
     var body: some View {
         if let attr = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
-            Text(attr)
+            Text(InlineMarkdownText.honestLinks(attr))
                 .font(.system(size: size, weight: weight))
                 .foregroundColor(color)
                 .textSelection(.enabled)

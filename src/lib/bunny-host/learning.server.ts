@@ -49,7 +49,7 @@ export class PolicyEngine {
       CREATE INDEX IF NOT EXISTS policy_shadow_policy ON policy_shadow(policy_id)`);
     db.db.prepare("INSERT OR IGNORE INTO migrations(key) VALUES (?)").run(LIFECYCLE_MIGRATION);
   }
-  active():RoutingPolicy {const id=(this.db.db.prepare("SELECT value FROM settings WHERE key='active_policy'").get() as {value:string}).value;return this.policy(id)!;}
+  active():RoutingPolicy {const id=(this.db.db.prepare("SELECT value FROM settings WHERE key='active_policy'").get() as {value:string}).value;return this.policy(id) ?? this.policy(BASE_POLICY.id)!;}
   private policy(id:string):RoutingPolicy|null {const row=this.db.db.prepare("SELECT record FROM policies WHERE id=?").get(id) as {record:string}|undefined;return row ? JSON.parse(row.record) : null;}
   private lifecycle(id:string):LifecycleRow|null {return (this.db.db.prepare("SELECT * FROM policy_lifecycle WHERE policy_id=?").get(id) as LifecycleRow|undefined) ?? null;}
   /**

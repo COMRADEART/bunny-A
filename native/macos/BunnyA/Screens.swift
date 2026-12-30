@@ -721,15 +721,7 @@ struct SkyDriveScreen: View {
                                     Spacer()
                                     if store.skyDriveFileEncoding == "utf8" {
                                         Button("Save Version") {
-                                            Task {
-                                                var payload: [String: Any] = ["path": store.skyDriveSelectedPath, "content": store.skyDriveFileContent, "encoding": "utf8"]
-                                                if !store.skyDriveFileSha256.isEmpty { payload["expectedSha256"] = store.skyDriveFileSha256 }
-                                                let res = await store.sendCommand("skydrive.write", data: payload)
-                                                store.showToast(res.ok ? "Saved (prior version snapshotted)" : "Error: \(res.error ?? "failed")")
-                                                await store.openSkyDriveFile(store.skyDriveSelectedPath)
-                                                await store.loadSkyDrive()
-                                                await store.refreshState()
-                                            }
+                                            Task { await store.saveSkyDriveFile() }
                                         }
                                         .buttonStyle(GlassPrimaryButtonStyle())
                                     }
@@ -767,6 +759,15 @@ struct SkyDriveScreen: View {
                                     .tint(BunnyPalette.negative)
                                 }
 
+                                if let problem = store.skyDriveSaveProblem {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Text("Not saved: \(problem) Your text is still here.").font(.system(size: 12, weight: .semibold)).foregroundColor(BunnyPalette.warning).fixedSize(horizontal: false, vertical: true)
+                                        HStack {
+                                            Button("Save as a copy") { Task { await store.saveSkyDriveCopy() } }.buttonStyle(GlassSecondaryButtonStyle())
+                                            Button("Load the file again") { store.skyDrivePendingOpen = store.skyDriveSelectedPath }.buttonStyle(GlassSecondaryButtonStyle())
+                                        }
+                                    }
+                                }
                                 TextEditor(text: $store.skyDriveFileContent)
                                     .font(.system(size: 12, design: .monospaced))
                                     .frame(minHeight: 220)
@@ -827,6 +828,10 @@ struct SkyDriveScreen: View {
             }
         }
         .padding(18)
+        .confirmationDialog("“\(store.skyDriveSelectedPath)” has changes that are not saved.", isPresented: Binding(get: { store.skyDrivePendingOpen != nil }, set: { if !$0 { store.skyDrivePendingOpen = nil } }), titleVisibility: .visible) {
+            Button("Discard my changes", role: .destructive) { if let next = store.skyDrivePendingOpen { Task { await store.openSkyDriveFile(next, discard: true) } } }
+            Button("Keep editing", role: .cancel) {}
+        }
         .task(id: store.connected) {
             if store.connected { await store.loadSkyDrive() }
         }
@@ -863,8 +868,13 @@ struct SkyDriveScreen: View {
         guard !name.isEmpty else { return }
         if !name.contains(".") { name += ".md" }
         let target = store.skyDrivePath.isEmpty ? name : "\(store.skyDrivePath)/\(name)"
-        store.skyDriveNewName = ""
         Task {
+            // A new note never replaces a file that is there.
+            if await store.sendCommand("skydrive.read", data: ["path": target]).ok {
+                store.showToast("/\(target) already exists. Choose another name.")
+                return
+            }
+            store.skyDriveNewName = ""
             let res = await store.sendCommand("skydrive.write", data: ["path": target, "content": "# \(name)\n\n", "encoding": "utf8"])
             store.showToast(res.ok ? "Created /\(target)" : "Error: \(res.error ?? "failed")")
             await store.loadSkyDrive()
@@ -901,8 +911,10 @@ struct SkyDriveScreen: View {
             let panel = NSSavePanel()
             panel.nameFieldStringValue = URL(fileURLWithPath: target).lastPathComponent
             if panel.runModal() == .OK, let url = panel.url {
-                try? bytes.write(to: url)
-                store.showToast("Exported \(url.lastPathComponent)")
+                do {
+                    try bytes.write(to: url)
+                    store.showToast("Exported \(url.lastPathComponent)")
+                } catch { store.showToast("Not exported: \(error.localizedDescription)") }
             }
         }
     }
@@ -1307,8 +1319,8 @@ struct ApprovalsScreen: View {
                                     if item.category == "action" { Task { await store.inspectAction(item) } }
                                 } label: {
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(item.title).font(.system(size: 13, weight: .semibold)).foregroundColor(BunnyPalette.text)
-                                        Text(item.subtitle).font(.system(size: 11)).foregroundColor(BunnyPalette.muted).lineLimit(2)
+                                        Text(plainLine(item.title)).font(.system(size: 13, weight: .semibold)).foregroundColor(BunnyPalette.text).lineLimit(2)
+                                        Text(plainLine(item.subtitle)).font(.system(size: 11)).foregroundColor(BunnyPalette.muted).lineLimit(3)
                                     }
                                     .padding(10)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1337,10 +1349,11 @@ struct ApprovalsScreen: View {
 
             // Detail & Approve/Deny
             VStack(alignment: .leading, spacing: 12) {
-                if let item = store.pendingApprovals.first(where: { $0.key == store.selectedApprovalKey }) ?? store.pendingApprovals.first {
+                if let item = store.pendingApprovals.first(where: { $0.key == store.selectedApprovalKey }) {
                     GlassCard {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(item.title).font(.headline)
+                            Text(plainLine(item.title)).font(.headline).lineLimit(4)
+                            if !item.subtitle.isEmpty { Text(plainLine(item.subtitle)).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true).lineLimit(8) }
                             Text(item.scopeSummary).font(.system(size: 12, design: .monospaced)).foregroundColor(BunnyPalette.muted)
                             if let d = item.digest { Text("Digest / Ref: \(d)").font(.system(size: 11, design: .monospaced)).foregroundColor(BunnyPalette.warning) }
                             if item.category == "action" && store.inspectedActionKey == item.key, let insp = store.inspectedAction {
@@ -1381,19 +1394,20 @@ struct ApprovalsScreen: View {
                                         .font(.system(size: 12, weight: .semibold))
                                 }
                                     .buttonStyle(GlassPrimaryButtonStyle(tint: BunnyPalette.positive))
-                                    .disabled(item.category == "action" && store.inspectedActionKey != item.key)
+                                    .disabled(store.decidingApproval != nil || item.category == "action" && store.inspectedActionKey != item.key)
                                 Button { Task { await store.decideApproval(item, approve: false) } } label: {
                                     Label("Deny", systemImage: "xmark")
                                         .font(.system(size: 12, weight: .semibold))
                                 }
                                     .buttonStyle(GlassDangerButtonStyle())
+                                    .disabled(store.decidingApproval != nil)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 } else {
                     GlassCard {
-                        Text("Select an approval request to inspect its exact scope and receipts.")
+                        Text(store.selectedApprovalKey == nil || store.pendingApprovals.isEmpty ? "Select an approval request to inspect its exact scope and receipts." : "This request has ended or changed. Choose another one.")
                             .foregroundColor(BunnyPalette.muted)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -1402,6 +1416,8 @@ struct ApprovalsScreen: View {
             }
         }
         .padding(18)
+        // Chosen once when the screen opens. A request that arrives later never takes the place of the one being read.
+        .onAppear { if !store.pendingApprovals.contains(where: { $0.key == store.selectedApprovalKey }) { store.selectedApprovalKey = store.pendingApprovals.first?.key } }
     }
 }
 

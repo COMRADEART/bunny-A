@@ -713,6 +713,7 @@ function RequestRow({ request, view }: { request: PermissionRequest; view: View 
       <p>
         <strong>{request.reason}</strong>
       </p>
+      {request.target && <p className="wrap-anywhere">{request.target}</p>}
       <p className="pc-tiny">Host action: {request.action}</p>
       {answerable ? (
         <div className="pc-actions">
@@ -979,6 +980,7 @@ function ChatView({ view }: { view: View }) {
                 <span className="pc-row-main">
                   <strong>{task.title}</strong>
                   <small>{task.stateLabel}</small>
+                  {task.answer && <span className="pc-answer">{task.answer}</span>}
                 </span>
               </li>
             ))}

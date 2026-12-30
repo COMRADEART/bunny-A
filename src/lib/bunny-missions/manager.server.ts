@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { requestTarget } from "./request-target.ts";
 import { liveHostCodeRuns } from "../bunny-host/owned-process-group.server.ts";
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
@@ -1371,6 +1372,8 @@ export class MissionManager {
       }, "mission.completed", `Mission "${current.title}": ${summary}`,
     );
     this.workspace.releaseMission(current.id);
+    // A page may still be sending what the last click started.
+    setTimeout(() => this.leavePages(current.id), 8_000).unref();
     // Self-evolving: a routine the owner keeps repeating becomes a candidate skill. Learning never fails a Mission.
     try { this.skills.learnUseCases(); } catch (error) { this.emit("skill.learn_failed", error instanceof Error ? error.message : String(error), current.id); }
     for (const batch of this.store.endMissionBatches(current.id, "mission_ended", "bunny-mission"))
@@ -1639,7 +1642,7 @@ export class MissionManager {
     return step.dependsOn.map((dep) => this.store.step(dep)).map((dep) => {
       const artifactIds = dep.result?.artifactIds ?? [];
       for (const artifactId of artifactIds) { try { this.artifacts.consume(artifactId, step.id); } catch { /* artifact pruned */ } }
-      return { role: dep.role, objective: dep.objective, summary: dep.result?.summary ?? "(no summary)", verified: dep.result?.verified ?? null, artifacts: artifactIds.slice(0, 4).map((artifactId) => { try { return this.artifacts.excerpt(artifactId, 900); } catch { return `[artifact ${artifactId} unavailable]`;
+      return { role: dep.role, objective: dep.objective, ...(dep.requiredCapabilities.some((one) => one.startsWith("browser.")) || (dep.executor.kind === "capability" && dep.executor.action.startsWith("browser.")) ? { outside: true } : {}), summary: dep.result?.summary ?? "(no summary)", verified: dep.result?.verified ?? null, artifacts: artifactIds.slice(0, 4).map((artifactId) => { try { return this.artifacts.excerpt(artifactId, 900); } catch { return `[artifact ${artifactId} unavailable]`;
             }
           }),
         };
@@ -2005,6 +2008,10 @@ export class MissionManager {
     // M-A-3 T9R-F01: only a workstation answer may extend roots to the path it reviewed; a device answer never does.
     const answeredBy = (() => { try { return step.approvedOnce ? this.store.request(step.approvedOnce.requestId).resolvedBy : null; } catch { return null; } })();
     const once = step.approvedOnce?.action === action && typeof params.path === "string" && isTrustedLocalActor(answeredBy);
+    // An answer to a check covers that check, not every check with the same action.
+    const answered = (() => { try { return step.approvedOnce ? this.store.request(step.approvedOnce.requestId) : null; } catch { return null; } })();
+    const sameTarget = !answered?.target || answered.target === this.targetOf(mission.id, action, params);
+    const allowed = (step.approvedOnce?.action === action && (sameTarget || (!answered?.forCheck && !action.startsWith("browser.")))) || (step.state === "verifying" && this.checkAllowed(step, action, params));
     const roots = once
       ? [...envelope.projectRoots, dirname(resolve(cwd, params.path as string))]
       : envelope.projectRoots;
@@ -2017,7 +2024,7 @@ export class MissionManager {
       origin: `mission:${mission.id}`,
       cwd,
       roots,
-      oneTimeAction: step.approvedOnce?.action === action ? action : null,
+      oneTimeAction: allowed ? action : null,
       timeoutMs: step.timeoutMs,
       ...(step.team?.agentId ? { agentId: step.team.agentId } : {}),
     };
@@ -2734,7 +2741,7 @@ export class MissionManager {
           : {}),
         requests: mission.requests.map((full) => {
           // M-A-3 T9R-F01: a paired device sees the desktop-required flag, never grant or exact-operation records.
-          const { desktopGrant: _grant, desktopOperation: _operation, desktopBinding: _binding, promotion: _promotion, ...stripped } = full;
+          const { desktopGrant: _grant, desktopOperation: _operation, desktopBinding: _binding, promotion: _promotion, target, ...stripped } = full;
           // The review listing (paths and content of paired-device changes, Host-wide) is for the workstation only, and so
           // is a staged change's promotion review (M-A-3 T9R-F02: destination, digest and content).
           const request = stripped.remoteReview?.length || _promotion ? { ...stripped, reason: DEVICE_REVIEW_REASON } : stripped;
@@ -2742,7 +2749,7 @@ export class MissionManager {
           const once = this.safeRefusal(() => this.deviceRequestRefusal(request));
           // M-A-3 T9R-F01: a Calculator-bound batch can stay answerable where a single allow is workstation-only.
           const batch = once && request.batchOffer ? this.safeRefusal(() => this.deviceRequestRefusal(request, "allow_batch")) : once;
-          return { ...request, remote: once && !batch ? { answerable: true, reason: null, batchOnly: true } : verdict(once) };
+          return { ...request, ...(target && !once && !_promotion ? { target } : {}), remote: once && !batch ? { answerable: true, reason: null, batchOnly: true } : verdict(once) };
         }),
       })),
     };
@@ -2810,7 +2817,7 @@ export class MissionManager {
   deviceMissionData<T extends { mission: MissionView }>(data: T): T {
     return redactReviewListing({
       ...data,
-      mission: { ...data.mission, requests: data.mission.requests.map(({ desktopGrant: _g, desktopOperation: _o, desktopBinding: _b, ...request }) => request.remoteReview?.length ? { ...request, reason: DEVICE_REVIEW_REASON } : request) },
+      mission: { ...data.mission, requests: data.mission.requests.map(({ desktopGrant: _g, desktopOperation: _o, desktopBinding: _b, target: _t, ...request }) => request.remoteReview?.length ? { ...request, reason: DEVICE_REVIEW_REASON } : request) },
     });
   }
   /** M-A-3 T9R-F01: the parts of a plan a remote approval leaves for trusted-desktop approval. Projection only. */
@@ -3954,7 +3961,7 @@ export class MissionManager {
         const outcome = await this.bus.request(this.capabilityRequest(mission, step, envelope, check.action, check.params, cwd),
         );
         if (interrupted()) return;
-        if (outcome.decision.decision === "ask") { this.askPermission(mission, this.store.step(step.id), check.action, outcome.decision.risk, outcome.decision.reason, "verify", outcome.decision,
+        if (outcome.decision.decision === "ask") { this.askPermission(mission, this.store.step(step.id), check.action, outcome.decision.risk, outcome.decision.reason, "verify", outcome.decision, check.params,
           ); return; }
         if (outcome.run) verificationRunIds.push(outcome.run.id);
         const value = outcome.result?.output && typeof outcome.result.output === "object" ? (outcome.result.output as Record<string, unknown>)[check.expect.field] : undefined;
@@ -4051,6 +4058,7 @@ export class MissionManager {
             `Verification: ${outcome.decision.reason}`,
             "verify",
             outcome.decision,
+            params,
           );
           return;
         }
@@ -4391,6 +4399,19 @@ export class MissionManager {
       riskOf: (candidate, params) => this.bus.riskOf(candidate, params),
     });
   }
+  private targetOf(missionId: string, action: string, params: Record<string, unknown>) {
+    const browser = action.startsWith("browser.") ? (this.bus.adapters.get("browser") as BrowserCapability | undefined) : undefined;
+    return requestTarget(action, params, browser?.siteFor?.(missionId) ?? null);
+  }
+  /**
+   * The owner's answers to checks of this step in this attempt. Each covers the one check it named. After each answer the
+   * checks start again from the first, so an answer still counts for that same check until the attempt ends.
+   */
+  private checkAllowed(step: MissionStep, action: string, params: Record<string, unknown>) {
+    const target = this.targetOf(step.missionId, action, params), since = step.attempts.at(-1)?.startedAt ?? 0;
+    return this.store.requests(step.missionId).some((request) => request.stepId === step.id && request.forCheck && request.action === action && request.target === target
+      && request.resolution === "allow_once" && request.createdAt >= since && isTrustedLocalActor(request.resolvedBy) && (!request.agentic || request.agentic.revision === this.agentic.forMission(step.missionId)?.revision) && (!request.lifecycle || ["WITHDRAWN", "CONSUMED"].includes(request.lifecycle.state)));
+  }
   askPermission(
     mission: Mission,
     step: MissionStep,
@@ -4399,10 +4420,11 @@ export class MissionManager {
     reason: string,
     phase: "execute" | "verify",
     desktop: Pick<PermissionDecision, "desktopRequired" | "desktopOperation" | "remoteReview"> & Pick<PermissionRequest, "promotion"> = {},
+    checked?: Record<string, unknown>,
   ) {
     const delegation = this.agentic.forMission(mission.id);
     // M-A-3 T9R-F02: a promotion request is fingerprinted by the staged change it names, never by the executor's params.
-    const params = desktop.promotion ? { stagingId: desktop.promotion.stagingId, contentHash: desktop.promotion.contentHash, path: desktop.promotion.destination } : this.agenticRequestParams(step, action, phase);
+    const params = desktop.promotion ? { stagingId: desktop.promotion.stagingId, contentHash: desktop.promotion.contentHash, path: desktop.promotion.destination } : (checked ?? this.agenticRequestParams(step, action, phase));
     const fingerprint = delegation
       ? agenticFingerprint(action, params, step.workspace ?? mission.root)
       : null;
@@ -4429,6 +4451,7 @@ export class MissionManager {
     const deviceChanges = desktop.desktopRequired ? this.remoteChanges(mission) : [];
     if (deviceChanges.length)
       reason = `${reason} Files changed in this Mission under paired-device authority: ${deviceChanges.slice(0, 12).map((path) => JSON.stringify(path)).join(", ")}${deviceChanges.length > 12 ? ` and ${deviceChanges.length - 12} more` : ""}. Review them before allowing.`;
+    const target = this.targetOf(mission.id, action, params);
     const request: PermissionRequest = {
       id: crypto.randomUUID(),
       missionId: mission.id,
@@ -4441,6 +4464,8 @@ export class MissionManager {
       resolution: null,
       resolvedBy: null,
       batchOffer,
+      ...(target ? { target } : {}),
+      ...(phase === "verify" && !desktop.promotion ? { forCheck: true as const } : {}),
       ...(desktop.desktopRequired
         ? {
             desktopRequired: true,
@@ -4914,7 +4939,13 @@ export class MissionManager {
       return this.view(stopped);
     } finally {
       this.stopping.delete(id);
+      this.leavePages(id);
     }
+  }
+  /** What a Mission opened in the browser ends with it, and does not go on working unseen. */
+  private leavePages(missionId: string) {
+    const browser = this.bus.adapters.get("browser") as BrowserCapability | undefined;
+    void browser?.release?.(missionId).catch(() => undefined);
   }
   /**
    * M-A-3 T13.3 N-C: the owner's decision about a step whose outcome is uncertain. "retry" records the review and runs

@@ -179,6 +179,8 @@ final class AppStore: ObservableObject {
     /// stream was interrupted would then never be noticed.
     private var heardUpTo: Int64 = 0
     @Published var selectedApprovalKey: String? = nil
+    /// The request whose answer is on its way to the Host.
+    @Published var decidingApproval: String? = nil
     @Published var voiceTextTurn: String = ""
     @Published var selectedWork: (kind: String, id: String)?
     var historyRequest = UUID()
@@ -208,6 +210,12 @@ final class AppStore: ObservableObject {
     @Published var skyDriveSearchHits: [[String: Any]] = []
     @Published var skyDriveSelectedPath: String = ""
     @Published var skyDriveFileContent: String = ""
+    /// The text as the Host last gave or took it. Any other text in the editor is unsaved work of the owner.
+    @Published var skyDriveSavedContent: String = ""
+    @Published var skyDriveSaveProblem: String? = nil
+    /// Another file the owner wants to open while this one is not saved.
+    @Published var skyDrivePendingOpen: String? = nil
+    var skyDriveUnsaved: Bool { !skyDriveSelectedPath.isEmpty && skyDriveFileEncoding == "utf8" && skyDriveFileContent != skyDriveSavedContent }
     @Published var skyDriveFileSha256: String = ""
     @Published var skyDriveFileEncoding: String = "utf8"
     @Published var skyDriveFileVersions: [[String: Any]] = []
@@ -868,7 +876,7 @@ final class AppStore: ObservableObject {
         guard !id.isEmpty else { return }
         selectedNocaRunId = id
         let res = await sendCommand("noca.get", data: ["id": id])
-        if res.ok {
+        if res.ok, selectedNocaRunId == id { // another one may have been opened meanwhile
             let d = jsonDict(res.data, "data") ?? res.data
             selectedNocaRunDetail = jsonDict(d, "run") ?? [:]
         }
@@ -1026,7 +1034,7 @@ final class AppStore: ObservableObject {
         guard !id.isEmpty else { return }
         selectedSkyDiveId = id
         let res = await sendCommand("skydive.get", data: ["id": id])
-        if res.ok {
+        if res.ok, selectedSkyDiveId == id {
             let d = jsonDict(res.data, "data") ?? res.data
             selectedSkyDiveDetail = jsonDict(d, "dive") ?? [:]
         }
@@ -1055,14 +1063,20 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func openSkyDriveFile(_ virtualPath: String) async {
+    func openSkyDriveFile(_ virtualPath: String, discard: Bool = false) async {
+        if skyDriveUnsaved && !discard { skyDrivePendingOpen = virtualPath; return }
+        let edited = skyDriveFileContent
         let res = await sendCommand("skydrive.read", data: ["path": virtualPath])
         if res.ok {
+            // Typed while the file was being read: that text stays.
+            if !discard && skyDriveFileContent != edited { skyDrivePendingOpen = virtualPath; return }
             let d = jsonDict(res.data, "data") ?? res.data
             skyDriveSelectedPath = virtualPath
+            skyDriveSaveProblem = nil
             skyDriveFileEncoding = jsonStr(d, "encoding", default: "utf8")
             skyDriveFileSha256 = jsonStr(d, "sha256")
             skyDriveFileContent = skyDriveFileEncoding == "utf8" ? jsonStr(d, "content") : "[Binary file · \(jsonInt(d, "size")) bytes · use Export to save locally]"
+            skyDriveSavedContent = skyDriveFileContent
             let vRes = await sendCommand("skydrive.versions", data: ["path": virtualPath])
             if vRes.ok {
                 let vd = jsonDict(vRes.data, "data") ?? vRes.data
@@ -1071,6 +1085,36 @@ final class AppStore: ObservableObject {
         } else {
             showToast("Read failed: \(res.error ?? "error")")
         }
+    }
+    /// Saves the open file. When the Host refuses, the owner's text stays in the editor.
+    func saveSkyDriveFile() async {
+        let path = skyDriveSelectedPath, text = skyDriveFileContent
+        var payload: [String: Any] = ["path": path, "content": text, "encoding": "utf8"]
+        if !skyDriveFileSha256.isEmpty { payload["expectedSha256"] = skyDriveFileSha256 }
+        let res = await sendCommand("skydrive.write", data: payload)
+        guard skyDriveSelectedPath == path else { return }
+        if res.ok {
+            skyDriveSavedContent = text
+            skyDriveSaveProblem = nil
+            showToast("Saved (prior version snapshotted)")
+            if skyDriveFileContent == text { await openSkyDriveFile(path) }
+            else { skyDriveFileSha256 = jsonStr(jsonDict(jsonDict(res.data, "data") ?? res.data, "entry") ?? [:], "sha256") }
+        } else {
+            skyDriveSaveProblem = res.error ?? "Bunny did not say why."
+        }
+        await loadSkyDrive()
+        await refreshState()
+    }
+    /// The way out when somebody else changed the file meanwhile: both texts are kept.
+    func saveSkyDriveCopy() async {
+        let path = skyDriveSelectedPath as NSString, text = skyDriveFileContent
+        let stamp = Int(Date().timeIntervalSince1970) % 1_000_000
+        let copy = path.deletingPathExtension + " (my copy \(stamp))" + (path.pathExtension.isEmpty ? "" : ".\(path.pathExtension)")
+        let res = await sendCommand("skydrive.write", data: ["path": copy, "content": text, "encoding": "utf8"])
+        guard res.ok else { skyDriveSaveProblem = res.error ?? "Bunny did not say why."; return }
+        showToast("Saved as /\(copy)")
+        if skyDriveFileContent == text { await openSkyDriveFile(copy, discard: true) }
+        await loadSkyDrive()
     }
     var devices: [[String: Any]] { jsonArray(snapshot, "devices") }
     var activeDeviceCount: Int { devices.filter { !jsonBool($0, "revoked") }.count }
@@ -1162,7 +1206,7 @@ final class AppStore: ObservableObject {
                 list.append(PendingApproval(
                     id: "req:\(rid)", key: "req:\(rid):\(digest ?? "")",
                     category: "consequential",
-                    title: "Permission Request (\(mTitle))", subtitle: reason,
+                    title: "Permission Request (\(mTitle))", subtitle: [jsonStr(r, "target"), reason].filter { !$0.isEmpty }.joined(separator: "\n"),
                     targetId: mid, actionId: nil, requestId: rid, planReference: nil, version: nil,
                     digest: digest, scopeSummary: "Action: \(jsonStr(r, "action", default: "consequential"))",
                     diffText: prettyJSON(r)
@@ -1250,17 +1294,15 @@ final class AppStore: ObservableObject {
         return chips
     }
 
+    /// Work that runs now. A plan that waits for the owner is not running, so Stop never throws it away.
+    var stoppableItems: [(kind: String, id: String, title: String)] {
+        missions.filter { ["running", "planning"].contains(jsonStr($0, "state").lowercased()) }.map { ("mission", jsonStr($0, "id"), jsonStr($0, "title", default: "Mission")) }
+            + persistentTasks.filter { jsonStr($0, "state") == "RUNNING" }.map { ("ptask", jsonStr($0, "id"), jsonStr($0, "title", default: "Connected Task")) }
+            // The task of a mission step ends with its mission.
+            + tasks.filter { ["running", "queued", "launching", "verifying"].contains(jsonStr($0, "state").lowercased()) && jsonDict($0, "mission") == nil }.map { ("orch", jsonStr($0, "id"), jsonStr($0, "title", default: "Task")) }
+    }
     var activeStoppableItem: (kind: String, id: String)? {
-        if let m = missions.first(where: { ["running", "planning", "waiting_for_approval"].contains(jsonStr($0, "state").lowercased()) }) {
-            return ("mission", jsonStr(m, "id"))
-        }
-        if let pt = persistentTasks.first(where: { ["RUNNING", "AWAITING_APPROVAL"].contains(jsonStr($0, "state")) }) {
-            return ("ptask", jsonStr(pt, "id"))
-        }
-        if let t = tasks.first(where: { ["running", "queued", "waiting_for_approval"].contains(jsonStr($0, "state").lowercased()) }) {
-            return ("orch", jsonStr(t, "id"))
-        }
-        return nil
+        stoppableItems.first.map { ($0.kind, $0.id) }
     }
 
     // MARK: - High-Level Actions (Claude Code / Codex Composer & Streaming Chat)
@@ -2181,8 +2223,14 @@ final class AppStore: ObservableObject {
                         }
                     } else if placeholderIdx < self.chatMessages.count {
                         self.chatMessages[placeholderIdx].isStreaming = false
-                        self.chatMessages[placeholderIdx].text = "Stream error: \(error.localizedDescription)"
-                        self.chatMessages[placeholderIdx].meta = "error"
+                        let why = error.localizedDescription
+                        if self.chatMessages[placeholderIdx].text.isEmpty {
+                            self.chatMessages[placeholderIdx].text = "Stream error: \(why)"
+                            self.chatMessages[placeholderIdx].meta = "error"
+                        } else {
+                            // What was already written stays.
+                            self.chatMessages[placeholderIdx].meta = "Cut off: \(why)"
+                        }
                     }
                 }
             }
@@ -2349,8 +2397,13 @@ final class AppStore: ObservableObject {
             stopPendingBeforeTaskId = true
             return
         }
-        guard let item = activeStoppableItem else {
+        let running = stoppableItems
+        guard let item = running.first else {
             activeChatTaskId = nil
+            return
+        }
+        if running.count > 1 {
+            showToast("\(running.count) things are running. Stop the right one in the Missions or Tasks list.")
             return
         }
         switch item.kind {
@@ -2358,6 +2411,7 @@ final class AppStore: ObservableObject {
         case "ptask": _ = await sendCommand("ptask.cancel", data: ["id": item.id])
         default: _ = await stopTask(item.id)
         }
+        showToast("Stopped: \(item.title.prefix(60))")
         activeChatTaskId = nil
         await refreshState()
     }
@@ -2374,6 +2428,10 @@ final class AppStore: ObservableObject {
     }
 
     func decideApproval(_ item: PendingApproval, approve: Bool) async {
+        // One decision at a time: a double click must not reach the next request or send the same one twice.
+        guard decidingApproval == nil else { return }
+        decidingApproval = item.key
+        defer { decidingApproval = nil }
         let epochBefore = hostEpoch
         guard await refreshState(), hostEpoch == epochBefore else {
             showToast("Host restarted — review approval again.")
@@ -2421,7 +2479,7 @@ final class AppStore: ObservableObject {
 
         approvalProblem = res.ok ? nil : (item.key, "\(approve ? "Not started" : "Not denied"): \(res.error ?? "Bunny did not say why.")")
         let verb = approve ? "APPROVED" : "DENIED"
-        let receipt = "[\(timeString())] \(verb) \(item.title) · op \(res.operationId.prefix(8)) · \(res.ok ? "ok" : (res.error ?? "failed"))"
+        let receipt = "[\(timeString())] \(verb) \(item.title): \(item.subtitle.prefix(60)) · op \(res.operationId.prefix(8)) · \(res.ok ? "ok" : (res.error ?? "failed"))"
         approvalReceipts.insert(receipt, at: 0)
         if approvalReceipts.count > 20 { approvalReceipts = Array(approvalReceipts.prefix(20)) }
         await refreshState()

@@ -159,6 +159,21 @@ export class FilesystemCapability implements CapabilityAdapter {
  */
 function privateScope(context: ExecutionContext) { return !!context.boundedDelegation || !!context.missionId; }
 
+/** Options in front of the subcommand that take the next word as their value. */
+const VALUE_OPTIONS: Record<string, string[]> = { git: ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env", "--super-prefix"], npm: ["--prefix", "-C", "--workspace", "-w", "--registry", "--userconfig", "--loglevel", "--cache"] };
+const PLAIN_OPTIONS = /^(?:--(?:no-pager|paginate|bare|no-replace-objects|literal-pathspecs|no-optional-locks|version|help|silent|quiet|verbose|yes|no|json|global|workspaces|include-workspace-root|offline|prefer-offline|no-audit|no-fund|[\w-]+=.*)|-[pPsdqyvhgP]+)$/;
+/** The arguments from the subcommand on; null when an unknown option makes it unclear which word that is. */
+function withoutOptions(command: string, args: string[]): string[] | null {
+  const program = command.endsWith("git") ? "git" : ["npm", "npx"].includes(command) ? "npm" : null;
+  if (!program) return args;
+  let at = 0;
+  while (at < args.length && args[at]!.startsWith("-")) {
+    if (VALUE_OPTIONS[program]!.includes(args[at]!)) at += 2;
+    else if (PLAIN_OPTIONS.test(args[at]!) || (command === "npx" && !args[at]!.startsWith("--call") && args[at] !== "-c")) at++;
+    else return null;
+  }
+  return args.slice(at);
+}
 const DESTRUCTIVE_GIT = [/^reset$/, /^clean$/, /^push$/, /^rebase$/, /^checkout$/, /^restore$/, /^branch$/, /^filter-branch$/, /^update-ref$/, /^gc$/, /^prune$/];
 export class TerminalCapability implements CapabilityAdapter {
   manifest = {
@@ -173,7 +188,13 @@ export class TerminalCapability implements CapabilityAdapter {
   }
   riskFor(_action: string, params: Record<string, unknown>): RiskClass | null {
     const command = typeof params.command === "string" ? commandName(params.command) : "";
-    const args = Array.isArray(params.args) ? params.args.map(String) : [];
+    const given = Array.isArray(params.args) ? params.args.map(String) : [];
+    // What a program is told to do can stand behind options: "git --no-pager clean", "npm --silent publish".
+    const args = withoutOptions(command, given);
+    if (!args) return "DESTRUCTIVE";
+    if (/^(?:ba|z|da|k|fi|c|tc)?sh$|^(?:cmd|powershell|pwsh)$/.test(command) && given.some((arg) => /^[-/]\w*c/i.test(arg))) return "DESTRUCTIVE";
+    if (command === "find" && given.some((arg) => /^-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)$/.test(arg))) return "DESTRUCTIVE";
+    if (["env", "xargs", "sudo", "nohup", "nice", "time", "command"].includes(command) && given.length) return "DESTRUCTIVE";
     if (command.endsWith("git") && args.length && DESTRUCTIVE_GIT.some((pattern) => pattern.test(args[0]))) return "DESTRUCTIVE";
     if (command.endsWith("git") && args[0] === "push") return "EXTERNAL_SIDE_EFFECT";
     if (/(^|[\\/])(rm|rmdir|del|format|shutdown|reg|diskpart|takeown|icacls|sc|bcdedit|cipher)$/.test(command)) return "DESTRUCTIVE";

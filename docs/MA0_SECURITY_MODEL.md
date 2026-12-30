@@ -44,7 +44,7 @@ Order of evaluation:
 
 Grant policies stored in `capability_grants`: `always_allow, allow_for_mission, ask_every_time, read_only, never_allow` (workstation-only `capability.grant`; a blanket `*` allow is refused). M-A-0 has no UI for grants; the data model and enforcement exist.
 
-Parameter-dependent escalation: `terminal.exec` of `git reset/clean/push/rebase/checkout/restore/branch/…`, `rm/del/format/reg/…` is DESTRUCTIVE; `npm publish/login/install/ci/…` is EXTERNAL_SIDE_EFFECT.
+Parameter-dependent escalation: `terminal.exec` of `git reset/clean/push/rebase/checkout/restore/branch/…`, `rm/del/format/reg/…` is DESTRUCTIVE, also behind options in front of the subcommand; so are `find -delete/-exec`, `sh -c` and programs that start another one (`env`, `xargs`, `sudo` …); an unknown option in front of a git or npm subcommand counts as DESTRUCTIVE too; `npm publish/login/install/ci/…` is EXTERNAL_SIDE_EFFECT.
 
 ## Child model tasks
 

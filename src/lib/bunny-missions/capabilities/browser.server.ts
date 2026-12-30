@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { ActionManifest, CapabilityResult } from "../types.ts";
 import type { CapabilityAdapter, ExecutionContext } from "./bus.server.ts";
@@ -15,11 +15,33 @@ type PwPage = {
   locator(selector: string): PwLocator; getByRole(role: string, options?: { name?: string }): PwLocator; getByText(text: string): PwLocator; getByLabel(text: string): PwLocator; getByPlaceholder(text: string): PwLocator;
   screenshot(options: { path: string; fullPage: boolean }): Promise<unknown>;
   waitForLoadState(state: string, options: { timeout: number }): Promise<void>;
-  waitForEvent(event: "download", options: { timeout: number }): Promise<{ suggestedFilename(): string; saveAs(path: string): Promise<void>; cancel(): Promise<void>; url(): string }>;
+  waitForEvent(event: "download", options: { timeout: number }): Promise<PwDownload>;
+  on(event: "download", handler: (download: PwDownload) => void): void;
 };
-type PwLocator = { first(): PwLocator; click(options: { timeout: number }): Promise<void>; fill(text: string, options: { timeout: number }): Promise<void>; press(key: string, options: { timeout: number }): Promise<void>; waitFor(options: { timeout: number; state?: string }): Promise<void>; allInnerTexts(): Promise<string[]>; evaluateAll<T>(fn: (nodes: Element[], arg: string | null) => T, arg: string | null): Promise<T>; count(): Promise<number> };
-type PwContext = { pages(): PwPage[]; newPage(): Promise<PwPage>; close(): Promise<void>; routeWebSocket(pattern: string, handler: (route: { close(): void }) => void): Promise<void>; route(pattern: string, handler: (route: { request(): { url(): string; method(): string }; abort(reason?: string): Promise<void>; continue(): Promise<void> }) => Promise<void>): Promise<void> };
+type PwHandle = { evaluate<T>(fn: (node: Element) => T): Promise<T>; click(options: { timeout: number }): Promise<void>; fill(text: string, options: { timeout: number }): Promise<void>; press(key: string, options: { timeout: number }): Promise<void> };
+type PwDownload = { suggestedFilename(): string; saveAs(path: string): Promise<void>; cancel(): Promise<void>; url(): string };
+type PwLocator = { first(): PwLocator; elementHandle(options: { timeout: number }): Promise<PwHandle>; click(options: { timeout: number }): Promise<void>; fill(text: string, options: { timeout: number }): Promise<void>; press(key: string, options: { timeout: number }): Promise<void>; waitFor(options: { timeout: number; state?: string }): Promise<void>; allInnerTexts(): Promise<string[]>; evaluateAll<T>(fn: (nodes: Element[], arg: string | null) => T, arg: string | null): Promise<T>; count(): Promise<number> };
+type PwContext = { on(event: "page", handler: (page: PwPage) => void): void; pages(): PwPage[]; newPage(): Promise<PwPage>; close(): Promise<void>; routeWebSocket(pattern: string, handler: (route: { close(): void }) => void): Promise<void>; route(pattern: string, handler: (route: { request(): { url(): string; method(): string }; abort(reason?: string): Promise<void>; continue(): Promise<void> }) => Promise<void>): Promise<void> };
 export type BrowserSessionRecord = { version: 1; missionId: string; reference: string; url: string | null; updatedAt: number };
+
+/** How long the browser itself may take to open a tab or to close one before Bunny goes on without it. */
+const TAB_MS = 20_000, CLOSE_MS = 3_000;
+const MOST_DOWNLOAD_BYTES = 500_000_000;
+const NEEDS_PAGE = new Set(["browser.read", "browser.extract", "browser.metadata", "browser.click", "browser.type", "browser.wait", "browser.screenshot"]);
+/** `work`, or an error when it takes longer. What arrives too late goes to `late`. */
+async function within<T>(work: Promise<T>, ms: number, problem: string, late?: (value: T) => void): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined, over = false;
+  work.then((value) => { if (over) late?.(value); }, () => undefined);
+  try { return await Promise.race([work, new Promise<never>((_, reject) => { timer = setTimeout(() => { over = true; reject(new Error(problem)); }, ms); })]); }
+  finally { clearTimeout(timer); }
+}
+const siteOf = (url: string) => { try { const { protocol, host } = new URL(url); return host ? `${protocol}//${host}` : ""; } catch { return ""; } };
+/** The same site, also with and without "www." and when it moves on to https. */
+const sameSite = (from: string, to: string) => {
+  const [a, b] = [from, to].map((site) => /^(https?):\/\/(?:www\.)?(.*)$/.exec(site));
+  return from === to || (!!a && !!b && a[2] === b[2] && !(a[1] === "https" && b[1] === "http"));
+};
+const folderBytes = (folder: string) => { try { return readdirSync(folder).reduce((sum, name) => sum + (statSync(join(folder, name), { throwIfNoEntry: false })?.size ?? 0), 0); } catch { return 0; } };
 
 const input = (name: string, type: ActionManifest["inputs"][number]["type"], required: boolean, description: string) => ({ name, type, required, description });
 
@@ -34,6 +56,11 @@ export class BrowserCapability implements CapabilityAdapter {
   private acquiring = new Set<Promise<unknown>>();
   tabs = new Map<string, PwPage>(); current: string | null = null; idle: ReturnType<typeof setTimeout> | null = null;
   containment:HostContainment;
+  /** Missions share this browser: whose tab each one is, and the tab each of them works with. */
+  private owners = new Map<string, string>(); private own = new Map<string, string>();
+  /** The site each tab was on after Bunny's own last step there. A page can go elsewhere by itself afterwards. */
+  private sites = new Map<string, string>();
+  private wanted = new Set<PwPage>();
   /** The owner's view of the work, and whose work it is when no Mission is named. */
   live: BrowserLive | null; owner: LiveOwner | null;
   asyncFailure:SafeError|null=null;
@@ -82,7 +109,7 @@ export class BrowserCapability implements CapabilityAdapter {
       for (const channel of [undefined, "chrome", "msedge"]) {
         let launched: PwContext | null = null;
         try {
-          const context = await chromium.launchPersistentContext(profile, { headless: this.headless, acceptDownloads: !this.network.allowedOrigins, serviceWorkers: "block", proxy: { server: this.proxy.url, bypass: "<-loopback>" },
+          const context = await chromium.launchPersistentContext(profile, { headless: this.headless, acceptDownloads: !this.network.allowedOrigins, downloadsPath: join(profile, "bunny-downloads"), serviceWorkers: "block", proxy: { server: this.proxy.url, bypass: "<-loopback>" },
             args: ["--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"], ...(channel ? { channel } : {}) });
           launched = context;
           this.channel = channel ?? "bundled chromium";
@@ -97,6 +124,8 @@ export class BrowserCapability implements CapabilityAdapter {
             } catch(error) {await this.containment.contain(error,"boundary",{owner:{subsystem:"browser"},failureClass:"SUBSYSTEM_FAILURE",fail:failure=>{this.asyncFailure=failure;}});}
           });
           for (const page of context.pages()) await page.close().catch(() => {});
+          // Pages that a site opens by itself are in no step and no list, and would go on working unseen.
+          context.on("page", (page) => { void Promise.allSettled([...this.acquiring]).then(() => { if (![...this.tabs.values()].includes(page)) return page.close(); }).catch(() => undefined); });
           this.context = context; return context;
         } catch (error) {
           // A browser may have launched before route setup failed; do not lose ownership of it.
@@ -110,19 +139,59 @@ export class BrowserCapability implements CapabilityAdapter {
     return this.starting;
   }
   keepAlive() { if (this.idle) clearTimeout(this.idle); this.idle = setTimeout(() => this.containment.background({subsystem:"browser"},()=>this.close(),undefined,"SUBSYSTEM_FAILURE"), 5 * 60_000); this.idle.unref?.(); }
-  page(tabId?: unknown): Promise<{ id: string; page: PwPage }> {
+  page(tabId?: unknown, who = "", fresh = false): Promise<{ id: string; page: PwPage }> {
     const acquiring = (async () => {
       const context = await this.ensure();
-      const id = typeof tabId === "string" && tabId ? tabId : this.current;
-      if (id && this.tabs.has(id) && !this.tabs.get(id)!.isClosed()) { this.current = id; return { id, page: this.tabs.get(id)! }; }
+      const id = fresh ? null : typeof tabId === "string" && tabId ? tabId : this.own.get(who);
+      if (id && this.owners.get(id) === who && this.tabs.has(id) && !this.tabs.get(id)!.isClosed()) { this.current = id; this.own.set(who, id); return { id, page: this.tabs.get(id)! }; }
       if (typeof tabId === "string" && tabId) throw new Error(`Unknown or closed tab ${tabId}.`);
       if (this.network.allowedOrigins && this.tabs.size >= 3) throw new Error("Mission tab limit reached.");
-      const page = await context.newPage(); const created = crypto.randomUUID().slice(0, 8);
-      this.tabs.set(created, page); this.current = created; return { id: created, page };
+      const page = await within(context.newPage(), TAB_MS, "The browser did not open a tab in time.", (late) => void late.close().catch(() => undefined));
+      const created = crypto.randomUUID().slice(0, 8);
+      // A file that no step asked for is not taken.
+      page.on("download", (download) => { if (!this.wanted.has(page)) void download.cancel().catch(() => undefined); });
+      this.tabs.set(created, page); this.owners.set(created, who); this.own.set(who, created); this.current = created; return { id: created, page };
     })();
     this.acquiring.add(acquiring);
     void acquiring.then(() => this.acquiring.delete(acquiring), () => this.acquiring.delete(acquiring));
     return acquiring;
+  }
+  private forget(id: string) {
+    const who = this.owners.get(id);
+    this.tabs.delete(id); this.owners.delete(id); this.sites.delete(id);
+    if (who !== undefined && this.own.get(who) === id) this.own.delete(who);
+    if (this.current === id) this.current = null;
+  }
+  /** Closes the pages of one Mission: after Stop and at its end nothing of it goes on working. */
+  async release(missionId: string): Promise<void> {
+    const pages: PwPage[] = [];
+    for (const [id, who] of [...this.owners]) if (who === missionId) { const page = this.tabs.get(id); if (page) pages.push(page); this.forget(id); }
+    if (!pages.length) return;
+    try { await within(Promise.allSettled(pages.map((page) => page.close())), CLOSE_MS, "The browser does not answer."); }
+    catch { void this.close().catch(() => undefined); }
+  }
+  /** Where a click or text of this Mission would go, for the question to the owner. */
+  siteFor(missionId: string): string | null {
+    const id = this.own.get(missionId) ?? this.sessions.get(missionId)?.current ?? "";
+    return this.sites.get(id) ?? this.sessions.get(missionId)?.sites.get(id) ?? null;
+  }
+  /**
+   * The element to act on, held fast: it belongs to the page it was found on, so a page that changes after this check
+   * cannot receive the click or the text. A page that left by itself for another site gets neither.
+   */
+  private async on(id: string, locator: PwLocator, timeout: number, act: (element: PwHandle) => Promise<void>): Promise<void> {
+    for (let left = 3; ; left--) {
+      try { return await act(await this.hold(id, locator, timeout)); }
+      // The page drew the element anew before anything happened to it: look for it again.
+      catch (error) { if (left <= 1 || !/not attached|detached from/i.test(error instanceof Error ? error.message : "")) throw error; }
+    }
+  }
+  private async hold(id: string, locator: PwLocator, timeout: number): Promise<PwHandle> {
+    const handle = await locator.elementHandle({ timeout });
+    const before = this.sites.get(id);
+    const now = siteOf(await handle.evaluate((node) => (node.ownerDocument.defaultView ?? window).location.href));
+    if (!this.network.allowedOrigins && before && !sameSite(before, now)) throw new Error(`The page went from ${before} to ${now || "another place"} by itself, so nothing was clicked or typed. Open the right address in a step of its own.`);
+    return handle;
   }
   locate(page: PwPage, params: Record<string, unknown>): { locator: PwLocator; how: string } {
     const s = (key: string) => (typeof params[key] === "string" && params[key] ? params[key] as string : null);
@@ -148,7 +217,7 @@ export class BrowserCapability implements CapabilityAdapter {
       const active = session;
       const previous = active.tail; let release!: () => void; active.tail = new Promise<void>(resolve => { release = resolve; });
       await previous;
-      const aborted = () => { void active.close(); };
+      const aborted = () => { void active.close().catch(() => undefined); }; // a failed close is told at the next one, and never ends the Host
       try {
         context.signal.throwIfAborted(); const denied = context.revalidate?.(); if (denied) throw new Error(denied);
         if (JSON.stringify(active.network.allowedOrigins) !== JSON.stringify(context.browserOrigins)) throw new Error("Browser scope changed; a fresh isolated session is required.");
@@ -171,9 +240,27 @@ export class BrowserCapability implements CapabilityAdapter {
         return { ...result, ok: false, status: "failed", errorCategory: "capability_failed" };
       } finally { context.signal.removeEventListener("abort", aborted); release(); }
     }
-    const result=await this.perform(action,params,context);
+    const result = await this.bounded(context, () => this.perform(action, params, context));
     if(this.asyncFailure) return {ok:false,status:"failed",summary:"Browser asynchronous handler failed; dependent execution is unavailable.",output:null,evidence:[],errorCategory:"capability_failed"};
     return result;
+  }
+  /** Stop and the time limit of the step end it at once, also when the page or the browser does not answer. */
+  private async bounded<T>(context: ExecutionContext, work: () => Promise<T>): Promise<T> {
+    context.signal.throwIfAborted();
+    let stop!: () => void;
+    const stopped = new Promise<never>((_, reject) => { stop = () => reject(context.signal.reason instanceof Error ? context.signal.reason : new Error("Stopped.")); });
+    stopped.catch(() => undefined);
+    context.signal.addEventListener("abort", stop, { once: true });
+    const running = work(); running.catch(() => undefined);
+    try { return await Promise.race([running, stopped]); }
+    catch (error) {
+      if (context.signal.aborted) {
+        await this.release(context.missionId ?? "");
+        // The step has lost its page; wait a moment for it to end, so that nothing of it happens after this.
+        await within(running.then(() => undefined, () => undefined), CLOSE_MS, "").catch(() => undefined);
+      }
+      throw error;
+    } finally { context.signal.removeEventListener("abort", stop); }
   }
   perform(action: string, params: Record<string, unknown>, context: ExecutionContext): Promise<CapabilityResult> {
     const owner: LiveOwner | null = context.missionId ? { kind: "mission", id: context.missionId } : this.owner;
@@ -181,17 +268,21 @@ export class BrowserCapability implements CapabilityAdapter {
     return this.live.step(owner, action, params, (shows) => this.run(action, params, context, shows));
   }
   private async run(action: string, params: Record<string, unknown>, context: ExecutionContext, shows?: (page: LivePage, browser: string) => void): Promise<CapabilityResult> {
-    const acquire = async (tabId?: unknown) => { const got = await this.page(tabId); shows?.(got.page as unknown as LivePage, this.channel ?? ""); return got; };
+    const who = context.missionId ?? "";
+    const acquire = async (tabId?: unknown, fresh = false) => { const got = await this.page(tabId, who, fresh); context.signal.throwIfAborted(); shows?.(got.page as unknown as LivePage, this.channel ?? ""); return got; };
     context.signal.throwIfAborted();
     this.keepAlive();
     const timeout = Math.min(context.timeoutMs, 60_000);
+    /** Bunny itself brought the tab here. */
+    const arrived = (id: string, page: PwPage) => { const site = siteOf(page.url()); if (site) this.sites.set(id, site); };
+    if (NEEDS_PAGE.has(action) && !params.tabId && !this.tabs.has(this.own.get(who) ?? "")) throw new Error("No page is open. Open an address first.");
     const evidenceOf = async (page: PwPage) => ({ url: page.url(), title: await page.title().catch(() => ""), retrievedAt: new Date().toISOString() });
     if (action === "browser.tabs") {
       const op = params.op;
-      if (op === "new") { const { id, page } = await acquire(); return { ok: true, status: "succeeded", summary: `Opened tab ${id}.`, output: { tabs: [{ id, url: page.url(), title: "" }] }, evidence: [`tab ${id}`] }; }
-      if (op === "close") { const id = String(params.tabId ?? ""); const page = this.tabs.get(id); if (!page) throw new Error(`Unknown tab ${id}.`); await page.close(); this.tabs.delete(id); if (this.current === id) this.current = null; return { ok: true, status: "succeeded", summary: `Closed tab ${id}.`, output: { closed: id }, evidence: [`tab ${id} closed`] }; }
+      if (op === "new") { const { id, page } = await acquire(undefined, true); return { ok: true, status: "succeeded", summary: `Opened tab ${id}.`, output: { tabs: [{ id, url: page.url(), title: "" }] }, evidence: [`tab ${id}`] }; }
+      if (op === "close") { const id = String(params.tabId ?? ""); const page = this.owners.get(id) === who ? this.tabs.get(id) : undefined; if (!page) throw new Error(`Unknown tab ${id}.`); await page.close(); this.forget(id); return { ok: true, status: "succeeded", summary: `Closed tab ${id}.`, output: { closed: id }, evidence: [`tab ${id} closed`] }; }
       if (op !== "list") throw new Error("op must be list, new or close.");
-      const tabs = await Promise.all([...this.tabs].filter(([, page]) => !page.isClosed()).map(async ([id, page]) => ({ id, url: page.url(), title: await page.title().catch(() => "") })));
+      const tabs = await Promise.all([...this.tabs].filter(([id, page]) => this.owners.get(id) === who && !page.isClosed()).map(async ([id, page]) => ({ id, url: page.url(), title: await page.title().catch(() => "") })));
       return { ok: true, status: "succeeded", summary: `${tabs.length} tab(s).`, output: { tabs }, evidence: [] };
     }
     if (action === "browser.navigate" || action === "browser.search") {
@@ -204,6 +295,7 @@ export class BrowserCapability implements CapabilityAdapter {
       const response = await page.goto(target.toString(), { waitUntil: "domcontentloaded", timeout });
       if (await response?.headerValue("x-bunny-browser-blocked")) throw new Error("Bunny Browser blocked a private DNS destination or redirect before connection.");
       const finalUrl = safeUrl(page.url(), this.allowLoopback); // a redirect to a private host is refused too
+      arrived(id, page);
       const facts = await evidenceOf(page);
       if (action === "browser.navigate") return { ok: true, status: "succeeded", summary: `Opened ${facts.title || finalUrl.toString()} (${response?.status() ?? "no status"}).`, output: { tabId: id, ...facts, status: response?.status() ?? null }, evidence: [`${facts.url} · "${facts.title}" · ${facts.retrievedAt}`] };
       const limit = Math.max(1, Math.min(25, Number(params.limit ?? 10) || 10));
@@ -236,16 +328,17 @@ export class BrowserCapability implements CapabilityAdapter {
     }
     if (action === "browser.click") {
       const { locator, how } = this.locate(page, params);
-      await locator.click({ timeout: Math.min(timeout, 15_000) });
+      await this.on(id, locator, Math.min(timeout, 15_000), (element) => element.click({ timeout: Math.min(timeout, 15_000) }));
       await page.waitForLoadState("domcontentloaded", { timeout: 10_000 }).catch(() => {});
       safeUrl(page.url(), this.allowLoopback);
+      arrived(id, page);
       return { ok: true, status: "succeeded", summary: `Clicked ${how}.`, output: { tabId: id, url: page.url(), title: await page.title().catch(() => "") }, evidence: [`click ${how} → ${page.url()}`] };
     }
     if (action === "browser.type") {
       const text = typeof params.text === "string" ? params.text : null; if (text === null) throw new Error("text is required.");
       const { locator, how } = this.locate(page, { label: params.label, placeholder: params.placeholder, selector: params.selector, role: params.role, name: params.name });
-      await locator.fill(text, { timeout: Math.min(timeout, 15_000) });
-      if (params.submit === true) { await locator.press("Enter", { timeout: 5_000 }); await page.waitForLoadState("domcontentloaded", { timeout: 10_000 }).catch(() => {}); }
+      await this.on(id, locator, Math.min(timeout, 15_000), (field) => field.fill(text, { timeout: Math.min(timeout, 15_000) }));
+      if (params.submit === true) { await (await this.hold(id, locator, 5_000)).press("Enter", { timeout: 5_000 }); await page.waitForLoadState("domcontentloaded", { timeout: 10_000 }).catch(() => {}); arrived(id, page); }
       return { ok: true, status: "succeeded", summary: `Filled ${how} (${text.length} characters)${params.submit === true ? " and pressed Enter" : ""}.`, output: { tabId: id, url: page.url() }, evidence: [`fill ${how}`] };
     }
     if (action === "browser.wait") {
@@ -263,6 +356,8 @@ export class BrowserCapability implements CapabilityAdapter {
     }
     if (action === "browser.download") {
       const folder = join(this.dataDirectory, "artifacts", context.missionId ? context.missionId.slice(0, 36) : "direct", "downloads"); mkdirSync(folder, { recursive: true });
+      this.wanted.add(page);
+      try {
       const waiting = page.waitForEvent("download", { timeout: Math.min(timeout, 60_000) });
       // A refused URL, a navigation error or a missing control abandons this wait. Unhandled, its later timeout
       // rejection ended the whole Host process (M-A-1); the success path still awaits it below.
@@ -271,12 +366,20 @@ export class BrowserCapability implements CapabilityAdapter {
         const url = safeUrl(params.url, this.allowLoopback);
         // Navigating to a file URL raises "Download is starting"; the download event still fires.
         await page.goto(url.toString(), { waitUntil: "commit", timeout }).catch((error: Error) => { if (!/download/i.test(error.message)) throw error; });
-      } else { const { locator } = this.locate(page, params); await locator.click({ timeout: 15_000 }); }
+      } else { const { locator } = this.locate(page, params); await this.on(id, locator, 15_000, (element) => element.click({ timeout: 15_000 })); }
       const download = await waiting;
       const filename = download.suggestedFilename().replace(/[\\/:*?"<>|]+/g, "_").slice(0, 120) || "download";
       const path = join(folder, `${Date.now()}-${filename}`);
-      await download.saveAs(path);
+      const incoming = join(this.profile ?? join(this.dataDirectory, "browser-profile"), "bunny-downloads"), before = folderBytes(incoming);
+      let tooLarge = false;
+      const cancel = () => { void download.cancel().catch(() => undefined); };
+      const watch = setInterval(() => { if (folderBytes(incoming) - before > MOST_DOWNLOAD_BYTES) { tooLarge = true; cancel(); } }, 500);
+      context.signal.addEventListener("abort", cancel, { once: true });
+      try { await download.saveAs(path); }
+      catch (error) { if (tooLarge) throw new Error(`The file is larger than ${MOST_DOWNLOAD_BYTES / 1e6} MB, so Bunny stopped the download.`); throw error; }
+      finally { clearInterval(watch); context.signal.removeEventListener("abort", cancel); }
       return { ok: true, status: "succeeded", summary: `Downloaded ${filename}.`, output: { path, filename, url: download.url() }, evidence: [`${download.url()} → ${path}`], artifacts: [{ type: "download", title: filename, path, mediaType: "application/octet-stream" }] };
+      } finally { this.wanted.delete(page); }
     }
     return { ok: false, status: "unsupported", summary: `${action} is not supported.`, output: null, evidence: [] };
   }
@@ -292,10 +395,10 @@ export class BrowserCapability implements CapabilityAdapter {
       });
       if (this.idle) clearTimeout(this.idle);
       // A cancellation can arrive while Chromium is starting. Wait until ownership is known.
-      await Promise.allSettled([...this.acquiring]);
+      await within(Promise.allSettled([...this.acquiring]), CLOSE_MS, "").catch(() => undefined);
       if (this.starting) await this.starting.catch(() => undefined);
       if (this.context) {
-        try { await this.context.close(); this.context = null; this.tabs.clear(); this.current = null; }
+        try { await this.context.close(); this.context = null; for (const id of [...this.tabs.keys()]) this.forget(id); }
         catch (error) { failures.push(error); }
       }
       if (this.proxy) {

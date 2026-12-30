@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { types } from "node:util";
+import { passingFault, storageFault } from "./persistence.server.ts";
 import type { ErrorReports } from "./error-reports.server.ts";
 
 export type FailureClass =
@@ -238,6 +239,8 @@ type ContainmentOptions = {
   diagnosticDirectory?: string;
   runtimeDirectory?: string;
   secrets?: string[];
+  /** Writes and takes back something small; throws while nothing can be saved. */
+  probe?: () => void;
   persist?: (type: string, detail: string, owner: FailureOwner) => void;
   shutdown?: () => Promise<void>;
   exit?: (code: number) => void;
@@ -260,6 +263,8 @@ export class HostContainment {
   owners = new WeakMap<Promise<unknown>, Boundary>();
   fatalExit: Promise<void> | null = null;
   recording = false;
+  /** While nothing can be saved: what was unavailable before, and the work that could not note its end. */
+  private paused: { before: string[]; notes: (() => unknown)[]; timer: ReturnType<typeof setInterval> } | null = null;
   records = 0;
   lastReports = new Map<string, number>();
   pendingRecovery: {
@@ -333,6 +338,8 @@ export class HostContainment {
     boundary: Boundary = { owner: { subsystem: "unknown" } },
   ): Promise<FailureIncident> {
     const policy = classifyFailure(source, !!boundary.fail, boundary.failureClass);
+    // Work without an owner failed because nothing can be saved right now: that passes, and is no reason to end.
+    if (policy.action === "CONTROLLED_EXIT" && source === "unhandledRejection" && passingFault(error) && this.options.probe) Object.assign(policy, { failureClass: "HOST_DEGRADED", action: "CONTINUE" });
     const incident: FailureIncident = {
       ...policy,
       at: Date.now(),
@@ -353,7 +360,14 @@ export class HostContainment {
           boundary.owner.subsystem,
           "A Host subsystem is unavailable; dependent execution is refused.",
         );
-      if (boundary.fail) await boundary.fail(incident.error);
+      const { fail } = boundary;
+      if (passingFault(error)) this.pause();
+      if (fail)
+        try { await fail(incident.error); }
+        catch (failed) {
+          if (!passingFault(failed) || !this.options.probe) throw failed;
+          this.pause(() => fail(incident.error)); // how it ended is noted as soon as that is possible
+        }
       this.record(
         source === "unhandledRejection"
           ? "host.unhandled_rejection"
@@ -375,6 +389,26 @@ export class HostContainment {
     } catch {
       /* A report must never become a failure of its own. */
     }
+  }
+  /** The disk is full or the database is held: nothing new starts until a small write works again, and then all goes on. */
+  pause(note?: () => unknown) {
+    if (!this.options.probe || ["draining", "fatal"].includes(this.health.operationalState)) return;
+    if (!this.paused) {
+      const timer = setInterval(() => this.resume(), 2_000); timer.unref();
+      this.paused = { before: this.health.unavailableSubsystems, notes: [], timer };
+      this.health = { ...this.health, operationalState: "degraded", unavailableSubsystems: ["*"], reason: "Bunny cannot save right now: the disk is full, or another program holds its database. It goes on by itself once saving works." };
+    }
+    if (note && this.paused.notes.length < 1_000) this.paused.notes.push(note);
+  }
+  private resume() {
+    const paused = this.paused;
+    if (!paused) return;
+    if (["draining", "fatal"].includes(this.health.operationalState)) { clearInterval(paused.timer); return; }
+    try { this.options.probe!(); } catch { return; }
+    clearInterval(paused.timer);
+    this.paused = null;
+    this.health = { ...this.health, operationalState: paused.before.length ? "degraded" : "healthy", unavailableSubsystems: paused.before, reason: paused.before.length ? "A Host subsystem is unavailable; dependent execution is refused." : null };
+    for (const note of paused.notes) this.background({ subsystem: "persistence" }, async () => { try { await note(); } catch (error) { if (!passingFault(error)) throw error; this.pause(note); } });
   }
   degrade(subsystem: string, reason: string) {
     if (["draining", "fatal"].includes(this.health.operationalState)) return;
@@ -413,8 +447,9 @@ export class HostContainment {
       this.recording = true;
       try {
         this.options.persist(type, summary, incident.owner);
-      } catch {
-        this.health = {
+      } catch (error) {
+        if (passingFault(error) && this.options.probe) this.pause();
+        else this.health = {
           ...this.health,
           operationalState: "degraded",
           reason: "Diagnostic persistence failed; execution is refused until Host recovery.",
@@ -518,6 +553,9 @@ export class HostContainment {
       incident,
     );
     this.record("host.fatal", incident);
+    const code = String((error as { code?: unknown } | null)?.code ?? "");
+    if (storageFault(error) || ["EACCES", "EPERM"].includes(code))
+      try { process.stderr.write(`Bunny cannot save its data${/^E[A-Z_]+$/.test(code) ? ` (${code})` : ""}. The disk may be full, or its folder may not be written.\n`); } catch { /* no output channel */ }
     this.health.operationalState = "draining"; // Persistence failure cannot reopen a fatal Host.
     this.writeMarker(incident);
     // Synchronous on purpose: the process may be gone before anything else gets its turn.

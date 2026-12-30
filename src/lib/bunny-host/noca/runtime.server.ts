@@ -330,8 +330,8 @@ export class NocaRuntime {
     if (!existsSync(this.stateFile)) return;
     try {
       const parsed = JSON.parse(readFileSync(this.stateFile, "utf8")) as { runs?: NocaRun[] };
-      if (!Array.isArray(parsed.runs)) return;
-      this.runs = parsed.runs.slice(0, MAX_RUNS).map((run) => {
+      if (!Array.isArray(parsed?.runs)) throw new Error("no runs");
+      this.runs = parsed.runs.filter((run) => run && typeof run.id === "string" && Array.isArray(run.steps)).slice(0, MAX_RUNS).map((run) => {
         if (run.status === "running") {
           return {
             ...run,
@@ -348,6 +348,7 @@ export class NocaRuntime {
       });
     } catch {
       this.runs = [];
+      renameSync(this.stateFile, `${this.stateFile}.damaged-${this.now()}`); // kept for recovery, never overwritten
     }
   }
 

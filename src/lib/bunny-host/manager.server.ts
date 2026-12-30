@@ -28,7 +28,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { canTransition } from "../orch/machine.ts";
 import type { Mode, OrchTask, Project, ProviderId, ProviderLive, TaskState, HostSample, TaskProgress, TokenUsage, ProcessInfo, ProviderExecutionScope, TaskConstraints, RouteDecision ,
 } from "../orch/types.ts";
-import { HostDatabase } from "./persistence.server.ts";
+import { HostDatabase, passingFault } from "./persistence.server.ts";
 import { MODEL_SOURCE_PROVIDERS, ModelCapabilityRegistry, type ModelCapabilityOptions } from "./model-capability.server.ts";
 import { bunnyRoute, eligibility, inferredConstraints, preferenceUnavailable, runsLocally } from "./router.ts";
 import { defaultAdapters } from "./adapters.server.ts";
@@ -333,7 +333,7 @@ export class TaskManager {
     const savedThermal = db.db
       .prepare("SELECT value FROM settings WHERE key='thermal_policy'")
       .get() as { value: string } | undefined;
-    if (savedThermal) this.thermal = JSON.parse(savedThermal.value);
+    if (savedThermal) try { this.thermal = JSON.parse(savedThermal.value) ?? this.thermal; } catch { /* the usual limits stay */ }
     const savedPersonalAgents = db.db
       .prepare("SELECT value FROM settings WHERE key=?")
       .get(PERSONAL_AGENTS_SETTING) as { value: string } | undefined;
@@ -346,8 +346,10 @@ export class TaskManager {
     const loaded = db.tasks();
     // The row stays in the database for inspection; it is named here so the loss is never silent.
     for (const id of db.unreadableTasks) this.emit(db.event("state.task_unreadable", null, `Task row ${id.slice(0, 80)} holds no readable task record and was left out. The row is kept in the Host database.`));
+    for (const { table, rows } of db.damaged) this.emit(db.event("state.records_unreadable", null, `${rows} unreadable record(s) in ${table} were left out. They are kept in the Host database under damaged_records.`));
     for (const task of loaded)
-      if (
+      if (task.state === "queued") this.update(task, { state: "failed", error: "Bunny stopped before this task was started. Nothing of it ran; send it again.", finishedAt: Date.now() }, "task.failed", "Host restarted before the task was started.");
+      else if (
         [
           "launching",
           "running",
@@ -836,7 +838,7 @@ export class TaskManager {
       app: "Bunny-A",
       instanceId: this.instanceId,
       health: this.containment.snapshot(),
-      tasks: this.db.tasks(),
+      tasks: this.db.recentTasks(),
       projects: this.projects.list({ limit: 100 }).projects,
       providers: this.live(),
       samples: this.samples,
@@ -2205,7 +2207,7 @@ export class TaskManager {
       const current = this.db.get(id);
       if (TERMINAL.includes(current.state)) return;
       const line = lastLine(text);
-      this.update(
+      try { this.update(
         current,
         {
           output: (current.output + text).slice(-2_000_000),
@@ -2214,7 +2216,13 @@ export class TaskManager {
         "agent.output",
         `${text.length} characters of output`,
         true,
-      );
+      ); } catch (error) {
+        // A full disk or a held database passes: the text waits for the next try instead of ending the work.
+        if (!passingFault(error)) throw error;
+        pending = text + pending;
+        flushTimer ??= setTimeout(this.containment.guard({ subsystem: "task", taskId: id }, () => { flushTimer = null; flush(); }), 2_000);
+        flushTimer.unref?.();
+      }
     };
     this.flushers.set(id, flush);
     const record = this.transcript(id);

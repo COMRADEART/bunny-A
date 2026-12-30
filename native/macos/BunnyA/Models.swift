@@ -90,9 +90,13 @@ func jsonStr(_ d: [String: Any], _ key: String, default def: String = "") -> Str
 func jsonBool(_ d: [String: Any], _ key: String, default def: Bool = false) -> Bool {
     return (d[key] as? Bool) ?? def
 }
+/// One line of somebody else's text: characters that are invisible or turn the reading direction around are left out.
+func plainLine(_ text: String) -> String {
+    String(String.UnicodeScalarView(text.unicodeScalars.map { $0 == "\n" || $0 == "\r" || $0 == "\t" ? " " : $0 }.filter { ![.control, .format].contains($0.properties.generalCategory) || $0 == "\u{200D}" }))
+}
 func jsonInt(_ d: [String: Any], _ key: String, default def: Int = 0) -> Int {
     if let i = d[key] as? Int { return i }
-    if let dbl = d[key] as? Double { return Int(dbl) }
+    if let dbl = d[key] as? Double { return Int(exactly: dbl.rounded(.towardZero)) ?? def } // a number too large for Int would end the app
     return def
 }
 func jsonDouble(_ d: [String: Any], _ key: String, default def: Double = 0) -> Double {

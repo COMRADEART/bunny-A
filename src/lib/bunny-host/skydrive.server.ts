@@ -251,7 +251,9 @@ function readJsonOr<T>(filePath: string, fallback: T): T {
   if (!existsSync(filePath)) return fallback;
   const text = readFileSync(filePath, "utf8");
   try {
-    return JSON.parse(text) as T;
+    const value = JSON.parse(text) as T;
+    if (value === null || typeof value !== typeof fallback || Array.isArray(value) !== Array.isArray(fallback)) throw new Error("not what this file holds");
+    return value;
   } catch {
     // The next save would replace it, and with it the only record of the history or Trash. Keep it for recovery.
     renameSync(filePath, `${filePath}.damaged-${Date.now()}`);

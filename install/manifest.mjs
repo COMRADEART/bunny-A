@@ -37,11 +37,13 @@ export function allowedOrigins(remoteUrl, port = 8082) {
   return origins;
 }
 
-export function requestAllowed(headers, method, origins) {
+export function requestAllowed(headers, method, origins, path = "/") {
   const hosts = new Set([...origins].map((origin) => new URL(origin).host));
   if (!hosts.has(headers.host)) return false;
   if (headers["x-forwarded-host"] && !hosts.has(headers["x-forwarded-host"])) return false;
   if (!["GET", "HEAD", "OPTIONS"].includes(method) && headers.origin && !origins.has(headers.origin)) return false;
-  if (headers["sec-fetch-site"] === "cross-site") return false;
+  // Opening the page itself from a link in a mail or chat is fine: it carries no cookie and can do nothing yet.
+  const opening = method === "GET" && headers["sec-fetch-mode"] === "navigate" && headers["sec-fetch-dest"] === "document" && !path.startsWith("/api");
+  if (headers["sec-fetch-site"] === "cross-site" && !opening) return false;
   return true;
 }

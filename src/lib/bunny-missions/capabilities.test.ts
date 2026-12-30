@@ -306,7 +306,7 @@ test("Host HTTP: snapshot stays backward compatible, mission commands are valida
     const phoneApproval = await command("mission.approve", { id: phoneMission.id, start: false, providers: { execution: true, sessions: { maxSessions: 999 } }, projectRoots: ["/"] }, device.token);
     assert.equal(desktopApproval.status, 200); assert.equal(phoneApproval.status, 200);
     const desktopEnvelope = (await command("mission.get", { id: desktopMission.id })).body.data.authorization;
-    const phoneEnvelope = (await command("mission.get", { id: phoneMission.id }, device.token)).body.data.authorization;
+    const phoneEnvelope = (await command("mission.get", { id: phoneMission.id })).body.data.authorization;
     // M-A-3 T9R-F01 (owner-approved contract revision): the phone grants the displayed provider authority minus shell.
     assert.deepEqual(phoneEnvelope.providers, { ...phoneMission.requestedScope.providers, sessions: { ...phoneMission.requestedScope.providers.sessions, writeIncludesShell: false } }, "phone grants the displayed provider authority without shell-capable sessions");
     assert.equal(phoneEnvelope.authority.kind, "remote");
@@ -316,7 +316,7 @@ test("Host HTTP: snapshot stays backward compatible, mission commands are valida
     assert.equal(phoneEnvelope.providers.sessions.maxSessions, desktopEnvelope.providers.sessions.maxSessions);
     assert.deepEqual(phoneEnvelope.providers.sessions.steps.map((step: { scope: unknown }) => step.scope), desktopEnvelope.providers.sessions.steps.map((step: { scope: unknown }) => step.scope));
     assert.match(phoneEnvelope.grantedBy, /^device:/);
-    const phoneEvents = (await command("mission.get", { id: phoneMission.id }, device.token)).body.data.events;
+    const phoneEvents = (await command("mission.get", { id: phoneMission.id })).body.data.events;
     assert.ok(phoneEvents.some((event: { type: string }) => event.type === "approval.mission_envelope"));
     assert.ok(phoneEvents.some((event: { type: string }) => event.type === "approval.remote_device"));
     const stopped = await command("mission.stop", { id: created.body.mission.id }, device.token);

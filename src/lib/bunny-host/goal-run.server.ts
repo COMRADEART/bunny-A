@@ -2,7 +2,7 @@ import { reportCalculation } from "./report-calculation.ts";
 import { TokenGauge } from "./token-count.ts";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import { Script } from "node:vm";
@@ -591,8 +591,9 @@ export class GoalEngine {
     if (!existsSync(deps.stateFile)) return;
     try {
       const parsed = JSON.parse(readFileSync(deps.stateFile, "utf8")) as { runs?: GoalRun[] };
-      if (!Array.isArray(parsed.runs)) throw new Error("no runs");
-      this.runs = parsed.runs;
+      if (!Array.isArray(parsed?.runs)) throw new Error("no runs");
+      this.runs = parsed.runs.filter((run) => run && typeof run.id === "string" && typeof run.goal === "string" && Array.isArray(run.steps) && run.steps.every((step) => step && typeof step === "object"));
+      if (this.runs.length < parsed.runs.length) copyFileSync(deps.stateFile, `${deps.stateFile}.damaged-${Date.now()}`);
       for (const run of this.runs) for (const step of run.steps) if (step.state === "running") step.state = "pending";
     } catch {
       renameSync(deps.stateFile, `${deps.stateFile}.damaged-${Date.now()}`); // kept for recovery, never overwritten
@@ -782,7 +783,7 @@ export class GoalEngine {
     const call = async (messages: GoalMessage[]) => {
       let stuck = 0, empty = 0;
       for (let attempt = 0; ; attempt++) {
-        const started = Date.now();
+        const began = performance.now(); // not the clock of the day, which can jump
         try {
           const reply = await this.deps.chat({ model, messages, schema, maxTokens, signal, temperature });
           // Before anything is thrown away: a useless answer took its time and tokens too.
@@ -813,7 +814,7 @@ export class GoalEngine {
             signal.addEventListener("abort", finish, { once: true });
           });
           signal.throwIfAborted();
-        } finally { run.activeMs += Date.now() - started; }
+        } finally { run.activeMs += Math.round(performance.now() - began); }
       }
     };
     const base: GoalMessage[] = [{ role: "system", content: GOAL_SYSTEM }, { role: "user", content: prompt }];

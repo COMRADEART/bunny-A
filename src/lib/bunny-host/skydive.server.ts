@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { passingFault } from "./persistence.server.ts";
 import { dirname } from "node:path";
 
 /**
@@ -250,7 +251,9 @@ export class SkyDiveEngine {
     }
     try {
       const parsed = JSON.parse(readFileSync(this.deps.stateFile, "utf8")) as { dives?: SkyDiveRecord[]; reports?: SkyDiveReport[] };
-      this.dives = Array.isArray(parsed.dives) ? parsed.dives : [];
+      if (!Array.isArray(parsed?.dives)) throw new Error("no dives");
+      this.dives = parsed.dives.filter((dive) => dive && typeof dive.id === "string" && Array.isArray(dive.tracks) && dive.horizon && dive.canopy && dive.touchdown);
+      if (this.dives.length < parsed.dives.length) copyFileSync(this.deps.stateFile, `${this.deps.stateFile}.damaged-${Date.now()}`);
       this.reports = (Array.isArray(parsed.reports) ? parsed.reports : []).filter((row) => typeof row?.path === "string" && typeof row.actor === "string");
       for (const dive of this.dives) this.remember(dive); // a file written before reports were listed
       // Any dive that was mid-air when the Host stopped must recover honestly as "interrupted".
@@ -270,8 +273,10 @@ export class SkyDiveEngine {
         }
       }
       if (changed) this.save();
-    } catch {
+    } catch (error) {
+      if (passingFault(error)) return; // read well, only not written
       this.dives = [];
+      renameSync(this.deps.stateFile, `${this.deps.stateFile}.damaged-${Date.now()}`); // kept for recovery, never overwritten
     }
   }
 
@@ -595,7 +600,9 @@ export class SkyDiveEngine {
     dive.error = message;
     dive.updatedAt = now;
     dive.finishedAt = now;
-    this.save();
-    this.deps.onUpdate?.("skydive.failed", `SkyDive failed at ${dive.altitude.toLocaleString()} ft: ${message}`, dive);
+    const tell = () => { this.save(); this.deps.onUpdate?.("skydive.failed", `SkyDive failed at ${dive.altitude.toLocaleString()} ft: ${message}`, dive); };
+    // A full disk is often why it failed, and must not end the Host as well.
+    const again = () => { try { tell(); } catch { setTimeout(again, 5_000).unref(); } };
+    again();
   }
 }

@@ -41,6 +41,7 @@ export function pendingAsks(authorization: AgenticProjection | null | undefined,
         action: request.action,
         risk: request.risk,
         reason: request.reason,
+        ...(request.target ? { resource: request.target } : {}),
         remote: request.remote,
         revision: request.agentic?.revision ?? null,
       });

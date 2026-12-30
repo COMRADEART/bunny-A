@@ -18,7 +18,7 @@ const STEP_NEXT: Record<StepState, StepState[]> = {
   ready: ["running", "waiting_for_approval", "blocked", "stopped"],
   waiting_for_approval: ["ready", "running", "failed", "stopped"],
   running: ["verifying", "completed", "failed", "stopped", "waiting_for_approval"],
-  verifying: ["completed", "failed", "stopped"],
+  verifying: ["completed", "failed", "stopped", "waiting_for_approval"],
   failed: ["ready"],
   blocked: ["pending", "stopped"],
   completed: [],

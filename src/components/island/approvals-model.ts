@@ -77,7 +77,7 @@ export function pendingApprovalItems(input: ApprovalInput): ApprovalItem[] {
         id: request.id,
         kind: "mission_request",
         title: `${mission.title}: permission requested`,
-        detail: request.reason,
+        detail: request.target ? `${request.target} — ${request.reason}` : request.reason,
         target: { sheet: "missions", missionId: mission.id, agentId: null },
         answer: approvalAnswer(request, input.viewer),
         at: request.createdAt ?? null,
