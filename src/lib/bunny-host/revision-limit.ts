@@ -151,6 +151,8 @@ export function revisionLimit(
         );
       const mismatch = sparseProblem(text);
       if (mismatch) issues.push(mismatch);
+      const swapped = count <= max && swappedFact(source, text);
+      if (swapped) issues.push(swapped);
       if (strict) {
         const extra = unsupportedPurpose(text, source);
         if (extra)
@@ -192,7 +194,7 @@ export function revisionLimit(
         const facts = contentWords(source);
         const said = contentWords(text);
         if ([...facts].filter((word) => said.has(word)).length < facts.size * 0.7) return;
-        if (sparseProblem(text) || (reworded(text) && negationMoved(source, text))) return;
+        if (sparseProblem(text) || (reworded(text) && negationMoved(source, text)) || swappedFact(source, text)) return;
         if (digits && numbers(text).join("|") !== values.join("|")) return;
         if (unsupportedPurpose(text, source)) return;
         return { count, text: text.trim(), note: count < min ? SHORTFALL_NOTE : WORDING_NOTE };
@@ -233,6 +235,7 @@ export function revisionLimit(
         const said = contentWords(text);
         if (![...required].every((word) => said.has(word))) return retain.trim();
       }
+      return swappedFact(source, text);
     },
   };
 }
@@ -307,6 +310,12 @@ function negativeFacts(text: string, implicit?: ReadonlySet<string>) {
   return [...facts].sort().join("|");
 }
 
+/** "sign" and "signed", "agree" and "agreed", "nut" and "nuts" */
+function has(set: ReadonlySet<string>, word: string) {
+  if (set.has(word) || set.has(word + "s") || (word.endsWith("s") && set.has(word.slice(0, -1)))) return true;
+  return [...set].some((other) => Math.min(other.length, word.length) > 3 && (other.startsWith(word) || word.startsWith(other) || (word.length > 5 && other.startsWith(word.slice(0, -1)))));
+}
+
 /** Every word of the notes, by whether it stands in a clause with a negation, and behind the negation. */
 function negationScope(text: string) {
   const plain = new Set<string>(), denied = new Set<string>(), behind = new Set<string>();
@@ -332,17 +341,70 @@ function negationScope(text: string) {
 function negationMoved(source: string, text: string) {
   if (NEGATION.test(source) !== NEGATION.test(text)) return true;
   const was = negationScope(source), is = negationScope(text);
-  // "sign" and "signed", "agree" and "agreed"
-  const has = (set: ReadonlySet<string>, word: string) =>
-    [...set].some((other) => other === word || (Math.min(other.length, word.length) > 3 && (other.startsWith(word) || word.startsWith(other) || (word.length > 5 && other.startsWith(word.slice(0, -1))))));
   if ([...was.denied].some((word) => !has(was.plain, word) && has(is.plain, word) && !has(is.denied, word))) return true;
   if ([...was.plain].some((word) => !has(was.denied, word) && has(is.behind, word) && !has(is.plain, word))) return true;
   // A denial about nothing the notes deny was made up.
   if (is.denials.some((words) => !words.some((word) => has(was.denied, word)))) return true;
   if (/\b(?:we|i|our|my)\b/i.test(source)) return false;
   const known = contentWords(source);
-  return [...text.toLowerCase().matchAll(/([\p{L}\d]+) (?:has|have|had) no\b/gu)].some(([, who]) => !known.has(who!) && !FUNCTION_WORDS.has(who!));
+  return [...text.toLowerCase().matchAll(/(?<![\p{L}\d])([\p{L}\d]+) (?:has|have|had) no\b/gu)].some(([, who]) => !known.has(who!) && !FUNCTION_WORDS.has(who!));
 }
+
+const HELPER = /^(?:is|are|was|were|has|have|had|do|does|did|will|would|can|could|should)$/;
+/** The clauses of a text with their content words. `at` is the place of the first negation, or -1. */
+function clausesOf(text: string) {
+  return text
+    .replace(/\b(\p{L}{2,}) ([A-HJ-Z])\b/gu, "$1$2") // "Room A" is one name
+    .toLowerCase()
+    .replace(/\bcannot\b/g, "can not")
+    .replace(/\b(\p{L}+)n['’]t\b/gu, "$1 not")
+    .split(/[.!?;,:\n]|\b(?:but|while|whereas|with|because|since|although|though|only|unlike|except|and (?=(?:is|are|was|were|has|have|had|does|do|did|will|can|not|no|never)\b))/)
+    .map((clause) => {
+      const all = clause.match(/[\p{L}\d]+/gu) ?? [];
+      const at = all.findIndex((word) => NEGATION.test(word));
+      const content = (word: string) => word.length > 1 && !FUNCTION_WORDS.has(word) && !HELPER.test(word) && !NEGATION.test(word);
+      return { all, at, content, words: all.filter(content) };
+    });
+}
+
+/**
+ * Two facts of the same kind with the "not" on the wrong one: "allergic to nuts, not to milk" told as "allergic to milk".
+ * Speaks up only for a clause made of the words of the notes alone that repeats what both facts share ("allergic"),
+ * so a fact told in other words ("may drink milk") or left out is never called a mistake.
+ */
+function swappedFact(source: string, text: string) {
+  if (!NEGATION.test(source)) return;
+  const notes = clausesOf(source);
+  const stated = new Set(notes.flatMap((clause) => (clause.at < 0 ? clause.words : [])));
+  const denied = new Set(notes.flatMap((clause) => (clause.at < 0 ? [] : clause.words)));
+  if (!stated.size || !denied.size) return;
+  const draft = clausesOf(text);
+  const nowStated = new Set(draft.flatMap((clause) => (clause.at < 0 ? clause.words : [])));
+  const nowDenied = new Set(draft.flatMap((clause) => (clause.at < 0 ? [] : clause.words)));
+  /** The words beside `word` in the notes that the other kind of fact has too. */
+  const shared = (word: string, negative: boolean) =>
+    new Set(notes.filter((clause) => clause.at >= 0 === negative && has(new Set(clause.words), word))
+      .flatMap((clause) => clause.words).filter((other) => other !== word && has(negative ? stated : denied, other)));
+  for (const { all, at, content, words } of draft) {
+    if (!words.every((word) => has(stated, word) || has(denied, word))) continue;
+    for (const [i, word] of all.entries()) {
+      if (!content(word)) continue;
+      const others = words.filter((other) => other !== word);
+      if (at < 0) {
+        if (!has(denied, word) || has(stated, word) || has(nowDenied, word)) continue;
+        const both = shared(word, true);
+        if (others.some((other) => has(both, other))) return SWAPPED;
+      } else {
+        if (!has(stated, word) || has(denied, word) || has(nowStated, word)) continue;
+        const both = shared(word, false);
+        // Before the negation only a subject counts: "Maya and Jo have no tickets", not "Jo has tickets, Maya none".
+        if (i < at && (!HELPER.test(all[at - 1] ?? "") || all.slice(i + 1, at).some((between) => has(both, between)))) continue;
+        if (others.some((other) => has(both, other))) return SWAPPED;
+      }
+    }
+  }
+}
+const SWAPPED = 'A "not" is on the wrong fact. Check which facts the notes state and which they deny, and keep each one that way.';
 
 function wordCount(text: string) {
   return text.match(/\S+/g)?.length ?? 0;

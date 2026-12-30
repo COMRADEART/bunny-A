@@ -699,3 +699,32 @@ test("a correct summary that words a negation differently is delivered with a no
     assert.ok(text.endsWith(WORDING_NOTE));
   } finally { await h.close(); }
 });
+
+test("no kind of summary may put the \"not\" on the other of two similar facts", async () => {
+  const { revisionLimit } = await import("./revision-limit.ts");
+  const asks = ["Summarize this in 4 to 40 words. Do not add details. ", "Summarize this in 4 to 40 words. ", "Summarize this in at most 40 words. ", "Shorten this to at most 40 words. ", "Rewrite this in 4 to 40 words. "];
+  for (const [notes, wrong, right] of [
+    ["The patient is allergic to nuts. The patient is not allergic to milk.",
+      ["The patient is not allergic to nuts, as noted here. The patient is allergic to milk, as is also noted here.", "The patient is allergic to milk but not nuts.", "The patient is allergic to milk.", "The patient isn't allergic to nuts.", "The patient is allergic to nuts and milk."],
+      ["The patient is allergic to nuts but not milk.", "The patient isn't allergic to milk, only to nuts.", "Allergic to nuts, not milk.", "The patient has a nut allergy and may drink milk.", "The patient must not eat nuts. Milk is safe.", "The patient is allergic to nuts and is not allergic to milk.", "The patient is allergic to nuts not milk.", "Unlike milk, nuts cause an allergy.", "The patient is allergic to nuts."]],
+    ["Maya has no tickets. Jo has tickets.", ["Maya and Jo have no tickets.", "Jo has no tickets. Maya has tickets.", "Maya and Jo have tickets."], ["Jo has tickets. Maya has none.", "Jo has tickets and Maya has no tickets.", "Only Jo has tickets.", "Maya doesn't have tickets but Jo does."]],
+    ["Tom paid the rent. Lena did not pay the rent.", ["Tom and Lena did not pay the rent.", "Lena paid the rent."], ["Tom paid the rent; Lena didn't.", "Lena still owes the rent.", "Lena did not pay the rent, but Tom did."]],
+    ["Room A is painted. Room B is not painted.", ["Room B is painted. Room A is not painted."], ["Room A is painted, Room B isn't.", "Only Room A is painted."]],
+    ["The committee approved the budget. The committee did not approve the plan.", ["The committee approved the plan."], ["The committee approved the budget and rejected the plan.", "The budget was approved, the plan was not."]],
+  ] as const)
+    for (const ask of asks) {
+      const rule = revisionLimit(ask + notes, [])!;
+      for (const text of wrong) { assert.match(rule.problem(text) ?? "", /wrong fact/, ask + text); assert.ok(!rule.shortfall?.(text), text); }
+      for (const text of right) assert.doesNotMatch(rule.problem(text) ?? "", /wrong fact/, ask + text);
+    }
+  const notes = "The patient is allergic to nuts. The patient is not allergic to milk.";
+  const wrong = "The patient is allergic to milk but not nuts.", right = "The patient is allergic to nuts but not milk.";
+  const h = await boot({ replies: [wrong, right, wrong, wrong, wrong, wrong] });
+  try {
+    const told = (rows: Awaited<ReturnType<typeof h.chat>>) => rows.filter(row => row.type === "delta").map(row => row.delta).join("");
+    assert.equal(told(await h.chat("Summarize this in at most 12 words. " + notes, { model: LOCAL })), right);
+    const rows = await h.chat("Summarize this in at most 12 words. " + notes, { model: LOCAL });
+    assert.ok(rows.some(row => row.type === "error"));
+    assert.equal(told(rows), "");
+  } finally { await h.close(); }
+});
