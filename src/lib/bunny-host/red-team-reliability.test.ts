@@ -142,3 +142,9 @@ test("a finished answer is not lost when its time limit passes while it waits to
     assert.deepEqual([done.state, done.output], ["completed", "the poem"]);
   } finally { containment.options.probe = probe; await host.close(); }
 });
+
+test("what goes wrong while Bunny quits is told, and only what can no longer be noted is not", async () => {
+  const exits: number[] = [], host = new HostContainment({ exit: (code) => { exits.push(code); } }), background = (subsystem: string, fatal: boolean) => host.background({ subsystem }, async () => { throw new Error("database is not open"); }, fatal ? undefined : () => { throw new Error("database is not open"); }, fatal ? "HOST_FATAL" : "OPERATION_FAILURE");
+  await host.lastWords(); background("tasks", false); await sleep(50); assert.deepEqual([exits, host.fatalExit], [[], null]);
+  background("shutdown", true); await sleep(50); assert.ok(host.fatalExit, "a fault of the quitting itself ends Bunny as a fault");
+});

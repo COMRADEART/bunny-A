@@ -254,6 +254,7 @@ test("cancel while nothing can be saved: the step ends at once, and the job is n
     assert.throws(() => e.rt.cancel(t.id, "device:phone"), /full/);
     await e.rt.idle(); // the step was held for good: only its end lets this go on
     full = false; await e.rt.maintain(); await e.rt.tick(); await e.rt.idle(); assert.equal(e.world.reads, 1, "nothing was started again");
+    e.ui.attached = false; // no window is open and background work is off: nothing claims a job now
     e.rt.cancel(t.id, "device:phone"); await e.rt.maintain(); await e.rt.tick(); await e.rt.idle();
     assert.equal(state(e, t.id), "CANCELLED"); assert.equal(e.world.reads, 1);
   } finally { cleanup(e); }

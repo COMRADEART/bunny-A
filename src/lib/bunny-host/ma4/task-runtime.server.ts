@@ -165,9 +165,9 @@ export class PersistentTaskRuntime {
   executorFacts() { return this.facts(); }
   activeCount() { return this.active.size; }
 
-  /** Every write funnels through here: a crashed runtime never writes again (it is, for the store, a dead process). */
   /** Told to end, but that cannot be noted yet: nobody takes these up again. */
   private readonly ending = new Set<string>();
+  /** Every write funnels through here: a crashed runtime never writes again (it is, for the store, a dead process). */
   private write(id: string, change: Update): Updated {
     if (this.dead) throw new SimulatedCrash("write after crash");
     const policy = this.store.policy();
@@ -594,6 +594,12 @@ export class PersistentTaskRuntime {
             operation: { key: op.key, stepId: op.stepId, category: op.category, state: "uncertain" },
             mutate: r => { r.uncertainOperation = op.key; if (index >= 0) r.steps[index].state = "uncertain"; },
             notify: [this.note("recovery_blocked", record, "an action may or may not have happened; your decision is needed", op.key)] });
+          continue;
+        }
+        if (record.controls.cancelRequested) { // told to end: it needs no worker, and no open window, for that
+          this.write(record.id, { actor: "recovery", reason: record.revokedAt ? "authority revoked" : "cancelled", now, to: record.revokedAt ? "FAILED" : "CANCELLED", leaseOp: { kind: "fence" }, expectVersion: row.version,
+            ...(op ? { operation: { key: op.key, stepId: op.stepId, category: op.category, state: "interrupted" as const } } : {}),
+            mutate: r => { if (index >= 0) r.steps[index].state = "pending"; if (r.revokedAt) r.failure = { code: "AUTHORITY_REVOKED", detail: "The owner revoked this task's authority." }; } });
           continue;
         }
         const recovered = this.write(record.id, { actor: "recovery", reason: startup ? "Host restarted; recovering" : "worker lease expired; recovering", now, to: "RESUMING", leaseOp: { kind: "fence" }, expectVersion: row.version,

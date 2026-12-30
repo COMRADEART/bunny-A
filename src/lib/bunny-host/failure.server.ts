@@ -350,7 +350,8 @@ export class HostContainment {
       source,
       error: safeError(error, this.options.secrets),
     };
-    if (this.gone) return incident;
+    // Only what an operation can no longer note. A fault of the quitting itself is told like any other.
+    if (this.gone && policy.action !== "CONTROLLED_EXIT") return incident;
     try {
       if (policy.action === "CONTROLLED_EXIT") {
         this.fatal(error, boundary.owner, source);

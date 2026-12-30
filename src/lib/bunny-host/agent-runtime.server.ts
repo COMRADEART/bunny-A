@@ -54,6 +54,7 @@ export class AgentRuntime {
     for (const row of this.store.agentsIn(["CREATED", "PLANNING", "RUNNING", "WAITING_FOR_USER", "WAITING_FOR_DEPENDENCY", "PAUSED", "VERIFYING", "COMPLETED", "FAILED", "STOPPED", "INTERRUPTED",
     ])) this.profiles.set(row.record.id, row.record);
     // M-A-3 T11: member identities of a Team Mission are allocated here, never by MissionManager or the planner.
+    missions.agentHeld = (agentId) => this.holding.has(agentId);
     missions.teamAllocator = (missionId, roles) => this.allocateTeam(missionId, roles);
     this.listener = (event) => { try { this.onEvent(event); } catch (error) { this.contain(error, "agent-runtime", event.missionId ?? undefined); } };
     missions.tasks.bus.on("event", this.listener);
@@ -341,9 +342,14 @@ export class AgentRuntime {
       // M-A-3 T11: only this member's open work stops; the Mission holds for the user if it needed that work.
       this.holding.add(agent.id);
       try {
-        const ended = this.missions.cancelChildren(agent.missionId!, `Agent stopped by ${actor}.`, agent.id).catch(() => undefined);
-        await containment.save(note);
-        await ended;
+        try { note(); }
+        catch (error) {
+          if (!passingFault(error)) throw error;
+          // It cannot be noted now, so what runs ends first.
+          const ended = this.missions.cancelChildren(agent.missionId!, `Agent stopped by ${actor}.`, agent.id).catch(() => undefined);
+          await containment.save(note);
+          await ended;
+        }
         for (;;)
           try { await this.missions.stopTeamAgent(agent.missionId!, agent.id, actor); break; }
           catch (error) {

@@ -162,6 +162,8 @@ export class MissionManager {
   /** M-A-3 T14: Missions with a step waiting for another Mission's workspace lock; woken when any step leaves a live state. */
   readonly workspaceWaits = new Set<string>();
   /** M-A-3 T11: AgentRuntime allocates (or reuses) one durable member identity per role; MissionManager records owners. */
+  /** An Agent told to pause or stop while that cannot be noted yet. */
+  agentHeld: ((agentId: string) => boolean) | null = null;
   teamAllocator: ((missionId: string, roles: TeamRole[]) => Partial<Record<TeamRole, string>>) | null = null;
   teamFaults: TeamFaults | null = null;
   /** M-A-3 T11: Missions waiting for the first local-provider probe before admitting team model work. */
