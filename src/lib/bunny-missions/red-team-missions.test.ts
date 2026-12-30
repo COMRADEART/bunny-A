@@ -337,6 +337,28 @@ test("bypass lets a skill open a page of its own after another page moved on by 
   } finally { await env.close(); await shop.close(); await own.close(); await thief.close(); }
 });
 
+test("after a restart of the Mac work in a project starts as before, and another folder in its place is said in plain words", { skip: process.platform === "win32", timeout: 60_000 }, async () => {
+  const env = await setup(), folder = join(env.root, "project-h"); mkdirSync(folder);
+  const other = (identity: string) => { const [disk, ...own] = identity.split(":"); return [Number(disk) + 3, ...own].join(":"); };
+  const registry = env.host.missions.tasks.projects;
+  const ask = () => env.command("mission.create", { objective: "can u create super powerfull sub agents", mode: "fast", projectId: registry.list().projects[0]!.id });
+  try {
+    const project = registry.register("project-h", folder);
+    // As it was found on 30 December: the disk has another number and the project had been refused.
+    registry.save({ ...project, rootIdentity: other(project.rootIdentity!), lifecycle: "NEEDS_RELINK" });
+    const made = await ask(); assert.ok(made.mission, JSON.stringify(made));
+    const view = env.view(made.mission.id); assert.equal(view.steps[0].timeoutMs, 60 * 60_000); assert.equal(view.requestedScope.budget.maxRuntimeMs, 90 * 60_000);
+    await env.host.missions.stop(made.mission.id, "workstation");
+    // A file that waits for the owner is still the same one, and still refused when it was replaced.
+    const staging = env.host.missions.staging, kept = staging.stage({ missionId: made.mission.id, destination: join(folder, "a.txt"), destinationRoot: folder } as Any, "hello", [folder]);
+    assert.equal(staging.readVerified({ ...kept, fileIdentity: { ...kept.fileIdentity, dev: "1" } }).toString(), "hello");
+    assert.throws(() => staging.readVerified({ ...kept, fileIdentity: { ...kept.fileIdentity, ino: "1" } }), /replaced/);
+    rmSync(folder, { recursive: true }); mkdirSync(join(env.root, "taken"));
+    // First gone, then another folder in its place.
+    for (const there of [false, true]) { if (there) mkdirSync(folder); const refused = await ask(); assert.match(String(refused.error), /Nothing was started: the folder of the project “project-h” is gone, or another folder is in its place/); }
+  } finally { await env.close(); }
+});
+
 test("while nothing can be saved Stop ends a running model at once too", { timeout: 60_000 }, async () => {
   const host = await hostWithModels(() => ({ need: "answer", category: null })), missions = host.missions, manager = host.manager as Any; let stops = 0;
   try {

@@ -117,8 +117,8 @@ function fixture() {
     cleanup,
   };
 }
-function check(name: string, work: (f: ReturnType<typeof fixture>) => void) {
-  test(name, () => {
+function check(name: string, work: (f: ReturnType<typeof fixture>) => void, skip: string | false = false) {
+  test(name, { skip }, () => {
     const f = fixture();
     try {
       work(f);
@@ -272,6 +272,34 @@ check("T7 P29 directory replacement after registration requires relink", (f) => 
   mkdirSync(f.a);
   assert.throws(() => f.registry.forExecution(f.project.id), /CONTEXT_CHANGED/);
   assert.equal(f.registry.get(f.project.id).lifecycle, "NEEDS_RELINK");
+});
+// macOS may give a disk another number after every restart. The folder's own number and its birth time stay.
+const afterRestart = (f: ReturnType<typeof fixture>, change: (parts: string[]) => string[] = ([, ...rest]) => ["1", ...rest], lifecycle: "ACTIVE" | "NEEDS_RELINK" = "ACTIVE") => {
+  const p = f.registry.get(f.project.id), rootIdentity = change(p.rootIdentity!.split(":")).join(":");
+  f.registry.save({ ...p, rootIdentity, lifecycle });
+};
+const elsewhere = process.platform === "win32" ? "on Windows the disk number is the disk's own and stays" : false;
+check("T7 P29b the same folder is still the project after the Mac restarted, also when it was refused before", (f) => {
+  afterRestart(f);
+  assert.equal(f.registry.forExecution(f.project.id).lifecycle, "ACTIVE");
+  assert.equal(f.registry.register("Again", f.a).id, f.project.id, "no second project for the same folder");
+  for (const open of ["forExecution", "refresh"] as const) {
+    afterRestart(f, undefined, "NEEDS_RELINK");
+    assert.equal(f.registry[open](f.project.id).lifecycle, "ACTIVE", open);
+    assert.equal(f.registry.get(f.project.id).lifecycle, "ACTIVE", open);
+  }
+}, elsewhere);
+check("T7 P29c another folder at the same place is still refused after a restart", (f) => {
+  for (const change of [([d, , b]: string[]) => [d!, "7", b!], ([d, i]: string[]) => [d!, i!, "7"], ([, , b]: string[]) => ["1", "7", b!]]) {
+    const before = f.registry.get(f.project.id).rootIdentity!;
+    afterRestart(f, change);
+    assert.throws(() => f.registry.forExecution(f.project.id), /CONTEXT_CHANGED/);
+    assert.throws(() => f.registry.forExecution(f.project.id), /CONTEXT_CHANGED|relink/);
+    assert.equal(f.registry.refresh(f.project.id).lifecycle, "NEEDS_RELINK");
+    f.registry.save({ ...f.registry.get(f.project.id), rootIdentity: before, lifecycle: "ACTIVE" });
+  }
+  f.registry.update(f.project.id, { lifecycle: "ARCHIVED" }, f.registry.get(f.project.id).revision);
+  assert.throws(() => f.registry.forExecution(f.project.id), /inactive|relink/, "a removed project stays removed");
 });
 check("T7 P30 private Host authority files cannot be context", (f) => {
   const a = f.binding();

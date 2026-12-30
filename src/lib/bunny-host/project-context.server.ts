@@ -7,7 +7,7 @@ import type { ProjectRegistry } from "./project-registry.server.ts";
 import type { AgentWorkspaceStore } from "./agent-workspace.server.ts";
 import type { ProjectContextSnapshot } from "./project-types.ts";
 import type { AgenticAuthorizationEnvelope } from "../bunny-missions/agentic-types.ts";
-import { contained, fileIdentity, noLinks, validateIdentity } from "./project-paths.server.ts";
+import { contained, fileIdentity, noLinks, sameIdentity, validateIdentity } from "./project-paths.server.ts";
 import { privateHostPath } from "../bunny-missions/paths.server.ts";
 import { rootIdentity } from "../bunny-missions/agentic-store.server.ts";
 
@@ -65,7 +65,7 @@ export class ProjectContextResolver {
       if (!scope || !p.rootIdentity)
         throw new Error("Cross-project access requires an explicit current T5 resource scope.");
       validateIdentity({ path: p.path, identity: p.rootIdentity });
-      if (scope.identity !== rootIdentity(p.path)) throw new Error("Cross-project scope identity is stale.");
+      if (!sameIdentity(scope.identity, rootIdentity(p.path))) throw new Error("Cross-project scope identity is stale.");
     }
   }
   assertScan(
@@ -181,7 +181,7 @@ export class ProjectContextResolver {
       // A fresh reviewed T5 revision/generation establishes a new observation. Existing consent
       // cannot silently follow a branch change between Tasks.
       if (prior.consentReference?.id === envelope.id && prior.consentReference.revision === envelope.revision && prior.consentReference.generation === envelope.host_generation &&
-          (prior.workspaceRef.identity !== project.rootIdentity || prior.repositoryRefs[0]?.head !== (project.projectType === "repository" ? headRef : undefined)))
+          (!sameIdentity(prior.workspaceRef.identity, project.rootIdentity) || prior.repositoryRefs[0]?.head !== (project.projectType === "repository" ? headRef : undefined)))
         throw new Error("CONTEXT_CHANGED: repository or Project identity changed; fresh review is required.");
     }
     const snapshot: ProjectContextSnapshot = {
@@ -242,7 +242,7 @@ export class ProjectContextResolver {
     for (const ref of snapshot.selectedFileRefs) {
       const path = join(snapshot.workspaceRef.path, ref.path);
       const info = statSync(path); if (!info.isFile() || info.nlink !== 1 || info.size > 64 * 1024) throw new Error("CONTEXT_CHANGED: file size or link identity changed.");
-      if (fileIdentity(path) !== ref.identity || hash(readFileSync(path)) !== ref.sha256)
+      if (!sameIdentity(fileIdentity(path), ref.identity) || hash(readFileSync(path)) !== ref.sha256)
         throw new Error("CONTEXT_CHANGED: selected file drifted.");
     }
     for (const ref of snapshot.repositoryRefs) {

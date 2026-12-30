@@ -168,6 +168,11 @@ test("planner chooses the smallest competent graph and stays bounded", () => {
     assert.equal(planMission({ ...base, objective: "Rename a variable in utils.ts", mode: "fast" }).steps.length, 1, "simple request: one step");
     assert.equal(planMission({ ...base, objective: "Draft a CONTRIBUTING guide for this project", mode: "fast" }).steps[0].access, "write", "a named file is a write");
     assert.equal(planMission({ ...base, objective: "Explain how the router scores providers", mode: "fast" }).steps[0].access, "read");
+    for (const objective of ["build it in this folder", "Build this for me", "create a game on ghost riders"]) assert.equal(planMission({ ...base, objective, mode: "fast" }).steps[0].access, "write", objective);
+    for (const objective of ["Why did the build fail?", "Explain how to build it"]) assert.equal(planMission({ ...base, objective, mode: "fast" }).steps[0].access, "read", objective);
+    // Building something takes longer than answering: ten minutes ended real work in the middle.
+    for (const mode of ["fast", "balanced", "deep"] as const) for (const one of planMission({ ...base, objective: "Implement a small browser game with three levels", mode }).steps) if (one.executor.kind === "model" && one.access === "write") assert.equal(one.timeoutMs, 60 * 60_000, mode);
+    assert.equal(planMission({ ...base, objective: "Explain how the router scores providers", mode: "fast" }).steps[0].timeoutMs, 10 * 60_000);
     const medium = planMission({ ...base, objective: "Implement input validation for the signup API handler and update the related form code, error messages and request helpers", mode: "balanced" });
     assert.ok(medium.steps.length >= 2 && medium.steps.length <= 3);
     assert.equal(medium.steps.filter((s) => s.access === "write").length, 1, "one writer");

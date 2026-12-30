@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Projects still work after the Mac restarted:** macOS can give a disk another number after a restart. Bunny took the project's folder for another one and refused all work in it, with a message that said nothing. The same folder is now recognised, a project that was refused for this works again by itself, and when a folder really is gone or replaced, Bunny says so and what to do.
+- **Work gets the time it needs:** a step that builds or changes something may take one hour instead of ten minutes (chat), so larger work is no longer cut off in the middle. Questions keep the shorter limit. "Build it in this folder" is now understood as work that changes files.
 - **Choose how chat work is approved (Mac):** a menu next to **Local only** offers **Bypass** (the default: work starts at once and Bunny does not ask, also before it deletes or sends something), **Auto-approve** (starts at once, asks before risky steps) and **Ask me** (as before). Your own "ask every time" rules, a website that moved on by itself, and running code over files that a phone changed are still asked about. Phones and schedules are not affected.
 - **A phone approves only Missions that were asked for on that phone:** one drafted on the computer, by a schedule or by another phone is approved on the computer. New Missions cannot be started from a phone at present, so for now all new plans are approved on the computer.
 - **Websites that move on by themselves:** a question about a click no longer makes the new site the right one for a step beside it, and a file is not downloaded by a click there without asking.

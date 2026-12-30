@@ -20,9 +20,11 @@ export type StepDraft = {
 export type Plan = { complexity: "simple" | "medium" | "complex"; rationale: string[]; steps: StepDraft[] };
 export type PlanContext = { objective: string; mode: Mode; root: string; localOnly: boolean; available: (action: string) => boolean; limits: MissionLimits; explicit?: unknown };
 
+/** Building something takes longer than answering, in every mode. Stop and the Mission's own limit still end it. */
+const WORK_TIMEOUT = 60 * 60_000;
 const MODEL_TIMEOUT: Record<Mode, number> = { fast: 10 * 60_000, balanced: 20 * 60_000, deep: 30 * 60_000 };
 const ROLE: Record<TaskType, string> = { coding: "Coding", debug: "Debugging", research: "Research", writing: "Documentation", ops: "Integration", general: "Assistant" };
-const WRITE_WORDS = /\b(create|write|add|fix|implement|refactor|update|change|edit|modify|rename|delete|remove|build\s+(a|an|the)\s+\w+|generate)\b/i;
+const WRITE_WORDS = /\b(create|write|add|fix|implement|refactor|update|change|edit|modify|rename|delete|remove|build\s+(?:(?:a|an|the|my)\s+\w+)|(?<!\bhow (?:to|do i|do you|can i|would you) )build\s+(?:it|this|that)|generate)\b/i;
 
 /** A named file in the request ("CONTRIBUTING guide", "notes.md") means the result is a file in the project. */
 const FILE_TARGET = /\b[\w-]+\.(md|txt|json|ya?ml|ts|tsx|js|mjs|py|html|css)\b|\b(README|CONTRIBUTING|CHANGELOG|LICENSE)\b/;
@@ -94,7 +96,7 @@ export function planMission(context: PlanContext): Plan {
 
   if (level === "simple") {
     rationale.push("One agent step is enough.");
-    return { complexity: "simple", rationale, steps: [draft("s1", { role, objective: context.objective, executor: { kind: "model" }, reasoning: context.mode === "fast" ? "light" : "standard", access: writes ? "write" : "read", preferences: { ...local, fast: context.mode === "fast" }, verification, expectedArtifacts: [writes ? "patch" : "text"], timeoutMs: timeout, requiredCapabilities: writes ? ["filesystem.write"] : [] })] };
+    return { complexity: "simple", rationale, steps: [draft("s1", { role, objective: context.objective, executor: { kind: "model" }, reasoning: context.mode === "fast" ? "light" : "standard", access: writes ? "write" : "read", preferences: { ...local, fast: context.mode === "fast" }, verification, expectedArtifacts: [writes ? "patch" : "text"], timeoutMs: writes ? WORK_TIMEOUT : timeout, requiredCapabilities: writes ? ["filesystem.write"] : [] })] };
   }
   if (level === "medium") {
     if (!writes) {
@@ -105,7 +107,7 @@ export function planMission(context: PlanContext): Plan {
     }
     const steps = [
       draft("s1", { role: "Planner", objective: `Inspect the project and write a short, concrete implementation plan for: ${context.objective}. Do not modify files.`, executor: { kind: "model" }, reasoning: "light", preferences: local, expectedArtifacts: ["plan"], timeoutMs: timeout, requiredCapabilities: ["filesystem.read"] }),
-      draft("s2", { role, objective: context.objective, executor: { kind: "model" }, reasoning: "standard", access: "write", dependsOn: ["s1"], preferences: local, verification, expectedArtifacts: ["patch"], timeoutMs: timeout, requiredCapabilities: ["filesystem.write"] }),
+      draft("s2", { role, objective: context.objective, executor: { kind: "model" }, reasoning: "standard", access: "write", dependsOn: ["s1"], preferences: local, verification, expectedArtifacts: ["patch"], timeoutMs: WORK_TIMEOUT, requiredCapabilities: ["filesystem.write"] }),
     ];
     if (hasScript(context.root, "test") && !verification.length) steps.push(skillStep("s3", "Test", "Run the project's tests after the change", "project.test", {}, ["terminal.exec"]));
     if (steps.length === 3) steps[2].dependsOn = ["s2"];
@@ -117,7 +119,7 @@ export function planMission(context: PlanContext): Plan {
   if (writes) {
     steps.push(research("s1"));
     steps.push(draft("s2", { role: "Architect", objective: `Design the approach for: ${context.objective}. Identify the files to change, risks and a test strategy. Do not modify files.`, executor: { kind: "model" }, reasoning: "deep", preferences: local, expectedArtifacts: ["specification"], timeoutMs: timeout, requiredCapabilities: ["filesystem.read"] }));
-    steps.push(draft("s3", { role, objective: context.objective, executor: { kind: "model" }, reasoning: "deep", access: "write", dependsOn: ["s1", "s2"], preferences: local, verification, expectedArtifacts: ["patch"], timeoutMs: timeout, requiredCapabilities: ["filesystem.write"] }));
+    steps.push(draft("s3", { role, objective: context.objective, executor: { kind: "model" }, reasoning: "deep", access: "write", dependsOn: ["s1", "s2"], preferences: local, verification, expectedArtifacts: ["patch"], timeoutMs: WORK_TIMEOUT, requiredCapabilities: ["filesystem.write"] }));
     const reviewDeps = ["s3"];
     if (hasScript(context.root, "test") && !verification.length) { steps.push({ ...skillStep("s4", "Test", "Run the project's tests after the change", "project.test", {}, ["terminal.exec"]), dependsOn: ["s3"] }); reviewDeps.push("s4"); }
     steps.push(draft(`s${steps.length + 1}`, { role: "Reviewer", objective: `Independently review the change made for: ${context.objective}. Check correctness against the objective and report concrete defects. Do not modify files.`, executor: { kind: "model" }, reasoning: "deep", dependsOn: reviewDeps, preferences: { ...local, independentOf: ["s3"] }, expectedArtifacts: ["review"], timeoutMs: timeout, requiredCapabilities: ["filesystem.read"] }));
