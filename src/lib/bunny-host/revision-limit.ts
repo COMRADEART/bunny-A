@@ -363,9 +363,14 @@ const NOT_PLAINLY_DENIED = /\b(?:until|till|before|unless|doubt|forget|just|mere
 const STILL_TO_COME = /\b(?:needs?|must|should|to be|remains?|if)\b/;
 const isContent = (word: string) => (word.length > 1 || /\d/.test(word)) && !FUNCTION_WORDS.has(word) && !HELPER.test(word) && !NEGATION.test(word);
 
+const PLANNED = /\b(?:will|going to)\b/;
+const PRONOUN = /^(?:he|she|it|they)$/;
+
 /** What a text states and what it denies, clause by clause. Words that could belong to either are in both sets and in no fact. `known` holds the words of the notes, for a draft. */
 function factsOf(text: string, known?: ReadonlySet<string>) {
-  const facts: { denies: boolean; all: string[]; at: number; words: Set<string>; clause: string }[] = [];
+  const facts: { denies: boolean; all: string[]; at: number; words: Set<string>; clause: string; who: string[] }[] = [];
+  // Whom "she" can mean: what the last two sentences that name somebody are about.
+  let named: string[][] = [];
   const stated = new Set<string>(), denied = new Set<string>();
   const unclear = (words: readonly string[]) => { for (const word of words.filter(isContent)) { stated.add(word); denied.add(word); } };
   const parts = text
@@ -399,6 +404,12 @@ function factsOf(text: string, known?: ReadonlySet<string>) {
       let all: string[] = clause.match(/[\p{L}\d]+/gu) ?? [];
       if (!all.length) continue;
       if (k === clauses.length - 1 && parts[n + 1] === "?") { unclear(all); continue; } // a question states nothing
+      const who = PRONOUN.test(all[0]!) ? named.flat() : [];
+      if (!k && !who.length && (n === 0 || /[.!?\n]/.test(parts[n - 1]!)) && !PRONOUN.test(all[0]!)) {
+        const helper = all.findIndex((word) => HELPER.test(word));
+        const subject = helper < 0 ? all.filter(isContent).slice(0, 2) : all.slice(0, helper).filter(isContent);
+        if (subject.length) named = [...named.slice(-1), subject];
+      }
       let at = all.findIndex((word) => NEGATION.test(word));
       // "May not eat nuts, eggs or milk": the rest of a list belongs to the denial, or not.
       if (at < 0 && !k && inDenial && parts[n - 1] === "," && !all.some((word) => HELPER.test(word)) && all.filter(isContent).length <= 3) { unclear(all); continue; }
@@ -412,7 +423,7 @@ function factsOf(text: string, known?: ReadonlySet<string>) {
       }
       const words = new Set(all.filter(isContent));
       for (const word of words) (at < 0 ? stated : denied).add(word);
-      facts.push({ denies: at >= 0, all, at, words, clause });
+      facts.push({ denies: at >= 0, all, at, words, clause, who });
     }
   }
   return { facts, stated, denied };
@@ -431,6 +442,9 @@ function swappedFact(source: string, text: string): "clear" | "perhaps" | undefi
   let found: "perhaps" | undefined;
   for (const { denies, all, at, words, clause } of draft.facts) {
     if (!denies && STILL_TO_COME.test(clause)) continue;
+    // "The patient can eat fish", when the notes say "She can eat fish twice a week" about the patient.
+    if (notes.facts.some((fact) => fact.who.length && fact.denies === denies && (!PLANNED.test(fact.clause) || PLANNED.test(clause)) &&
+      [...words].some((word) => has(fact.words, word)) && [...words].every((word) => has(fact.words, word) || fact.who.includes(word)))) continue;
     // What the clause says now, and what the notes say about the same words.
     const [same, other, now] = denies ? [notes.stated, notes.denied, draft.stated] : [notes.denied, notes.stated, draft.denied];
     for (const word of words) {
