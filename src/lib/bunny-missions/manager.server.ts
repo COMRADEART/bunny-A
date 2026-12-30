@@ -22,6 +22,7 @@ import { batchActionLabel, batchOffer, batchView, consultBatch, currentBatchEpoc
 import type { ApprovalBatch, PermissionBatchOffer } from "./types.ts";
 import { CapabilityBus, type CapabilityAdapter, type CapabilityRequest ,
 } from "./capabilities/bus.server.ts";
+import { BrowserLive } from "./capabilities/browser-live.server.ts";
 import { BrowserCapability } from "./capabilities/browser.server.ts";
 import { ComputerCapability } from "./capabilities/computer.server.ts";
 import { communicationConnectors, GitHubCapability } from "./capabilities/connectors.server.ts";
@@ -395,7 +396,7 @@ export class MissionManager {
       new NotificationsCapability((title, detail, missionId) =>
         this.emit("notification.sent", `${title}${detail ? `\n${detail}` : ""}`, missionId),
       ),
-      new BrowserCapability(options.dataDirectory, { headless: this.cached.browserHeadless, allowLoopback: options.browser?.allowLoopback,containment:tasks.containment ,
+      new BrowserCapability(options.dataDirectory, { headless: this.cached.browserHeadless, allowLoopback: options.browser?.allowLoopback,containment:tasks.containment, live: this.live,
       }),
       new ComputerCapability(options.dataDirectory, { load: (owner ) => this.store.calculatorTarget(owner), save: (owner, target) => this.store.saveCalculatorTarget(owner, target) ,
       }), new GitHubCapability(), ...communicationConnectors(),
@@ -454,6 +455,8 @@ export class MissionManager {
     this.healthTimer = null; this.watchdog = null; this.triggers.stop();
     for(const loop of this.loops) loop.stop(); this.loops=[];
   }
+  /** The owner's view of Bunny's browser, for Missions and Connected Tasks. */
+  readonly live = new BrowserLive();
   configure(patch: Record<string, unknown>, by: string): MissionConfig {
     const next: MissionConfig = { ...this.cached, limits: { ...this.cached.limits } };
     if (patch.enabled !== undefined) { if (typeof patch.enabled !== "boolean") throw new CommandRefusedError("enabled must be true or false."); next.enabled = patch.enabled; }

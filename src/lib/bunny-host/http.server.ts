@@ -549,7 +549,7 @@ async function openHost(
   const workstationClients = { seen: 0, streams: 0 };
   // MA4-S2-T2: connected actions — owner-registered folders, the controlled browser, and (tests only) synthetic services —
   // each wrapped by the permission broker. A folder may never contain or sit inside the Host's own state.
-  const connected = connectedActions({ db, dataDirectory, protectedPaths: [dataDirectory, dirname(credentialPath), paths.diagnostics, paths.runtime], containment, ...options.connected });
+  const connected = connectedActions({ db, dataDirectory, protectedPaths: [dataDirectory, dirname(credentialPath), paths.diagnostics, paths.runtime], containment, live: missions.live, ...options.connected });
   undo.push(() => connected.close());
   // MA4-S3-T0: durable local-only beta feedback (opt-in, no remote upload). Survives Host restart via diagnostics dir.
   const betaFeedback = new LocalBetaFeedbackStore({ filePath: join(paths.diagnostics, "beta-feedback.json") });
@@ -2045,6 +2045,11 @@ async function openHost(
         // Workstation only: a paired device always gets its own redacted projection in full.
         const held = local ? parseSectionTags(req.headers[STATE_SECTIONS_HEADER]) : null;
         return json(res, held ? stateDelta(view as unknown as Record<string, unknown>, held) : view);
+      }
+      if (req.method === "GET" && path.pathname === "/browser") {
+        // Pages, addresses and pictures of the owner's work: never for a paired device.
+        if (!local) throw new WorkstationRequiredError("The browser view stays on the workstation.");
+        return json(res, await missions.live.view(path.searchParams.get("id")?.slice(0, 200) || undefined));
       }
       if (req.method === "GET" && path.pathname === "/events") {
         if (local) { workstationClients.streams++; res.once("close", () => { workstationClients.streams--; workstationClients.seen = Date.now(); }); }

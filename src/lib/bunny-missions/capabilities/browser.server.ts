@@ -5,6 +5,7 @@ import type { CapabilityAdapter, ExecutionContext } from "./bus.server.ts";
 import { approvedOrigin, blockedHost, checkingProxy, safeUrl, type NetworkOptions } from "./browser-network.server.ts";
 import { operationContract } from "../cross-app.ts";
 import { HostContainment, type SafeError } from "../../bunny-host/failure.server.ts";
+import type { BrowserLive, LiveOwner, LivePage } from "./browser-live.server.ts";
 export { blockedHost, safeUrl } from "./browser-network.server.ts";
 
 type PwPage = {
@@ -33,6 +34,8 @@ export class BrowserCapability implements CapabilityAdapter {
   private acquiring = new Set<Promise<unknown>>();
   tabs = new Map<string, PwPage>(); current: string | null = null; idle: ReturnType<typeof setTimeout> | null = null;
   containment:HostContainment;
+  /** The owner's view of the work, and whose work it is when no Mission is named. */
+  live: BrowserLive | null; owner: LiveOwner | null;
   asyncFailure:SafeError|null=null;
   network: NetworkOptions; proxy: Awaited<ReturnType<typeof checkingProxy>> | null = null;
   sessions = new Map<string, BrowserCapability>();
@@ -41,7 +44,8 @@ export class BrowserCapability implements CapabilityAdapter {
   reference: string | null = null;
   authority: (() => string | null) | null = null;
   tail: Promise<void> = Promise.resolve();
-  constructor(dataDirectory: string, options: { headless?: boolean; allowLoopback?: boolean; network?: NetworkOptions; containment?:HostContainment } = {}) {
+  constructor(dataDirectory: string, options: { headless?: boolean; allowLoopback?: boolean; network?: NetworkOptions; containment?:HostContainment; live?: BrowserLive; owner?: LiveOwner } = {}) {
+    this.live = options.live ?? null; this.owner = options.owner ?? null;
     this.containment=options.containment ?? new HostContainment();
     this.dataDirectory = dataDirectory; this.headless = options.headless ?? true; this.allowLoopback = options.allowLoopback ?? false;
     this.network = { ...options.network, allowLoopback: this.allowLoopback };
@@ -136,7 +140,7 @@ export class BrowserCapability implements CapabilityAdapter {
       let session = this.sessions.get(context.missionId);
       if (!session) {
         if (this.sessions.size >= 3) throw new Error("Active Mission browser limit reached.");
-        session = new BrowserCapability(this.dataDirectory, { headless: this.headless, allowLoopback: this.allowLoopback, network: { ...this.network, allowedOrigins: [...context.browserOrigins] }, containment: this.containment });
+        session = new BrowserCapability(this.dataDirectory, { headless: this.headless, allowLoopback: this.allowLoopback, network: { ...this.network, allowedOrigins: [...context.browserOrigins] }, containment: this.containment, live: this.live ?? undefined });
         session.profile = join(this.dataDirectory, "browser-sessions", context.missionId);
         session.reference = this.sessionStorage?.load(context.missionId)?.reference ?? crypto.randomUUID();
         this.sessions.set(context.missionId, session);
@@ -171,14 +175,20 @@ export class BrowserCapability implements CapabilityAdapter {
     if(this.asyncFailure) return {ok:false,status:"failed",summary:"Browser asynchronous handler failed; dependent execution is unavailable.",output:null,evidence:[],errorCategory:"capability_failed"};
     return result;
   }
-  async perform(action: string, params: Record<string, unknown>, context: ExecutionContext): Promise<CapabilityResult> {
+  perform(action: string, params: Record<string, unknown>, context: ExecutionContext): Promise<CapabilityResult> {
+    const owner: LiveOwner | null = context.missionId ? { kind: "mission", id: context.missionId } : this.owner;
+    if (!this.live || !owner) return this.run(action, params, context);
+    return this.live.step(owner, action, params, (shows) => this.run(action, params, context, shows));
+  }
+  private async run(action: string, params: Record<string, unknown>, context: ExecutionContext, shows?: (page: LivePage, browser: string) => void): Promise<CapabilityResult> {
+    const acquire = async (tabId?: unknown) => { const got = await this.page(tabId); shows?.(got.page as unknown as LivePage, this.channel ?? ""); return got; };
     context.signal.throwIfAborted();
     this.keepAlive();
     const timeout = Math.min(context.timeoutMs, 60_000);
     const evidenceOf = async (page: PwPage) => ({ url: page.url(), title: await page.title().catch(() => ""), retrievedAt: new Date().toISOString() });
     if (action === "browser.tabs") {
       const op = params.op;
-      if (op === "new") { const { id, page } = await this.page(); return { ok: true, status: "succeeded", summary: `Opened tab ${id}.`, output: { tabs: [{ id, url: page.url(), title: "" }] }, evidence: [`tab ${id}`] }; }
+      if (op === "new") { const { id, page } = await acquire(); return { ok: true, status: "succeeded", summary: `Opened tab ${id}.`, output: { tabs: [{ id, url: page.url(), title: "" }] }, evidence: [`tab ${id}`] }; }
       if (op === "close") { const id = String(params.tabId ?? ""); const page = this.tabs.get(id); if (!page) throw new Error(`Unknown tab ${id}.`); await page.close(); this.tabs.delete(id); if (this.current === id) this.current = null; return { ok: true, status: "succeeded", summary: `Closed tab ${id}.`, output: { closed: id }, evidence: [`tab ${id} closed`] }; }
       if (op !== "list") throw new Error("op must be list, new or close.");
       const tabs = await Promise.all([...this.tabs].filter(([, page]) => !page.isClosed()).map(async ([id, page]) => ({ id, url: page.url(), title: await page.title().catch(() => "") })));
@@ -189,7 +199,7 @@ export class BrowserCapability implements CapabilityAdapter {
         ? safeUrl(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(String(params.query ?? "").slice(0, 300))}`)
         : safeUrl(String(params.url ?? ""), this.allowLoopback);
       if (action === "browser.search" && !String(params.query ?? "").trim()) throw new Error("query is required.");
-      const { id, page } = await this.page(params.tabId);
+      const { id, page } = await acquire(params.tabId);
       context.signal.throwIfAborted();
       const response = await page.goto(target.toString(), { waitUntil: "domcontentloaded", timeout });
       if (await response?.headerValue("x-bunny-browser-blocked")) throw new Error("Bunny Browser blocked a private DNS destination or redirect before connection.");
@@ -202,7 +212,7 @@ export class BrowserCapability implements CapabilityAdapter {
       const note = `# Search: ${String(params.query)}\nRetrieved ${facts.retrievedAt} from ${facts.url}\n\n${decoded.map((row, index) => `${index + 1}. ${row.title}\n   ${row.url}`).join("\n")}`;
       return { ok: decoded.length > 0, status: decoded.length ? "succeeded" : "failed", summary: decoded.length ? `${decoded.length} results for "${String(params.query)}".` : "The search page returned no parseable results.", output: { query: params.query, tabId: id, results: decoded, ...facts }, evidence: [`${facts.url} · ${facts.retrievedAt} · ${decoded.length} results`], artifacts: [{ type: "research_note", title: `Search: ${String(params.query).slice(0, 80)}`, inline: note, mediaType: "text/markdown" }], ...(decoded.length ? {} : { errorCategory: "capability_failed" as const }) };
     }
-    const { id, page } = await this.page(params.tabId);
+    const { id, page } = await acquire(params.tabId);
     context.signal.throwIfAborted();
     if (action === "browser.read") {
       const max = Math.max(500, Math.min(100_000, Number(params.maxChars ?? 20_000) || 20_000));

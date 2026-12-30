@@ -3,6 +3,7 @@ import { z, type ZodObject, type ZodRawShape } from "zod";
 import type { HostDatabase } from "../persistence.server.ts";
 import type { HostContainment } from "../failure.server.ts";
 import { ActionLedger, brokered, type Connector } from "./action-broker.server.ts";
+import type { BrowserLive } from "../../bunny-missions/capabilities/browser-live.server.ts";
 import { FileRootRegistry, fileConnectors } from "./connectors/files.server.ts";
 import { BrowserSessions, browserConnectors } from "./connectors/browser.server.ts";
 import { serviceConnectors, type ServiceProvider } from "./connectors/services.server.ts";
@@ -21,6 +22,7 @@ export type ConnectedOptions = {
   /** Test-only: a recorded synthetic provider. Absent in production (no live provider in this milestone). */
   services?: ServiceProvider | null;
   headless?: boolean;
+  live?: BrowserLive;
 };
 
 const summaryOf = (c: Connector<never>["contract"]) => `${c.operation} ${c.resource} via ${c.connector}${c.category === "read_only" ? " (read-only)" : ""}`;
@@ -38,7 +40,7 @@ const inputSchemaOf = (c: Connector<never>["contract"]) => {
 export function connectedActions(deps: { db: HostDatabase; dataDirectory: string; protectedPaths: string[]; containment?: HostContainment } & ConnectedOptions) {
   const ledger = new ActionLedger(deps.db);
   const roots = new FileRootRegistry(deps.db, deps.protectedPaths);
-  const browser = new BrowserSessions({ dataDirectory: deps.dataDirectory, allowLoopback: deps.allowLoopback ?? false, headless: deps.headless, containment: deps.containment });
+  const browser = new BrowserSessions({ dataDirectory: deps.dataDirectory, allowLoopback: deps.allowLoopback ?? false, headless: deps.headless, containment: deps.containment, live: deps.live });
   const connectors: Connector<never>[] = [
     ...fileConnectors({ roots, backupDirectory: join(deps.dataDirectory, "connector-backups") }),
     ...browserConnectors(browser),

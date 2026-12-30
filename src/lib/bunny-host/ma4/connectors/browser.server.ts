@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { BrowserCapability } from "../../../bunny-missions/capabilities/browser.server.ts";
 import { safeUrl } from "../../../bunny-missions/capabilities/browser-network.server.ts";
+import type { BrowserLive } from "../../../bunny-missions/capabilities/browser-live.server.ts";
 import type { ExecutionContext } from "../../../bunny-missions/capabilities/bus.server.ts";
 import type { HostContainment } from "../../failure.server.ts";
 import { sha256 } from "../task-runtime.ts";
@@ -18,7 +19,7 @@ import { ACTION_SCHEMA, type ActionContext, type Connector, type ConnectorOutcom
  * data: their text reaches models only fenced as data. Form fields are described by name and type, never by value, and
  * no form is ever submitted: submission is not an action this milestone offers.
  */
-type Deps = { dataDirectory: string; allowLoopback: boolean; headless?: boolean; containment?: HostContainment; maxSessions?: number };
+type Deps = { dataDirectory: string; allowLoopback: boolean; headless?: boolean; containment?: HostContainment; maxSessions?: number; live?: BrowserLive };
 type Session = { cap: BrowserCapability; origins: string; profile: string; tail: Promise<void> };
 
 export class BrowserSessions {
@@ -37,7 +38,7 @@ export class BrowserSessions {
       if (this.sessions.size >= (this.deps.maxSessions ?? 3)) throw new Error("Too many browser sessions are open; try again when another task finishes.");
       const profile = join(this.deps.dataDirectory, "browser-tasks", taskId.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 80));
       rmSync(profile, { recursive: true, force: true }); mkdirSync(profile, { recursive: true });
-      const cap = new BrowserCapability(join(this.deps.dataDirectory, "browser-tasks"), { headless: this.deps.headless ?? true, allowLoopback: this.deps.allowLoopback, network: { allowedOrigins: [...origins] }, containment: this.deps.containment });
+      const cap = new BrowserCapability(join(this.deps.dataDirectory, "browser-tasks"), { headless: this.deps.headless ?? true, allowLoopback: this.deps.allowLoopback, network: { allowedOrigins: [...origins] }, containment: this.deps.containment, live: this.deps.live, owner: { kind: "ptask", id: taskId } });
       cap.profile = profile;
       session = { cap, origins: key, profile, tail: Promise.resolve() };
       this.sessions.set(taskId, session);

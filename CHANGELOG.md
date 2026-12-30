@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Watch Bunny browse (Mac):** **Tasks & Agents > Browser** shows the page Bunny has open for a Mission or Connected Task, its address and every step, with **Stop**. Pictures are kept in memory only, never saved, and paired phones cannot see them.
 - **Summaries of very short notes no longer end in an error:** when the notes hold too little for the word count you asked for, Bunny corrects in small steps, removes an empty closing line, and at worst gives the shorter summary and says why.
 - **Today's prices and opening hours are looked up:** "How much is a ticket to the museum today?" goes to Research instead of being answered from the memory of the model. For other places, fares and prices on one day, the local model is asked what the question is about; questions about people, apps, games and your own matters are meant to stay in the chat.
 - **iPhone app, unpairing without a connection:** when the workstation cannot confirm it, the app says so and keeps the pairing. You can try again or erase it on the phone only. Before, it erased its side silently and the workstation went on trusting the phone. The app also says why it uses the local network.

@@ -483,6 +483,7 @@ import SwiftUI
     checkSidebarAndStudio(s, wait: wait, resize: { w.setContentSize($0) }, capture: { capture(w.contentView!, $0) })
     checkLongAnswers(s, wait: wait, capture: { capture(w.contentView!, $0) })
     checkErrors(s, wait: wait, resize: { w.setContentSize($0) }, capture: { capture(w.contentView!, $0) })
+    checkBrowser(d, capture)
     checkCrashes(s, wait: wait)
     // The measured models: one chosen, one that failed.
     s.snapshot = ["modelLab": ["running": false, "best": ["code": "a:9b", "plan": "a:9b", "review": "a:9b"], "scores": [
@@ -1477,6 +1478,64 @@ extension Test {
     resize(NSSize(width: 1200, height: 750))
     s.errorReports = nil; s.errorsAway = nil; s.pasteboard = .general; s.standIn = nil; s.clock = { Date() }; s.snapshot = kept; s.toastMessage = nil
     s.settingsSubTab = .general; s.selectedTab = .chat
+  }
+
+  /// Bunny's browser: what it opens for Missions and Connected Tasks, and Stop.
+  @MainActor static func checkBrowser(_ d: BunnyAppDelegate, _ capture: (NSView, String) -> Void) {
+    let s = d.store, w = d.mainWindow!, kept = s.snapshot, host = FakeHost()
+    func wait(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+    let page = NSImage(size: NSSize(width: 1280, height: 720), flipped: false) { box in
+      NSColor.white.setFill(); box.fill()
+      ("Opening hours\nMonday to Friday 9:00 - 17:00" as NSString).draw(in: box.insetBy(dx: 80, dy: 80), withAttributes: [.font: NSFont.systemFont(ofSize: 48), .foregroundColor: NSColor.black])
+      return true
+    }
+    let jpeg = NSBitmapImageRep(data: page.tiffRepresentation!)!.representation(using: .jpeg, properties: [:])!.base64EncodedString()
+    func row(_ kind: String, _ id: String, open: Bool, _ url: String, _ steps: [(String, String)]) -> [String: Any] {
+      ["id": "\(kind):\(id)", "kind": kind, "workId": id, "open": open, "browser": open ? "chrome" : "bundled chromium", "title": "**Hours**", "url": url, "startedAt": 1.0, "updatedAt": 2.0,
+       "steps": steps.map { ["at": 1_798_000_000_000.0, "text": $0.0, "state": $0.1] as [String: Any] }]
+    }
+    var rows: [[String: Any]]? = []
+    var asked: [String?] = []
+    host.state = ["missions": ["enabled": true, "missions": [["id": "m1", "title": "Find the opening hours of the museum", "state": "running"]]], "persistentTasks": ["tasks": [["id": "p1", "title": "Compare two train times", "state": "running"]]]]
+    var standIn = host.standIn
+    standIn.browser = { id in asked.append(id); return rows.map { ["sessions": $0, "picture": id == "mission:m1" ? ["id": "mission:m1", "type": "image/jpeg", "at": 1, "data": jpeg] as [String: Any] : NSNull()] } }
+    s.standIn = standIn; s.snapshot = host.state!; s.connected = true
+    s.selectedTab = .tasks; s.tasksSubTab = .browser
+    let wasVisible = w.isVisible; w.orderFront(nil)
+    w.setContentSize(NSSize(width: 1040, height: 900)); wait(0.6)
+    capture(w.contentView!, "browser-empty")
+    rows = [row("mission", "m1", open: true, "https://museum.example/hours", [("Searching the web for “museum hours”", "done"), ("Clicking “Hours”", "failed"), ("Reading the page", "running")]),
+            row("ptask", "p1", open: false, "https://trains.example/", [("Opening trains.example", "done")])]
+    wait(6)
+    precondition(asked.contains("mission:m1"), "the picture of the shown work is asked for")
+    capture(w.contentView!, "browser-open")
+    for width in [820, 1440] { w.setContentSize(NSSize(width: width, height: 900)); capture(w.contentView!, "browser-\(width)") }
+    let both = rows!.map(BrowserSession.init)
+    precondition(s.browserWorkTitle(both[0]) == "Find the opening hours of the museum" && s.browserWorkTitle(both[1]) == "Compare two train times")
+    precondition(both[0].browserName == "Chrome" && both[1].browserName == "Chromium" && both[0].steps.count == 3)
+    host.sent = []
+    Task { @MainActor in await s.stopBrowserWork(both[0]); await s.stopBrowserWork(both[1]) }
+    wait(0.8)
+    precondition(host.sent.map(\.action) == ["mission.stop", "ptask.cancel"] && host.sent.map { $0.data["id"] as? String } == ["m1", "p1"], "\(host.sent)")
+    // Two works take steps in turn: the shown one, and with it Stop, stays.
+    rows = [row("ptask", "p1", open: true, "https://trains.example/", [("Reading the page", "running")]), rows![0]]
+    asked = []; wait(3)
+    precondition(!asked.isEmpty && asked.allSatisfy { $0 == "mission:m1" }, "\(asked)")
+    // A finished work has nothing to stop, even while its page is still open.
+    precondition(s.browserWorkRuns(both[0]))
+    s.snapshot = ["missions": ["enabled": true, "missions": [["id": "m1", "title": "Find the opening hours of the museum", "state": "completed"]]]]
+    precondition(!s.browserWorkRuns(both[0]))
+    s.snapshot = host.state!
+    let keep = rows; rows = nil; wait(3); capture(w.contentView!, "browser-away"); rows = keep
+    // Nobody looks: nothing is asked for. A closed window keeps its views alive.
+    w.orderOut(nil); wait(1.2); let closed = asked.count; wait(3)
+    precondition(asked.count == closed, "a closed window asks for nothing")
+    w.orderFront(nil); wait(3); precondition(asked.count > closed, "and goes on when it is back")
+    s.selectedTab = .chat; wait(0.3); let before = asked.count; wait(3)
+    precondition(asked.count == before, "the view is asked for only while it is shown")
+    if !wasVisible { w.orderOut(nil) }
+    s.standIn = nil; s.snapshot = kept; s.tasksSubTab = .agents; s.toastMessage = nil
+    print("PASS browser view")
   }
 
   /// Crashes of the app itself, from the files macOS writes about them.
