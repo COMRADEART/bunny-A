@@ -412,8 +412,10 @@ export class HostContainment {
   private waits = 0;
   /** Lets what was waiting to be saved write its end, if that works now. */
   async lastWords(): Promise<void> {
-    for (const began = Date.now(); this.waits && Date.now() - began < 1_000; ) await new Promise<void>((done) => setTimeout(done, 20));
-    await new Promise<void>((done) => setTimeout(done, 20));
+    if (this.paused || this.waits) {
+      for (const began = Date.now(); this.waits && Date.now() - began < 1_000; ) await new Promise<void>((done) => setTimeout(done, 20));
+      await new Promise<void>((done) => setTimeout(done, 20));
+    }
     this.gone = true;
   }
   leave() { this.leaving = true; clearInterval(this.paused?.timer); }
