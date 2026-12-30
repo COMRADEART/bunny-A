@@ -363,32 +363,42 @@ const NOT_PLAINLY_DENIED = /\b(?:until|till|before|unless|doubt|forget|just|mere
 const STILL_TO_COME = /\b(?:needs?|must|should|to be|remains?|if)\b/;
 const isContent = (word: string) => (word.length > 1 || /\d/.test(word)) && !FUNCTION_WORDS.has(word) && !HELPER.test(word) && !NEGATION.test(word);
 
-/** What a text states and what it denies, clause by clause. Words that could belong to either are in both sets and in no fact. */
-function factsOf(text: string) {
-  const facts: { denies: boolean; all: string[]; at: number; words: Set<string>; clause: string; next: string }[] = [];
+/** What a text states and what it denies, clause by clause. Words that could belong to either are in both sets and in no fact. `known` holds the words of the notes, for a draft. */
+function factsOf(text: string, known?: ReadonlySet<string>) {
+  const facts: { denies: boolean; all: string[]; at: number; words: Set<string>; clause: string }[] = [];
   const stated = new Set<string>(), denied = new Set<string>();
   const unclear = (words: readonly string[]) => { for (const word of words.filter(isContent)) { stated.add(word); denied.add(word); } };
   const parts = text
     .replace(/\b(\p{L}{2,}) ([A-HJ-Z])\b/gu, "$1$2") // "Room A" is one name
     .toLowerCase()
+    .replace(/, however,/g, "")
     .replace(/\bcan(?:not|['’]t)\b/g, "can not")
     .replace(/\bwon['’]t\b/g, "will not")
     .replace(/(?<!\p{L})(\p{L}+)n['’]t\b/gu, "$1 not")
-    .split(/([.!?;,:\n()\[\]–—]|\s-+\s|\b(?:but|while|whereas|with|because|since|although|though|only|unlike|except)\b)/);
+    .split(/([.!?;,:\n()[\]–—]|\s[-/]+\s|\b(?:but|while|whereas|with|because|since|although|though|only|unlike|except)\b)/);
+  // "Invoice paid: no" is one fact, "Summary: the invoice is paid" is not.
+  for (let n = 0; n + 2 < parts.length; n += 2) {
+    const label = parts[n + 1] === ":" ? (parts[n]!.match(/[\p{L}\d]+/gu) ?? []) : [];
+    const words = label.filter(isContent);
+    if (!words.length || words.length > 4 || label.some((word) => HELPER.test(word)) || (known && !words.every((word) => has(known, word)))) continue;
+    parts[n + 2] = parts[n]! + " " + parts[n + 2]!;
+    parts[n] = "";
+  }
   let inDenial = false;
   for (let n = 0; n < parts.length; n += 2) {
     // "The wall is not safe and the roof is safe" holds two facts; "Tom and Lena did not pay" holds one.
     const clauses: string[] = [];
     for (const piece of parts[n]!.split(/\band\b/)) {
       const helps = (clause: string) => (clause.match(/[\p{L}\d]+/gu) ?? []).some((word) => HELPER.test(word));
-      if (clauses.length && !(helps(clauses.at(-1)!) && helps(piece))) clauses[clauses.length - 1] += " and " + piece;
+      // "Approved the plan and did not approve the budget": the second one shares the subject.
+      const goesOn = HELPER.test(/[\p{L}\d]+/u.exec(piece)?.[0] ?? "") && (clauses.at(-1)?.match(/[\p{L}\d]+/gu) ?? []).filter(isContent).length > 1;
+      if (clauses.length && !goesOn && !(helps(clauses.at(-1)!) && helps(piece))) clauses[clauses.length - 1] += " and " + piece;
       else clauses.push(piece);
     }
     for (const [k, clause] of clauses.entries()) {
       let all: string[] = clause.match(/[\p{L}\d]+/gu) ?? [];
       if (!all.length) continue;
-      const next = k === clauses.length - 1 ? (parts[n + 1] ?? "") : "";
-      if (next === "?") { unclear(all); continue; } // a question states nothing
+      if (k === clauses.length - 1 && parts[n + 1] === "?") { unclear(all); continue; } // a question states nothing
       let at = all.findIndex((word) => NEGATION.test(word));
       // "May not eat nuts, eggs or milk": the rest of a list belongs to the denial, or not.
       if (at < 0 && !k && inDenial && parts[n - 1] === "," && !all.some((word) => HELPER.test(word)) && all.filter(isContent).length <= 3) { unclear(all); continue; }
@@ -402,7 +412,7 @@ function factsOf(text: string) {
       }
       const words = new Set(all.filter(isContent));
       for (const word of words) (at < 0 ? stated : denied).add(word);
-      facts.push({ denies: at >= 0, all, at, words, clause, next });
+      facts.push({ denies: at >= 0, all, at, words, clause });
     }
   }
   return { facts, stated, denied };
@@ -412,14 +422,14 @@ const SWAPPED = 'A "not" may be on the wrong fact. Check which facts the notes s
 /**
  * Two facts of the same kind with the "not" on the wrong one: "allergic to nuts, not to milk" told as "allergic to milk".
  * Speaks up only for a clause made of the words of two such facts, so a fact told in other words ("may drink milk") or left
- * out is never called a mistake. "clear" only when a whole fact is turned around and nothing else is said about it,
- * "perhaps" for all the rest: a plan, an exception or a new detail can make it true.
+ * out is never called a mistake. "clear" only when both facts changed places, "allergic to milk but not nuts". With only one
+ * of them turned around it is "perhaps": an exception, a plan or a new detail can make it true in more ways than words can show.
  */
 function swappedFact(source: string, text: string): "clear" | "perhaps" | undefined {
   if (!NEGATION.test(source)) return;
-  const notes = factsOf(source), draft = factsOf(text);
+  const notes = factsOf(source), draft = factsOf(text, new Set([...notes.stated, ...notes.denied]));
   let found: "perhaps" | undefined;
-  for (const { denies, all, at, words, clause, next } of draft.facts) {
+  for (const { denies, all, at, words, clause } of draft.facts) {
     if (!denies && STILL_TO_COME.test(clause)) continue;
     // What the clause says now, and what the notes say about the same words.
     const [same, other, now] = denies ? [notes.stated, notes.denied, draft.stated] : [notes.denied, notes.stated, draft.denied];
@@ -435,14 +445,10 @@ function swappedFact(source: string, text: string): "clear" | "perhaps" | undefi
           if (![...words].every((one) => has(own.words, one) || has(twin.words, one))) continue;
           // Before the negation only a subject counts: "Maya and Jo have no tickets", not "Jo has tickets, Maya none".
           if (denies && i < at && (!HELPER.test(all[at - 1] ?? "") || all.slice(i + 1, at).some((between) => has(both, between)))) continue;
-          const planned = /\b(?:will|going to|later|soon)\b/;
-          const qualified = /^(?:except|with|only|because|since)$/.test(next) || (planned.test(clause) && !planned.test(own.clause));
-          // "Nuts and milk" adds a word that shares the fact. Any other new word may change it.
-          const joined = (one: string) => { const place = all.indexOf(one); return all.slice(Math.max(0, place - 2), place + 3).includes("and"); };
-          // "She is not allergic" in the notes, "The patient is allergic" in the draft: the name stands for "she".
-          const named = (one: string) => /^(?:he|she|it|they)$/.test(own.all[0] ?? "") && has(twin.words, one) && all.indexOf(one) < all.findIndex((other) => HELPER.test(other));
-          const bare = [...words].every((one) => has(own.words, one) || joined(one) || named(one));
-          if (!qualified && bare && [...own.words].every((one) => has(words, one))) return "clear";
+          // The other fact, turned around as well: "... but not nuts".
+          const still = denies ? draft.denied : draft.stated;
+          const item = [...twin.words].filter((one) => !has(own.words, one) && !has(still, one));
+          if (draft.facts.some((fact) => fact.denies !== denies && item.some((one) => has(fact.words, one)))) return "clear";
           found = "perhaps";
         }
       }
