@@ -177,3 +177,54 @@ test("page check: entries that come back are listed whole, though they share wor
   const back = log.find((line) => line.startsWith("Emptied the search"));
   assert.match(back ?? log.join("\n"), /\[new on the page: (\S+) 1 piece left Keep (?!\1)\S+ 1 piece left Keep\]/);
 });
+
+test("a plain grade table must show the actual percentage, not just a plausible initial label", { skip, timeout: 60_000 }, async () => {
+  const grades = (average: number, extra = "") => page(`<h1>Grades</h1><table><tr><th>Name</th><th>Score / 10</th></tr>
+    <tr><td>Ada</td><td><input type=number min=0 max=10 value=8></td></tr>
+    <tr><td>Ben</td><td><input type=number min=0 max=10 value=6></td></tr></table>
+    <p>${extra}Average: <span>70%</span></p><script>document.querySelector("span").textContent="${average}%"</script>`);
+  for (const bad of [700, 0]) {
+    const result = await tryPage(grades(bad), live);
+    assert.match(result!.problems.join(" "), /expected 70%/);
+  }
+  const unlabeled = grades(700);
+  unlabeled.set("index.html", unlabeled.get("index.html")!.replace("Average: <span>", '<span id="average">'));
+  assert.match((await tryPage(unlabeled, live))!.problems.join(" "), /expected 70%/);
+  for (const good of [grades(70), grades(65,"Weighted ")]) assert.deepEqual((await tryPage(good, live))!.problems, []);
+});
+
+test("a live grade average must change on input and survive a requested reload", { skip, timeout: 60_000 }, async () => {
+  const goal = "Give each grade a score out of 10. Recalculate on input and persist edits across reloads.";
+  const table = (update: string, restore = "") => page(`<h1>Grades</h1><table>
+    <tr><td>Ada</td><td><input type=number id=a value=8></td></tr>
+    <tr><td>Ben</td><td><input type=number id=b value=6></td></tr></table>
+    <output id=average>70%</output><script>
+    function draw(){average.innerText=(Number(a.value)+Number(b.value))*5+"%"}
+    b.value=localStorage.second||6; b.oninput=()=>{localStorage.second=b.value; draw()};
+    a.oninput=()=>{${update}}; ${restore}
+    </script>`);
+  const saved = "localStorage.score=a.value; draw()";
+  const run = async (files: Map<string, string>) => (await tryPage(files, live, { goal }))!.problems;
+  assert.match((await run(table(""))).join(" "), /after editing.*expected 80%/i);
+  assert.match((await run(table(saved))).join(" "), /after reload/i);
+  assert.deepEqual(await run(table(saved, "a.value=localStorage.score||8; draw()")), []);
+  assert.deepEqual((await tryPage(table(""), live, { goal: "Show a read-only grade report out of 10" }))!.problems, []);
+});
+
+test("live grades probe both rows and tell the repair which input failed", {skip, timeout:60000}, async () => {
+  const goal = "Recalculate the average of the scores out of 10 on input and persist edits across reloads.";
+  const run = async (second: string) => (await tryPage(page(`<h1>Grades</h1><table>
+    <tr><td>Lee</td><td><input type=number id=a value=7></td></tr>
+    <tr><td>Jo</td><td><input type=number id=b value=5></td></tr></table>
+    <output id=average>60%</output><script>
+    function draw(){average.innerText=(Number(a.value)+Number(b.value))*5+"%"}
+    a.value=localStorage.a||7; b.value=localStorage.b||5; draw();
+    a.oninput=()=>{localStorage.a=a.value; draw()};
+    b.oninput=()=>{${second}};
+    </script>`),live,{goal,offline:true}))!.problems;
+  const stale = (await run("")).join(" ");
+  assert.match(stale, /second score.*expected 100%/i);
+  assert.match(stale, /input event/i);
+  assert.match((await run("draw()")).join(" "), /reload.*second/i);
+  assert.deepEqual(await run("localStorage.b=b.value;draw()"),[]);
+});

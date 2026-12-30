@@ -10,6 +10,7 @@ mkdir -p characters
 cp "$here"/../../../public/bunny-a/characters/*.png characters/
 cp "$here"/../BunnyA/*.swift .
 cp "$here"/Test.swift .
+cp "$here"/../../../src/lib/bunny-host/work-lifecycle.fixture.json .
 cp "$here"/../../../src/lib/bunny-host/literal-text.fixture.json .
 # Only instrument disposable source copies. Do not start polling, monitors or visible windows.
 grep -q 'func readCredentials() -> HostCredentials? {' HostClient.swift

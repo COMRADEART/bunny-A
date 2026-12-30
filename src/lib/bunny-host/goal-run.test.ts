@@ -13,13 +13,14 @@ type Ask = { kind: "plan" | "review" | "step"; prompt: string; tokens: number; m
 
 /** Final checks answer "nothing to change" unless a test says otherwise. */
 const FINE = "=== NOTES ===\nfine\n=== END NOTES ===";
-function rig(answer: (ask: Ask, index: number, signal: AbortSignal) => ReturnType<GoalChat> | string, options: { context?: number; dir?: string; files?: Map<string, string>; checks?: boolean; outageDelaysMs?: number[]; /** What using the page showed. */ page?: string[] } & Pick<GoalDeps, "memory" | "memoryMs" | "pickModel"> = {}) {
+function rig(answer: (ask: Ask, index: number, signal: AbortSignal) => ReturnType<GoalChat> | string, options: { context?: number; dir?: string; files?: Map<string, string>; checks?: boolean; outageDelaysMs?: number[]; /** What using the page showed. */ page?: string[] } & Pick<GoalDeps, "memory" | "memoryMs" | "pickModel" | "tryPage"> = {}) {
   const dir = options.dir ?? mkdtempSync(join(tmpdir(), "bunny-goal-test-"));
   const files = options.files ?? new Map<string, string>(), asks: Ask[] = [];
   let clock = 0;
   const awake = { now: 0, times: 0 }, events: { type: string; detail: string }[] = [];
   const times = new Map<string, number>();
   const deps: GoalDeps = {
+    tryPage: options.tryPage,
     stateFile: join(dir, "goals.json"),
     contextTokens: async () => options.context ?? 32_768,
     retryDelaysMs: [1, 1, 1],
@@ -578,6 +579,9 @@ test("goal: it waits for hours until there is memory or Ollama is back, but not 
   let down = 0;
   const r = rig((ask) => { if (ask.kind === "plan" && ++down <= 9) throw new Error("Ollama returned HTTP 500: model requires more system memory (20.1 GiB) than is available (9.4 GiB)"); return ask.kind === "plan" ? plan("a") : ask.kind === "review" ? verdict(true) : file("a.js", "let ok = 1;"); }, { outageDelaysMs: Array<number>(8).fill(1) });
   try { await r.until(r.engine.start({ goal: "make it" }).id, "completed"); assert.equal(down, 10); } finally { await r.clean(); }
+  let full = 0;
+  const later = rig((ask) => { if (ask.kind === "plan" && ++full <= 6) throw new Error("The local model ran out of memory. Close other apps."); return ask.kind === "plan" ? plan("a") : ask.kind === "review" ? verdict(true) : file("a.js", "let ok = 1;"); }, { outageDelaysMs: Array<number>(8).fill(1) });
+  try { await later.until(later.engine.start({ goal: "make it" }).id, "completed"); assert.equal(full, 7); } finally { await later.clean(); }
   let asked = 0;
   const never = rig(() => { asked++; throw new Error("No local Ollama model is available."); }, { outageDelaysMs: Array<number>(8).fill(1) });
   try { const run = await never.until(never.engine.start({ goal: "make it" }).id, "paused"); assert.match(run.reason!, /No local Ollama model/); assert.equal(asked, 4); } finally { await never.clean(); }
@@ -771,4 +775,174 @@ test("goal: only an end that nobody asked for says that the goal needs its owner
   } finally { await r.clean(); }
   const fine = rig(simple);
   try { await fine.until(fine.engine.start({ goal: "make a farm" }).id, "completed"); assert.deepEqual(ends(fine.events), ["goal.completed"]); assert.equal(fine.events.at(-1)!.detail, "Goal completed: make a farm"); } finally { await fine.clean(); }
+});
+
+test("goal: short meeting notes reach both the writer and final reviewer, even if the plan lists only outputs", async () => {
+  const seed = "Cedar uses SQLite. Pilot date remains open.";
+  const r = rig((ask) => ask.kind === "plan"
+    ? JSON.stringify({ steps: [{ title: "Write update", files: ["update.md"] }] })
+    : ask.kind === "review" ? verdict(true) : file("update.md", "Project update"));
+  try {
+    await r.until(r.engine.start({ goal: "Write a one-page update.md using my notes", seed }).id, "completed");
+    assert.match(r.asks[0]!.prompt, /single writing step/);
+    for (const kind of ["plan", "step", "review"]) {
+      assert.ok(r.asks.find(ask => ask.kind === kind)?.prompt.includes(seed), kind);
+    }
+  } finally { await r.clean(); }
+});
+
+test("goal: a one-page Markdown update retries a whole HTML page before saving", async () => {
+  let attempts = 0;
+  const r = rig((ask) => {
+    if (ask.kind === "plan") return JSON.stringify({ steps: [{ title: "Write update", files: ["update.md"] }] });
+    if (ask.kind === "review") return verdict(true);
+    return file("update.md", ++attempts === 1 ? "<!DOCTYPE html>\n<html><body>Cedar</body></html>" : "# Cedar\n\n- SQLite");
+  });
+  try {
+    const run = await r.until(r.engine.start({ goal: "Write a one-page project update in update.md", seed: "Cedar uses SQLite." }).id, "completed");
+    assert.equal(attempts, 2);
+    assert.match(r.asks.filter(ask => ask.kind === "step")[1]!.prompt, /update\.md.*Markdown/);
+    assert.equal(inFolder(r.files, run.folder, "update.md"), "# Cedar\n\n- SQLite\n");
+  } finally { await r.clean(); }
+});
+
+test("goal: a short summary can use a Markdown source for a different target format", async () => {
+  const r = rig(ask => ask.kind === "plan"
+    ? JSON.stringify({ steps: [{ title: "Write summary", files: ["summary.txt"] }] })
+    : ask.kind === "review" ? verdict(true) : file("summary.txt", "SQLite"));
+  try {
+    const run = await r.until(r.engine.start({ goal: "Use notes.md to write a one-page summary.txt", seed: "SQLite" }).id, "completed");
+    assert.equal(inFolder(r.files, run.folder, "summary.txt"), "SQLite\n");
+    assert.ok(r.asks.every(ask => !ask.prompt.includes("Write .md output")));
+  } finally { await r.clean(); }
+});
+
+test("goal: a reviewer cannot pass a missing Markdown update after repeated HTML output", async () => {
+  let reviews = 0;
+  const r = rig(ask => {
+    if (ask.kind === "plan") return JSON.stringify({ steps: [{ title: "Write update", files: ["update.md"] }] });
+    if (ask.kind === "review") { reviews++; return verdict(true); }
+    return file("update.md", reviews ? "# Cedar" : "<html lang='en'><body>Cedar</body></html>");
+  });
+  try {
+    const run = await r.until(r.engine.start({ goal: "Save a one-page update.md", seed: "Cedar" }).id, "completed");
+    assert.equal(reviews, 2);
+    assert.equal(inFolder(r.files, run.folder, "update.md"), "# Cedar\n");
+  } finally { await r.clean(); }
+});
+
+test("goal: preserve the original chat notes when a report also echoes its input", async () => {
+  const seed = "Mean score. orange: 16. violet: 10.";
+  const r = rig((ask) => ask.kind === "plan" ? plan("report") : ask.kind === "review" ? verdict(true)
+    : file("from-chat.md", seed) + file("scores.md", "# Mean score\nTotal: 13"));
+  try {
+    const run = await r.until(r.engine.start({ goal: "Save a short Markdown report in scores.md using from-chat.md.", seed }).id, "completed");
+    assert.equal(inFolder(r.files, run.folder, "from-chat.md"), seed);
+    assert.equal(inFolder(r.files, run.folder, "scores.md"), "# Mean score\nTotal: 13\n");
+    assert.match(r.asks[0]!.prompt, /single writing step/);
+    assert.match(r.asks[1]!.prompt, /from-chat\.md is read-only/);
+    assert.ok(r.asks.every(ask => !ask.prompt.includes("One page describes")));
+  } finally { await r.clean(); }
+});
+
+test("goal: normalized FILE and EDIT paths cannot overwrite the source notes", () => {
+  const files = new Map([["from-chat.md", "original"]]);
+  const output = parseOutput(file("./FROM-CHAT.MD", "other") + change("original", "changed", "draft/../from-chat.md") + file("out.md", "done"));
+  const { pending, problems } = mergeOutput(files, output);
+  assert.deepEqual([...pending], [["out.md", "done\n"]]);
+  assert.deepEqual(problems, []);
+});
+
+test("goal: retry a sum offered as a mean before writing, even if the reviewer would accept it", async () => {
+  let attempts = 0;
+  const r = rig(ask => ask.kind === "plan" ? plan("report") : ask.kind === "review" ? verdict(true)
+    : file("result.md", "# Reading\n\nEast: 24\nWest: 12\nTotal: " + (++attempts === 1 ? 36 : 18)));
+  try {
+    const run = await r.until(r.engine.start({ goal: "Use from-chat.md to write a short Markdown report in result.md. Include one line beginning Total: followed by the result. Operation: average the two numbers.", seed: "Reading. East: 24. West: 12." }).id, "completed");
+    assert.equal(attempts, 2);
+    assert.match(inFolder(r.files, run.folder, "result.md")!, /Total: 18/);
+    assert.match(r.asks.find(ask => ask.kind === "step")!.prompt, /Total: 18/);
+  } finally { await r.clean(); }
+});
+
+test("report calculations verify explicit operations, duplicate lines and ambiguous inputs", async () => {
+  const {reportCalculation} = await import("./report-calculation.ts");
+  const report = (op:string, seed="Group A: 7. Group B: 4.") => reportCalculation(
+    "Write report.md using from-chat.md. Calculate the " + op + ". Use the label Result:", seed);
+  for (const [op, expected] of [["sum",11],["product",28],["mean",5.5],["average",5.5]] as const) {
+    const check = report(op);
+    assert.ok(check);
+    assert.equal(check.problem("**Result:** " + expected), undefined);
+    assert.ok(check.problem(undefined));
+    assert.ok(check.problem("Result: " + expected + "\nResult: 22"));
+    assert.ok(check.problem("Result: " + (expected+1)));
+  }
+  for (const seed of ["October 2026. Group A: 10. Group B: 20.", "Scale: 6:30", "A: 7%. B: 5%.", "Row: 10", "A: 1. B: 2. C: 3."]) {
+    assert.equal(report("average",seed), undefined);
+  }
+  assert.equal(report("subtract"), undefined);
+  assert.equal(report("mean", "A: -11. B: 13.")?.expected, "Result: 1");
+});
+
+test("live calculated pages get input and restoration instructions before generating code", async () => {
+  const r = rig((ask) => ask.kind === "plan" ? plan("build") : ask.kind === "review" ? verdict(true) : file("index.html","<p>ok</p>"));
+  try {
+    const run = r.engine.start({goal:"Build a web page that updates totals on input and persists the entries across reloads."});
+    await r.until(run.id,"completed");
+    const prompt = r.asks.find(a=>a.kind==="step")!.prompt;
+    assert.match(prompt,/input event/i);
+    assert.match(prompt,/restore.*once/i);
+    assert.match(prompt,/current.*values/i);
+  } finally {await r.clean();}
+});
+
+test("goal: pause after an unchanged failed page repair, resume with corrected code", async () => {
+  let fixed = false;
+  const r = rig((ask) => ask.kind === "plan" ? plan("build") : ask.kind === "review" ? verdict(true)
+    : file("index.html", fixed ? "<p>fixed</p>" : "<p>stale</p>"), {
+      tryPage: async files => ({log:[],problems: files.get("index.html")?.includes("fixed") ? [] : ["After editing, the total was unchanged."]}),
+    });
+  try {
+    const {id} = r.engine.start({goal:"Build a calculated page"});
+    const paused = await r.until(id,"paused");
+    assert.match(paused.reason!, /total was unchanged/);
+    assert.equal(r.events.filter(e=>e.type==="goal.repair").length,1);
+    assert.ok(!r.events.some(e=>e.type==="goal.completed"));
+    fixed=true;
+    r.engine.resume(id);
+    await r.until(id,"completed");
+    assert.match(inFolder(r.files,paused.folder,"index.html")!,/fixed/);
+  } finally {await r.clean();}
+});
+
+const meanReport = {
+  goal: "Use from-chat.md to write a short Markdown report in result.md. Include both labels and one line beginning Total: followed by the result. Operation: average the two numbers.",
+  seed: "Reading. East: 24. West: 12.",
+};
+const correct = "# Reading\nEast: 24\nWest: 12\nTotal: 18";
+
+test("goal: a stalled report repair gets one focused attempt, never another round or a false success", async () => {
+  let reviews = 0;
+  const r = rig(ask => ask.kind === "plan" ? plan("report") : ask.kind === "review"
+    ? verdict(false, "Polish layout " + ++reviews, "Add extra examples") : file("result.md", correct));
+  try {
+    const run = await r.until(r.engine.start(meanReport).id, "paused");
+    assert.equal(reviews, 2);
+    assert.equal(r.asks.filter(a => a.kind === "step").length, 2);
+    assert.match(run.reason!, /unchanged/i);
+    assert.equal(inFolder(r.files, run.folder, "result.md"), correct + "\n");
+  } finally { await r.clean(); }
+});
+
+test("goal: verified arithmetic still needs a review and a missing label can be repaired", async () => {
+  let reviews = 0;
+  const r = rig(ask => ask.kind === "plan" ? plan("report") : ask.kind === "review"
+    ? ++reviews === 1 ? verdict(false, "Include missing West label") : verdict(true)
+    : file("result.md", reviews ? correct : "# Reading\nEast: 24\nTotal: 18"));
+  try {
+    const run = await r.until(r.engine.start(meanReport).id, "completed");
+    assert.equal(reviews, 2);
+    assert.equal(inFolder(r.files, run.folder, "result.md"), correct + "\n");
+    assert.match(r.asks.find(a => a.kind === "review")!.prompt, /verified.*Total: 18/i);
+  } finally { await r.clean(); }
 });

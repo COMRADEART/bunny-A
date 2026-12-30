@@ -40,6 +40,8 @@ swiftc -O \
   "$SRC_DIR/ErrorReports.swift" \
   "$SRC_DIR/Automations.swift" \
   "$SRC_DIR/AutomationsStudio.swift" \
+  "$SRC_DIR/WorkLifecycle.swift" \
+  "$SRC_DIR/WorkspacePreview.swift" \
   "$SRC_DIR/WorkspaceSidebar.swift" \
   "$SRC_DIR/Screens.swift" \
   "$SRC_DIR/BunnyAApp.swift" \

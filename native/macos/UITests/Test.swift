@@ -5,6 +5,15 @@ import SwiftUI
   @MainActor static func main() {
     // A check that fails has said why; it needs no crash file among the owner's.
     signal(SIGTRAP) { _ in _exit(133) }
+    let fixture = try! JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: "work-lifecycle.fixture.json"))) as! [String: Any]
+    let cases = jsonArray(fixture, "cases")
+    precondition(!cases.isEmpty)
+    for c in cases {
+      let work = WorkLifecycle(fixture, kind: jsonStr(c, "kind"), id: jsonStr(c, "id"))!
+      precondition(work.label == jsonStr(c, "label") && work.trail == jsonStr(c, "trail"))
+    }
+    precondition(WorkLifecycle([:], kind: "mission", id: "cedar") == nil)
+    print("PASS shared Host work transitions, unknown effect, overlapping IDs and legacy Host")
     let a = NSApplication.shared
     a.setActivationPolicy(.accessory)
     let d = BunnyAppDelegate()
@@ -29,6 +38,11 @@ import SwiftUI
       try! rep.representation(using: .png, properties: [:])!.write(
         to: URL(fileURLWithPath: name + ".png"))
     }
+    if ProcessInfo.processInfo.environment["BUNNY_ACK_BENCHMARK"] == "1" {
+      checkAcknowledgement(d)
+      return
+    }
+    renderPreview(d, capture)
     for width in [820, 1040, 1440] {
       w.setContentSize(NSSize(width: width, height: width == 820 ? 560 : width == 1040 ? 700 : 900))
       for (idx, t) in WorkstationTab.allCases.enumerated() {
@@ -243,6 +257,13 @@ import SwiftUI
     let clock = StateSync.merge(snapshot: ["p": ["at": 1, "tasks": ["x"]]], tags: ["p": "1"], reply: ["sections": ["p": "2"], "changed": ["p": ["at": 2, "tasks": ["x"]]]])!
     precondition(!clock.visible)
     precondition(StateSync.merge(snapshot: clock.snapshot, tags: clock.tags, reply: ["sections": ["p": "3"], "changed": ["p": ["at": 3, "tasks": ["y"]]]])!.visible)
+    func redrawWork(_ label: String) -> Bool {
+      let initial: [String:Any] = ["presentation":["revision":1,"work":[["label":"Running"]]]]
+      let reply: [String:Any] = ["sections":["presentation":"b"],"changed":["presentation":["revision":2,"work":[["label":label]]]]]
+      return StateSync.merge(snapshot:initial, tags:["presentation":"a"], reply:reply)!.visible
+    }
+    precondition(!redrawWork("Running") && redrawWork("Needs review"))
+    print("PASS work-only delta refreshes, revision-only delta stays quiet")
     precondition(StateSync.tagHeader([:]) == "none" && StateSync.tagHeader(["b": "2", "a": "1"]) == "a=1,b=2")
     s.pendingPlan = nil
     s.connectorRoots = []
@@ -257,11 +278,18 @@ import SwiftUI
     s.snapshot = ["personalAgentContext": ["slots": [
       ["slot": 1, "memories": [["key": "one"]]], ["slot": 2, "memories": [["key": "two"]]]
     ]]]
-    s.snapshot["sharedMemory"] = ["total": 2, "byMeaning": false, "entries": [["id": "a", "key": "Export", "value": "Always GLB"], ["id": "b", "key": "Private mesh", "value": "The dragon is a birthday surprise", "localOnly": true]]]
+    s.snapshot["sharedMemory"] = ["total": 2, "byMeaning": false, "entries": [["id": "a", "key": "Export", "value": "Always GLB", "provenance": "user:studio"], ["id": "b", "key": "Private mesh", "value": "The dragon is a birthday surprise", "localOnly": true, "provenance": "user:kept-suggestion"]]]
     precondition(s.lotusLayer == "shared" && s.lotusMemories.count == 2)
     s.selectedTab = .memory
     capture(w.contentView!, "memory-shared")
-    s.snapshot["sharedMemory"] = ["total": 2, "byMeaning": true, "categories": kinds, "suggestions": worth, "entries": [["id": "a", "key": "Export", "value": "Always GLB", "category": "c1"], ["id": "b", "key": "Private mesh", "value": "The dragon is a birthday surprise", "localOnly": true]]]
+    s.editingMemoryId = "a"
+    s.memoryEditText = "Use OBJ for draft exports"
+    s.excludedMemoryIds = ["b"]
+    capture(w.contentView!, "memory-edit")
+    s.editingMemoryId = nil
+    s.memoryEditText = ""
+    s.excludedMemoryIds = []
+    s.snapshot["sharedMemory"] = ["total": 2, "byMeaning": true, "categories": kinds, "suggestions": worth, "entries": [["id": "a", "key": "Export", "value": "Always GLB", "category": "c1"], ["id": "b", "key": "Private mesh", "value": "The dragon is a birthday surprise", "localOnly": true, "provenance": "user:kept-suggestion"]]]
     capture(w.contentView!, "memory-categories")
     s.selectedTab = .chat
     s.lotusLayer = "agent:1"
@@ -401,6 +429,12 @@ import SwiftUI
       precondition(card.fittingSize.height > 40)
       capture(card, "research-" + status)
     }
+    let conflicting: [String: Any] = [
+      "answer": [["sources": [1, 3]]], "evidence": [["related": [2]]],
+      "findings": [["n": 1, "checked": true], ["n": 2, "checked": true], ["n": 3, "checked": false]]
+    ]
+    precondition(InlineResearchCard.passages(conflicting, at: 0).map { jsonInt($0, "n") } == [1, 2])
+    precondition(InlineResearchCard.passages([:], at: 0).isEmpty)
     precondition(InlineResearchCard.detail(s.researchRuns["completed"]!) == "95 s · 41.2K tokens")
     s.leaveOut(1, of: "planned", true)
     precondition(s.researchLeftOut["planned"] == [1])
@@ -428,6 +462,10 @@ import SwiftUI
     wait { await s.sendChat(prompt: "/research Which database?") }
     precondition(s.chatMessages.first?.text == "/research Which database?" && !s.chatMessages.contains { $0.isStreaming || $0.linkedResearchId != nil })
     s.chatMessages = chatBefore
+    checkWorkspaceContinuity(wait: wait)
+    checkPreviewLogic(wait: wait)
+    for trial in 1...3 { checkRecovery(wait: wait, trial: trial) }
+    checkCorrections(s, wait: wait)
     checkNotices(s, wait: wait, capture: { capture(w.contentView!, $0) })
     checkAutomations(s, wait: wait, resize: { w.setContentSize($0) }, capture: { capture(w.contentView!, $0) })
     checkSidebarAndStudio(s, wait: wait, resize: { w.setContentSize($0) }, capture: { capture(w.contentView!, $0) })
@@ -1106,8 +1144,15 @@ extension Test {
     precondition(answer.text == "Stopped." && answer.note == nil, answer.text)
     answer = ask(task("running"), [task("failed", "", ["error": "The model does not load."])])
     precondition(answer.text == "Error: The model does not load.")
-    answer = ask(task("running"), [task("failed", "Half", ["error": "The model does not load."])])
-    precondition(answer.text == "Half" && answer.note == "This answer was cut off: The model does not load.", answer.note ?? "no reason")
+    for trial in 1...3 {
+      answer = ask(task("running"), [task("running", "Ha"), task("failed", "Half", ["error": "The model does not load."])])
+      precondition(answer.text == "Half" && answer.note == "This answer was cut off: The model does not load.", answer.note ?? "no reason")
+      s.chatDraft = ""
+      s.restoreFailedQuestion(answer)
+      precondition(s.chatDraft == "Write a long story" && host.count("submit") == 1)
+      s.chatDraft = ""
+      print("PASS recovery \(trial) partial reply and explicit retry draft")
+    }
 
     // An approval may take hours. Afterwards the words say that Bunny is at work.
     var words: [String] = []
@@ -1522,5 +1567,518 @@ extension Test {
 
     try? files.removeItem(at: folder)
     s.config = kept; kept.save()
+  }
+}
+
+extension Test {
+  @MainActor static func checkCorrections(_ s: AppStore, wait: Waiting) {
+    let host = FakeHost(), chat = s.chatMessages, old = s.snapshot
+    let mode = s.composerMode, project = s.composerProjectId, attachments = s.composerAttachments
+    let local = s.localOnly, criteria = s.composerAcceptanceCriteria, verify = s.composerVerifyCommand
+    defer {
+      s.standIn = nil; s.snapshot = old; s.chatMessages = chat; s.composerMode = mode
+      s.composerProjectId = project; s.composerAttachments = attachments; s.localOnly = local
+      s.composerAcceptanceCriteria = criteria; s.composerVerifyCommand = verify
+    }
+    s.standIn = host.standIn; s.chatMessages = []; s.composerMode = .auto
+    s.composerProjectId = "original"; s.localOnly = true; s.composerAttachments = ["@file:one"]
+    s.composerAcceptanceCriteria = "Original criterion"; s.composerVerifyCommand = "npm test"
+    host.answer = { action, data in
+      switch action {
+      case "chat.decide": return FakeHost.ok(["needs":"answer", "by":"words"])
+      case "research.plan": return FakeHost.ok(["unavailable":"Local only"])
+      case "composer.prepare": return FakeHost.ok(["enrichedPrompt":"prepared"])
+      case "mission.create": return FakeHost.ok(["mission":["id":"m1"]])
+      default: return FakeHost.no("Offline")
+      }
+    }
+    let question = "What is the weather?"
+    wait { await s.sendChat(prompt: question) }
+    let first = s.chatMessages.last!
+    precondition(first.asked == question && first.decided == .answer)
+    s.composerProjectId = "other"; s.localOnly = false; s.composerAttachments = ["@file:next"]
+    s.composerAcceptanceCriteria = "Next"; s.composerVerifyCommand = "next"
+    wait { await s.correct(first, to: .research) }
+    precondition(host.count("research.plan") == 0 && s.chatMessages.last!.note!.contains("No web sources"))
+    precondition(host.count("submit") == 1, "research correction must not send the prompt again")
+    wait { await s.correct(ChatMessage(speaker: "Bunny", isUser: false, text: "stale", asked: question), to: .work) }
+    precondition(host.count("mission.create") == 0, "stale button")
+    wait { await s.correct(s.chatMessages.last!, to: .work) }
+    let prep = host.sent.first { $0.action == "composer.prepare" }!.data
+    precondition(jsonBool(prep,"localOnly") && jsonStr(prep,"projectId") == "original")
+    precondition(prep["attachments"] as? [String] == ["@file:one"] && jsonStr(prep,"verifyCommand") == "npm test")
+    precondition(prep["acceptanceCriteria"] as? [String] == ["Original criterion"])
+    precondition(s.composerAttachments == ["@file:next"] && s.composerVerifyCommand == "next")
+    precondition(host.count("mission.create") == 1 && host.count("mission.approve") == 0)
+    precondition(s.chatMessages.filter { $0.isUser }.count == 1)
+    s.snapshot["missions"] = ["missions":[["id":"m1","state":"running"]]]
+    wait { await s.correct(s.chatMessages.last!, to: .answer) }
+    precondition(host.count("mission.stop") == 0)
+    s.chatMessages = []
+    wait { await s.sendChat(prompt: question) }
+    wait { await s.correct(s.chatMessages.last!, to: .research) }
+    let plan = host.sent.first { $0.action == "research.plan" }!.data
+    precondition(!jsonBool(plan,"localOnly") && jsonStr(plan,"question") == question)
+    precondition(plan["before"] == nil && plan["attachments"] == nil)
+    precondition(host.count("research.start") == 0 && s.chatMessages.count == 2)
+    // A previously hosted turn now restricted by Local only. The question is literal text, not a command.
+    s.localOnly = true
+    s.researchRuns["pending"] = ["id":"pending", "status":"planned"]
+    s.chatMessages[1] = ChatMessage(speaker: "Bunny Research", isUser: false, text: "", linkedResearchId: "pending", asked: "/clear")
+    wait { await s.correct(s.chatMessages.last!, to: .answer) }
+    precondition(host.count("research.stop") == 1 && s.chatMessages.last?.linkedResearchId == "pending", "failed stop keeps the card")
+    host.answer = { action, _ in action == "research.stop" ? FakeHost.ok([:]) : FakeHost.no("offline") }
+    wait { await s.correct(s.chatMessages.last!, to: .answer) }
+    let retry = host.sent.last { $0.action == "submit" }!.data
+    precondition(jsonStr(retry,"prompt") == "/clear" && jsonBool(jsonDict(retry,"constraints") ?? [:], "localOnly"))
+    precondition(s.chatMessages.count == 2 && s.chatMessages.first?.isUser == true)
+    s.researchRuns["pending"] = nil
+  }
+}
+
+extension Test {
+  @MainActor static func checkWorkspaceContinuity(wait: Waiting) {
+    let client = AppStore()
+    let host = FakeHost()
+    host.answer = { action, _ in
+      if action == "chat.decide" { return FakeHost.ok(["needs":"work", "by":"model"]) }
+      if action == "composer.prepare" { return FakeHost.ok(["enrichedPrompt":"revised"]) }
+      return FakeHost.no("fixture stops at proposal")
+    }
+    client.standIn = host.standIn
+    client.openProjectInChat("cedar")
+    let cedar = client.currentChatId
+    let context = TurnContext(projectId: "cedar", localOnly: true, criteria: [], verify: "")
+    client.chatMessages = [
+      ChatMessage(speaker: "You", isUser: true, text: "Write the Cedar update.", turnContext: context),
+      ChatMessage(speaker: "Bunny", isUser: false, text: "Cedar chose SQLite.")
+    ]
+    let editor = AppStore(), edits = FakeHost()
+    editor.standIn = edits.standIn
+    editor.lotusRecallResult = "Earlier note"
+    editor.editingMemoryId = "test"
+    editor.memoryEditText = "New note"
+    wait { await editor.changeNote("lotus.correct", id: "test", fields: ["value": editor.memoryEditText]) }
+    precondition(editor.lotusRecallResult.isEmpty && editor.memoryEditText.isEmpty && editor.editingMemoryId == nil)
+    precondition(jsonStr(edits.sent.first!.data, "value") == "New note")
+    wait { await editor.changeNote("lotus.forget", id: "test") }
+    precondition(edits.count("lotus.forget") == 1 && jsonStr(edits.sent.last!.data, "id") == "test")
+    precondition(NoteReference(["provenance":"user:correction"]).origin == "Edited by you")
+    precondition(NoteReference(["provenance":"user:kept-suggestion"]).origin == "Suggestion you saved")
+    print("PASS note correction, recall clearing, provenance and deletion")
+    client.toggleNote("shared-rule")
+    client.chatDraft = "Make it shorter"
+    client.composerAttachments = ["@file:cedar.md"]
+    client.composerAcceptanceCriteria = "Keep risks"
+    client.composerVerifyCommand = "npm test"
+    client.openProjectInChat("birch")
+    let birch = client.currentChatId
+    precondition(client.excludedMemoryIds.isEmpty)
+    precondition(cedar != birch && client.chatMessages.isEmpty && client.composerHistory.isEmpty)
+    precondition(client.chatDraft.isEmpty && client.composerAttachments.isEmpty)
+    precondition(client.composerAcceptanceCriteria.isEmpty && client.composerVerifyCommand.isEmpty)
+    client.chatDraft = "Unsent Birch draft"
+    client.keepActiveChat()
+    let restarted = AppStore()
+    restarted.standIn = host.standIn
+    restarted.resumeDraft()
+    precondition(restarted.currentChatId == birch && restarted.chatDraft == "Unsent Birch draft")
+    precondition(restarted.composerProjectId == "birch" && restarted.chatMessages.isEmpty)
+    restarted.localOnly = false
+    wait { await restarted.openChat(restarted.savedChats.first(where: { $0.id == cedar })!) }
+    precondition(restarted.excludedMemoryIds == ["shared-rule"])
+    var dependent = ChatMessage(speaker: "Bunny", isUser: false, text: "Old answer")
+    let row: [String: Any] = ["id":"shared-rule", "revision":1, "key":"Rule", "provenance":"user:studio"]
+    dependent.notesUsed = [NoteReference(row)]
+    restarted.snapshot["sharedMemory"] = ["entries":[row]]
+    precondition(!restarted.reusable(dependent))
+    restarted.toggleNote("shared-rule")
+    precondition(restarted.reusable(dependent))
+    restarted.snapshot["sharedMemory"] = ["entries":[]]
+    precondition(!restarted.reusable(dependent))
+    precondition(restarted.chatDraft == "Make it shorter" && restarted.composerProjectId == "cedar")
+    precondition(restarted.composerAttachments == ["@file:cedar.md"] && restarted.localOnly)
+    precondition(restarted.composerAcceptanceCriteria == "Keep risks" && restarted.composerVerifyCommand == "npm test")
+    restarted.composerMode = .auto
+    let draft = restarted.chatDraft
+    restarted.chatDraft = ""
+    wait { await restarted.sendChat(prompt: draft) }
+    let prep = host.sent.first { $0.action == "composer.prepare" }!.data
+    precondition(jsonStr(prep, "projectId") == "cedar" && jsonStr(jsonDict(prep,"before")!, "bunny") == "Cedar chose SQLite.")
+    precondition(host.count("mission.approve") == 0)
+    restarted.openProjectInChat("birch")
+    host.sent = []
+    wait { await restarted.sendChat(prompt: "make it blue") }
+    precondition(host.sent.allSatisfy { $0.data["before"] == nil })
+    let files = ["@file:first.md", "@skydrive:second.md"]
+    precondition(AppStore.chatFiles(in: "Read @file:first.md and @skydrive:second.md", attachments: [files[0]]) == files)
+    restarted.composerAttachments = files
+    restarted.chatDraft = ""
+    host.sent = []
+    wait { await restarted.sendChat(prompt: "make it shorter") }
+    precondition(host.sent.isEmpty && restarted.fileChoices == files && restarted.chatDraft == "make it shorter")
+    restarted.chooseChatFile(files[1])
+    precondition(restarted.composerAttachments == [files[1]] && restarted.fileChoices.isEmpty)
+    restarted.chatDraft = ""
+    restarted.composerAttachments = files
+    wait { await restarted.sendChat(prompt: "use the second one") }
+    precondition(restarted.chatMessages.last(where: { $0.isUser })?.attachments == [files[1]])
+    host.sent = []
+    restarted.chatDraft = ""
+    wait { await restarted.sendChat(prompt: "edit it @file:first.md @skydrive:second.md") }
+    precondition(host.sent.isEmpty && restarted.fileChoices == files)
+    restarted.chooseChatFile(files[0])
+    precondition(restarted.chatDraft == "edit it" && restarted.composerAttachments == [files[0]])
+    let mixed = client.savedChats.first(where: { $0.id == cedar })!.messages + restarted.chatMessages
+    restarted.chatMessages = mixed
+    precondition(!restarted.projectHistory(before: mixed.count, project: "birch").contains { $0.text.contains("Cedar") })
+    restarted.chatSending = true
+    restarted.openProjectInChat("cedar")
+    precondition(restarted.composerProjectId == "birch")
+    restarted.chatSending = false
+    wait { await restarted.startNewChat() }
+    for id in [cedar, birch, restarted.savedChats.first(where: { $0.messages.count == mixed.count })!.id] {
+      try! ChatArchive.delete(id)
+    }
+    print("PASS project switch, archived drafts, restart, scoped follow-up, no implicit approval")
+  }
+}
+
+extension Test {
+  @MainActor static func checkPreviewLogic(wait: Waiting) {
+    let s = AppStore(), fake = FakeHost()
+    s.standIn = fake.standIn
+    let data = Data(#"{"notchTheme":"Light","sidebarCollapsed":true}"#.utf8)
+    precondition(try! JSONDecoder().decode(AppConfiguration.self, from: data).workspacePreview == false)
+    precondition(!s.previewEnabled && s.setupStatus == .checking)
+    s.statusText = "Host offline"
+    precondition(s.setupStatus == .offline)
+    s.statusText = "Host rejected credentials (401)"
+    precondition(s.setupStatus == .denied)
+    let model: [String: Any] = ["id":"ollama","availability":"ready","models":["bge-m3:latest","test:cloud","local-9b"]]
+    fake.state = ["providers":[model]]
+    wait { await s.retrySetup() }
+    precondition(s.setupStatus == .ready("local-9b") && s.localOnly)
+    s.snapshot["providers"] = [["id":"ollama","availability":"ready","models":["bge-m3:latest","test:cloud"]]]
+    precondition(s.setupStatus == .missing)
+    s.snapshot["providers"] = [["id":"ollama","availability":"offline","models":["local-9b"]]]
+    precondition(s.setupStatus == .unavailable)
+    s.snapshot["providers"] = [["id":"ollama","availability":"busy","models":["local-9b"]]]
+    precondition(s.setupStatus == .busy)
+    s.composerProjectId = "cedar"
+    s.draftExample()
+    precondition(s.composerMode == .build && s.chatDraft.contains("update.md") && s.composerProjectId == "cedar")
+    s.chatDraft = "keep me"
+    s.draftExample()
+    precondition(s.chatDraft == "keep me" && fake.sent.isEmpty)
+    precondition(WorkspaceTool.matches("SkyDrive") == [.files] && WorkspaceTool.matches("live skydive") == [.assistant])
+    precondition(WorkspaceTool.destination("SkyDive") == .briefing && WorkspaceTool.destination("SkyDrive") == .files)
+    precondition(WorkspaceTool.destination("Model briefing") == .briefing && WorkspaceTool.destination("Sky") == nil)
+    precondition(WorkspaceTool.destination("activity") == .work && WorkspaceTool.destination("Quick assistant") == .assistant)
+    precondition(WorkspaceTool.destination("All files") == .files)
+    var hud = false
+    for tool in WorkspaceTool.allCases { s.openTool(tool) { hud = true } }
+    precondition(hud && s.selectedTab == .chat)
+    s.openTool(.files) {}
+    precondition(s.viewingProjects && s.selectedTab == .skydrive)
+    s.openTool(.history) {}
+    precondition(s.viewingProjects && s.tasksSubTab == .history)
+    s.openTool(.work) {}
+    precondition(!s.viewingProjects && s.tasksSubTab == .agents)
+    s.snapshot = ["tasks":[["id":"ask","state":"waiting_for_approval","missionId":NSNull()],["id":"a","state":"running"],
+      ["id":"child","state":"running","mission":["missionId":"m"]],
+      ["id":"nested","state":"waiting_for_approval","mission":["missionId":"m"]],
+      ["id":"old","state":"running","missionId":"m"]],
+      "missions":["missions":[["id":"m","state":"running","title":"Save notes"]]],
+      "goals":["runs":[["id":"g","status":"queued"]]],
+      "research":[["id":"r","status":"checking"]]]
+    fake.state = s.snapshot
+    precondition(s.workspaceJobs.map(\.target) == ["m","g","r","a"] && s.pendingApprovals.count == 1)
+    let oldJob = s.workspaceJobs[0]
+    s.snapshot["missions"] = [:]
+    wait { await s.stopJob(oldJob) }
+    precondition(fake.sent.isEmpty)
+    s.snapshot = fake.state!
+    for job in s.workspaceJobs { wait { await s.stopJob(job) } }
+    precondition(fake.sent.map(\.action) == ["mission.stop","goalrun.stop","research.stop","stop"])
+    precondition(fake.sent.map{jsonStr($0.data, "id")} == ["m","g","r","a"])
+    s.chatSending = true
+    let chat = s.workspaceJobs[0]
+    s.chatSending = false
+    wait { await s.stopJob(chat) }
+    precondition(fake.sent.count == 4 && s.stoppingWork.isEmpty)
+    let artifact: [String:Any] = ["id":"update","verification":"verified","title":"update.md","sha256":"expected"]
+    s.snapshot = ["missions":["missions":[
+      ["id":"m","projectId":"cedar","artifacts":[artifact, ["id":"pending","verification":"unverified"]]],
+      ["id":"other","artifacts":[["id":"loose","verification":"verified","sha256":"loose"]]]
+    ]]]
+    s.openTool(.results) {}
+    let verified = s.projectOutputs.first { $0.canOpen }!
+    for row in s.projectOutputs where !row.canOpen { wait { await s.openOutput(row) } }
+    precondition(fake.count("project.artifact") == 0)
+    fake.answer = { _,_ in FakeHost.ok(["artifact":artifact,"encoding":"utf8","body":"Cedar update"]) }
+    wait { await s.openOutput(verified) }
+    precondition(s.outputPreview?.text == "Cedar update")
+    precondition(fake.sent.last!.data["projectId"] as? String == "cedar" && fake.sent.last!.data["artifactId"] as? String == "update")
+    fake.answer = { _,_ in FakeHost.ok(["artifact":["id":"update","verification":"verified","sha256":"changed"],"encoding":"utf8","body":"wrong revision"]) }
+    wait { await s.openOutput(verified) }
+    precondition(s.outputPreview == nil)
+    print("PASS project output gates, exact project, preview and changed revision refusal")
+    print("PASS preview readiness, example draft, tool routes, pending approvals and targeted Stop")
+  }
+}
+
+extension Test {
+  @MainActor static func renderPreview(_ d: BunnyAppDelegate, _ shot: (NSView, String) -> Void) {
+    let s = d.store, w = d.mainWindow!, old = s.config, original = s.snapshot, oldText = s.statusText
+    let viewMenu = NSApp.mainMenu!.items.compactMap(\.submenu).first { $0.title == "View" }!
+    let toggle = viewMenu.items.firstIndex { $0.title == "Preview project layout" }!
+    viewMenu.performActionForItem(at: toggle)
+    precondition(s.previewEnabled && AppConfiguration.load().workspacePreview == true)
+    func capture(_ key: String) { shot(w.contentView!, "preview-" + key) }
+    w.setContentSize(NSSize(width: 820, height: 560))
+    w.appearance = NSAppearance(named: .darkAqua)
+    capture("offline")
+    s.statusText = "Host access denied"
+    capture("denied")
+    s.connected = true
+    s.snapshot = ["providers":[["id":"ollama","availability":"ready","models":["bge-m3:latest"]]]]
+    capture("missing")
+    s.snapshot["providers"] = [["id":"ollama","availability":"ready","models":["qwen3.5:9b"]]]
+    s.snapshot["projects"] = [["id":"cedar","name":"Project Cedar","path":"/sample/Cedar"]]
+    s.snapshot["tasks"] = [["id":"review","state":"waiting_for_approval","prompt":"Save update.md"]]
+    s.snapshot["missions"] = ["missions":[["id":"write","title":"Prepare Cedar update","state":"running"]]]
+    capture("small")
+    s.snapshot["goals"] = ["runs":[["id":"g","status":"running","goal":"Prepare second report"]]]
+    capture("multiple")
+    let choices = d.stopChoices()
+    precondition(choices.items.compactMap { ($0.representedObject as? WorkspaceJob)?.target } == ["write", "g"])
+    let keys = NSApp.mainMenu!.items.last!.submenu!
+    precondition(keys.items.first { $0.keyEquivalent == "3" }?.title == "Work")
+    precondition(keys.items.first { $0.keyEquivalent == "4" }?.title == "Files")
+    precondition(keys.items.first { $0.keyEquivalent == "." }?.isHidden == false)
+    precondition(s.modeName(.skydive) == "Model briefing" && d.liveSkydive.displayName == "Quick assistant")
+    s.openTool(.briefing) {}
+    capture("briefing")
+    s.selectedTab = .chat
+    s.tasksSubTab = .agents
+    s.config.sidebarCollapsed = true
+    viewMenu.performActionForItem(at: viewMenu.items.firstIndex { $0.keyEquivalent == "k" }!)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+    precondition(!s.config.sidebarCollapsed && (w.firstResponder as? NSTextView)?.isFieldEditor == true, "⌘K restores and focuses sidebar search")
+    // Send events directly to this isolated window. Leave assistive traversal under macOS control.
+    func press(_ code: UInt16, _ text: String) {
+      let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber, context: nil,
+        characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)!
+      w.sendEvent(event)
+      RunLoop.main.run(until: Date().addingTimeInterval(0.20))
+    }
+    if !NSApp.isFullKeyboardAccessEnabled && !NSWorkspace.shared.isVoiceOverEnabled {
+      press(48, "\t")
+      precondition(w.firstResponder is BunnyComposerNSTextView, "Tab from sidebar search reaches Message")
+      print("PASS Tab from search to Message")
+      viewMenu.performActionForItem(at: viewMenu.items.firstIndex { $0.keyEquivalent == "k" }!)
+      RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+    }
+    (w.firstResponder as? NSTextView)?.insertText("SkyDrive", replacementRange: NSRange(location: NSNotFound, length: 0))
+    RunLoop.main.run(until: Date().addingTimeInterval(0.20))
+    precondition(s.chatSearchQuery == "SkyDrive")
+    let temporary = FakeHost()
+    let path = String(repeating: "September planning notes ", count: 6) + ".md"
+    let entry: [String:Any] = ["path":path,"name":path,"kind":"file","size":834]
+    temporary.answer = { action, _ in
+      action == "skydrive.list" ? FakeHost.ok(["entries":[entry]]) : FakeHost.ok([:])
+    }
+    s.standIn = temporary.standIn
+    press(36, "\r")
+    precondition(s.selectedTab == .skydrive && s.chatSearchQuery.isEmpty, "Return opens Files from its legacy name")
+    print("PASS search from collapsed sidebar, Return, Stop chooser, preview names and legacy routes")
+    s.snapshot["goals"] = nil
+    s.snapshot["skydrive"] = ["fileCount":1,"totalBytes":834]
+    s.openTool(.files) {}
+    s.skyDriveEntries = [entry]
+    capture("files")
+    s.openTool(.projects) {}
+    capture("projects")
+    s.snapshot["missions"] = ["missions":[["id":"write","title":"Prepare Cedar update","state":"running","projectId":"cedar",
+      "artifacts":[["id":"update","verification":"verified","title":path,"sha256":"abc"],["id":"draft","verification":"unverified","title":"draft.md"]]]]]
+    s.openTool(.results) {}
+    capture("results")
+    s.openTool(.work) {}
+    capture("work")
+    let prior = s.snapshot
+    let wire = try! JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: "work-lifecycle.fixture.json"))) as! [String: Any]
+    var history = jsonArray(jsonDict(wire, "presentation")!, "work")
+    for i in history.indices where jsonStr(history[i], "kind") == "mission" {
+      if jsonStr(history[i], "id") == "cedar" {
+        history[i]["outcome"] = "Output · update.md (verified)\n1 verified · 0 unchecked · 0 unfinished\nChecked · Save · filesystem.compare\nReview the output before using it."
+      } else if jsonStr(history[i], "id") == "interrupted" {
+        history[i]["outcome"] = "No recorded output files\n0 verified · 0 unchecked · 1 unfinished\nSave · Write unconfirmed\nCheck the actual result before retrying. No automatic undo."
+      }
+    }
+    s.snapshot["presentation"] = ["work":history]
+    s.snapshot["tasks"] = []
+    s.snapshot["missions"] = ["missions":[["id":"cedar","title":"Save Cedar update","state":"completed",
+      "steps":[["id":"one","state":"completed","role":"Save","result":["summary":"Saved update.md and compared its contents.","verified":true]]]]]]
+    s.selectedMissionId = "cedar"
+    w.setContentSize(NSSize(width: 1024, height: 780))
+    capture("timeline")
+    s.snapshot["missions"] = ["missions":[["id":"interrupted","title":"Save Cedar update","state":"failed",
+        "steps":[["id":"one","state":"failed","role":"Save","reconciliation":["required":true]]]]]]
+    s.selectedMissionId = "interrupted"
+    w.setContentSize(NSSize(width: 1024, height: 740))
+    capture("review")
+    w.setContentSize(NSSize(width: 820, height: 560))
+    s.selectedMissionId = nil
+    s.snapshot = prior
+    s.config.sidebarCollapsed = true
+    let navigate = NSApp.mainMenu!.items.last!.submenu!
+    for (index, tab) in WorkstationTab.allCases.enumerated() {
+      let item = navigate.items.firstIndex { $0.keyEquivalent == String(index + 1) }!
+      navigate.items[item].target = d
+      navigate.performActionForItem(at: item)
+      precondition(s.selectedTab == tab && s.pendingApprovals.count == 1 && s.workspaceJobs.first?.target == "write")
+      if tab == .approvals { capture("approvals") }
+    }
+    s.config.sidebarCollapsed = false
+    s.selectedTab = .chat
+    w.setContentSize(NSSize(width: 1160, height: 760))
+    capture("dark")
+    s.draftExample()
+    capture("example")
+    precondition((w.firstResponder as? BunnyComposerNSTextView)?.string == s.chatDraft, "example must focus its editable draft")
+    precondition((w.firstResponder as? BunnyComposerNSTextView)?.accessibilityLabel() == "Message")
+    s.selectedTab = .memory
+    RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+    let focus = viewMenu.items.firstIndex { $0.keyEquivalent == "l" }!
+    viewMenu.performActionForItem(at: focus)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+    precondition(s.selectedTab == .chat && w.firstResponder is BunnyComposerNSTextView, "⌘L focuses the message from another section")
+    print("PASS keyboard focus after sample and from Memory, accessible Message label")
+    s.chatDraft = ""; s.composerMode = .auto
+    s.config.reducedMotion = true
+    w.appearance = NSAppearance(named: .aqua)
+    capture("light")
+    w.appearance = NSAppearance(named: .accessibilityHighContrastDarkAqua)
+    s.chatSearchQuery = "Sky"
+    capture("search")
+    s.chatSearchQuery = ""
+    let larger = NSHostingView(rootView: WorkstationRootView(store: s, onToggleNotch: {}, onToggleLiveSkydive: {}, onDockChanged: {}, onQuit: {}, onReopen: {})
+      .dynamicTypeSize(.xxxLarge))
+    larger.setFrameSize(NSSize(width: 880, height: 640))
+    larger.appearance = NSAppearance(named: .accessibilityHighContrastDarkAqua)
+    shot(larger, "preview-large-type")
+    s.standIn = nil
+    w.appearance = nil
+    viewMenu.performActionForItem(at: toggle)
+    precondition(!s.previewEnabled)
+    precondition(keys.items.first { $0.keyEquivalent == "4" }?.title == "SkyDrive")
+    precondition(keys.items.first { $0.keyEquivalent == "." }?.isHidden == true)
+    precondition(s.modeName(.skydive) == "SkyDive" && d.liveSkydive.displayName == "Live Skydive")
+    s.config = old; old.save()
+    s.snapshot = original; s.connected = false; s.statusText = oldText
+    s.skyDriveEntries = []
+    print("PASS preview toggle, persistence, classic return and keyboard destinations")
+  }
+}
+
+extension Test {
+  @MainActor static func checkRecovery(wait: Waiting, trial: Int) {
+    let s = AppStore(), host = FakeHost()
+    s.standIn = host.standIn
+    s.hostId = "cedar"
+    s.chatDraft = "Original draft"
+    precondition(s.saveCurrentChat())
+    let original = s.currentChatId
+    defer { try? ChatArchive.delete(original) }
+    host.state = ["providers":[["id":"ollama","availability":"ready","models":[]]]]
+    wait { await s.retrySetup() }
+    precondition(s.setupStatus == .missing)
+    host.state = ["providers":[["id":"ollama","availability":"ready","models":["local-9b"]]]]
+    wait { await s.retrySetup() }
+    precondition(s.setupStatus == .ready("local-9b") && s.chatDraft == "Original draft")
+    s.chatDraft = "Recover me"
+    s.archiveChat = { _ in throw POSIXError(.ENOSPC) }
+    wait { await s.startNewChat() }
+    precondition(s.unsavedChat && s.chatDraft == "Recover me" && s.currentChatId == original)
+    precondition(ChatArchive.list().first { $0.id == original }?.composer?.text == "Original draft")
+    s.archiveChat = ChatArchive.save
+    precondition(s.saveCurrentChat() && !s.unsavedChat)
+    precondition(ChatArchive.list().first { $0.id == original }?.composer?.text == "Recover me")
+    print("PASS recovery \(trial) missing model, draft preserved, injected ENOSPC and retry")
+    let live: [String:Any] = ["tasks":[["id":"one","state":"running"]]]
+    s.snapshot = live
+    let job = s.workspaceJobs[0]
+    host.state = nil
+    host.answer = { _,_ in FakeHost.no("Lost connection", uncertain: true) }
+    wait { await s.stopJob(job) }
+    precondition(s.stopStatus(job.id) == "Stop unconfirmed" && host.count("stop") == 1)
+    host.state = [:]
+    wait { await s.refreshState() }
+    precondition(s.stopStatus(job.id) == "Stop unconfirmed")
+    host.state = live
+    wait { await s.refreshState() }
+    precondition(s.stopStatus(job.id) == "Stop unconfirmed" && host.count("stop") == 1)
+    host.answer = { _,_ in FakeHost.ok([:]) }
+    wait { await s.stopJob(job); await s.stopJob(job) }
+    let stops = host.sent.filter { $0.action == "stop" }
+    precondition(stops.count == 2 && stops[0].order == stops[1].order && !stops[0].order.isEmpty)
+    precondition(s.stopStatus(job.id) == "Stopping…")
+    host.state = ["tasks":[["id":"one","state":"stopped"]]]
+    s.hostId = "another"
+    wait { await s.refreshState() }
+    precondition(s.pendingStops.count == 1)
+    s.hostId = "cedar"
+    wait { await s.refreshState() }
+    precondition(s.pendingStops.isEmpty && host.count("stop") == 2)
+    print("PASS recovery \(trial) lost Stop, reconnect, operation ID reuse, verified terminal state")
+  }
+}
+
+extension Test {
+  // Render the production window with the decision deliberately held open. The clock
+  // includes the main-loop turn and bitmap draw, not keyboard hardware or the display.
+  @MainActor static func checkAcknowledgement(_ d: BunnyAppDelegate) {
+    let s = d.store, window = d.mainWindow!, view = window.contentView!
+    window.setContentSize(NSSize(width: 1040, height: 700))
+    s.connected = true
+    s.selectedTab = .chat
+    s.composerMode = .auto
+    s.standIn = HostStandIn(command: { action, _, _ in
+      if action == "chat.decide" { try? await Task.sleep(nanoseconds: 5_000_000_000) }
+      return FakeHost.no("Held for Stop")
+    }, state: { [:] })
+    func tick() { RunLoop.main.run(until: Date().addingTimeInterval(0.012)) }
+    var samples = [Double]()
+    for i in 0...100 {
+      s.chatMessages = []
+      s.chatDraft = "Explain how an archive works in example \(i)"
+      tick()
+      let start = ProcessInfo.processInfo.systemUptime
+      let prompt = s.chatDraft
+      s.chatDraft = ""
+      var ended = false
+      Task { @MainActor in await s.sendChat(prompt: prompt); ended = true }
+      repeat { tick() } while !s.chatSending && !ended && ProcessInfo.processInfo.systemUptime - start < 2
+      precondition(s.chatMessages.last?.isStreaming == true && s.chatMessages.first?.text == prompt)
+      view.layoutSubtreeIfNeeded()
+      let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+      view.cacheDisplay(in: view.bounds, to: bitmap)
+      let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1000
+      if i == 1 || i == 100 {
+        try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "ack-\(i).png"))
+      }
+      s.chatDraft = "A draft while waiting"
+      let stopping = ProcessInfo.processInfo.systemUptime
+      Task { @MainActor in await s.stopActive() }
+      repeat { tick() } while !ended && ProcessInfo.processInfo.systemUptime - stopping < 2
+      let stopMs = (ProcessInfo.processInfo.systemUptime - stopping) * 1000
+      precondition(ended && s.chatDraft == "A draft while waiting" && s.chatMessages.last?.meta == "Stopped")
+      print("sample", i, elapsed, stopMs)
+      if i > 0 { samples.append(elapsed) }
+    }
+    print("warm p95 ms", samples.sorted()[94])
+    precondition(samples.sorted()[94] < 250)
   }
 }

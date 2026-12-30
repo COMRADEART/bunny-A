@@ -124,6 +124,9 @@ export type SkyDriveReadResult = {
   untrusted: true;
 };
 
+/** Says which entries a reader does not get. */
+export type HidePath = (path: string, kind: "file" | "folder") => boolean;
+
 export type SkyDriveSearchHit = {
   path: string;
   name: string;
@@ -741,7 +744,7 @@ export class SkyDriveVault {
     return this.buildEntry(filePath, fullPath, this.versionCountMap(), true);
   }
 
-  search(rawQuery: unknown, opts: { maxResults?: number; includeContent?: boolean } = {}): SkyDriveSearchHit[] {
+  search(rawQuery: unknown, opts: { maxResults?: number; includeContent?: boolean; /** Left out before the results are counted. */ hide?: HidePath } = {}): SkyDriveSearchHit[] {
     const query = typeof rawQuery === "string" ? rawQuery.trim().toLowerCase() : "";
     if (!query) return [];
     const maxResults = Math.min(Math.max(opts.maxResults ?? 40, 1), 100);
@@ -754,6 +757,10 @@ export class SkyDriveVault {
         if (hits.length >= maxResults) return;
         if (isReservedSegment(dirent.name) || dirent.isSymbolicLink()) continue;
         const childVirtual = dirVirtual ? `${dirVirtual}/${dirent.name}` : dirent.name;
+        if (opts.hide?.(childVirtual, dirent.isDirectory() ? "folder" : "file")) {
+          if (dirent.isDirectory()) walk(childVirtual, join(dirFull, dirent.name));
+          continue;
+        }
         const childFull = join(dirFull, dirent.name);
         const st = statSync(childFull);
 
@@ -802,7 +809,7 @@ export class SkyDriveVault {
     return hits;
   }
 
-  summary(): SkyDriveSummary {
+  summary(hide?: HidePath): SkyDriveSummary {
     let fileCount = 0;
     let folderCount = 0;
     let totalBytes = 0;
@@ -817,9 +824,10 @@ export class SkyDriveVault {
         const st = lstatSync(childFull);
         if (st.isSymbolicLink()) continue;
         if (st.isDirectory()) {
-          folderCount++;
+          if (!hide?.(childVirtual, "folder")) folderCount++;
           walk(childVirtual, childFull);
         } else if (st.isFile()) {
+          if (hide?.(childVirtual, "file")) continue;
           fileCount++;
           totalBytes += st.size;
           files.push({
@@ -850,9 +858,9 @@ export class SkyDriveVault {
       fileCount,
       folderCount,
       totalBytes,
-      versionCount: this.loadVersions().length,
-      trashCount: this.loadTrash().length,
-      shareCount: this.listShares().length,
+      versionCount: this.loadVersions().filter((version) => !hide?.(version.path, "file")).length,
+      trashCount: this.loadTrash().filter((item) => !hide?.(item.originalPath, "file")).length,
+      shareCount: this.listShares().filter((share) => !hide?.(share.path, "file")).length,
       syncCursor,
       recentFiles: files.slice(0, 12),
     };

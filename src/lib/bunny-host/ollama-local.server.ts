@@ -141,14 +141,15 @@ export async function streamLocalChat(input: { base: string; model: string; mess
     if (!response.ok || !response.body) {
       // Ollama says what is wrong, such as too little memory; the number alone helps nobody.
       const said = await response.json().then((value: { error?: unknown }) => value?.error, () => null);
-      throw new Error(`Ollama returned HTTP ${response.status}${typeof said === "string" && said ? `: ${said.slice(0, 300)}` : "."}`);
+      const reason = typeof said === "string" ? localModelProblem(said) ?? said.slice(0, 300) : "";
+      throw new Error(`Ollama returned HTTP ${response.status}${reason ? `: ${reason}` : "."}`);
     }
     const decoder = new TextDecoder();
     let text = "", buffer = "", truncated = false, outputTokens = 0, promptTokens: number | undefined, finished = false, looked = 0, thought = 0;
     const take = (line: string) => {
       if (!line.trim()) return;
       const part = JSON.parse(line) as { message?: { content?: string; thinking?: string }; done?: boolean; done_reason?: string; eval_count?: number; prompt_eval_count?: number; error?: string };
-      if (part.error) throw new Error(part.error);
+      if (part.error) throw new Error(localModelProblem(part.error) ?? part.error);
       text += part.message?.content ?? "";
       thought += part.message?.thinking?.length ?? 0;
       if (part.done) { finished = true; truncated = part.done_reason === "length"; outputTokens = part.eval_count ?? 0; promptTokens = part.prompt_eval_count; }
@@ -183,4 +184,12 @@ export function idleAbort(ms: number) {
     touch() { clearTimeout(timer); if (!controller.signal.aborted) timer = setTimeout(expire, ms); },
     clear() { clearTimeout(timer); },
   };
+}
+
+const OUT_OF_MEMORY = /insufficient memory|out ?of ?memory|requires more system memory/i;
+/** What the owner reads when the local model fails. The text of the runner can hold paths, so it is only compared. */
+export function localModelProblem(said: string): string | undefined {
+  return OUT_OF_MEMORY.test(said)
+    ? "The local model ran out of memory. Close other apps that use a lot of memory or another AI model, or choose a smaller model."
+    : undefined;
 }

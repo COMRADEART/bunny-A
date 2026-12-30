@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { after, mock } from "node:test";
 import assert from "node:assert/strict";
 import { realpathSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -8,12 +8,36 @@ import { DatabaseSync } from "node:sqlite";
 import { request as httpRequest } from "node:http";
 import { startHost } from "./http.server.ts";
 import { providerBase } from "./adapters.server.ts";
-import type { AdapterResult, ProviderAdapter } from "./contracts.ts";
+import type { AdapterResult, HostSnapshot, ProviderAdapter } from "./contracts.ts";
+import { pageSnapshot } from "./presentation.ts";
 import type { OrchTask, ProviderId, ProviderLive } from "../orch/types.ts";
-import { probeOllama } from "../orch/exec.server.ts";
 import type { AgentSnapshot } from "./agent-types.ts";
 import { FilesystemCapability, GitCapability, TerminalCapability } from "../bunny-missions/capabilities/local.server.ts";
-import { DEVICE_IDLE_MS, DEVICE_SESSION_MS, hidePaths, OperationLedger, WindowLimiter } from "./device-authority.server.ts";
+import { DEVICE_ANSWER_LENGTH, DEVICE_ANSWERS, DEVICE_IDLE_MS, DEVICE_SESSION_MS, hidePaths, longTaskReplyFor, modelsStoredHere, NOCA_DEVICE_LABEL, OperationLedger, OTHER_DEVICE_REQUEST_LABEL, OTHER_LONG_TASK_LABEL, taskFor, WindowLimiter, withOwnAnswers, WORKSTATION_REQUEST_LABEL } from "./device-authority.server.ts";
+
+// A failed probe is normally treated as offline. Record attempts even when the caller catches the error.
+// Model Lab asks OLLAMA_HOST directly. Use a non-routable port and handle its listing in memory.
+const previousHost = process.env.OLLAMA_HOST;
+const fixtureHost = "http://127.0.0.1:0";
+process.env.OLLAMA_HOST = fixtureHost;
+const unexpectedProbes = new Set<string>();
+const realFetch = globalThis.fetch;
+const fetchGuard = mock.method(globalThis, "fetch", async (...args: Parameters<typeof fetch>) => {
+  const [input] = args;
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  if (url.origin === fixtureHost && url.pathname === "/api/tags") return Response.json({ models: [] });
+  if (url.origin === fixtureHost || url.port === "11434") {
+    unexpectedProbes.add(url.pathname);
+    throw new Error("Device tests must use the fixture model");
+  }
+  return realFetch(...args);
+});
+after(() => {
+  fetchGuard.mock.restore();
+  if (previousHost === undefined) delete process.env.OLLAMA_HOST;
+  else process.env.OLLAMA_HOST = previousHost;
+  assert.deepEqual([...unexpectedProbes], [], "Contacted the workstation Ollama service");
+});
 
 /**
  * M-A-3 T9: the paired-device boundary at the real Host HTTP surface, with real paired device credentials on
@@ -29,21 +53,32 @@ async function freePort() {
   await new Promise<void>((resolve) => server.close(() => resolve()));
   return port;
 }
+const localModel = "llama-test";
+const modelProbes = {
+  ollamaProbe: async () => ({ up: true, models: [localModel], remote: [] }),
+  ollamaShow: async () => ({ capabilities: ["completion"] }),
+  ollamaPs: async () => null,
+  codexLaunch: () => null,
+  codexCatalog: async () => ({ model: "none", models: [], limited: false, usageRead: false }),
+};
+const offlineProbes = { ...modelProbes, ollamaProbe: async () => ({ up: false, models: [] }) };
+
 function fakeAdapter(id: ProviderId, model: string) {
   const launched: OrchTask[] = [];
   const adapter: ProviderAdapter = {
     id,
-    // The Host model registry probes the real local Ollama listing; the fake lists the same models so routing
-    // revalidation sees a consistent provider, while every launch stays inside this fake.
-    detect: async () => {
-      const listed = id === "ollama" ? (await probeOllama()).models : [];
-      return { ...providerBase(id), installed: true, authenticated: true, availability: "ready", capabilities: id === "ollama" ? ["text"] : ["filesystem", "terminal", "text"], current_model: listed[0] ?? model, models: listed.length ? listed : [model] };
-    },
+    detect: async () => ({
+      ...providerBase(id), installed: true, authenticated: true, availability: "ready",
+      capabilities: id === "ollama" ? ["text"] : ["filesystem", "terminal", "text"],
+      current_model: model, models: [model],
+    }),
     launch: (task) => {
       launched.push(task);
       let finish!: (result: AdapterResult) => void;
       const done = new Promise<AdapterResult>((resolve) => (finish = resolve));
-      setTimeout(() => finish({ ok: true, output: "done", exitCode: 0 }), 5);
+      const long = task.prompt.includes("Take your time");
+      const timer = setTimeout(() => finish({ ok: true, output: "done", exitCode: 0 }), long ? 60_000 : 5);
+      if (long) timer.unref();
       return { done, stop: async () => finish({ ok: false, output: "", stopped: true }) };
     },
   };
@@ -56,12 +91,13 @@ async function fixture(options: { agentic?: boolean } = {}) {
   writeFileSync(join(root, "seed.txt"), "seed");
   const port = await freePort();
   const claude = fakeAdapter("claude", "claude-test");
-  const ollama = fakeAdapter("ollama", "llama-test");
+  const ollama = fakeAdapter("ollama", localModel);
   const host = await startHost({
     dataDirectory: directory,
     root,
     port,
     adapters: [claude.adapter, ollama.adapter],
+    modelProbes,
     ...(options.agentic ? { missions: { adapters: [new FilesystemCapability(), new TerminalCapability(), new GitCapability(directory)] } } : {}),
     sample: async () => ({ at: Date.now(), cpu: { utilization: null, clockMhz: null, temperatureC: null }, memory: { usedBytes: 0, availableBytes: 1, totalBytes: 1 }, gpus: [], notes: ["T9 disposable telemetry"] }),
   });
@@ -132,6 +168,8 @@ test("T9 F01/F02/F05/F11: device identity is per credential, projected, and neve
     const owner = await f.state();
     assert.equal(owner.body.viewer.kind, "workstation");
     assert.equal(owner.body.devices.length, 2);
+    assert.ok(Array.isArray((owner.body.presentation as { work?: unknown }).work));
+    assert.equal((view.body.presentation as { work?: unknown }).work, undefined, "the workstation timeline must not leak work IDs");
     // F02: unknown, empty and malformed credentials.
     for (const token of ["not-a-device", "", a.token + "x"]) {
       const response = await f.state(token);
@@ -705,7 +743,7 @@ test("damaged state: one unreadable task row is reported and skipped; a damaged 
   const directory = mkdtempSync(join(realpathSync(tmpdir()), "bunny-damaged-state-"));
   const root = join(directory, "project");
   mkdirSync(root);
-  const start = async () => startHost({ dataDirectory: directory, root, port: await freePort(), adapters: [fakeAdapter("claude", "claude-test").adapter],
+  const start = async () => startHost({ dataDirectory: directory, root, port: await freePort(), modelProbes: offlineProbes, adapters: [fakeAdapter("claude", "claude-test").adapter],
     sample: async () => ({ at: Date.now(), cpu: { utilization: null, clockMhz: null, temperatureC: null }, memory: { usedBytes: 0, availableBytes: 1, totalBytes: 1 }, gpus: [], notes: ["disposable"] }) });
   try {
     let host = await start();
@@ -733,5 +771,326 @@ test("damaged state: one unreadable task row is reported and skipped; a damaged 
     }
   } finally {
     rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("work recovery: direct stop and approval replays preserve a single dispatch", async () => {
+  const f = await fixture();
+  try {
+    const submit = async () => {
+      const result = await f.api("submit", { prompt: "Edit files", mode: "fast", override: "claude" });
+      assert.equal(result.body.task?.state, "waiting_for_approval");
+      return result.body.task!.id;
+    };
+    const once = async (action: string, id: string) => {
+      const operationId = "recovery-" + action;
+      for (const replayed of [false, true]) {
+        const result = await f.api(action, { id }, f.host.token, { operationId });
+        assert.equal(result.status, 200, result.body.error);
+        assert.deepEqual(result.body.operation, { id: operationId, state: "applied", replayed });
+        if (!replayed) {
+          assert.equal(result.body.task?.id, id);
+          if (action === "stop") assert.equal(result.body.task?.state, "stopped");
+        }
+      }
+    };
+    const declined = await submit();
+    await once("stop", declined);
+    assert.equal((await f.api("approve", { id: declined })).status, 400);
+    const accepted = await submit();
+    assert.equal(f.claude.launched.length, 0);
+    await once("approve", accepted);
+    await until(async () => (await f.state()).body.tasks.find(t => t.id === accepted)?.state === "completed", "completion");
+    assert.equal(f.claude.launched.length, 1);
+    assert.equal((await f.state()).body.tasks.find(t => t.id === declined)?.state, "stopped");
+  } finally { await f.close(); }
+});
+
+test("work recovery: an external edit requires a fresh project preview and approval", async () => {
+  const f = await fixture({ agentic: true });
+  try {
+    await f.api("mission.configure", { enabled: true });
+    const project = await f.api("project.add", { name: "Review", path: f.root });
+    assert.equal(project.status, 200, project.body.error);
+    const path = join(f.root, "seed.txt");
+    const plan = async () => {
+      const proposal = await f.api("mission.create", {
+        objective: "Update the project note", mode: "fast", projectId: project.body.data!.id,
+        steps: [op("Write", "filesystem.write", { path: "seed.txt", content: "approved", overwrite: true })],
+      });
+      assert.equal(proposal.status, 200, proposal.body.error);
+      const id = (proposal.body.mission as { id: string }).id;
+      const view = (await f.state()).body as unknown as { missions: { missions: { id: string; planReference: string }[] } };
+      const ref = view.missions.missions.find(m => m.id === id)?.planReference;
+      assert.ok(ref);
+      return { id, plan: ref, start: true };
+    };
+    const old = await plan();
+    writeFileSync(path, "external");
+    const stale = await f.api("mission.approve", old);
+    assert.equal(stale.status, 400, stale.body.error);
+    assert.match(stale.body.error!, /changed.*fresh/i);
+    assert.equal(readFileSync(path, "utf8"), "external");
+    await f.api("mission.stop", { id: old.id });
+    const delayed = await plan();
+    assert.equal((await f.api("mission.approve", { ...delayed, start: false })).status, 200);
+    writeFileSync(path, "changed after consent");
+    const started = await f.api("mission.start", { id: delayed.id });
+    assert.equal(started.status, 200);
+    await until(async () => {
+      const view = (await f.state()).body as unknown as { missions: { missions: { id: string; state: string }[] } };
+      const state = view.missions.missions.find(m => m.id === delayed.id)?.state;
+      return state === "failed" || state === "waiting_for_user";
+    }, "write refused after approval", 5000);
+    assert.equal(readFileSync(path, "utf8"), "changed after consent");
+    await f.api("mission.stop", { id: delayed.id });
+    const fresh = await plan();
+    assert.equal(readFileSync(path, "utf8"), "changed after consent");
+    const accepted = await f.api("mission.approve", fresh);
+    assert.equal(accepted.status, 200, accepted.body.error);
+    await until(async () => readFileSync(path, "utf8") === "approved", "approved write", 3000);
+  } finally { await f.close(); }
+});
+
+test("pairing grants exactly one device and expires at ten minutes, including time spent receiving the request", async (t) => {
+  const f = await fixture();
+  const issued = Date.now();
+  let now = issued;
+  const clock = t.mock.method(Date, "now", () => now);
+  const pair = async (code: string | undefined) => {
+    assert.ok(code);
+    const res = await fetch(f.base + "/pair", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code, name: "Fixture phone" }) });
+    await res.arrayBuffer();
+    return res.status;
+  };
+  try {
+    const code = (await f.api("pairing.create")).body.pairCode;
+    now = issued + 599_999;
+    assert.deepEqual((await Promise.all([pair(code), pair(code)])).sort(), [200, 403]);
+    const expired = (await f.api("pairing.create")).body.pairCode;
+    now += 600_000;
+    assert.equal(await pair(expired), 403, "the advertised expiry is exclusive");
+    const pending = (await f.api("pairing.create")).body.pairCode;
+    // Registered after the Host handler, before its await body() can finish.
+    f.host.server.once("request", () => { now += 600_001; });
+    assert.equal(await pair(pending), 403, "validate at redemption");
+    const replaced = (await f.api("pairing.create")).body.pairCode;
+    const latest = (await f.api("pairing.create")).body.pairCode;
+    assert.equal(await pair(replaced), 403);
+    assert.equal(await pair(latest), 200);
+  } finally { clock.mock.restore(); await f.close(); }
+});
+
+test("a paired device reads the answers to its own chats and no other model text", async () => {
+  const f = await fixture();
+  try {
+    const mine = await f.pair("Kitchen phone"), other = await f.pair("Other phone");
+    const chat = async (token: string | undefined, override = "ollama") => {
+      const id = (await f.api("submit", { prompt: "What is the capital?", mode: "fast", override }, token)).body.task!.id;
+      return f.host.manager.snapshot(0).tasks.find((task) => task.id === id)!;
+    };
+    const finish = (task: OrchTask, output: string, more: Partial<OrchTask> = {}) => {
+      let row = task;
+      for (const state of ["launching", "running"] as const) row = f.host.manager.update(row, { state }, "agent.started", "working") ?? { ...row, state };
+      f.host.manager.update(row, { state: "completed", finishedAt: Date.now(), output, ...more }, "task.completed", "done");
+    };
+    const own = await chat(mine.token);
+    finish(own, "OWN_ANSWER, see /Users/owner/notes.txt or https://nodejs.org/api/fs.html and password=hunter2hunter2 api_key=sk-abcdefghijklmnopqrstuvwxyz123456");
+    const secrets: string[] = [];
+    const withheld = async (label: string, token: string | undefined, override?: string, more?: Partial<OrchTask>) => { const text = `WITHHELD_${label}`; secrets.push(text); finish(await chat(token, override), text, more); };
+    await withheld("OTHER_PHONE", other.token);
+    await withheld("OWNER", undefined);
+    await withheld("AGENT_WITH_TOOLS", mine.token, "claude");
+    await withheld("HOSTED_MODEL", mine.token, "ollama", { model: "gpt-oss:120b-cloud" });
+    await withheld("RUNNING", mine.token, "ollama", { state: "running", finishedAt: null });
+    await withheld("FAILED", mine.token, "ollama", { state: "failed" });
+    await withheld("SPOKEN", mine.token, "ollama", { routingPrompt: "spoken words" });
+    await withheld("RESEARCH", mine.token, "ollama", { tools: ["web"] } as unknown as Partial<OrchTask>);
+
+    const view = (await f.state(mine.token)).body as unknown as HostSnapshot, text = JSON.stringify(view);
+    const answer = view.tasks.find((task) => task.id === own.id)!.output;
+    assert.match(answer, /^OWN_ANSWER, see \[Host path\] or https:\/\/nodejs\.org\/api\/fs\.html and/);
+    assert.doesNotMatch(answer, /owner|sk-abcdef/);
+    for (const secret of secrets) assert.ok(!text.includes(secret), secret);
+    // Another device, a stream and the answer to a command carry nothing more.
+    assert.ok(!JSON.stringify((await f.state(other.token)).body).includes("OWN_ANSWER"));
+    const answered = JSON.stringify((await f.api("submit", { prompt: "Next", mode: "fast", override: "ollama" }, mine.token)).body);
+    for (const secret of secrets) assert.ok(!answered.includes(secret), secret);
+    assert.ok(!new TextDecoder().decode((await (await f.stream(mine.token)).body!.getReader().read()).value).includes("OWN_ANSWER"));
+
+    // The phone's web page passes on what the Host allowed; the workstation's own page is reduced as before.
+    assert.equal(pageSnapshot(view).tasks.find((task) => task.id === own.id)!.output, answer);
+    assert.ok(!JSON.stringify(pageSnapshot((await f.state()).body as unknown as HostSnapshot)).includes("OWN_ANSWER"));
+
+    // Paired again, it is a new device. Revoked, it reads nothing at all.
+    const again = await f.pair("Kitchen phone");
+    assert.ok(!JSON.stringify((await f.state(again.token)).body).includes("OWN_ANSWER"));
+    await f.api("device.revoke", { id: mine.deviceId });
+    assert.equal((await f.state(mine.token)).status, 401);
+  } finally {
+    await f.close();
+  }
+});
+
+test("a phone gets its answer while another local task is still running", async () => {
+  const f = await fixture();
+  try {
+    const phone = await f.pair("Kitchen phone");
+    const run = async (prompt: string, token?: string) => {
+      const id = (await f.api("submit", { prompt, mode: "fast", override: "ollama" }, token)).body.task!.id;
+      await f.api("approve", { id }, token);
+      return id;
+    };
+    const long = await run("Take your time with this"), own = await run("What is the capital?", phone.token);
+    // The very first "completed" must carry the answer: the apps stop looking then.
+    const view = await until(async () => { const { body } = await f.state(phone.token); return body.tasks.find((task) => task.id === own)?.state === "completed" && body; }, "the phone's chat to finish");
+    assert.equal(f.host.manager.live().find((provider) => provider.id === "ollama")!.availability, "busy");
+    assert.equal(view.tasks.find((task) => task.id === own)!.output, "done");
+    await f.api("stop", { id: long });
+  } finally {
+    await f.close();
+  }
+});
+
+test("a phone still gets its answer when Bunny restarts while Ollama is closed", async () => {
+  const f = await fixture();
+  let again: Awaited<ReturnType<typeof startHost>> | undefined;
+  try {
+    const phone = await f.pair("Kitchen phone");
+    const id = (await f.api("submit", { prompt: "What is the capital?", mode: "fast", override: "ollama" }, phone.token)).body.task!.id;
+    await f.api("approve", { id }, phone.token);
+    await until(async () => (await f.state(phone.token)).body.tasks.some((task) => task.id === id && task.output === "done"), "the answer");
+    await f.host.close();
+    const closed: ProviderAdapter = { ...f.ollama.adapter, detect: async () => ({ ...providerBase("ollama"), installed: true, availability: "offline", models: [], remoteModels: [] }) };
+    again = await startHost({ dataDirectory: f.directory, root: f.root, port: Number(new URL(f.base).port), modelProbes: offlineProbes, adapters: [closed] });
+    await until(async () => again!.manager.live().some((row) => row.id === "ollama" && row.availability === "offline"), "Ollama to be found closed");
+    assert.equal((await f.state(phone.token)).body.tasks.find((task) => task.id === id)!.output, "done");
+    await again.close();
+    // A damaged list means that nothing is known: no answer, and no failure either.
+    writeFileSync(join(f.directory, "stored-models.json"), "{");
+    again = await startHost({ dataDirectory: f.directory, root: f.root, port: Number(new URL(f.base).port), modelProbes: offlineProbes, adapters: [closed] });
+    assert.equal((await f.state(phone.token)).body.tasks.find((task) => task.id === id)!.output, "");
+  } finally {
+    await again?.close();
+    await f.close();
+  }
+});
+
+test("answers for a device are the newest ones, shortened", () => {
+  const task = (n: number, output = `answer ${n}`) => ({ id: `t${n}`, createdAt: n, state: "completed", provider: "ollama", model: "m:1b", output, submittedBy: { deviceId: "d", name: "Phone" } }) as OrchTask;
+  const tasks = Array.from({ length: DEVICE_ANSWERS + 3 }, (_, n) => task(n, n === DEVICE_ANSWERS + 2 ? "x".repeat(DEVICE_ANSWER_LENGTH + 5) : undefined));
+  const blank = { tasks: tasks.map((row) => ({ ...row, output: "" })) } as HostSnapshot;
+  const got = withOwnAnswers(blank, tasks, { id: "d" }, ["m:1b"]).tasks;
+  assert.deepEqual(got.filter((row) => row.output).map((row) => row.id), tasks.slice(3).map((row) => row.id));
+  assert.match(got.at(-1)!.output, /^x{20000}…\n\nThe rest is on your workstation\.$/);
+  assert.ok(withOwnAnswers(blank, tasks, { id: "d" }, ["other:1b"]).tasks.every((row) => !row.output), "a model Ollama does not list as stored here");
+  const ollama = { id: "ollama", availability: "ready", models: ["m:1b", "big"], remoteModels: ["big"] } as unknown as ProviderLive;
+  assert.deepEqual(modelsStoredHere([ollama]), ["m:1b"]);
+  assert.deepEqual(modelsStoredHere([{ ...ollama, availability: "busy" } as ProviderLive]), ["m:1b"]);
+  assert.equal(modelsStoredHere([{ ...ollama, availability: "unavailable" } as ProviderLive]), null);
+  assert.equal(modelsStoredHere([]), null);
+  // Research runs are hidden from devices altogether; their text would not pass here either.
+  const research = tasks.map((row) => ({ ...row, tools: ["web"] })) as unknown as OrchTask[];
+  assert.ok(withOwnAnswers(blank, research, { id: "d" }, ["m:1b"]).tasks.every((row) => !row.output), "research");
+});
+
+test("folder paths are hidden and web addresses stay whole", () => {
+  for (const text of ["See https://www.rijksmuseum.nl/en/tickets for tickets.", "[Docs](https://nodejs.org/api/fs.html), then http://example.com/home/x", "fetch('https://api.example.com/v1')", "ratio 3:/4", "either/or", "about ~/5 people", "~/ is your home folder", "https://uni.edu/~smith/page", "http://localhost:3000/home/a"]) assert.equal(hidePaths(text), text);
+  for (const [text, hidden] of [["open C:\\Users\\anna\\x.txt", "open [Host path]"], ["D:/work/x", "[Host path]"], ["~/Secret/z", "[Host path]"], ["/Volumes/Disk/w", "[Host path]"], ["dir=/Users/anna/q", "dir=[Host path]"], ["**/home/anna/n**", "**[Host path]**"], ["[/Users/anna/a]", "[[Host path]]"], ["file:///Users/anna/x", "file://[Host path]"], ["{/Users/anna/x}", "{[Host path]}"], ["|/Users/anna/x|", "|[Host path]|"]]) assert.equal(hidePaths(text!), hidden);
+});
+
+test("a paired device reads the words of its own requests only", async () => {
+  const f = await fixture();
+  try {
+    const mine = await f.pair("Kitchen phone"), other = await f.pair("Other phone");
+    const ask = async (prompt: string, token?: string, override?: string) => (await f.api("submit", { prompt, mode: "fast", ...(override ? { override } : {}) }, token)).body.task!.id;
+    const own = await ask("OWNWORDS plan my trip", mine.token, "ollama");
+    const owner = await ask("HIDDEN name for a cat", undefined, "ollama");
+    // A larger request also repeats its words in a proposal with steps.
+    const large = await ask("Research HIDDEN competitors, compare them in a table, then write and test a script that reviews the results with several agents and verify it");
+    const others = await ask("HIDDEN plan my party", other.token, "ollama");
+    assert.ok(f.host.manager.snapshot(0).tasks.find((task) => task.id === large)!.proposal, "the large request has a proposal");
+
+    const view = (await f.state(mine.token)).body;
+    const row = (id: string) => view.tasks.find((task) => task.id === id)!;
+    assert.match(row(own).prompt, /^OWNWORDS/);
+    assert.deepEqual([row(owner).title, row(owner).prompt, row(large).title], [WORKSTATION_REQUEST_LABEL, WORKSTATION_REQUEST_LABEL, WORKSTATION_REQUEST_LABEL]);
+    assert.deepEqual([row(others).title, row(others).submittedBy], [OTHER_DEVICE_REQUEST_LABEL, undefined]);
+    assert.equal(row(owner).state, "waiting_for_approval");
+    assert.doesNotMatch(JSON.stringify(view), /HIDDEN/);
+    assert.doesNotMatch(JSON.stringify((await f.state(other.token)).body), /OWNWORDS/);
+
+    // Nobody approves what they cannot read; the same request on the asking phone or at the workstation still can be.
+    for (const id of [owner, large, others]) {
+      const refused = await f.api("approve", { id }, mine.token);
+      assert.deepEqual([refused.status, refused.body.code], [400, "WORKSTATION_REQUIRED"]);
+      assert.doesNotMatch(JSON.stringify(refused.body), /HIDDEN/);
+    }
+    assert.equal(f.ollama.launched.length, 0);
+    assert.equal((await f.api("approve", { id: own }, mine.token)).status, 200);
+
+    // It can still stop them, and no reply brings the words back.
+    for (const id of [owner, large, others]) {
+      const stopped = await f.api("stop", { id }, mine.token);
+      assert.equal(stopped.status, 200);
+      assert.doesNotMatch(JSON.stringify(stopped.body), /HIDDEN/);
+    }
+    for (const action of ["project.list", "agent.list", "ptask.list", "proactive.list"]) assert.doesNotMatch(JSON.stringify((await f.api(action, {}, mine.token)).body), /HIDDEN/, action);
+
+    // The same goes for a computer task asked for with /noca, whichever way a device looks at it.
+    const projectId = (await f.api("project.add", { name: "P", path: f.root })).body.data!.id as string;
+    const planned = await f.api("noca.plan", { goal: "HIDDEN noca goal", profiles: ["terminal_use"], projectId });
+    assert.equal(planned.status, 200, JSON.stringify(planned.body).slice(0, 300));
+    const run = (planned.body.data as { run: { id: string } }).run.id;
+    assert.match(JSON.stringify((await f.state()).body), /HIDDEN noca goal/);
+    assert.match(JSON.stringify((await f.api("noca.get", { id: run })).body), /HIDDEN noca goal/);
+    const seen = JSON.stringify((await f.state(mine.token)).body);
+    assert.ok(seen.includes(run) && seen.includes(NOCA_DEVICE_LABEL));
+    assert.doesNotMatch(seen, /HIDDEN/);
+    await f.api("submit", { prompt: "HIDDEN work in a project", mode: "fast", override: "ollama", projectId });
+    const page = JSON.stringify((await f.api("project.get", { id: projectId }, mine.token)).body);
+    assert.ok(page.includes(WORKSTATION_REQUEST_LABEL));
+    assert.doesNotMatch(page, /HIDDEN/);
+    for (const action of ["noca.list", "noca.get", "noca.stop"]) {
+      const reply = await f.api(action, { id: run, reason: "enough" }, mine.token);
+      assert.equal(reply.status, 200, action);
+      assert.ok(JSON.stringify(reply.body.data).includes(NOCA_DEVICE_LABEL), action);
+      assert.doesNotMatch(JSON.stringify(reply.body), /HIDDEN/, action);
+    }
+    // Live Skydive looks at the owner's screen: a device learns that it runs, not what it saw. The privacy shield answers without a model.
+    const step = await f.api("live_skydive.step", { frontmostApp: "HIDDEN 1Password", instruction: "HIDDEN goal", frameBase64: "AAAA" });
+    assert.match(JSON.stringify(step.body), /Privacy Shield active/);
+    assert.match(JSON.stringify((await f.api("live_skydive.status")).body.data), /HIDDEN 1Password/);
+    for (const action of ["live_skydive.status", "live_skydive.stop"]) {
+      const reply = await f.api(action, {}, mine.token);
+      assert.equal(reply.status, 200, action);
+      assert.deepEqual([(reply.body.data as { liveSkydive: { lastNarration: string; shieldedApps: string[] } }).liveSkydive.lastNarration, (reply.body.data as { liveSkydive: { shieldedApps: string[] } }).liveSkydive.shieldedApps], ["", []], action);
+      assert.doesNotMatch(JSON.stringify(reply.body), /HIDDEN/, action);
+    }
+    // The owner at the workstation reads everything.
+    assert.match((await f.state()).body.tasks.find((task) => task.id === others)!.prompt, /^HIDDEN/);
+  } finally {
+    await f.close();
+  }
+});
+
+test("what a device gets of another request is a fixed list, and of long-running tasks only its own titles", async () => {
+  const f = await fixture();
+  try {
+    const id = (await f.api("submit", { prompt: "x", mode: "fast", override: "ollama" })).body.task!.id;
+    const task = f.host.manager.snapshot(0).tasks.find((row) => row.id === id)!;
+    const later = { ...task, addedLater: "HIDDEN", activity: "HIDDEN", cwd: "HIDDEN", decision: { ...task.decision, reason: "HIDDEN", requirements: ["HIDDEN"] }, logs: [{ at: 1, line: "HIDDEN" }], progress: { kind: "determinate", completed: 1, total: 2, source: "HIDDEN", current: "HIDDEN" }, usage: { inputTokens: 1, outputTokens: 1, cachedInputTokens: 0, source: "HIDDEN" }, proposal: { title: "HIDDEN" } } as unknown as OrchTask;
+    assert.doesNotMatch(JSON.stringify(taskFor(later, "d")), /HIDDEN/);
+    assert.match(JSON.stringify(taskFor({ ...later, submittedBy: { deviceId: "d", name: "Phone" } }, "d")), /HIDDEN/);
+
+    const long = (n: string) => ({ id: n, title: `TITLE_${n}`, blocked: { code: "X", detail: `DETAIL_${n}` }, failure: { code: "STEP_FAILED", detail: "/secret" }, pendingAction: null });
+    const tasks = [{ ...task, persistentTaskId: "p1", submittedBy: { deviceId: "d", name: "Phone" } }, { ...task, persistentTaskId: "p2" }] as OrchTask[];
+    const list = longTaskReplyFor({ tasks: [long("p1"), long("p2"), long("p3")], notifications: [{ taskId: "p1", text: "TITLE_p1: done" }, { taskId: "p3", text: "TITLE_p3: done" }], readOnly: null }, tasks, "d");
+    assert.match(JSON.stringify(list), /TITLE_p1/);
+    assert.doesNotMatch(JSON.stringify(list), /_p2|_p3|secret/);
+    assert.equal((longTaskReplyFor(long("p2"), tasks, "d") as { title: string }).title, OTHER_LONG_TASK_LABEL);
+    assert.deepEqual(longTaskReplyFor({ acknowledged: true }, tasks, "d"), { acknowledged: true });
+  } finally {
+    await f.close();
   }
 });

@@ -20,6 +20,8 @@ import {
   pairingReason,
   pollIntervalMs,
   reconcileCaption,
+  stopResolution,
+  mayRetryStop,
   shouldRetry,
   SNAPSHOT_FRESH_MS,
   STREAM_READY_MS,
@@ -237,4 +239,22 @@ test("T9 bridge liveness: ready first, heartbeats become named hb events, conten
   assert.equal(text, READY_SIGNAL + HEARTBEAT_SIGNAL + 'id: 7\ndata: {"sequence":7}\n\n');
   assert.ok(!text.includes("private"));
   assert.equal(cleaned, 1);
+});
+
+test("work recovery: Stop waits for matching terminal evidence, including a completion race", () => {
+  const row = { id: "a", kind: "task" as const, label: "Stopped" as const, timeline: [] };
+  const lost = { operationId: "existing-id", action: "stop", targetId: "a", hostId: "owner", since: 1, epoch: "old" };
+  assert.ok(mayRetryStop(lost, "owner", "running"));
+  assert.ok(!mayRetryStop(lost, "other", "running"));
+  assert.ok(!mayRetryStop(lost, "owner", "stopped"));
+  assert.ok(!mayRetryStop(lost, "owner", undefined));
+  assert.ok(!mayRetryStop({ ...lost, action: "approve" }, "owner", "running"));
+  assert.equal(stopResolution("stop", "a", []), null);
+  assert.equal(stopResolution("stop", "a", [], "running"), null);
+  assert.equal(stopResolution("mission.stop", "a", [row]), null);
+  assert.equal(stopResolution("stop", "b", [row]), null);
+  assert.equal(stopResolution("stop", "a", [{ ...row, label: "Needs review" }], "stopped"), null);
+  assert.match(stopResolution("stop", "a", [row])!, /^Stopped/);
+  assert.match(stopResolution("stop", "a", [], "completed")!, /completed before Stop/);
+  assert.match(stopResolution("agent.stop", "a", [], "FAILED")!, /failed/);
 });

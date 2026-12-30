@@ -1,3 +1,5 @@
+import { revisionLimit } from "./revision-limit.ts";
+import { stopTaskCommand } from "./task-stop.server.ts";
 import { redactReviewListing } from "../bunny-missions/authorization.server.ts";
 import { DATA_CATEGORIES, ROUTING_MODES } from "./ma4/hybrid.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -25,7 +27,8 @@ import type { ProviderAdapter, HostEvent } from "./contracts.ts";
 import type { HostSample } from "../orch/types.ts";
 import type { EventEmitter } from "node:events";
 import { stopOwnedChildren } from "./owned-processes.server.ts";
-import { dashboardSnapshot, publicEventDetail, projectHostActivity } from "./presentation.ts";
+import { workReader } from "./work-lifecycle.server.ts";
+import { dashboardSnapshot, publicEventDetail, publicTask, projectHostActivity } from "./presentation.ts";
 import { ErrorReports, isCommandName, wordsOf } from "./error-reports.server.ts";
 import { releaseIdentity } from "./release-identity.server.ts";
 import { AGENT_ACTIONS, AGENT_LIMITS, AgentRuntime, agentCommand } from "./agent-runtime.server.ts";
@@ -48,7 +51,7 @@ import { HarnessStore, probeHarness } from "./harnesses.server.ts";
 import { HARNESS_SCHEMA, harnessViews, judgeHarness } from "./harnesses.ts";
 import { CONNECTION_CATALOG } from "./connections.ts";
 import { totalmem } from "node:os";
-import { localContextTokens, streamLocalChat } from "./ollama-local.server.ts";
+import { localContextTokens, localModelProblem, streamLocalChat } from "./ollama-local.server.ts";
 import { TokenUse, type TokenKind } from "./token-use.server.ts";
 import { availableMemoryBytes } from "./system-memory.server.ts";
 import { FAIRNESS_SETTING, ROUTING_PRIORITIES, admitStep, readFairness, validateFairness, type FairnessSettings, type RoutingPriority } from "./fairness.ts";
@@ -73,6 +76,7 @@ import { PERSONAL_AGENT_CONTEXT_SCHEMA, answerFromOwnFacts, cleanTurn, parseIden
 import { LotusStore } from "./lotus.server.ts";
 import { noteFrom, parseLayer, parseScope, rank, render, withoutOverruled, type LotusMemory, type LotusScope } from "./lotus.ts";
 import { localEmbed, memoryBlock, SharedMemory, withMemory } from "./shared-memory.server.ts";
+import { driveForDevice, type DeviceDrive } from "./device-skydrive.ts";
 import { SkyDriveError, SKYDRIVE_MAX_FILE_BYTES, SkyDriveVault, skyDriveRootFor } from "./skydrive.server.ts";
 import { ollamaBaseUrl, onThisMachine, CHAT_IDLE_MS, idleAbort, selectOllamaModel, usableLocalModels, leastThinking, runsOnThisMachine } from "./ollama-local.server.ts";
 import { remoteReadiness } from "./remote-readiness.server.ts";
@@ -89,7 +93,7 @@ import { NocaStaleStateError } from "./noca/observations.server.ts";
 import { NocaError, NocaRuntime } from "./noca/runtime.server.ts";
 import type { NocaProfile } from "./noca/types.ts";
 import { COMPOSER_COMMANDS, prepareComposerPrompt, type ComposerMode } from "./composer.server.ts";
-import { chooseCategory, decideNeed, leansOnChat, readExchange, type LocalModel } from "./request-need.server.ts";
+import { chooseCategory, decideNeed, decisionFromWords, leansOnChat, readExchange, type LocalModel } from "./request-need.server.ts";
 import { eligibility as providerProblem } from "./router.ts";
 import { pageReader, type PageReader } from "./quote-check.server.ts";
 import { ResearchDesk, researchText, splitQuestion, type ResearchRun } from "./research.server.ts";
@@ -117,8 +121,8 @@ import { ProjectService } from "./project-service.server.ts";
 import { BOX_ACTIONS, BoxManager, type BoxAction, type BoxDeps } from "./ma4/box-manager.server.ts";
 import {
   actorOf, APPROVAL_ON_HOST, assertDeviceAction, authenticateDevice, CodedRefusal, deviceArtifactRead, deviceExpiresAt, DEVICE_SESSION_MS,
-  deviceMayLaunch, DevicePresence, deviceSnapshot, deviceStillValid, DeviceStreams, deviceTask, ensureDeviceSchema,
-  hidePaths, hostId as stableHostId, mutating, OPERATION_ID, OperationLedger, viewerOf, WindowLimiter,
+  deviceMayLaunch, DevicePresence, deviceSnapshot, deviceStillValid, DeviceStreams, ensureDeviceSchema,
+  hidePaths, hostId as stableHostId, mutating, OPERATION_ID, liveSkydiveForDevice, longTaskReplyFor, modelsStoredHere, NOCA_DEVICE_LABEL, nocaForDevice, OperationLedger, readStoredModels, taskFor, viewerOf, WindowLimiter, withOwnAnswers,
   WorkstationRequiredError, type DevicePrincipal, type OperationState, type Principal,
 } from "./device-authority.server.ts";
 
@@ -687,6 +691,11 @@ async function openHost(
   })().catch(() => undefined).finally(() => { sorting = null; }); };
   // Bunny SkyDrive: local-first private cloud vault hosted on this workstation (synced across paired devices via HTTPS).
   const skyDrive = new SkyDriveVault(skyDriveRootFor({ data: dataDirectory, installed: paths.installed, explicit: !!(options.dataDirectory ?? process.env.BUNNY_HOST_DATA_DIRECTORY) }));
+  /** The drive as one principal may use it: a device does not get the reports of SkyDives it did not start. */
+  const driveFor = (principal: Principal): DeviceDrive => {
+    if (principal.kind === "workstation") return skyDrive;
+    return driveForDevice(skyDrive, skyDive.reportsOf(actorOf(principal)));
+  };
   const runSkyDrive = <T>(fn: () => T): T => {
     try {
       return fn();
@@ -1175,8 +1184,110 @@ async function openHost(
       ? null
       : { text: mission.objective, allHere: envelope.providers.localOnly };
   };
-  /** An answer written with an entry that stays on this computer is not sent on to a hosted model with the rest of the chat. */
-  const historyFor = (here: boolean, history: readonly { role: string; content: string; private: boolean }[]) => history.filter((row) => !row.private || here).map(({ role, content }) => ({ role, content }));
+  const exclusions = (ids: unknown) => new Set(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : []);
+  const noteRef = ({ id, key, scope, provenance, revision, localOnly }: LotusMemory) =>
+    ({ id, key, scope, provenance, revision, ...(localOnly ? { localOnly } : {}) });
+
+  // Recheck the original note versions right before inference, including dependencies inherited from earlier turns.
+  function usableNotes(raw: unknown, here: boolean, exclude: Set<string>): LotusMemory[] | null {
+    if (raw == null) return [];
+    if (!Array.isArray(raw) || raw.length > 256) return null;
+    const notes: LotusMemory[] = [];
+    for (const ref of raw) {
+      if (typeof ref?.id !== "string" || exclude.has(ref.id)) return null;
+      const note = lotus.get(ref.id);
+      if (!note || note.scope !== "shared" || note.revision !== ref.revision || (note.localOnly && !here)) return null;
+      notes.push(note);
+    }
+    return notes;
+  }
+
+  function currentExchange(raw: unknown, here: boolean) {
+    const exchange = readExchange(raw, here);
+    if (!exchange || !raw || typeof raw !== "object") return null;
+    return usableNotes("notes" in raw ? raw.notes : undefined, here, new Set()) ? exchange : null;
+  }
+
+  // Keep a length-constrained draft private until checked. Normal chat still streams
+  // immediately. A retry uses the same selected model, permitted history and deadline.
+  type ChatAnswer = {
+    model?: string; message?: { content?: string; thinking?: string }; load_duration?: number;
+    prompt_eval_count?: number; eval_count?: number;
+  };
+  async function completeChat(input: {
+    base: string; model: string; think: boolean | string; context: number | null; signal: AbortSignal;
+    system: string; history: {role: string; content: string}[]; question: string;
+    mode: ComposerMode; here: boolean; revision: ReturnType<typeof revisionLimit>;
+  }) {
+    let draft = "", feedback = "", promptTokens = 0, outputTokens = 0;
+    const attempts = input.revision && input.here ? 4 : 1;
+    let nearest: { count: number; answer: ChatAnswer } | undefined;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      const extra = input.revision ? "\n\n" + input.revision.instruction : "";
+      const messages = [{ role: "system", content: input.system }, ...input.history,
+        { role: "user", content: input.question + extra }];
+      // A correction must see the actual draft, but never crowd the original out of context.
+      if (draft && messages.reduce((n, m) => n + m.content.length, draft.length + feedback.length) < (input.context ?? 2048)) {
+        messages.push({role: "assistant", content: draft}, {role:"user", content: feedback + " Return only the corrected text."});
+      } else if (feedback) {
+        messages.at(-1)!.content += " " + feedback;
+      }
+      const response = await fetch(`${input.base}/api/chat`, {
+        method: "POST", headers: { "content-type": "application/json" }, signal: input.signal,
+        body: JSON.stringify({
+          model: input.model, stream: false, think: input.think,
+          options: { temperature: input.revision ? (attempt ? 0.5 : 0) : input.mode === "plan" ? 0.25 : 0.35, ...(input.context ? { num_ctx: input.context } : {}) },
+          messages,
+        }),
+      }).catch((error: unknown) => {
+        if (nearest && !input.signal.aborted) return null; // Stop still stops; only a lost connection leaves the short answer
+        throw error;
+      });
+      if (!response) break;
+      if (!response.ok && nearest) break; // a later correction failed: the earlier short answer still stands
+      if (!response.ok) throw new CodedRefusal("INFERENCE_FAILED", localModelProblem(await response.text().catch(() => "")) ?? `Local model returned HTTP ${response.status}.`, 502);
+      const payload = await (response.json() as Promise<ChatAnswer & { done_reason?: string; error?: string }>).catch((error: unknown) => {
+        if (nearest && !input.signal.aborted) return null; // the connection broke while the correction was read
+        throw error;
+      });
+      if (!payload || (payload.error && nearest)) break;
+      if (payload.error) throw new CodedRefusal("INFERENCE_FAILED", localModelProblem(payload.error) ?? payload.error, 502);
+      tokenUse.add("chat", payload.prompt_eval_count, payload.eval_count);
+      promptTokens += payload.prompt_eval_count ?? 0;
+      outputTokens += payload.eval_count ?? 0;
+      const problem = input.revision?.problem(payload.message?.content ?? "");
+      if (!problem && (!input.revision || payload.done_reason !== "length")) {
+        return { ...payload, prompt_eval_count: promptTokens, eval_count: outputTokens };
+      }
+      draft = payload.message?.content ?? "";
+      const trimmed = payload.done_reason === "length" ? undefined : input.revision?.withoutFiller?.(draft);
+      if (trimmed) return { ...payload, message: { ...payload.message, content: trimmed }, prompt_eval_count: promptTokens, eval_count: outputTokens };
+      const short = payload.done_reason === "length" ? undefined : input.revision?.shortfall?.(draft);
+      if (short && short.count > (nearest?.count ?? 0)) {
+        nearest = { count: short.count, answer: { ...payload, message: { ...payload.message, content: `${short.text}\n\n${short.note}` } } };
+      }
+      feedback = problem ?? "Finish the revision without truncation.";
+    }
+    if (nearest) return { ...nearest.answer, prompt_eval_count: promptTokens, eval_count: outputTokens };
+    throw new CodedRefusal("INFERENCE_FAILED", "Bunny could not produce a complete revision within the requested limits. Try a longer word limit.", 502);
+  }
+
+  function chatHistory(raw: unknown, here: boolean, exclude: Set<string>, room: number, owner: boolean) {
+    const rows = (Array.isArray(raw) ? raw : []).slice(-12).flatMap(row => {
+      if (typeof row?.content !== "string" || !row.content.trim() || (row.private && !here)) return [];
+      if (!owner && row.notes != null) return [];
+      const notes = usableNotes(row.notes, here, exclude);
+      if (!notes) return [];
+      return [{ role: row.role === "assistant" ? "assistant" : "user", content: String(row.content), private: row.private === true, notes }];
+    });
+    const kept = fitHistory(rows, room);
+    const inherited = new Map(kept.flatMap(row => row.notes).map(note => [note.id, noteRef(note)]));
+    return {
+      messages: kept.map(({ role, content }) => ({ role, content })),
+      historyMemory: [...inherited.values()],
+      privateContext: kept.some(row => row.private || row.notes.some(note => note.localOnly)),
+    };
+  }
   /**
    * Looks for something worth remembering after the answer or the work is there. One at a time, behind every question that
    * waits for the local model; what cannot be looked at soon is left out.
@@ -1304,6 +1415,7 @@ async function openHost(
   const deviceCommands = new WindowLimiter(60, 60_000);
   const deviceReads = new WindowLimiter(300, 60_000);
   const deviceStreamOpens = new WindowLimiter(30, 60_000);
+  const readWork = workReader(db.db);
   let presentationRevision = 0;
   const installedIdentity = releaseIdentity();
   const snapshot = (after: number): HostSnapshot => {
@@ -1785,9 +1897,17 @@ async function openHost(
     accounts:()=>manager.connections.deviceView(),
     journal: (type, detail) => manager.emit(db.event(type, null, detail)),
   });
+  /** Ollama's last list of the models stored here, kept so that an answer does not disappear when Ollama is closed. */
+  const storedHereFile = join(dataDirectory, "stored-models.json");
+  let storedHere: string[] = readStoredModels(storedHereFile);
   /** The snapshot as one principal may see it: Host identity and viewer for all, the device projection for devices. */
   const viewFor = (after: number, principal: Principal): HostSnapshot => {
     const base = snapshot(after);
+    const listed = modelsStoredHere(base.providers);
+    if (listed && listed.join("\n") !== storedHere.join("\n")) {
+      storedHere = listed;
+      try { writeFileSync(storedHereFile, JSON.stringify(listed), { mode: 0o600 }); } catch { /* only the memory over a restart is lost */ }
+    }
     const withVerdicts: HostSnapshot = {
       ...base,
       hostIdentity,
@@ -1830,7 +1950,7 @@ async function openHost(
       const { personalAgentContext: _private, harnesses: _harnesses, sessionLedger: _ledger, scheduler: _scheduler, routingLearning: _learning, routingLedger: _routingLedger, voicePersonalization: _voicePreferences, ...shared } = withVerdicts;
       // The errors of this Bunny are for the owner at the workstation, not even that there was one.
       const events = shared.events.filter((event) => event.type !== "error.reported");
-      const device = dashboardSnapshot(deviceSnapshot({ ...shared, events }, principal, presence));
+      const device = withOwnAnswers(dashboardSnapshot(deviceSnapshot({ ...shared, events, skydive: skyDive.snapshot(actorOf(principal)), skydrive: driveFor(principal).summary() }, principal, presence)), base.tasks, principal, storedHere);
       // M-A-3 T13: a device reads its slots only. The bindable list is a workstation Studio concern and reaches
       // beyond the Agents a device is shown (finished Agents are trimmed for devices), so it never leaves the workstation.
       if (!device.personalAgents) return device;
@@ -1838,6 +1958,10 @@ async function openHost(
       const listed = new Set((device.agents?.agents ?? []).map((agent) => agent.id));
       const slots = device.personalAgents.slots.map((slot) => (slot.agent && !listed.has(slot.agent.id) ? { ...slot, agent: null } : slot));
       return { ...device, personalAgents: { ...device.personalAgents, slots, bindable: [] } };
+    }
+    // Work history is for the workstation only. Never add task IDs to a paired device's view.
+    if (withVerdicts.presentation) {
+      withVerdicts.presentation.work = readWork(base.tasks, base.missions?.missions ?? [], withVerdicts);
     }
     return { ...withVerdicts, voice: voice.snapshot() };
   };
@@ -1882,10 +2006,12 @@ async function openHost(
       const reject=(status:number,error:string)=>{clientAttempts.fail(key,now);globalAttempts.fail("*",now);return json(res,{error},status);};
       try {
         const input=await body(req);
-        if(!pairing || pairing.expiresAt<now || !equal(hash(text(input.code,100)),pairing.codeHash)) return reject(403,"Invalid or expired pairing code.");
+        // The request body may finish after the code expires. Check at redemption.
+        const redeemedAt = Date.now();
+        if(!pairing || pairing.expiresAt <= redeemedAt || !equal(hash(text(input.code,100)),pairing.codeHash)) return reject(403,"Invalid or expired pairing code.");
         const deviceToken=randomBytes(32).toString("base64url");const id=randomUUID();
         registerDiagnosticSecret(deviceToken);
-        db.db.prepare("INSERT INTO devices VALUES(?,?,?,?,NULL)").run(id,text(input.name,100),hash(deviceToken),now);
+        db.db.prepare("INSERT INTO devices VALUES(?,?,?,?,NULL)").run(id,text(input.name,100),hash(deviceToken),redeemedAt);
         pairing=null;clientAttempts.succeed(key);manager.emit(db.event("device.paired",null,`Paired device ${id}`));
         return json(res, { token: deviceToken, deviceId: id, hostId: hostIdentity.hostId });
       } catch {
@@ -1896,6 +2022,7 @@ async function openHost(
       return json(res, { error: "Authentication required.", code: auth && !auth.ok ? auth.code : "AUTH_REQUIRED" }, 401);
     const principal: Principal = device ?? { kind: "workstation" };
     const actor = actorOf(principal);
+    const drive = driveFor(principal);
     if (device) {
       // Paired-device load is bounded per device; the workstation is unchanged.
       const limiter = path.pathname === "/command" ? deviceCommands : path.pathname === "/events" ? deviceStreamOpens : deviceReads;
@@ -1976,12 +2103,7 @@ async function openHost(
         const ollamaBase = ollamaBaseUrl();
         const requestedModel = typeof input.model === "string" && input.model.trim() && input.model !== "auto" ? input.model.trim() : null;
         const thinkEnabled = input.think === true;
-        const historyRaw = Array.isArray(input.history) ? input.history : [];
-        const boundedHistory = historyRaw
-          .filter((h): h is { role?: unknown; content?: unknown; private?: unknown } => !!h && typeof h === "object")
-          .slice(-12)
-          .map((h) => ({ role: h.role === "assistant" ? "assistant" : "user", content: typeof h.content === "string" ? h.content : "", private: h.private === true }))
-          .filter((h) => h.content.trim().length > 0);
+        const exclude = exclusions(input.excludedMemoryIds);
 
         const controller = new AbortController();
         const idle = idleAbort(options.chatIdleMs ?? CHAT_IDLE_MS);
@@ -1998,12 +2120,23 @@ async function openHost(
           const finalSystemPrompt = speakerPersona
             ? `${prepared.systemPrompt}\n\n${speakerPersona}`
             : prepared.systemPrompt;
-          const here = await runsOnThisMachine(ollamaBase, chosenModel, controller.signal);
-          const remembered = await sharedMemory.find(rawText, { here });
+          const selectedAt = Date.now();
+          const [here, context, think, preparationMs] = await Promise.all([
+            runsOnThisMachine(ollamaBase, chosenModel, controller.signal),
+            localContextTokens(ollamaBase, chosenModel, controller.signal),
+            thinkEnabled || leastThinking(ollamaBase, chosenModel, controller.signal).then(result => result.think),
+            sharedMemory.prepare(rawText).then(() => Date.now() - selectedAt),
+          ]);
+          const rankingAt = Date.now();
+          const remembered = sharedMemory.now(rawText, { here, exclude });
+          const retrievalMs = preparationMs + Date.now() - rankingAt;
           const question = withMemory(remembered, prepared.enrichedPrompt);
+          const history = chatHistory(input.history, here, exclude, historyRoom(context, finalSystemPrompt.length + question.length), true);
           emitLine({
             type: "meta",
-            memory: remembered.map(({ id, key, localOnly }) => ({ id, key, ...(localOnly ? { localOnly } : {}) })),
+            memory: remembered.map(noteRef),
+            historyMemory: history.historyMemory,
+            privateContext: history.privateContext,
             mode: prepared.mode,
             slashCommand: prepared.slashCommand,
             model: chosenModel,
@@ -2020,26 +2153,49 @@ async function openHost(
               error: a.error,
             })),
           });
-          const context = await localContextTokens(ollamaBase, chosenModel, controller.signal);
+          const providerAt = Date.now();
+          let firstTokenAt: number | null = null;
+          let loadMs: number | null = null;
           idle.touch();
+          const revision = prepared.mode === "ask" && !prepared.attachments.length ? revisionLimit(rawText, history.messages) : undefined;
+          if (revision) {
+            const answer = await completeChat({
+              base: ollamaBase, model: chosenModel, think, context, system: finalSystemPrompt,
+              history: history.messages, question, mode: prepared.mode, here, revision,
+              signal: AbortSignal.any([controller.signal, idle.signal]),
+            });
+            const visible = Date.now();
+            if (thinkEnabled && answer.message?.thinking) emitLine({type:"thinking", delta:answer.message.thinking});
+            emitLine({ type: "delta", delta: answer.message!.content!.trim() });
+            emitLine({
+              type: "done", model: answer.model ?? chosenModel, provider: "ollama",
+              timing: { selectionMs: selectedAt - startedAt, retrievalMs,
+                loadMs: answer.load_duration == null ? null : answer.load_duration / 1e6,
+                providerWaitMs: visible - providerAt, firstTokenMs: visible - startedAt },
+              durationMs: visible - startedAt, inputTokens: answer.prompt_eval_count, outputTokens: answer.eval_count,
+            });
+            res.end();
+            learnFromChat(rawText, input.localOnly === true);
+            return;
+          }
           const chatRes = await fetch(`${ollamaBase}/api/chat`, {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({
               model: chosenModel,
               stream: true,
-              think: thinkEnabled || (await leastThinking(ollamaBase, chosenModel, controller.signal)).think,
+              think,
               options: { temperature: prepared.mode === "plan" ? 0.25 : 0.35, ...(context ? { num_ctx: context } : {}) },
               messages: [
                 { role: "system", content: finalSystemPrompt },
-                ...fitHistory(historyFor(here, boundedHistory), historyRoom(context, finalSystemPrompt.length + question.length)),
+                ...history.messages,
                 { role: "user", content: question },
               ],
             }),
             signal: AbortSignal.any([controller.signal, idle.signal]),
           });
           if (!chatRes.ok || !chatRes.body) {
-            emitLine({ type: "fallback", reason: `Ollama returned HTTP ${chatRes.status}` });
+            emitLine({ type: "fallback", reason: localModelProblem(await chatRes.text().catch(() => "")) ?? `Ollama returned HTTP ${chatRes.status}` });
             res.end();
             return;
           }
@@ -2056,15 +2212,18 @@ async function openHost(
                 model?: string;
                 message?: { content?: string; thinking?: string };
                 done?: boolean;
+                load_duration?: number;
                 prompt_eval_count?: number;
                 eval_count?: number;
                 error?: string;
               };
               if (part.error) {
-                emitLine({ type: "error", error: part.error });
+                emitLine({ type: "error", error: localModelProblem(part.error) ?? part.error });
                 return;
               }
               if (part.model) finalModel = part.model;
+              if (part.message?.content) firstTokenAt ??= Date.now();
+              if (typeof part.load_duration === "number") loadMs = part.load_duration / 1e6;
               if (part.message?.thinking && thinkEnabled) emitLine({ type: "thinking", delta: part.message.thinking });
               if (part.message?.content) emitLine({ type: "delta", delta: part.message.content });
               if (part.done) {
@@ -2097,6 +2256,11 @@ async function openHost(
             type: "done",
             model: finalModel,
             provider: "ollama",
+            timing: {
+              selectionMs: selectedAt - startedAt, retrievalMs, loadMs,
+              providerWaitMs: firstTokenAt === null ? null : firstTokenAt - providerAt,
+              firstTokenMs: firstTokenAt === null ? null : firstTokenAt - startedAt,
+            },
             durationMs: Date.now() - startedAt,
             inputTokens,
             outputTokens,
@@ -2164,7 +2328,7 @@ async function openHost(
       let task: OrchTask | undefined;
       let pairCode: string | undefined;
       let session: AgentSession | undefined;
-      let extra: { mission?: unknown; data?: unknown; agents?: unknown; agent?: unknown; voice?: VoiceSnapshot } = {};
+      let extra: { timing?: { classificationMs: number }; mission?: unknown; data?: unknown; agents?: unknown; agent?: unknown; voice?: VoiceSnapshot } = {};
       const safeActions = new Set([
         "stop",
         "mission.stop",
@@ -2226,7 +2390,8 @@ async function openHost(
           throw new CommandRefusedError("Remote approval can only answer the exact Host offer.");
         extra = await agentCommand(agents, input.action, data, actor);
       } else if (typeof input.action === "string" && PTASK_ACTIONS.has(input.action)) {
-        extra = { data: await ptaskCommand(ptasks, input.action, data, actor, connected, proactive) };
+        const reply = await ptaskCommand(ptasks, input.action, data, actor, connected, proactive);
+        extra = { data: device ? longTaskReplyFor(reply, manager.snapshot(0).tasks, device.id) : reply };
       } else if (typeof input.action === "string" && ERROR_ACTIONS.has(input.action)) {
         if (!isTrustedLocalActor(actor)) throw new WorkstationRequiredError("The list of errors stays on the workstation.");
         const id = typeof data.id === "string" ? data.id.slice(0, 80) : "";
@@ -2342,7 +2507,7 @@ async function openHost(
       }
       else if (typeof input.action === "string" && input.action.startsWith("project.")) {
         try {
-          const result = await projects.command(input.action, data, local);
+          const result = await projects.command(input.action, data, local, device?.id);
           extra = { data: device && action === "project.artifact" ? deviceArtifactRead(result, (stepId) => { try { return !!missions.store.step(stepId).team; } catch { return false; } }) : result };
         } catch (error) {
           const message = error instanceof Error ? error.message : "Project command refused.";
@@ -2368,8 +2533,8 @@ async function openHost(
               finally { res.off("close", onClose); }
             }
             // The owner must see, at approval time, that a phone queued this and not they themselves.
-            if (local) await sharedMemory.prepare(submitted.prompt);
-            task = manager.submit({ ...submitted, decisionAssistance, ...(device ? { submittedBy: { deviceId: device.id, name: device.name } } : { memory: true }) });
+            if (local && data.withoutMemory !== true) await sharedMemory.prepare(submitted.prompt);
+            task = manager.submit({ ...submitted, decisionAssistance, ...(device ? { submittedBy: { deviceId: device.id, name: device.name } } : data.withoutMemory === true ? {} : { memory: true }) });
             break;
           }
           case "freemesh.configure":
@@ -2450,6 +2615,9 @@ async function openHost(
               }
               if (pending.mission)
                 throw new WorkstationRequiredError("Mission work is approved through its Mission request.");
+              // Owner decision of 2026-12-29: nobody approves what they cannot read, and a device reads its own requests only.
+              if (pending.submittedBy?.deviceId !== device.id)
+                throw new WorkstationRequiredError(`${APPROVAL_ON_HOST} This request was not made on this device.`);
               if (!deviceMayLaunch(pending, manager.live().find((provider) => provider.id === pending.provider)?.remoteModels))
                 throw new WorkstationRequiredError(
                   `${APPROVAL_ON_HOST} This route can use workspace tools or a hosted model on the workstation.`,
@@ -2470,7 +2638,7 @@ async function openHost(
             break;
           }
           case "stop":
-            task = await manager.stop(text(data.id, 200));
+            task = await stopTaskCommand(data, text, manager);
             break;
           case "retarget":
             task = missions.retargetTask(
@@ -2805,28 +2973,28 @@ async function openHost(
             break;
           }
           case "skydrive.stats": {
-            const s = runSkyDrive(() => skyDrive.summary());
+            const s = runSkyDrive(() => drive.summary());
             extra = { data: local ? s : { ...s, root: "[Bunny SkyDrive Vault]" } };
             break;
           }
           case "skydrive.list": {
-            extra = { data: runSkyDrive(() => skyDrive.list(data.path ?? "")) };
+            extra = { data: runSkyDrive(() => drive.list(data.path ?? "")) };
             break;
           }
           case "skydrive.mkdir": {
-            const entry = runSkyDrive(() => skyDrive.mkdir(data.path));
+            const entry = runSkyDrive(() => drive.mkdir(data.path));
             manager.emit(db.event("skydrive.mkdir", null, `Created SkyDrive folder /${entry.path}.`));
             extra = { data: { entry } };
             break;
           }
           case "skydrive.read": {
             const encoding = data.encoding === "base64" ? "base64" : data.encoding === "utf8" ? "utf8" : undefined;
-            extra = { data: runSkyDrive(() => skyDrive.read(data.path, { encoding })) };
+            extra = { data: runSkyDrive(() => drive.read(data.path, { encoding })) };
             break;
           }
           case "skydrive.write": {
             const result = runSkyDrive(() =>
-              skyDrive.write(data.path, {
+              drive.write(data.path, {
                 // Passed through as it came: the vault refuses anything but text, instead of saving an empty file over a real one.
                 content: data.content as string,
                 encoding: data.encoding === "base64" ? "base64" : "utf8",
@@ -2839,20 +3007,20 @@ async function openHost(
             break;
           }
           case "skydrive.move": {
-            const entry = runSkyDrive(() => skyDrive.move(data.from, data.to));
+            const entry = runSkyDrive(() => drive.move(data.from, data.to));
             manager.emit(db.event("skydrive.move", null, `Moved SkyDrive item to /${entry.path}.`));
             extra = { data: { entry } };
             break;
           }
           case "skydrive.delete": {
-            const item = runSkyDrive(() => skyDrive.remove(data.path, { actor }));
+            const item = runSkyDrive(() => drive.remove(data.path, { actor }));
             manager.emit(db.event("skydrive.delete", null, `Moved /${item.originalPath} to SkyDrive Trash.`));
             extra = { data: { trashItem: item } };
             break;
           }
           case "skydrive.search": {
             const hits = runSkyDrive(() =>
-              skyDrive.search(data.query ?? "", {
+              drive.search(data.query ?? "", {
                 maxResults: typeof data.maxResults === "number" ? data.maxResults : 40,
                 includeContent: data.includeContent !== false,
               }),
@@ -2861,21 +3029,21 @@ async function openHost(
             break;
           }
           case "skydrive.versions": {
-            extra = { data: { versions: runSkyDrive(() => skyDrive.versions(data.path)) } };
+            extra = { data: { versions: runSkyDrive(() => drive.versions(data.path)) } };
             break;
           }
           case "skydrive.restoreVersion": {
-            const entry = runSkyDrive(() => skyDrive.restoreVersion(data.path, String(data.versionId ?? ""), { actor }));
+            const entry = runSkyDrive(() => drive.restoreVersion(data.path, String(data.versionId ?? ""), { actor }));
             manager.emit(db.event("skydrive.restore_version", null, `Restored prior version of /${entry.path}.`));
             extra = { data: { entry } };
             break;
           }
           case "skydrive.trash.list": {
-            extra = { data: { items: runSkyDrive(() => skyDrive.listTrash()) } };
+            extra = { data: { items: runSkyDrive(() => drive.listTrash()) } };
             break;
           }
           case "skydrive.trash.restore": {
-            const entry = runSkyDrive(() => skyDrive.restoreTrash(String(data.trashId ?? ""), data.overridePath));
+            const entry = runSkyDrive(() => drive.restoreTrash(String(data.trashId ?? ""), data.overridePath));
             manager.emit(db.event("skydrive.trash_restore", null, `Restored /${entry.path} from SkyDrive Trash.`));
             extra = { data: { entry } };
             break;
@@ -2888,22 +3056,22 @@ async function openHost(
             break;
           }
           case "skydrive.manifest": {
-            extra = { data: runSkyDrive(() => skyDrive.manifest()) };
+            extra = { data: runSkyDrive(() => drive.manifest()) };
             break;
           }
           case "skydrive.share.create": {
             const ttl = typeof data.ttlMinutes === "number" ? data.ttlMinutes : 60;
-            const share = runSkyDrive(() => skyDrive.createShare(data.path, { ttlMinutes: ttl, actor }));
+            const share = runSkyDrive(() => drive.createShare(data.path, { ttlMinutes: ttl, actor }));
             manager.emit(db.event("skydrive.share_created", null, `Created temporary SkyDrive share link for /${share.path}.`));
             extra = { data: { share } };
             break;
           }
           case "skydrive.share.list": {
-            extra = { data: { shares: runSkyDrive(() => skyDrive.listShares()) } };
+            extra = { data: { shares: runSkyDrive(() => drive.listShares()) } };
             break;
           }
           case "skydrive.share.revoke": {
-            const res = runSkyDrive(() => skyDrive.revokeShare(String(data.shareId ?? data.token ?? "")));
+            const res = runSkyDrive(() => drive.revokeShare(String(data.shareId ?? data.token ?? "")));
             manager.emit(db.event("skydrive.share_revoked", null, `Revoked a SkyDrive share link.`));
             extra = { data: res };
             break;
@@ -2983,12 +3151,12 @@ async function openHost(
             break;
           }
           case "skydive.list": {
-            extra = { data: skyDive.snapshot() };
+            extra = { data: skyDive.snapshot(device ? actor : undefined) };
             break;
           }
           case "skydive.get": {
             const dive = skyDive.get(String(data.id ?? ""));
-            if (!dive) throw new CodedRefusal("NOT_FOUND", "SkyDive not found.", 404);
+            if (!dive || (device && dive.actor !== actor)) throw new CodedRefusal("NOT_FOUND", "SkyDive not found.", 404);
             extra = { data: { dive } };
             break;
           }
@@ -3010,25 +3178,27 @@ async function openHost(
             break;
           }
           case "skydive.cancel": {
+            if (device && skyDive.get(String(data.id ?? ""))?.actor !== actor) throw new CodedRefusal("NOT_FOUND", "SkyDive not found.", 404);
             const dive = skyDive.cancel(String(data.id ?? ""));
             if (!dive) throw new CodedRefusal("NOT_FOUND", "SkyDive not found.", 404);
             extra = { data: { dive } };
             break;
           }
           case "skydive.export": {
+            if (device && skyDive.get(String(data.id ?? ""))?.actor !== actor) throw new CodedRefusal("NOT_FOUND", "SkyDive not found.", 404);
             const path = runSkyDrive(() => skyDive.exportToSkyDrive(String(data.id ?? ""), actor));
             extra = { data: { path } };
             break;
           }
           case "live_skydive.status": {
-            extra = { data: { liveSkydive: liveSkydive.snapshot() } };
+            extra = { data: { liveSkydive: local ? liveSkydive.snapshot() : liveSkydiveForDevice(liveSkydive.snapshot()) } };
             break;
           }
           case "live_skydive.stop": {
             const reason = typeof data.reason === "string" && data.reason.trim() ? data.reason.trim().slice(0, 80) : "user_stop";
             const state = liveSkydive.stop(reason);
             manager.emit(db.event("live_skydive.stopped", null, `Live Skydive stopped (${reason}).`));
-            extra = { data: { liveSkydive: state } };
+            extra = { data: { liveSkydive: local ? state : liveSkydiveForDevice(state) } };
             break;
           }
           case "live_skydive.shield": {
@@ -3076,13 +3246,14 @@ async function openHost(
             break;
           }
           case "noca.list": {
-            extra = { data: { noca: noca.snapshot() } };
+            extra = { data: { noca: local ? noca.snapshot() : nocaForDevice(noca.snapshot()) } };
             break;
           }
           case "noca.get": {
             const run = noca.get(String(data.id ?? ""));
             if (!run) throw new CodedRefusal("NOT_FOUND", "NOCA run not found.", 404);
-            extra = { data: { run } };
+            // A device gets the row it already knows, not the plan, the steps or the evidence.
+            extra = { data: { run: local ? run : nocaForDevice(noca.snapshot()).runs.find((row) => row.id === run.id) ?? { id: run.id, goal: NOCA_DEVICE_LABEL, status: run.status } } };
             break;
           }
           case "noca.observe": {
@@ -3179,20 +3350,21 @@ async function openHost(
           case "noca.stop": {
             const reason = typeof data.reason === "string" && data.reason.trim() ? data.reason.trim().slice(0, 120) : "Stopped by operator.";
             const run = await runNoca(() => noca.stop(String(data.id ?? ""), reason));
-            extra = { data: { run, noca: noca.snapshot() } };
+            const shown = local ? noca.snapshot() : nocaForDevice(noca.snapshot());
+            extra = { data: { run: local ? run : shown.runs.find((row) => row.id === run.id) ?? { id: run.id, goal: NOCA_DEVICE_LABEL, status: run.status }, noca: shown } };
             break;
           }
           case "composer.catalog": {
             const projects = db.projects().map((p) => ({ id: p.id, name: p.name, path: local ? p.path : "" }));
             let skyDriveFiles: string[] = [];
             try {
-              const rootList = skyDrive.list("");
+              const rootList = drive.list("");
               skyDriveFiles = rootList.entries
                 .filter((e) => e.kind === "file")
                 .map((e) => e.path);
               for (const dir of rootList.entries.filter((e) => e.kind === "folder").slice(0, 6)) {
                 try {
-                  const sub = skyDrive.list(dir.path);
+                  const sub = drive.list(dir.path);
                   for (const item of sub.entries.filter((e) => e.kind === "file").slice(0, 8)) {
                     skyDriveFiles.push(item.path);
                   }
@@ -3258,8 +3430,14 @@ async function openHost(
             const wanted = typeof data.model === "string" ? data.model.trim() : "";
             const stopped = new AbortController();
             res.once("close", () => stopped.abort());
-            const chosen = wanted && (await runsOnThisMachine(ollamaBaseUrl(), wanted, stopped.signal)) ? wanted : null;
-            extra = { data: await decideNeed({ text: input, before: readExchange(data.before, true), ...(await sorter(chosen, stopped.signal)) }) };
+            const classificationAt = Date.now();
+            const before = currentExchange(data.before, true);
+            let decision = decisionFromWords(input, before);
+            if (!decision) {
+              const chosen = wanted && (await runsOnThisMachine(ollamaBaseUrl(), wanted, stopped.signal)) ? wanted : null;
+              decision = await decideNeed({ text: input, before, ...(await sorter(chosen, stopped.signal)) });
+            }
+            extra = { data: decision, timing: { classificationMs: Date.now() - classificationAt } };
             break;
           }
           case "research.plan": {
@@ -3271,7 +3449,7 @@ async function openHost(
             const stopped = new AbortController();
             res.once("close", () => stopped.abort());
             // Split on this computer. An exchange written with a private entry is left out, because the parts go to the web.
-            const parts = await splitQuestion({ question, before: leansOnChat(question) ? readExchange(data.before, false) : null, ...(await sorter(null, stopped.signal)) });
+            const parts = await splitQuestion({ question, before: leansOnChat(question) ? currentExchange(data.before, false) : null, ...(await sorter(null, stopped.signal)) });
             extra = { data: { research: research.plan(question, parts), unavailable: null } };
             break;
           }
@@ -3302,13 +3480,13 @@ async function openHost(
               extraRefs: Array.isArray(data.attachments) ? data.attachments.filter((x): x is string => typeof x === "string") : [],
               acceptanceCriteria: Array.isArray(data.acceptanceCriteria) ? data.acceptanceCriteria.filter((x): x is string => typeof x === "string") : [],
               verifyCommand: typeof data.verifyCommand === "string" ? data.verifyCommand : null,
-              before: data.useBefore === true || leansOnChat(rawText) ? readExchange(data.before, data.localOnly === true) : null,
+              before: data.useBefore === true || leansOnChat(rawText) ? currentExchange(data.before, data.localOnly === true) : null,
               projects,
-              skyDrive,
+              skyDrive: drive,
             });
             // The category is found on this computer, so it may read the chat that only sometimes goes along with the work.
             const list = local && prepared.mode === "build" ? categories.list() : [];
-            const chosen = list.length ? await chooseCategory({ text: prepared.cleanPrompt, before: readExchange(data.before, true), categories: list, ...(await sorter(null, AbortSignal.timeout(30_000))) }).catch(() => null) : null;
+            const chosen = list.length ? await chooseCategory({ text: prepared.cleanPrompt, before: currentExchange(data.before, true), categories: list, ...(await sorter(null, AbortSignal.timeout(30_000))) }).catch(() => null) : null;
             const found = list.find((row) => row.id === chosen), owner = found?.slot ? manager.personalAgents.slots.find((row) => row.slot === found.slot) : undefined;
             const category = found ? { id: found.id, name: found.name, slot: found.slot, agent: owner ? personalAgentName(owner.weapon, owner.displayName) : null } : null;
             extra = {
@@ -3335,17 +3513,12 @@ async function openHost(
               acceptanceCriteria: Array.isArray(data.acceptanceCriteria) ? data.acceptanceCriteria.filter((x): x is string => typeof x === "string") : [],
               verifyCommand: typeof data.verifyCommand === "string" ? data.verifyCommand : null,
               projects,
-              skyDrive,
+              skyDrive: drive,
             });
             const ollamaBase = ollamaBaseUrl();
             const requestedModel = typeof data.model === "string" && data.model.trim() && data.model !== "auto" ? data.model.trim() : null;
             const thinkEnabled = data.think === true;
-            const historyRaw = Array.isArray(data.history) ? data.history : [];
-            const boundedHistory = historyRaw
-              .filter((h): h is { role?: unknown; content?: unknown; private?: unknown } => !!h && typeof h === "object")
-              .slice(-12)
-              .map((h) => ({ role: h.role === "assistant" ? "assistant" : "user", content: typeof h.content === "string" ? h.content : "", private: h.private === true }))
-              .filter((h) => h.content.trim().length > 0);
+            const exclude = exclusions(data.excludedMemoryIds);
             const startedAt = Date.now();
             // A paired phone only ever reaches models on this computer (deviceMayLaunch), whatever it asks for.
             const { model: chosenModel, refusal } = await selectOllamaModel({ base: ollamaBase, requested: requestedModel, localOnly: !local || data.localOnly === true, signal: AbortSignal.timeout(180_000) });
@@ -3353,32 +3526,15 @@ async function openHost(
             if (!chosenModel) throw new CodedRefusal("MODEL_UNAVAILABLE", "No local Ollama model is available.", 503);
             const context = await localContextTokens(ollamaBase, chosenModel, AbortSignal.timeout(10_000));
             const here = await runsOnThisMachine(ollamaBase, chosenModel, AbortSignal.timeout(10_000));
-            const remembered = local ? await sharedMemory.find(rawText, { here }) : [];
+            const remembered = local ? await sharedMemory.find(rawText, { here, exclude }) : [];
             const question = withMemory(remembered, prepared.enrichedPrompt);
-            const chatRes = await fetch(`${ollamaBase}/api/chat`, {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({
-                model: chosenModel,
-                stream: false,
-                think: thinkEnabled || (await leastThinking(ollamaBase, chosenModel, AbortSignal.timeout(10_000))).think,
-                options: { temperature: prepared.mode === "plan" ? 0.25 : 0.35, ...(context ? { num_ctx: context } : {}) },
-                messages: [
-                  { role: "system", content: prepared.systemPrompt },
-                  ...fitHistory(historyFor(here, boundedHistory), historyRoom(context, prepared.systemPrompt.length + question.length)),
-                  { role: "user", content: question },
-                ],
-              }),
-              signal: AbortSignal.timeout(180_000),
+            const history = chatHistory(data.history, here, exclude, historyRoom(context, prepared.systemPrompt.length + question.length), local);
+            const payload = await completeChat({
+              base: ollamaBase, model: chosenModel, context, mode: prepared.mode,
+              think: thinkEnabled || (await leastThinking(ollamaBase, chosenModel, AbortSignal.timeout(10_000))).think,
+              system: prepared.systemPrompt, history: history.messages, question, here, signal: AbortSignal.timeout(180_000),
+              revision: prepared.mode === "ask" && !prepared.attachments.length ? revisionLimit(rawText, history.messages) : undefined,
             });
-            if (!chatRes.ok) throw new CodedRefusal("INFERENCE_FAILED", `Local model returned HTTP ${chatRes.status}.`, 502);
-            const payload = (await chatRes.json()) as {
-              model?: string;
-              message?: { content?: string; thinking?: string };
-              prompt_eval_count?: number;
-              eval_count?: number;
-            };
-            tokenUse.add("chat", payload.prompt_eval_count, payload.eval_count);
             extra = {
               data: {
                 content: (payload.message?.content ?? "").trim(),
@@ -3800,7 +3956,7 @@ async function openHost(
       }
       json(res, {
         snapshot: projected,
-        task: device && task ? projected.tasks.find((row) => row.id === task!.id) ?? deviceTask(task) : task,
+        task: device && task ? projected.tasks.find((row) => row.id === task!.id) ?? publicTask(taskFor(task, device.id)) : task,
         pairCode,
         session,
         ...extra,

@@ -19,6 +19,10 @@ public final class CompanionAppearanceTest {
     }
 
     public static void main(String[] args) {
+        check(CompanionAppearance.DEFAULT.isDark(true), "system follows dark");
+        check(!CompanionAppearance.DEFAULT.isDark(false), "system follows light");
+        check(CompanionAppearance.of("dark",85).isDark(false), "dark overrides system light");
+        check(!CompanionAppearance.of("light",85).isDark(true), "light overrides system dark");
         // Validation: canonical variants and bounded whole intensities; anything else refused (never coerced).
         check("system".equals(CompanionAppearance.of("system", 85).variant()), "system accepted");
         check(CompanionAppearance.of("light", 0) != null, "light at 0 accepted");

@@ -26,7 +26,7 @@ final class FreeMeshSummary {
     }
 
     static String summary(int usable, int total, boolean localReady, long requestsToday) {
-        return "AUTO_FREE status is shown on Windows · " + usable + " of " + total + " usable at zero cost · local fallback "
+        return "Check AUTO_FREE on your workstation · " + usable + " of " + total + " usable at zero cost · local fallback "
             + (localReady ? "ready" : "unavailable") + " · today " + requestsToday + " requests, $0.00";
     }
 }

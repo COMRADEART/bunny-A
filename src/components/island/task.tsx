@@ -405,7 +405,7 @@ export function Approval({ task, phone = false }: { task: OrchTask; phone?: bool
       </dl>
       <p className="caption">
         The provider may use files and commands within its existing permissions. External effects
-        follow provider policy; Bunny capability approvals remain separate.
+        follow provider policy. Bunny capability approvals remain separate. Changes may persist after Stop. No automatic undo.
       </p>
       {!phone&&accountRoute?<div className="caption"><strong>Approved account and billing mode</strong><p>{accountStale?"The account or its permission changed. Select the route again before approval.":`${reviewedAccount?.maskedIdentity??"This PC"} · ${accountRoute.mode.replaceAll("_"," ")} · ${reviewedAccount?.billing.replaceAll("_"," ")}`}</p>{accountRoute.destinationBindings?.filter(pin=>pin.connectionId!==accountRoute.connectionId).length?<><strong>Previously allowed cloud destinations for this Task</strong><ul>{accountRoute.destinationBindings.filter(pin=>pin.connectionId!==accountRoute.connectionId).map(pin=>{const row=accountRows.find(r=>r.id===pin.connectionId);return <li key={pin.connectionId}>{row?.catalog??"Provider"} · {row?.accountFingerprint===pin.accountFingerprint?row.maskedIdentity??"Local device":"Account changed; new review required"} · {pin.mode.replaceAll("_"," ")}</li>;})}</ul></>:<p>Cloud provider switching is off for this Task.</p>}</div>:null}
       {cloud ? (
@@ -739,9 +739,12 @@ export function TaskDetail({ now }: { now: number }) {
               <Terminal size={15} />
               Terminal unavailable
             </button>
-            <button className="btn danger" disabled={!store.canAct()} onClick={() => void store.stop(task.id)}>
+            <button className="btn danger" disabled={!store.canAct() || !!store.pending[task.id] ||
+                store.uncertain.some(item => item.targetId === task.id && !item.retryStop)} onClick={() => void store.stop(task.id)}>
               <Square size={14} />
-              Stop task
+              {store.pending[task.id] === "stop" ? "Stopping…" :
+                store.uncertain.some(item => item.targetId === task.id && item.retryStop) ? "Retry Stop" :
+                store.uncertain.some(item => item.action === "stop" && item.targetId === task.id) ? "Stop unconfirmed" : "Stop task"}
             </button>
             {!store.canAct() && <p className="control-caption">{RECONNECT_CAPTION}</p>}
           </>

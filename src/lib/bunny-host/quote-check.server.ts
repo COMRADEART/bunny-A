@@ -23,7 +23,7 @@ export function compareQuotes(asked: Comparison, signal: AbortSignal, ms = 10_00
   });
 }
 
-export interface PageReader { read(url: string, signal: AbortSignal): Promise<{ title: string; text: string }>; close(): Promise<void> }
+export interface PageReader { read(url: string, signal: AbortSignal): Promise<{ title: string; text: string; published?: string }>; close(): Promise<void> }
 const MOST = 2_000_000;
 const REFUSED = [401, 403, 429, 451];
 const LARGEST_PDF = 40_000_000;
@@ -88,7 +88,11 @@ export function pageReader(options: { allowLoopback?: boolean } = {}): PageReade
           for (const small of document.querySelectorAll("sup")) if (/^[-+\u2212]?[\d,\s]{1,12}$/.test(small.textContent ?? "")) small.textContent = small.textContent!.replace(/[-+\u2212\d]/g, (sign) => ({ "-": "\u207B", "\u2212": "\u207B", "+": "\u207A" })[sign] ?? "\u2070\u00B9\u00B2\u00B3\u2074\u2075\u2076\u2077\u2078\u2079"[Number(sign)]!);
           return (document.body?.innerText ?? "").slice(0, most);
         }, MOST);
-        return { title: await page.evaluate((most) => document.title.slice(0, most), 300), text };
+        const published = await page.evaluate((most) => {
+          const tag = document.querySelector('meta[property="article:published_time"],meta[itemprop="datePublished"],time[itemprop="datePublished"]');
+          return (tag?.getAttribute("content") ?? tag?.getAttribute("datetime") ?? "").slice(0, most);
+        }, 64);
+        return { title: await page.evaluate((most) => document.title.slice(0, most), 300), text, published };
       } catch (error) { signal.throwIfAborted(); throw error; }
       finally { signal.removeEventListener("abort", stop); await page.close().catch(() => undefined); }
     },

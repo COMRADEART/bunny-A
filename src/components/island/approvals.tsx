@@ -1,3 +1,4 @@
+import { WorkEvidence } from "./activity";
 import { ChevronRight, ShieldCheck } from "lucide-react";
 import { useIsland } from "@/store/use-island";
 import { Empty, PageHeading } from "./ui";
@@ -82,6 +83,7 @@ function ApprovalRow({ item, canAct }: { item: ApprovalItem; canAct: boolean }) 
       <span>
         <strong>{item.title}</strong>
         <small className="cx-muted"> {item.detail}</small>
+        {item.target.sheet === "missions" && item.target.missionId && <WorkEvidence missionId={item.target.missionId} />}
         {!answerable && item.answer.kind === "not-answerable" && <small className="cx-muted"> {item.answer.reason}</small>}
       </span>
       <span className="ap-actions">

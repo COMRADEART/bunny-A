@@ -890,6 +890,7 @@ test("error-own-words keeps only our own sentences across tasks, steps, plans, g
   assert.equal(planWords("No step can run."), "No step can run.");
   assert.equal(planWords("Private plan about Grandma"), "The team plan could not be installed.");
   assert.equal(goalWords("Paused after 12 rounds of improvement. Grandma Rosalind is missing."), "Paused after 12 rounds of improvement.");
+  assert.equal(goalWords("Ollama returned HTTP 500: The local model ran out of memory. Close other apps."), "Ollama returned HTTP 500: the model requires more memory than is available.");
   assert.equal(goalWords("Ollama returned HTTP 500: model requires more system memory"), "Ollama returned HTTP 500: the model requires more memory than is available.");
   assert.match(goalWords("Unexpected secret sentence about Alex") ?? "", /^The goal was paused\./);
 

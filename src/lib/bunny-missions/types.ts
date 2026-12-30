@@ -230,6 +230,8 @@ export type StepAccounting = {
 };
 
 export type MissionStep = {
+  /** Direct read-back after cancellation, independent of whether the step finished. */
+  stoppedWrite?: "Intended bytes present" | "File absent" | "File differs" | "Write unconfirmed";
   crossApp?: import("./cross-app.ts").CrossAppMetadata;
   /** M-A-3 T11: owning Agent, role, task kind, handoff inputs and rework lineage of a team step. */
   team?: StepTeam;

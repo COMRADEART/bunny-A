@@ -190,3 +190,23 @@ test("the owner's words are searched, not the files that go along", async () => 
     assert.ok(asked.includes("search_query: Save the finished mesh for the game"), asked.join("\n").slice(0, 200));
   } finally { env.cleanup(); }
 });
+
+test("forgotten notes stay gone after restart and agent notes stay outside shared chat", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "bunny-restart-"));
+  const file = join(directory, "host.sqlite");
+  let db = new HostDatabase(file);
+  try {
+    const lotus = new LotusStore(db);
+    const note = say(lotus, "Mesh", "Export GLB");
+    say(lotus, "Cedar mesh", "Private project mesh", { scope: "project:cedar" });
+    say(lotus, "Other mesh", "Confidential mesh", { scope: "agent:2" });
+    const memory = new SharedMemory(lotus, meaning);
+    assert.deepEqual(keys(await memory.find("which mesh file for a 3d model?", { here: true })), ["Mesh"]);
+    assert.ok(lotus.forget(note.id));
+    db.db.close();
+    db = new HostDatabase(file);
+    const reopened = new LotusStore(db);
+    assert.equal(reopened.list(["agent:2"]).length, 1);
+    assert.deepEqual(await new SharedMemory(reopened, meaning).find("which mesh file for a 3d model?", { here: true }), []);
+  } finally { db.db.close(); rmSync(directory, { recursive: true, force: true }); }
+});

@@ -896,6 +896,7 @@ export class MissionManager {
               );
           }
       }
+      if (current.projectId && !current.team) this.reviewProjectWrites(current, steps, false);
       this.store.replaceSteps(current.id, [...kept, ...steps]);
       const requestedScope = scopeFor(steps, current.root, current.mode, {
         localOnly: current.providerConstraints.localOnly,
@@ -938,6 +939,35 @@ export class MissionManager {
     const taken = this.store.missionsIn(MISSION_ACTIVE).filter((mission) => mission.id !== own && holdsPlace(mission.state, () => this.store.steps(mission.id))).length;
     return taken < limit ? null : `${limit === 1 ? "1 mission is" : `${limit} missions are`} already running, which is the limit`;
   }
+  // Bind a literal project write to the file reviewed by the owner. The executor is part of
+  // the plan reference. The filesystem adapter checks the same guard again before rename.
+  private reviewProjectWrites(mission: Mission, steps: MissionStep[], approving: boolean) {
+    const planned = new Map<string, string>();
+    for (const step of steps) {
+      if (step.state === "completed" || step.executor.kind !== "capability" ||
+          step.executor.action !== "filesystem.write" || step.scope.isolation !== "shared") continue;
+      const params = step.executor.params;
+      if (typeof params.path !== "string" || typeof params.content !== "string") continue;
+      const path = scopedPath(mission.root, params.path, [mission.root]);
+      if (privateHostPath(this.dataDirectory, path) || stagingPath(this.dataDirectory, path))
+        throw new CommandRefusedError("Private Host state is outside project scope.");
+      let expected = planned.get(path);
+      if (!expected) {
+        const info = statSync(path, { throwIfNoEntry: false });
+        if (info && (!info.isFile() || info.size > 1024 * 1024))
+          throw new CommandRefusedError("Project preview requires a regular file of at most 1 MiB.");
+        expected = info ? sha256(readFileSync(path)) : "absent";
+      }
+      if (approving) {
+        if (params.expectBeforeSha256 !== expected)
+          throw new CommandRefusedError("The project file changed. Create a fresh plan and review it before approving.");
+      } else if (params.expectBeforeSha256 === undefined) {
+        step.executor = { ...step.executor, params: { ...params, expectBeforeSha256: expected } };
+      }
+      planned.set(path, sha256(params.content));
+    }
+  }
+
   /** Refuses work that needs a free place. Called before anything changes; an answer to a question never needs one. */
   needPlace(own?: string): void {
     const full = this.placesFull(own);
@@ -955,6 +985,7 @@ export class MissionManager {
     // M-A-3 T9: a client that reviewed a plan binds its approval to it; a replanned scope is never approved unseen.
     if (planReference !== undefined && planReference !== this.agenticPlanReference(id))
       throw new CommandRefusedError("The plan changed after it was reviewed; review the current plan before approving.");
+    if (mission.projectId && !mission.team) this.reviewProjectWrites(mission, this.store.steps(id), true);
     // M-A-3 T11: a team execution plan is approved only by name (its exact reviewed reference), and only once every
     // step has a durable owning Agent of this Mission.
     if (mission.team) {
@@ -4770,6 +4801,24 @@ export class MissionManager {
       }
     }
   }
+  private stoppedWrite(mission: Mission, step: MissionStep): MissionStep["stoppedWrite"] {
+    if (step.executor.kind !== "capability" || step.executor.action !== "filesystem.write" ||
+        !["running", "verifying"].includes(step.state)) return;
+    const { path, content } = step.executor.params;
+    if (mission.team || step.crossApp?.inputs?.length || typeof path !== "string" || typeof content !== "string")
+      return "Write unconfirmed";
+    try {
+      const root = step.workspace ?? mission.root;
+      const target = scopedPath(root, path, [root]);
+      if (privateHostPath(this.dataDirectory, target) || stagingPath(this.dataDirectory, target))
+        return "Write unconfirmed";
+      const info = statSync(target, { throwIfNoEntry: false });
+      if (!info) return "File absent";
+      if (!info.isFile() || info.size > 1024 * 1024) return "Write unconfirmed";
+      return sha256(readFileSync(target)) === sha256(content) ? "Intended bytes present" : "File differs";
+    } catch { return "Write unconfirmed"; }
+  }
+
   async stop(id: string, by: string): Promise<MissionView> {
     const mission = this.store.mission(id);
     if (["completed", "stopped"].includes(mission.state))
@@ -4818,6 +4867,7 @@ export class MissionManager {
           );
           this.setStep(step, {
             state: "stopped",
+            stoppedWrite: this.stoppedWrite(mission, step),
             finishedAt: Date.now(),
             attempts,
             failure: { category: "user_stopped", detail: `Stopped by ${by}.` },

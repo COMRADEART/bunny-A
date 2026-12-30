@@ -34,7 +34,7 @@ export function ownFile(files: ReadonlyMap<string, string>, url: URL): { name: s
 }
 
 /** Null when no browser is available here: then nothing is known, which is not the same as "no problems". */
-export async function tryPage(files: ReadonlyMap<string, string>, signal: AbortSignal, options: { page?: string; probe?: string; play?: boolean; /** No internet at all, script libraries included. */ offline?: boolean } = {}): Promise<PageResult | null> {
+export async function tryPage(files: ReadonlyMap<string, string>, signal: AbortSignal, options: { goal?: string; page?: string; probe?: string; play?: boolean; /** No internet at all, script libraries included. */ offline?: boolean } = {}): Promise<PageResult | null> {
   const start = options.page ?? (files.has("index.html") ? "index.html" : [...files.keys()].find((name) => /\.html?$/i.test(name)));
   if (!start) return null;
   signal.throwIfAborted();
@@ -102,6 +102,8 @@ export async function tryPage(files: ReadonlyMap<string, string>, signal: AbortS
     await page.goto(`${ORIGIN}/${start}`, { waitUntil: "load", timeout: 25_000 }).catch((error: Error) => add(`The page did not load: ${clip(error.message.split("\n")[0]!, 160)}`));
     await page.waitForTimeout(800);
     if (options.play !== false) {
+      const mismatch = await gradeProblem(page, options.goal);
+      if (mismatch) add(mismatch);
       let started = "";
       const button = page.locator("button, [role=button], input[type=button], a").filter({ hasText: /start|play|begin|new game|go!?$/i }).first();
       if (await button.isVisible().catch(() => false) && await button.isEnabled().catch(() => false)) {
@@ -1214,4 +1216,74 @@ async function tryControls(page: Page, add: (problem: string) => void, events: (
     await page.waitForTimeout(300);
     await note("Opened the page again");
   }
+}
+
+/** Only unambiguous, equally weighted grade tables. Read the rendered result before controls change. */
+async function gradeProblem(page: Page, goal = ""): Promise<string | null> {
+  // Only send a numeric bound into the page. A generated page must never receive the owner's prompt.
+  const grades = /\b(?:grades?|scores?)\b/i.test(goal);
+  const maximumHint = grades ? Number(/\bout of (\d+)\b/i.exec(goal)?.[1]) || 0 : 0;
+  const read = () => page.evaluate((hint) => {
+    const body = document.body.innerText;
+    if ((!hint && !/\b(?:grades?|scores?|points?)\b/i.test(body)) || /\b(?:weight\w*|bonus|extra credit|drop lowest)\b/i.test(body)) return null;
+    const averages = [...body.matchAll(/\b(?:average|mean)(?: (?:score|grade))?\s*[:=]?\s*([\d.]+)\s*%/gi)];
+    const tables = [...document.querySelectorAll("table")].filter(t => t.checkVisibility());
+    if (averages.length > 1 || tables.length !== 1) return null;
+    const output = document.getElementById("average");
+    const percent = averages[0]?.[1] ?? (output?.checkVisibility() ? /^([\d.]+)\s*%$/.exec(output.innerText.trim())?.[1] : undefined);
+    if (!percent) return null;
+    const rows = [...tables[0]!.rows].filter(row => row.checkVisibility() && row.querySelector("td"));
+    if (rows.length < 2 || rows.length > 100) return null;
+    const scores: number[] = [];
+    let maximum = 0;
+    for (const row of rows) {
+      const fields = row.querySelectorAll<HTMLInputElement>("input[type=number]");
+      const field = fields[0];
+      if (fields.length !== 1 || !field?.checkVisibility() || !field.value || !field.validity.valid || Number(field.min) !== 0 || !(Number(field.max || hint) > 0)) return null;
+      if (maximum && Number(field.max || hint) !== maximum) return null;
+      maximum = Number(field.max || hint);
+      scores.push(field.valueAsNumber);
+    }
+    return { scores, maximum, shown: Number(percent) };
+  }, maximumHint);
+  const data = await read();
+  if (!data) return null;
+  const { scores, maximum, shown } = data;
+  const mean = () => scores.reduce((sum, value) => sum + value, 0) * 100 / (scores.length * maximum);
+  if (Math.abs(mean() - shown) > 0.51)
+    return `The grade table shows an average of ${shown}%, expected ${Number(mean().toFixed(2))}% for ${scores.length} scores out of ${maximum}. Divide the mean score by the maximum before converting to percent.`;
+
+  // Static reports and pages with a separate Save/Calculate action have different contracts.
+  if (!grades || !/\b(?:on (?:each )?input|as (?:I|you) type|in real time)\b/i.test(goal)) return null;
+  const fields = page.locator("table:visible tr:visible td input[type=number]:visible");
+  if (await fields.count() !== scores.length) return null;
+  const persists = /\b(?:persist\w*|remember|save)\b.{0,60}\breloads?\b/i.test(goal);
+  // A listener wired to only the first row gives a convincing initial result. Probe a second row
+  // independently and verify the whole vector after each edit, including earlier edits.
+  for (const [index, name] of ["first", "second"].entries()) {
+    const field = fields.nth(index);
+    if (!await field.isEditable({ timeout: 1000 }).catch(() => false)) continue;
+    const next = scores[index] === maximum ? 0 : maximum;
+    if (!await field.evaluate((input: HTMLInputElement, value) => {
+      const copy = input.cloneNode() as HTMLInputElement;
+      copy.valueAsNumber = value;
+      return copy.validity.valid;
+    }, next)) continue;
+    await field.fill(String(next), { timeout: 2000 });
+    scores[index] = next;
+    for (const reload of persists ? [false, true] : [false]) {
+      if (reload) await page.reload({ timeout: 5000 });
+      await page.waitForTimeout(450);
+      const current = await read();
+      const stage = reload ? "After reload" : "After editing the " + name + " score to " + next;
+      if (!current || current.scores.length !== scores.length || current.scores.some((score, i) => score !== scores[i]))
+        return stage + ", the grade table did not retain the edited scores. The " + name + " score should be " + next + "."
+          + (persists ? " Save each edit as it happens and restore the scores once at startup." : "");
+      if (Math.abs(mean() - current.shown) > 0.51)
+        return stage + ", the average is " + current.shown + "%, expected " + Number(mean().toFixed(2))
+          + "%. Handle the input event on every editable score. Read each current value as a number, recompute the mean and update the displayed percentage immediately."
+          + (reload ? " Recalculate after restoring the saved scores." : "");
+    }
+  }
+  return null;
 }

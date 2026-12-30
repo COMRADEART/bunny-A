@@ -96,6 +96,9 @@ output.)", which was false. It now says: "Completed on the workstation. No answe
 does not send model output to paired devices. Read the answer on Windows." Changing that privacy rule is an owner
 decision and was not made here.
 
+Update 2026-12-29: the owner decided. A paired device now gets the answers to the chats it started itself, if a local
+model without tools wrote them (`withOwnAnswers` in `device-authority.server.ts`). All other model text still stays on the workstation.
+
 ## Changed files
 
 - `android/app/src/main/java/com/routeragent/jev/ChatTurn.java` (new)

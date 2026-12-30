@@ -13,7 +13,7 @@ public final class FreeMeshSummaryTest {
         eq("Not eligible · 1 today · 100/day (Bunny ceiling) · headroom UNKNOWN", FreeMeshSummary.row("BLOCKED", "", null, 1, 100L, false), "bunny ceiling labelled");
         eq("Local · workstation · no provider quota", FreeMeshSummary.row("LOCAL", null, null, 0, null, false), "local row");
         eq("UNKNOWN", FreeMeshSummary.status("SOMETHING_NEW"), "unknown status");
-        eq("AUTO_FREE status is shown on Windows · 2 of 3 usable at zero cost · local fallback ready · today 4 requests, $0.00", FreeMeshSummary.summary(2, 3, true, 4), "summary");
+        eq("Check AUTO_FREE on your workstation · 2 of 3 usable at zero cost · local fallback ready · today 4 requests, $0.00", FreeMeshSummary.summary(2, 3, true, 4), "summary");
         System.out.println("FreeMeshSummaryTest: " + checks + " checks passed");
     }
 }

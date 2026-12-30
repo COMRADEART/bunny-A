@@ -84,3 +84,9 @@ test("prepareComposerPrompt resolves @project, @file, and @skydrive while enforc
     rmSync(outside, { recursive: true, force: true });
   }
 });
+
+test("a summary keeps uncertainty and does not invent urgency", () => {
+  const system = (input: string) => prepareComposerPrompt({ input, projects: [] }).systemPrompt;
+  assert.match(system("Summarize the meeting notes."), /Preserve uncertainty/);
+  assert.doesNotMatch(system("Draft an invitation."), /Preserve uncertainty/);
+});

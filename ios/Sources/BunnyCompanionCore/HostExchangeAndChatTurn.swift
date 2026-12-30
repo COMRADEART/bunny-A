@@ -82,6 +82,9 @@ public enum ChatTurnState: String, Equatable {
 }
 
 public struct ChatTurnRecord: Identifiable, Equatable {
+    /// The Host sends only answers of a local model to chats of this device; without one, "Completed" alone would look like a lost answer.
+    public static let noOutput = "Completed on the workstation, but its answer was not sent to this phone. Read it on your workstation."
+
     public let id: String          // operationId chosen before send
     public let prompt: String
     public let hostId: String

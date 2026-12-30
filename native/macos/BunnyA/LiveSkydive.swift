@@ -67,6 +67,7 @@ final class SkydiveHudPanel: NSPanel {
 @MainActor
 final class LiveSkydiveController: ObservableObject {
     weak var store: AppStore?
+    var displayName: String { store?.previewEnabled == true ? WorkspaceTool.assistant.rawValue : "Live Skydive" }
 
     @Published var isPanelVisible: Bool = false
     @Published var isRunning: Bool = false
@@ -349,7 +350,7 @@ final class LiveSkydiveController: ObservableObject {
             narration = "Driver's Seat Override: human mouse movement detected — Act mode paused immediately."
         default:
             statusBadge = "Stopped"
-            narration = "Live Skydive stopped."
+            narration = "\(displayName) stopped."
         }
         updateHudLayout()
         syncOverlayBoundsAndVisibility()
@@ -575,12 +576,12 @@ final class LiveSkydiveController: ObservableObject {
     func runSingleStep() async {
         guard let store else {
             statusBadge = "No Host"
-            narration = "Live Skydive is not attached to Bunny Host yet."
+            narration = "\(displayName) is not attached to Bunny Host yet."
             return
         }
         guard store.connected else {
             statusBadge = "Offline"
-            narration = "Bunny Host is offline. Start Bunny Host to use Live Skydive."
+            narration = "Bunny Host is offline. Start Bunny Host to use \(displayName)."
             return
         }
         guard !isRunning else { return }
@@ -649,7 +650,7 @@ final class LiveSkydiveController: ObservableObject {
         let measuredMs = Int(Date().timeIntervalSince(startedAt) * 1000.0)
         guard res.ok else {
             statusBadge = "Error"
-            narration = "Skydive step failed: \(res.error ?? "unknown error")"
+            narration = "\(displayName) step failed: \(res.error ?? "unknown error")"
             isContinuousLoop = false
             return
         }
@@ -1437,7 +1438,7 @@ struct SkydiveFloatingHudView: View {
                         .foregroundColor(BunnyPalette.glow)
                         .shadow(color: BunnyPalette.glow.opacity(0.75), radius: 4)
                 }
-                Text("Skydive")
+                Text(controller.store?.previewEnabled == true ? controller.displayName : "Skydive")
                     .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                     .tracking(0.6)
                     .foregroundColor(BunnyPalette.text)
@@ -1549,7 +1550,7 @@ struct SkydiveFloatingHudView: View {
                     .overlay(Circle().strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
             }
             .buttonStyle(.plain)
-            .help("Hide Live Skydive HUD (Control+Space to reopen)")
+            .help("Hide \(controller.displayName) (Control+Space to reopen)")
         }
     }
 
@@ -1733,7 +1734,7 @@ struct SkydiveFloatingHudView: View {
 
     private var promptBar: some View {
         HStack(spacing: 7) {
-            TextField("Tell Skydive what to show or do… (Enter)", text: $controller.promptDraft)
+            TextField(controller.store?.previewEnabled == true ? "What should Quick assistant show or do?" : "Tell Skydive what to show or do… (Enter)", text: $controller.promptDraft)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12.5))
                 .foregroundColor(BunnyPalette.text)

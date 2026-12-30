@@ -73,7 +73,7 @@ final class HostExchange {
      */
     static Failure refusal(int status, String code, String message, long retryAfterMs, String operationId) {
         boolean command = operationId != null;
-        if (status == 401) return new Failure(Failure.AUTH, "This phone's access ended (revoked, expired or replaced). Pair it again from Windows.", code, 0);
+        if (status == 401) return new Failure(Failure.AUTH, "This phone's access ended (revoked, expired or replaced). Pair it again from your workstation.", code, 0);
         if (status == 429) return new Failure(Failure.RATE_LIMITED, "The workstation asked this phone to slow down.", code, Math.max(1000, retryAfterMs));
         if ("HOST_IDENTITY_CHANGED".equals(code)) return new Failure(Failure.IDENTITY, "A different workstation answered. Nothing was changed; pair again if this is expected.", code, 0);
         if (command && ("FAILED".equals(code) || "HOST_UNAVAILABLE".equals(code))) return new Failure(Failure.FAILED, PARTLY_APPLIED, code, 0, operationId);

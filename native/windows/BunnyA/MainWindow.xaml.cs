@@ -395,7 +395,7 @@ public partial class MainWindow : Window
             var model = task.Json("model");
             var isStep = task.JsonObj("mission").ValueKind == JsonValueKind.Object;
             var row = new TaskRow(id, isStep ? $"[Step] {title}" : title, state.ToUpperInvariant(), Model: $"{provider} · {model}", Error: task.Json("error"),
-                CanCancel: state is "queued" or "routing" or "waiting_for_approval" or "running", Kind: "orch");
+                CanCancel: state is "queued" or "routing" or "waiting_for_approval" or "running", Kind: "orch", Lifecycle: WorkLifecycle.Find(root, "task", id));
             (state is "completed" or "failed" or "stopped" ? historyTasks : activeTasks).Add(row);
 
             // Mission children are released through their Mission's own approval, never as a bare task launch.
@@ -433,7 +433,7 @@ public partial class MainWindow : Window
                 CanPause: coordinatorId != null && AgentStarted(coordinator)
                     && cState is "PLANNING" or "RUNNING" or "VERIFYING" or "WAITING_FOR_DEPENDENCY" or "WAITING_FOR_USER",
                 CanResume: cState == "PAUSED",
-                Kind: "mission", CoordinatorId: coordinatorId,
+                Kind: "mission", CoordinatorId: coordinatorId, Lifecycle: WorkLifecycle.Find(root, "mission", mId),
                 CanStartTeam: cState == "CREATED" && !AgentStarted(coordinator));
             (mState is "completed" or "failed" or "stopped" ? historyTasks : activeTasks).Add(row);
 
@@ -1438,6 +1438,7 @@ public partial class MainWindow : Window
                 null, result.Json("summary") ?? s.Json("objective"), verified);
         }).ToList();
         MissionStepsHeader.Text = $"Steps of “{row.Title}” — states as the Host reports them" + (row.Progress is { } p ? $" ({p})" : "");
+        if (row.Lifecycle is { } history) MissionStepsHeader.Text += "\n" + history.Trail;
         MissionStepsList.ItemsSource = steps;
     }
 
@@ -2056,7 +2057,7 @@ public partial class MainWindow : Window
     {
         if (TaskHistoryList.SelectedItem is not TaskRow row) { historyDetailKey = null; HistoryDetailText.Text = "Select an item to see its Host record."; return; }
         // Refreshes rebind the list every few seconds; refetch only when the selection or its Host state changed.
-        var key = $"{row.Kind}|{row.Id}|{row.State}|{row.Progress}";
+        var key = $"{row.Kind}|{row.Id}|{row.State}|{row.Progress}|{row.Lifecycle?.Trail}";
         if (key == historyDetailKey) return;
         historyDetailKey = key;
         string text;
@@ -2073,7 +2074,8 @@ public partial class MainWindow : Window
         catch (HostException ex) { text = $"The Host record is unavailable: {ex.Message}"; historyDetailKey = null; }
         catch (OperationCanceledException) { return; }
         // A newer selection may have rendered while this one was loading.
-        if (historyDetailKey == key) HistoryDetailText.Text = text;
+        if (historyDetailKey == key)
+            HistoryDetailText.Text = row.Lifecycle is { } history ? $"{history.Trail}\n\n{text}" : text;
     }
 
     private string MissionDetail(JsonElement data)

@@ -3,10 +3,17 @@
 For version 2.4.1 on Mac and Windows. What Bunny is and how to build it is in the [README](../README.md); what is still
 open is in [BUNNY_A_TODO.md](../BUNNY_A_TODO.md).
 
-Everything runs on your computer, through the Bunny Host (`127.0.0.1:43119`) and local Ollama models. A cloud model is used only
-after you add a key for it and allow it.
+The Bunny Host (`127.0.0.1:43119`) runs on your computer. **Local only** keeps model requests on your computer and blocks web research. Hosted models can use a key or a signed-in account, including a Claude subscription. On Mac, **Search the web** sends the question and selected parts to Claude. See [Privacy](../PRIVACY.md) for what is shared.
 
 ---
+
+## Optional Mac project layout
+
+Try **View → Preview project layout**. The same menu returns to the original layout. **Projects** contains Folders, Results, All files and History. **Results** lists Mission outputs. Open is available for verified results with an owning project. The Host rechecks the file before displaying its text. **All files** opens the local SkyDrive vault, including files outside a project.
+
+From any section, open **Work** (⌘3) or **Approvals** (⌘5). If several jobs are active, choose the one you want from **Stop**. Press ⌘K and search for either the original or current tool name. Press Return on an exact match. **Quick assistant** opens Live Skydive. **Model briefing** uses SkyDive to summarize a topic without checking web sources. Use **Research** for answers checked against web sources.
+
+**Draft a project update** fills in editable example notes in a blank chat and focuses the message. Press **⌘L** from any section to return to the message editor. Choose a project, check the notes and select **Draft Mission** to prepare a proposal. You can review it before running anything.
 
 ## Keyboard shortcuts (Mac)
 
@@ -20,6 +27,9 @@ after you add a key for it and allow it.
 | **`↑` / `↓`** (empty composer) | Recall previous / next prompt |
 | **`⌘1` to `⌘7`** | Switch sections: Chat (`⌘1`), Automations (`⌘2`), Tasks & Agents (`⌘3`), SkyDrive (`⌘4`), Approvals (`⌘5`), Memory (`⌘6`), Settings (`⌘7`) |
 | **`⌘,`** | Open **Settings** |
+| **`⌘K`** | Show and focus sidebar search |
+| **`⌘L`** | Focus the message editor in Chat |
+| **`⌥⌘.`** | Choose work to stop in the preview. Escape cancels |
 | **`⌘N`** | Start a **New chat** |
 | **`⌘\`** | Show or hide the left sidebar |
 | **`⌥⌘I`** | Show or hide the **Activity** inspector in Chat |
@@ -39,12 +49,12 @@ Toggle the left sidebar anytime with the sidebar button or **`⌘\`**.
 - **New chat (`⌘N`):** Starts a fresh conversation while keeping previous chats saved.
 - **Search chats:** Filters saved chats live by title and message text.
 - **Top-level navigation:** Jump directly to **Chat (`⌘1`)**, **Automations (`⌘2`)** (with an active count badge), **Tasks & Agents (`⌘3`)**, **SkyDrive (`⌘4`)**, **Approvals (`⌘5`)** (with a pending count badge), **Memory (`⌘6`)**, and **Settings (`⌘,` or `⌘7`)**.
-- **Projects:** Click any registered project to jump straight into Chat with that project selected.
-- **Recent chats:** Grouped into **Today**, **Yesterday**, and **Earlier**, with inline delete confirmation.
+- **Projects:** Selecting another project saves the current conversation and opens a separate chat. Wait for an active reply to finish or press Stop before switching.
+- **Recent chats:** Reopen a saved chat to return to its project, draft, attachments and task settings. Reopening a chat never turns off Local only. On a normal quit, Bunny saves the active draft and restores it on launch. Older chats without a saved project open unassigned.
 - **Activity inspector (`⌥⌘I`):** Chat stays centered and uncluttered by default. Toggle **Activity** in the top bar (or press **`⌥⌘I`**) whenever you want the right-hand activity panel open.
 
 ### Execution Modes (Pills above the input box)
-- **`Auto`** (default) — Just type. Bunny answers a question, offers to look it up on the web when it needs sources (see [Research](#research-answers-with-checked-sources)), or prepares work as a **Mission**; work never runs before you approve it. A model on this Mac decides, never a cloud model. A button under the newest message goes the other way: **Make it a Mission** or **Just answer**. A follow-up such as "make it blue" takes your last question and its answer along, and the card says so.
+- **`Auto`** (default) — Just type. Bunny answers a question, offers to look it up on the web when it needs sources (see [Research](#research-answers-with-checked-sources)), or prepares work as a **Mission**; work never runs before you approve it. Simple requests use local rules. A model on this Mac handles ambiguous requests when available. Use **Research**, **Make it a Mission** or **Just answer** under the latest reply or pending proposal. A correction keeps your original project and attachments. Research uses the question without attaching your files. If Local only was on for the original request or is on now, the correction stays local. To allow web research for a previously local question, start a fresh request with Local only off. A follow-up such as "make it blue" takes your last question and its answer along, and the card says so.
 - **`Ask`** — Fast multi-turn local streaming answers with rich Markdown, headings, lists, and syntax code blocks (each code block has **Copy** and **Save to SkyDrive** buttons).
 - **`Plan`** — Generates a structured architecture & step-by-step plan (`Goal`, `Architecture & Files`, `Step-by-Step Plan`, `Verification & Risks`) without touching files. When finished, click **Turn Plan into Mission** or **Save Plan to SkyDrive**.
 - **`Build`** — Drafts a structured autonomous **Mission** targeting a registered project. Expand **Task Spec** to add **Acceptance Criteria** and a **Verify Command** (e.g., `npm test`). An inline live Mission card appears directly in Chat.
@@ -82,7 +92,7 @@ Type `/` in the input box to see them.
 ### Model & Reasoning Controls
 - **Model Picker:** Leave on **`Auto (Host Router)`** (picks `qwen3.5:9b` automatically) or choose any installed chat model. Embedding-only models (`nomic-embed-text`) are automatically filtered out.
 - **`Deep Think` checkbox:** Unchecked = instant streaming (~0.5–3 s). Checked = enables Qwen3/3.5 hidden reasoning and renders a collapsible **Reasoning Trace** card above the final answer.
-- **`Local only` checkbox:** Keeps all requests strictly offline on your machine.
+- **`Local only` checkbox:** Keeps model requests on your computer and blocks web research. Other features, such as paired devices and connected services, have separate controls.
 
 ### Tokens used
 The total for today is next to the **Send** button; hold the pointer over it to see what used them. Each answer, goal and security round shows its own
@@ -186,7 +196,7 @@ Ask in **Auto** for something that needs sources ("Compare SQLite and PouchDB fo
 
 **Just answer** skips the search: the answer then comes from the model's memory. **Stop** ends everything at once. One research runs at a time, for at most ten minutes.
 
-What leaves this Mac: the question and its parts, to Claude and from there to the web search. With **Local only**, or when everything has to stay on this Mac, nothing is looked up, and the answer says that it has no sources. An earlier answer that used a private note is never used to split a question.
+After you choose **Search the web**, Claude receives your question and selected parts. Search terms go to the web. Bunny opens source pages to verify quotes and sends the checked passages to Claude to write the summary. File attachments stay here. Text pasted into the question is included. With **Local only**, or when everything has to stay on this Mac, nothing is looked up, and the answer says that it has no sources. An earlier answer that used a private note is never used to split a question.
 
 A checked quote stands on its page. That does not mean that the page is right, so look at who wrote it.
 
@@ -229,7 +239,7 @@ Open **Tasks & Agents (`⌘3`)** to supervise autonomous work:
 
 ## Approvals (`⌘5`)
 
-Consequential actions (launching a Mission plan, writing/promoting files, running external tools, or cloud model calls) **never run silently** — they pause in **Approvals (`⌘5`)**.
+Review Mission plans and pending actions in **Approvals (`⌘5`)**. The Mac research card has its own approval button, **Search the web**. It authorizes the selected searches and the final Claude summary.
 
 1. Select a pending item to inspect its exact scope, target digest/SHA-256, and diff.
 2. For persistent-task actions, click **Inspect** first to load the Host's exact grant details.
@@ -334,6 +344,13 @@ Open **Tasks & Agents (`⌘3`) → NOCA** (or type **`/noca <goal>`** in Chat) t
 
 A paired phone can follow work, chat, browse SkyDrive and stop things. Starting Missions, changing settings and security rounds
 stay on your computer.
+
+The answer to a chat you started on a phone also appears on that phone, when a model stored on your computer wrote it. The answers to your
+chats on the computer, to chats of other phones and to research stay on the computer. A paired phone can follow and stop those too, but it does not see
+what was asked in them. It does see the names of your Missions with
+their steps and agents, and of goals, schedules and monitors. A phone can
+approve its own requests only; you can approve all of them on the computer. Each phone sees the SkyDives it started itself, also in the
+SkyDive folder of SkyDrive. It does not see the Goals folder. The rest of SkyDrive is shared with every paired phone. After you pair a phone again it no longer shows its earlier answers.
 
 - **Any phone, nothing to install:** build the phone page once with `npm run companion:build`, start it with `npm run companion`, and give it a
   private address, for example with Tailscale. Then open that address on the phone and enter the one-time code from **Settings → Pairing**.

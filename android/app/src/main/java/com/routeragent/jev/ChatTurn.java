@@ -17,9 +17,9 @@ final class ChatTurn {
     enum State { PREPARING, ACKNOWLEDGED, RUNNING, COMPLETED, ENDED, REFUSED, NOT_SENT, FAILED, OUTCOME_UNKNOWN, RECONCILED }
 
     static final long TRACK_LIMIT_MS = 10 * 60_000;
-    static final String GONE_TEXT = "The workstation restarted or changed after this message, so its outcome can no longer be confirmed from the phone. Check Tasks here or on Windows.";
-    /** The Host's device projection (publicTask) withholds model output, so an empty field is not an empty answer. */
-    static final String NO_OUTPUT = "Completed on the workstation. No answer text reached this phone: the Host does not send model output to paired devices. Read the answer on Windows.";
+    static final String GONE_TEXT = "The workstation restarted or changed after this message, so its outcome can no longer be confirmed from the phone. Check Tasks here or on your workstation.";
+    /** The Host sends only answers of a local model to chats of this phone, so an empty field is not an empty answer. */
+    static final String NO_OUTPUT = "Completed on the workstation, but its answer was not sent to this phone. Read it on your workstation.";
     static final String UNKNOWN_TEXT = "This message may have reached the workstation and may be running. It was not sent again. Check the workstation before sending it again.";
 
     final long id;
@@ -109,7 +109,7 @@ final class ChatTurn {
         else if ("failed".equals(hostState)) { state = State.ENDED; detail = "Failed: " + (error == null || error.isEmpty() ? "the task failed." : error); }
         else if ("stopped".equals(hostState)) { state = State.ENDED; detail = "Stopped."; }
         else if (now - since > TRACK_LIMIT_MS) { state = State.ENDED; detail = "No result after " + elapsed + " s. It is still on the workstation and was not stopped."; }
-        else if ("waiting_for_approval".equals(hostState)) { state = State.RUNNING; detail = "Waiting for approval on Windows."; }
+        else if ("waiting_for_approval".equals(hostState)) { state = State.RUNNING; detail = "Waiting for approval on your workstation."; }
         else if ("running".equals(hostState)) { state = State.RUNNING; detail = "Generating (" + elapsed + " s)…"; }
         else { state = State.RUNNING; detail = "Workstation state: " + hostState.replace('_', ' ') + "…"; }
     }
@@ -139,7 +139,7 @@ final class ChatTurn {
             case OUTCOME_UNKNOWN:
                 return UNKNOWN_TEXT + (detail == null ? "" : "\n" + detail)
                         + (released ? "\nYou chose to continue without confirmation; this message may still have run." : "");
-            case RECONCILED: return "The workstation confirms it applied this message but did not identify its task, so no answer is shown. Check Tasks here or on Windows.";
+            case RECONCILED: return "The workstation confirms it applied this message but did not identify its task, so no answer is shown. Check Tasks here or on your workstation.";
             default: return detail == null ? "" : detail;
         }
     }

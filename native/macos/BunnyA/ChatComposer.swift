@@ -264,7 +264,7 @@ struct CodeBlockCard: View {
                 Button {
                     Task { await store.saveCodeBlockToSkyDrive(code: code, language: language) }
                 } label: {
-                    Label("SkyDrive", systemImage: "externaldrive.badge.plus")
+                    Label(store.previewEnabled ? "Files" : "SkyDrive", systemImage: "externaldrive.badge.plus")
                         .font(.system(size: 10.5, weight: .medium))
                 }
                 .buttonStyle(.borderless)
@@ -331,7 +331,7 @@ struct MissionButtons: View {
                 Button("Try again") { Task { await store.tryAgain(mission: id) } }.buttonStyle(GlassPrimaryButtonStyle())
             }
             if MissionWords.canStop(mission) {
-                Button("Stop") { Task { await store.stopMission(id) } }.tint(BunnyPalette.negative)
+                Button(store.stopStatus("mission.stop:" + id) ?? "Stop") { Task { await store.stopMission(id) } }.disabled(store.stopStatus("mission.stop:" + id) == "Stopping…").tint(BunnyPalette.negative)
             }
         }.disabled(store.missionBusy != nil)
     }
@@ -408,7 +408,7 @@ struct InlineMissionCard: View {
     }
 }
 
-/// Under the newest message only: what Bunny took a request for, and one tap for the other way.
+/// Corrections for the newest Auto reply or unapproved proposal.
 struct OtherWay: View {
     let message: ChatMessage
     @ObservedObject var store: AppStore
@@ -423,15 +423,14 @@ struct OtherWay: View {
     var body: some View {
         if let need = message.decided, message.asked != nil, open {
             HStack(spacing: 8) {
-                Text(need == .answer ? "Answered here. Should it be done instead?" : "Did you only want an answer?")
-                    .font(.system(size: 11.5))
-                    .foregroundColor(BunnyPalette.muted)
                 Button(need == .answer ? "Make it a Mission" : "Just answer") {
-                    Task { if need == .answer { await store.makeMission(from: message) } else { await store.justAnswer(message) } }
+                    Task { await store.correct(message, to: need == .answer ? .work : .answer) }
                 }
-                .buttonStyle(GlassSecondaryButtonStyle())
-                .controlSize(.small)
+                Button("Research") { Task { await store.correct(message, to: .research) } }
+                    .help("Prepare a search. You review the questions before anything goes to Claude.")
             }
+            .buttonStyle(GlassSecondaryButtonStyle())
+            .controlSize(.small)
             .padding(.top, 2)
         }
     }
@@ -464,7 +463,8 @@ struct InlineSkyDiveCard: View {
 
     var body: some View {
         let live = store.skyDiveDives.first(where: { jsonStr($0, "id") == diveId })
-        let topic = live.map { jsonStr($0, "topic", default: "SkyDive") } ?? "SkyDive \(diveId.prefix(8))"
+        let name = store.modeName(.skydive)
+        let topic = live.map { jsonStr($0, "topic", default: name) } ?? "\(name) \(diveId.prefix(8))"
         let status = live.map { jsonStr($0, "status", default: "running") } ?? "running"
         let alt = live.map { jsonInt($0, "altitude", default: 30000) } ?? 30000
         let doneTracks = live.map { jsonInt($0, "completedTracks") } ?? 0
@@ -485,7 +485,7 @@ struct InlineSkyDiveCard: View {
                     .foregroundColor(BunnyPalette.muted)
             }
             Spacer()
-            Button("Open Dossier") {
+            Button(store.previewEnabled ? "Open briefing" : "Open Dossier") {
                 store.tasksSubTab = .skydive
                 store.selectedTab = .tasks
                 Task { await store.loadSkyDiveDetail(diveId) }
@@ -687,6 +687,7 @@ final class BunnyComposerNSTextView: NSTextView {
 
 struct ComposerTextView: NSViewRepresentable {
     @Binding var text: String
+    @Binding var focusDraft: Bool
     let placeholder: String
     let onSubmit: () -> Void
     let browsingHistory: Bool
@@ -717,6 +718,7 @@ struct ComposerTextView: NSViewRepresentable {
 
         let tv = BunnyComposerNSTextView(frame: .zero)
         tv.delegate = context.coordinator
+        tv.setAccessibilityLabel("Message")
         tv.isRichText = false
         tv.isEditable = true
         tv.isSelectable = true
@@ -726,7 +728,7 @@ struct ComposerTextView: NSViewRepresentable {
         tv.isAutomaticTextReplacementEnabled = false
         tv.drawsBackground = false
         tv.font = NSFont.systemFont(ofSize: 13)
-        tv.textColor = NSColor(calibratedRed: 0.93, green: 0.95, blue: 0.98, alpha: 1.0)
+        tv.textColor = NSColor(BunnyPalette.text)
         tv.insertionPointColor = NSColor(calibratedRed: 0.36, green: 0.43, blue: 1.0, alpha: 1.0)
         tv.textContainerInset = NSSize(width: 6, height: 8)
         tv.isVerticallyResizable = true
@@ -751,6 +753,15 @@ struct ComposerTextView: NSViewRepresentable {
         tv.onSubmit = onSubmit
         tv.onHistoryOlder = onHistoryOlder
         tv.onHistoryNewer = onHistoryNewer
+        tv.setAccessibilityHelp(placeholder)
+        if focusDraft {
+            // Defer until SwiftUI has mounted the AppKit editor and applied any new draft.
+            DispatchQueue.main.async { [weak tv] in
+                guard focusDraft else { return }
+                focusDraft = false
+                if let tv { tv.window?.makeFirstResponder(tv) }
+            }
+        }
         if tv.string != text {
             context.coordinator.isUpdating = true
             tv.string = text
@@ -819,7 +830,7 @@ struct ChatScreen: View {
         VStack(spacing: 0) {
             AdaptiveToolbar(spacing: 8) {
                 HStack(spacing: 8) {
-                    if store.config.sidebarCollapsed {
+                    if store.config.sidebarCollapsed && !store.previewEnabled {
                         Button {
                             store.toggleSidebar()
                         } label: {
@@ -896,7 +907,7 @@ struct ChatScreen: View {
                         HStack(spacing: 6) {
                             Image(systemName: "sidebar.trailing")
                                 .font(.system(size: 12, weight: .medium))
-                            Text("Activity")
+                            Text(store.previewEnabled ? "Details" : "Activity")
                                 .font(.system(size: 12, weight: store.config.inspectorOpen ? .semibold : .medium))
                             if activityNeedsAttention {
                                 Circle()
@@ -920,8 +931,8 @@ struct ChatScreen: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .help(store.config.inspectorOpen ? "Hide activity ⌥⌘I" : "Show activity ⌥⌘I")
-                    .accessibilityLabel(store.config.inspectorOpen ? "Hide activity inspector" : "Show activity inspector")
+                    .help(store.previewEnabled ? "Toggle work details ⌥⌘I" : (store.config.inspectorOpen ? "Hide activity ⌥⌘I" : "Show activity ⌥⌘I"))
+                    .accessibilityLabel(store.previewEnabled ? "Toggle work details" : (store.config.inspectorOpen ? "Hide activity inspector" : "Show activity inspector"))
                     .accessibilityAddTraits(store.config.inspectorOpen ? .isSelected : [])
                 }
             }
@@ -937,8 +948,13 @@ struct ChatScreen: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
                         if store.chatMessages.isEmpty {
-                            OrbitWelcome(compact: compact)
-                                .containerRelativeFrame(.vertical, alignment: .center)
+                            if store.previewEnabled {
+                                FirstSession(store: store, compact: compact)
+                                    .frame(minHeight: compact ? 0 : 274)
+                            } else {
+                                OrbitWelcome(compact: compact)
+                                    .containerRelativeFrame(.vertical, alignment: .center)
+                            }
                         }
                         ForEach(store.chatMessages) { msg in
                             messageRow(msg)
@@ -974,13 +990,19 @@ struct ChatScreen: View {
                     mentionPaletteView(mentionMatches)
                 }
 
+                if store.unsavedChat {
+                    HStack {
+                        Text("Unsaved chat. Keep this window open and check free disk space.")
+                        Button("Retry save") { _ = store.saveCurrentChat() }
+                    }.font(.callout)
+                }
                 // Claude Code / Codex Multi-Line Composer
                 composerPanel
-                if store.chatMessages.isEmpty && !compact && store.chatDraft.isEmpty {
+                if !store.previewEnabled && store.chatMessages.isEmpty && !compact && store.chatDraft.isEmpty {
                     HStack(spacing: 22) {
                         suggestion("Plan a release", "list.bullet.clipboard", .plan, "/plan Plan the next release")
                         suggestion("Review code", "chevron.left.forwardslash.chevron.right", .ask, "/review ")
-                        suggestion("Research sync", "telescope", .skydive, "/skydive Compare offline sync strategies")
+                        suggestion(store.previewEnabled ? "Brief me on sync" : "Research sync", "telescope", .skydive, "/skydive Compare offline sync strategies")
                     }
                     .padding(.vertical, 4)
                 }
@@ -1018,7 +1040,7 @@ struct ChatScreen: View {
                     .font(.system(size: 11.5, weight: .bold))
                     .foregroundColor(msg.isUser ? BunnyPalette.glow : BunnyPalette.positive)
 
-                StatusBadgePill(text: msg.mode.label.uppercased(), color: msg.mode.accentColor)
+                StatusBadgePill(text: store.modeName(msg.mode).uppercased(), color: msg.mode.accentColor)
 
                 if !msg.meta.isEmpty {
                     Text(msg.meta)
@@ -1027,6 +1049,10 @@ struct ChatScreen: View {
                 }
                 if msg.isStreaming {
                     ThinkingOrbView(state: msg.thinking.isEmpty ? .composing : .solving, size: .compact20)
+                    TimelineView(.periodic(from: .now, by: 1)) { tick in
+                        let seconds = max(0, Int(tick.date.timeIntervalSince(msg.timestamp)))
+                        Text("\(seconds) s").monospacedDigit().font(.caption).accessibilityLabel("\(seconds) seconds elapsed")
+                    }
                 }
                 Spacer()
                 if !msg.text.isEmpty {
@@ -1110,7 +1136,7 @@ struct ChatScreen: View {
                     MarkdownMessageView(text: msg.text, store: store)
                 }
             } else if msg.isStreaming {
-                Text(msg.thinking.isEmpty ? "Generating response…" : "Finalizing answer…")
+                Text(msg.thinking.isEmpty ? "Waiting for a response…" : "Thinking…")
                     .font(.system(size: 12.5))
                     .foregroundColor(BunnyPalette.muted)
             }
@@ -1129,7 +1155,7 @@ struct ChatScreen: View {
                     Button {
                         Task { await store.saveCodeBlockToSkyDrive(code: msg.text, language: "md") }
                     } label: {
-                        Label("Save Plan to SkyDrive", systemImage: "externaldrive.badge.plus")
+                        Label(store.previewEnabled ? "Save plan to Files" : "Save Plan to SkyDrive", systemImage: "externaldrive.badge.plus")
                             .font(.system(size: 11.5))
                     }
                     .buttonStyle(GlassSecondaryButtonStyle())
@@ -1144,11 +1170,26 @@ struct ChatScreen: View {
             if let did = msg.linkedSkyDiveId {
                 InlineSkyDiveCard(diveId: did, store: store)
             }
+            if let notes = msg.notesUsed, !notes.isEmpty {
+                DisclosureGroup("Notes used · \(notes.count)") {
+                    ForEach(notes) { note in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(verbatim: note.key + (note.inherited ? " · from chat history" : "")).bold()
+                            Text(verbatim: "\(note.origin) · \(note.audience)").foregroundColor(BunnyPalette.muted)
+                            NoteExclusionButton(store: store, id: note.id)
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
+                    }
+                    Text("Access shown at answer time. Edit or forget notes in Memory.").foregroundColor(BunnyPalette.muted)
+                }.font(.system(size: 12))
+            }
             if let note = msg.note { Text(note).font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted).fixedSize(horizontal: false, vertical: true) }
             if msg.linkedResearchId != nil {
                 InlineResearchCard(message: msg, newest: store.chatMessages.last?.id == msg.id && !store.chatSending, store: store)
             }
             if store.chatMessages.last?.id == msg.id && !msg.isStreaming && !store.chatSending {
+                if msg.retryableReply == true {
+                    Button("Retry in composer") { store.restoreFailedQuestion(msg) }.disabled(!store.chatDraft.isEmpty)
+                }
                 OtherWay(message: msg, store: store)
                 ForEach(store.chatSuggestions.map { (id: jsonStr($0, "id"), row: $0) }, id: \.id) { SuggestionRow(suggestion: $0.row, store: store) }
             }
@@ -1318,7 +1359,7 @@ struct ChatScreen: View {
                             .font(.system(size: 11.5, weight: .bold, design: .monospaced))
                             .foregroundColor(BunnyPalette.glow)
                             .frame(width: 195, alignment: .leading)
-                        Text(item.desc)
+                        Text(store.previewEnabled && item.id == "/skydive" ? "Model briefing without web sources" : item.desc)
                             .font(.system(size: 11.5))
                             .foregroundColor(BunnyPalette.muted)
                         Spacer()
@@ -1422,7 +1463,7 @@ struct ChatScreen: View {
                             HStack(spacing: 4) {
                                 Image(systemName: mode.icon)
                                     .font(.system(size: 10.5, weight: .semibold))
-                                Text(mode.label)
+                                Text(store.modeName(mode))
                                     .font(.system(size: 11.5, weight: active ? .semibold : .medium))
                             }
                         }
@@ -1432,7 +1473,7 @@ struct ChatScreen: View {
             } trailing: {
                 HStack(spacing: 6) {
                     // Workspace Project Picker
-                    Picker("Workspace", selection: $store.composerProjectId) {
+                    Picker("Workspace", selection: Binding(get: { store.composerProjectId }, set: { store.openProjectInChat($0) })) {
                         Text("No Project").tag("")
                         ForEach(Array(store.projects.enumerated()), id: \.offset) { _, p in
                             let pid = jsonStr(p, "id")
@@ -1457,9 +1498,9 @@ struct ChatScreen: View {
                                 }
                             }
                         }
-                        Section("Bunny SkyDrive Files") {
+                        Section(store.previewEnabled ? "Files" : "Bunny SkyDrive Files") {
                             if store.composerCatalogSkyDriveFiles.isEmpty {
-                                Button("Refresh SkyDrive list") { Task { await store.loadComposerCatalog() } }
+                                Button(store.previewEnabled ? "Refresh files" : "Refresh SkyDrive list") { Task { await store.loadComposerCatalog() } }
                             } else {
                                 ForEach(store.composerCatalogSkyDriveFiles.prefix(15), id: \.self) { f in
                                     Button("@skydrive:\(f)") {
@@ -1497,6 +1538,15 @@ struct ChatScreen: View {
             }
 
             // Row 2: Active Attachment Chips
+            if !store.fileChoices.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(store.fileChoices.count == 1 ? "Use this file again?" : "Which file should I use?").font(.headline)
+                    ForEach(store.fileChoices, id: \.self) { file in
+                        Button(file) { store.chooseChatFile(file) }
+                    }
+                    Button("Cancel") { store.fileChoices = [] }
+                }.controlSize(.small)
+            }
             if !store.composerAttachments.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -1544,7 +1594,8 @@ struct ChatScreen: View {
                         store.chatDraft = $0
                         store.composerHistoryIndex = -1
                     }),
-                    placeholder: store.composerMode.placeholder,
+                    focusDraft: $store.focusDraft,
+                    placeholder: store.draftPlaceholder,
                     onSubmit: { triggerSend() },
                     browsingHistory: store.composerHistoryIndex >= 0,
                     onHistoryOlder: { store.recallComposerHistory(older: true) },
@@ -1554,12 +1605,13 @@ struct ChatScreen: View {
                 .insetGlassWell(cornerRadius: 10)
 
                 if store.chatDraft.isEmpty {
-                    Text(store.composerMode.placeholder)
+                    Text(store.draftPlaceholder)
                         .font(.system(size: 12.5))
                         .foregroundColor(BunnyPalette.subtle)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
                         .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
             }
 
@@ -1610,10 +1662,10 @@ struct ChatScreen: View {
                         .help(TokenWords.rows(today).map { "\($0.name): \($0.used)" }.joined(separator: "\n"))
                 }
 
-                if !jsonBool(store.voiceState, "open") && store.chatMessages.isEmpty {
+                if !store.previewEnabled && !jsonBool(store.voiceState, "open") && store.chatMessages.isEmpty {
                     voiceButton
                 }
-                if store.chatSending || store.activeStoppableItem != nil {
+                if !store.previewEnabled && (store.chatSending || store.activeStoppableItem != nil) {
                     Button {
                         Task { await store.stopActive() }
                     } label: {
@@ -1626,7 +1678,7 @@ struct ChatScreen: View {
                 Button {
                     triggerSend()
                 } label: {
-                    Label(store.composerMode.actionTitle, systemImage: store.composerMode.icon)
+                    Label(store.previewEnabled && store.composerMode == .skydive ? "Start briefing" : store.composerMode.actionTitle, systemImage: store.composerMode.icon)
                         .font(.system(size: 12, weight: .semibold))
                 }
                 .buttonStyle(GlassPrimaryButtonStyle(tint: store.composerMode.accentColor))
@@ -1722,7 +1774,8 @@ private struct OrbitWelcome: View {
             .frame(height: compact ? 110 : 180)
             Text("What are we building?")
                 .font(.system(size: compact ? 25 : 36, weight: .semibold)).tracking(-1)
-            Text("Just type. Bunny answers, researches, or prepares the work for you.")
+            Text("Local only keeps model requests on this Mac. Web research uses Claude after you approve it.")
+                .multilineTextAlignment(.center)
                 .font(.system(size: 14)).foregroundColor(BunnyPalette.muted)
         }
         .frame(maxWidth: .infinity)

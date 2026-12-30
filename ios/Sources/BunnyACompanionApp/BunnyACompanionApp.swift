@@ -34,6 +34,7 @@ struct BunnyACompanionApp: App {
                 store.handleIncomingURL(url)
             }
             .onChange(of: scenePhase) { newPhase in
+                store.isInForeground = newPhase == .active
                 if newPhase == .active {
                     store.startPolling()
                 } else {

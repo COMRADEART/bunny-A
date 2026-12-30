@@ -1,3 +1,4 @@
+import { reportCalculation } from "./report-calculation.ts";
 import { TokenGauge } from "./token-count.ts";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -29,7 +30,7 @@ export type GoalRun = {
   createdAt: number; updatedAt: number; finishedAt: number | null;
 };
 /** Trouble that passes by itself, unlike a model that is not installed. */
-const isOutage = (error: unknown) => /fetch failed|ECONN|socket|terminated|HTTP 5\d\d|system memory|sent nothing|stopped in the middle/i.test(error instanceof Error ? `${error.message} ${String((error as { cause?: unknown }).cause ?? "")}` : String(error));
+const isOutage = (error: unknown) => /fetch failed|ECONN|socket|terminated|HTTP 5\d\d|system memory|ran out of memory|sent nothing|stopped in the middle/i.test(error instanceof Error ? `${error.message} ${String((error as { cause?: unknown }).cause ?? "")}` : String(error));
 export type GoalMessage = { role: "system" | "user" | "assistant"; content: string };
 export type GoalChat = (request: { model: string | null; messages: GoalMessage[]; schema?: object; maxTokens: number; signal: AbortSignal; temperature?: number }) => Promise<{ text: string; truncated: boolean; outputTokens: number; /** What the model counted for the prompt, when it says so. */ promptTokens?: number; /** It got stuck repeating itself and was stopped. */ looped?: boolean; model: string }>;
 /** What a call is for. Different models are good at different jobs. */
@@ -46,7 +47,7 @@ export type GoalDeps = {
   contextTokens: (model: string | null, signal: AbortSignal) => Promise<number>;
   files: GoalFiles;
   /** Opens the page and uses it: the errors found, and what each action showed. Null when that is not possible here. */
-  tryPage?: (files: ReadonlyMap<string, string>, signal: AbortSignal) => Promise<{ problems: string[]; log: string[] } | null>;
+  tryPage?: (files: ReadonlyMap<string, string>, signal: AbortSignal, options: { goal: string }) => Promise<{ problems: string[]; log: string[] } | null>;
   /** What the owner told Bunny to remember and fits the goal, as a finished block for the model that will read it. Empty when nothing fits. */
   memory?: (about: string, model: string | null, signal: AbortSignal) => Promise<string>;
   /** The best measured model for a job, leaving out ones that just failed at it. Only asked when the owner chose none. */
@@ -62,6 +63,20 @@ export type GoalDeps = {
 };
 
 const SEED = "from-chat.md";
+
+function shortDocument(run: GoalRun) {
+  return /\b(?:one[- ]page|summary|summari[sz]e|recap|briefing|short (?:markdown )?report)\b/i.test(run.goal)
+    && /(?:\.(?:md|txt)\b|\b(?:meeting notes|memo|document|written report)\b)/i.test(run.goal);
+}
+
+// A request for one page of notes can otherwise be interpreted as a web page.
+// Only enforce Markdown for a named output, never for the input notes alone.
+function markdownUpdate(run: GoalRun, files: ReadonlyMap<string, string>) {
+  return files.has(SEED) && shortDocument(run)
+    && /\.md\b/i.test(run.goal.replace(/from-chat\.md\b/gi, ""))
+    && !/(?:\bhtml?\b|\.(?:txt|pdf|docx?|rtf|csv|json)\b)/i.test([run.goal, ...run.guidance].join(" "));
+}
+
 const USAGE = "how the page behaves"; // counted with the browser errors
 /** The owner's notes take at most this many characters, and at most this part of the room. */
 const MEMORY_CHARS = 1_500, MEMORY_SHARE = 0.15, MEMORY_MS = 3_000;
@@ -527,6 +542,9 @@ export function mergeOutput(files: ReadonlyMap<string, string>, output: Pick<Goa
   const take = (raw: string, make: (current: string | undefined) => string) => {
     try {
       const name = fileName(raw);
+      // Models sometimes echo their input alongside the output. Preserve the original
+      // bytes even for normalized paths and case-insensitive filesystems.
+      if (files.has(SEED) && name.toLowerCase() === SEED) return;
       const current = pending.get(name) ?? files.get(name);
       const next = make(current);
       if (next.length > GOAL_LIMITS.fileChars) throw new Error(`${name} is too large; split it.`);
@@ -564,7 +582,7 @@ export class GoalEngine {
   private active: { id: string; controller: AbortController; done: Promise<void> } | null = null;
   private closing = false;
   /** The last page tried, so unchanged files are not tried twice. */
-  private tried: { key: string; result: { problems: string[]; log: string[] } | null } | null = null;
+  private tried: { key: string; runId: string; repairRequested?: boolean; result: { problems: string[]; log: string[] } | null } | null = null;
   /** The page a repair was last ordered for, by what it did in use. */
   private judged: string | null = null;
 
@@ -636,6 +654,7 @@ export class GoalEngine {
   resume(id: string): GoalRun {
     const run = this.get(id);
     if (["running", "queued"].includes(run.status)) return run;
+    if (this.tried?.runId === id) this.tried = null;
     if (run.activeMs >= run.limitMs) run.limitMs = run.activeMs + GOAL_LIMITS.hours * 3_600_000;
     if (run.round >= GOAL_LIMITS.rounds) run.round = 0;
     if (run.steps.length >= GOAL_LIMITS.steps) run.steps = [...run.steps.filter((step) => step.state !== "pending").slice(-10), ...run.steps.filter((step) => step.state === "pending")];
@@ -706,13 +725,16 @@ export class GoalEngine {
   }
 
   private async work(run: GoalRun, signal: AbortSignal) {
+    // A resume starts a new attempt. Within one attempt, do not chase renamed
+    // fixes for a report we already tried to repair in exactly this state.
+    const reviewedReports = new Set<string>();
     for (;;) {
       signal.throwIfAborted();
       if (run.activeMs >= run.limitMs) throw new Error(`The time limit of ${run.limitMs < 3_600_000 ? `${Math.round(run.limitMs / 60_000)} minutes` : `${Math.round(run.limitMs / 3_600_000)} hours`} was reached. Continue to give it more.`);
       const next = run.steps.find((step) => step.state === "pending");
       if (!run.steps.some((step) => !step.title.startsWith("Your note: "))) await this.plan(run, signal);
       else if (next) await this.step(run, next, signal);
-      else if (await this.review(run, signal)) return;
+      else if (await this.review(run, signal, reviewedReports)) return;
     }
   }
 
@@ -720,10 +742,10 @@ export class GoalEngine {
     return run.model ?? this.deps.pickModel?.(role, avoid) ?? null;
   }
   /** Uses the page as its owner would. Null when there is no complete page yet, or no browser. */
-  private async pageProblems(files: ReadonlyMap<string, string>, signal: AbortSignal): Promise<string[] | null> {
+  private async pageProblems(run: GoalRun, files: ReadonlyMap<string, string>, signal: AbortSignal): Promise<string[] | null> {
     if (!this.deps.tryPage || ![...files.keys()].some((name) => /\.html?$/i.test(name)) || missingReferences(files).length) return null;
-    const key = createHash("sha256").update(JSON.stringify([...files].sort(([a], [b]) => (a < b ? -1 : 1)))).digest("hex");
-    if (this.tried?.key !== key) this.tried = { key, result: await this.deps.tryPage(files, signal) };
+    const key = createHash("sha256").update(run.id).update(JSON.stringify([...files].sort(([a], [b]) => (a < b ? -1 : 1)))).digest("hex");
+    if (this.tried?.key !== key) this.tried = { key, runId: run.id, result: await this.deps.tryPage(files, signal, { goal: run.goal }) };
     return this.tried.result?.problems ?? null;
   }
   private ownFiles(run: GoalRun) { const files = this.contents(run); files.delete(SEED); return files; }
@@ -865,7 +887,7 @@ export class GoalEngine {
       const output = await this.askChanges(run, model, fit((chars) => `${this.brief(run, memory, chars - ask.length, [list.name])}\n\n${ask}`), signal, reply).catch((error: unknown) => { if (error instanceof NoAnswer) return null; throw error; });
       signal.throwIfAborted();
       const problems = output ? (await this.apply(run, output, false, true, text)).problems : ["no answer"];
-      const broken = output && !problems.length && (await this.pageProblems(this.ownFiles(run), signal))?.length && !(await this.pageProblems(before, signal))?.length;
+      const broken = output && !problems.length && (await this.pageProblems(run, this.ownFiles(run), signal))?.length && !(await this.pageProblems(run, before, signal))?.length;
       if (broken) for (const [name, content] of before) this.deps.files.write(`${run.folder}/${name}`, content);
       const now = new Set(entryNames(this.ownFiles(run).get(list.name) ?? "")), got = part.filter((name) => now.has(name));
       failed = got.length ? 0 : failed + 1;
@@ -887,7 +909,20 @@ export class GoalEngine {
   private brief(run: GoalRun, memory: string, room: number, first: readonly string[], withSeed = false, about = "", drafts: ReadonlyMap<string, string> = new Map()): string {
     const files = new Map([...this.contents(run), ...drafts]);
     const steps = run.steps.slice(-24).map((step) => `[${step.state}] ${step.title}`).join("\n");
-    const top = `GOAL:\n${run.goal}`, rest = [
+    const format = markdownUpdate(run, files) ? "\nWrite .md output as Markdown. Follow the requested structure and labels exactly. Include only the requested content. Do not generate a web page." : "";
+    const source = files.has(SEED) ? "\nfrom-chat.md is read-only. Write results to separate output files." : "";
+    const calculation = reportCalculation([run.goal, ...run.guidance].join("\n"), files.get(SEED));
+    const result = calculation ? "\nChecked result for " + calculation.target + ". Write this line exactly: " + calculation.expected : "";
+    const livePage = /\b(?:page|html|website|form|table)\b/i.test(run.goal)
+      && /\b(?:on (?:each )?input|as (?:I|you) type|in real time)\b/i.test(run.goal)
+      && /\b(?:scores?|grades?|totals?|averages?|mean|calculat\w*)\b/i.test(run.goal)
+      && !/\b(?:read.only|static|do not|don't|explain only)\b/i.test(run.goal);
+    const behavior = livePage
+      ? "\nWire the input event on every editable field. Compute the displayed result from current numeric field values on every edit and at startup."
+        + (/\b(?:persist\w*|remember|save)\b.{0,60}\breloads?\b/i.test(run.goal)
+          ? " Restore stored values once before the initial calculation. Save new values on input." : "")
+      : "";
+    const top = `GOAL:\n${run.goal}${format}${source}${result}${behavior}`, rest = [
       run.guidance.length ? `THE OWNER ADDED:\n${run.guidance.map((note) => `- ${note}`).join("\n")}` : "",
       steps ? `PLAN:\n${steps}` : "",
       run.notes ? `NOTES FROM EARLIER STEPS:\n${run.notes}` : "",
@@ -896,12 +931,18 @@ export class GoalEngine {
     // Notes stand only where the goal fits whole and the plan keeps its place. Without any, nothing here changes.
     const limit = Math.floor(room * 0.6), notes = fitMemory(memory, Math.min(MEMORY_CHARS, Math.floor(room * MEMORY_SHARE), limit - top.length - 4 - Math.min(rest.length, Math.floor(limit * 0.3))));
     let text = notes ? `${top}\n\n${notes}\n\n${fitText(rest, limit - top.length - notes.length - 4)}` : fitText(`${top}\n\n${rest}`, limit), left = room - text.length;
-    const names = [...new Set([...first.filter((name) => files.has(name)), ...files.keys()])].filter((name) => name !== SEED || withSeed || first.includes(SEED));
+    // A plan usually names only the output. Keep short source notes for writing and review,
+    // after the working files and only when the whole note still fits.
+    const names = [...new Set([...first.filter((name) => files.has(name)), ...files.keys()])];
+    if (!withSeed && !first.includes(SEED) && files.has(SEED)) {
+      names.splice(names.indexOf(SEED), 1);
+      if (files.get(SEED)!.length <= Math.min(4000, room * 0.2)) names.push(SEED);
+    }
     for (const name of names) {
       const body = files.get(name)!;
       if (left < 400) break;
       // A file this step works on is shown even if only in part; others only when they fit.
-      if (body.length + 60 > left && !first.includes(name) && name !== SEED) continue;
+      if (body.length + 60 > left && !first.includes(name) && !(name === SEED && withSeed)) continue;
       const part = `\n\n--- ${name} ---\n${fitCode(body, left - 60, about)}`;
       text += part; left -= part.length;
     }
@@ -920,7 +961,9 @@ export class GoalEngine {
     this.update(run, "goal.planning", `Planning: ${clip(run.goal, 80)}`);
     const model = this.modelFor(run, "plan");
     const { reply, fit } = await this.window(model, signal), memory = await this.recall(run, model, signal);
-    const task = `Plan the work as 3 to ${GOAL_LIMITS.stepsPerPlan} steps that each produce something complete. The first steps make a small version that works; later steps extend it. Split the work into several files of at most about 300 lines each, because one step can only see and write a limited amount. Name the files each step creates or changes.`;
+    const task = shortDocument(run) && this.contents(run).has(SEED)
+      ? "Plan a single writing step for a short document when possible. Use from-chat.md as the source. Preserve decisions and unresolved questions. Name only the requested output files. Do not invent missing details or add unrelated work."
+      : `Plan the work as 3 to ${GOAL_LIMITS.stepsPerPlan} steps that each produce something complete. The first steps make a small version that works; later steps extend it. Split the work into several files of at most about 300 lines each, because one step can only see and write a limited amount. Name the files each step creates or changes.`;
     const answer = await this.askJson<{ steps?: unknown }>(run, model, fit((chars) => `${this.brief(run, memory, chars - task.length, [], true)}\n\nTASK:\n${task}`), signal, Math.min(reply, 4000), PLAN_SCHEMA, (value) => this.toSteps(value.steps).length > 0);
     const steps = this.toSteps(answer.steps);
     run.steps = [...steps, ...run.steps];
@@ -941,7 +984,7 @@ export class GoalEngine {
         listed = true;
         feedback = `\n\nThese entries are already added for this step: ${grown.join(", ")}. Add no more entries. Do only what else this step asks for. If there is nothing else, reply with an empty list of changes.`;
       }
-      const before = this.ownFiles(run), worked = (await this.pageProblems(before, signal))?.length === 0;
+      const before = this.ownFiles(run), worked = (await this.pageProblems(run, before, signal))?.length === 0;
       const first = this.modelFor(run, "code");
       let memory = "", asked: string | null | undefined;
       for (let attempt = 0; attempt <= GOAL_LIMITS.repairs; attempt++) {
@@ -983,7 +1026,7 @@ export class GoalEngine {
         if (!problems.length) {
           run.activity = `Trying it out: ${step.title}`;
           this.update(run, "goal.trying", run.activity);
-          problems = (await this.pageProblems(this.ownFiles(run), signal)) ?? [];
+          problems = (await this.pageProblems(run, this.ownFiles(run), signal)) ?? [];
           // The file an error is in must be in view for the repair.
           for (const problem of problems) { const name = /\((\S+) line \d+/.exec(problem)?.[1]; if (name) step.files = [name, ...step.files.filter((item) => item !== name)]; }
         }
@@ -992,7 +1035,7 @@ export class GoalEngine {
         this.update(run, "goal.fixing", `${step.title}: ${clip(problems[0]!.split("\n")[0]!, 160)}`);
         feedback = `\n\nYour last attempt has these problems. Fix them completely:\n${problems.slice(0, 8).map((problem) => `- ${problem}`).join("\n")}`;
       }
-      if (problems.length && worked && (await this.pageProblems(this.ownFiles(run), signal))?.length) {
+      if (problems.length && worked && (await this.pageProblems(run, this.ownFiles(run), signal))?.length) {
         // A page that worked stays working: this step's changes are undone (SkyDrive keeps them as versions).
         for (const [name, content] of before) this.deps.files.write(`${run.folder}/${name}`, content);
         problems.unshift("Undone, because the page worked before this step and not after it.");
@@ -1005,6 +1048,22 @@ export class GoalEngine {
   }
   private async apply(run: GoalRun, output: GoalOutput, mayBeEmpty = false, allOrNothing = false, step = "", shown?: string, drafts = new Map<string, string>()): Promise<{ changed: string[]; problems: string[] }> {
     const files = this.contents(run), { pending, problems } = mergeOutput(new Map([...files, ...drafts]), output);
+    const calculation = reportCalculation([run.goal, ...run.guidance].join("\n"), files.get(SEED));
+    if (calculation && pending.has(calculation.target)) {
+      const problem = calculation.problem(pending.get(calculation.target));
+      if (problem) {
+        pending.delete(calculation.target);
+        problems.push(problem);
+      }
+    }
+    if (markdownUpdate(run, files)) {
+      for (const [name, content] of pending) {
+        if (/\.md$/i.test(name) && /^\s*(?:<!doctype\s+html\b|<html\b)/i.test(content)) {
+          pending.delete(name);
+          problems.push(name + " needs Markdown headings and lists. Replace the entire HTML page with the requested document.");
+        }
+      }
+    }
     if (output.open) problems.push("The reply ended inside a block. Use smaller files or EDIT blocks.");
     // In a check, where changing nothing is fine, such a change was lost without a word.
     for (const name of output.unread ?? []) problems.push(`The change to ${name} could not be read, so it was not saved. Write the lines --- FIND --- and --- REPLACE --- exactly like that.`);
@@ -1093,34 +1152,57 @@ export class GoalEngine {
     return { id: randomUUID(), title: clip(`Repair: ${wrong[0]!.expected}`, 120), detail: `The page was used in a real browser and did not do what the goal asks:\n${wrong.map((check) => `- ${log[check.line - 1]}\n  expected: ${clip(String(check.expected), 300)}\n  happened: ${clip(String(check.happened), 300)}`).join("\n")}\nFind the cause in the code and correct it. If the code already does this correctly, reply with the NOTES block only.`, files: [...this.ownFiles(run).keys()].slice(0, 8), state: "pending", note: null, check: true };
   }
   /** True when the goal is met. Otherwise the missing work has become new steps. */
-  private async review(run: GoalRun, signal: AbortSignal): Promise<boolean> {
+  private async review(run: GoalRun, signal: AbortSignal, reviewedReports: Set<string>): Promise<boolean> {
     run.activity = "Checking the result against the goal";
     this.update(run, "goal.review", `Reviewing: ${clip(run.goal, 80)}`);
-    const files = this.ownFiles(run);
+    const files = this.contents(run), needsMarkdown = markdownUpdate(run, files);
+    const calculation = reportCalculation([run.goal, ...run.guidance].join("\n"), files.get(SEED));
+    files.delete(SEED);
     const last = run.round >= GOAL_LIMITS.rounds || run.steps.length >= GOAL_LIMITS.steps;
-    const broken = (await this.pageProblems(files, signal)) ?? [];
+    const broken = (await this.pageProblems(run, files, signal)) ?? [];
     if (broken.length) { // a page that does not work comes before everything else
       const key = broken[0]!.replace(/ line \d+/g, ""), tries = (run.fixes ??= {})[key] ?? 0;
-      if (last || tries >= 3) throw new Error(`Paused: the page still does not work after several repairs. ${broken[0]}`);
+      // The cache key covers the whole page. If a full repair step left every byte
+      // unchanged, another identical repair would only repeat the same browser error.
+      if (last || tries >= 3 || this.tried?.repairRequested) throw new Error(`Paused: the page still does not work after several repairs. ${broken[0]}`);
+      if (this.tried) this.tried.repairRequested = true;
       run.fixes[key] = tries + 1;
       run.round++;
-      run.steps.push({ id: randomUUID(), title: clip(`Repair: ${broken[0]}`, 120), detail: `The page was opened in a real browser, its start button and keys were pressed, and this went wrong:\n${broken.map((item) => `- ${item}`).join("\n")}\nFind the cause and correct it, in every file it touches.`, files: [...files.keys()].slice(0, 8), state: "pending", note: null });
+      run.steps.push({ id: randomUUID(), title: clip(`Repair: ${broken[0]}`, 120), detail: `The browser check observed these problems on the page:\n${broken.map((item) => `- ${item}`).join("\n")}\nFind the cause and correct it, in every file it touches.`, files: [...files.keys()].slice(0, 8), state: "pending", note: null });
       this.update(run, "goal.repair", clip(`The page does not work yet: ${broken[0]}`, 160));
       return false;
     }
     if (this.addChecks(run, files)) return false; // exact findings first: the model's own list of wishes can use up the whole run
     const certain = missingReferences(files);
+    const problem = calculation?.problem(files.get(calculation.target));
+    if (problem) certain.push(problem);
+    if (needsMarkdown && ![...files.keys()].some(name => /\.md$/i.test(name))) {
+      certain.push("The requested Markdown document is missing.");
+    }
     for (const [name, content] of files) certain.push(...(await checkFile(name, content)));
     const model = this.modelFor(run, "review");
     const { reply, fit } = await this.window(model, signal), memory = await this.recall(run, model, signal);
-    const task = `TASK:\nCheck the files above strictly against the goal, as the owner would. ${certain.length ? `These problems are certain:\n${certain.slice(0, 12).map((item) => `- ${item}`).join("\n")}\n` : ""}Set complete to true only if everything asked for is there, works together and is finished well. Otherwise list 1 to 6 steps that fix the most important gaps, naming the files. In summary, say in at most 3 sentences what exists now and what is missing.`;
-    const answer = await this.askJson<{ complete?: unknown; summary?: unknown; steps?: unknown }>(run, model, fit((chars) => `${this.brief(run, memory, chars - task.length, [])}\n\n${task}`), signal, Math.min(reply, 3000), REVIEW_SCHEMA, (value) => typeof value.complete === "boolean");
+    const report = needsMarkdown && calculation;
+    const scope = report
+      ? (problem ? "" : 'The result line in ' + report.target + ' is verified: "' + report.expected + '". ') +
+        "Check the requested headings, original data and remaining explicit requirements. Do not request extra explanations, styling, files or another calculation unless required by the goal. If complete, return no steps. Otherwise give one concrete correction for the missing requirement."
+      : "Otherwise list 1 to 6 steps that fix the most important gaps, naming the files.";
+    const task = `TASK:\nCheck the files above strictly against the goal, as the owner would. ${certain.length ? `These problems are certain:\n${certain.slice(0, 12).map((item) => `- ${item}`).join("\n")}\n` : ""}Set complete to true only if everything asked for is there, works together and is finished well. ${scope} In summary, say in at most 3 sentences what exists now and what is missing.`;
+    const answer = await this.askJson<{ complete?: unknown; summary?: unknown; steps?: unknown }>(run, model, fit((chars) => `${this.brief(run, memory, chars - task.length, [])}\n\n${task}`), signal, Math.min(reply, report ? 600 : 3000), REVIEW_SCHEMA, (value) => typeof value.complete === "boolean");
     const summary = clip(typeof answer.summary === "string" ? answer.summary.trim() : "", 800);
     // Work already done twice under the same name is not worth a third time, nor a fourth time in other words ("every hero" is never reached), and looking again is what this review does.
     const proposed = this.toSteps(answer.steps).slice(0, 6);
     const done = (step: GoalStep, same: (a: string, b: string) => boolean) => run.steps.filter((old) => old.state === "done" && same(old.title, step.title)).length;
     let steps = proposed.filter((step) => !onlyLooks(step.title) && done(step, sameWork) < 2 && done(step, sameAim) < 3);
-    const complete = !certain.length && (answer.complete === true || (proposed.length > 0 && !steps.length));
+    const complete = !certain.length && (answer.complete === true || (!report && proposed.length > 0 && !steps.length));
+    if (report && !complete) {
+      // Preserve any owner note that arrived while the reviewer was thinking.
+      if (run.steps.some(step => step.state === "pending")) return false;
+      const state = createHash("sha256").update(JSON.stringify([run.guidance, [...files].sort(([a], [b]) => a.localeCompare(b))])).digest("hex");
+      if (reviewedReports.has(state)) throw new Error("Paused: the report is unchanged after a correction. Check the saved files or add a note to continue.");
+      reviewedReports.add(state);
+      steps = steps.slice(0, 1);
+    }
     if (!complete && !steps.length) steps = this.toSteps([{ title: "Fix remaining problems", detail: certain.join("\n") || `Finish what is missing: ${summary}`, files: [...files.keys()].slice(0, 4) }]);
     if (!complete && last) throw new Error(`Paused after ${GOAL_LIMITS.rounds} rounds of improvement. ${certain[0] ?? summary}`);
     run.round++;

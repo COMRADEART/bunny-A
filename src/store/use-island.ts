@@ -22,6 +22,8 @@ import {
   initialConnection,
   isMutating,
   reconcileCaption,
+  stopResolution,
+  mayRetryStop,
   type Connection,
   type ConnectionEvent,
   type Uncertain,
@@ -169,6 +171,7 @@ type Island = Preferences & {
   audit: { at: number; line: string }[];
   events: HostEvent[];
   activities: PublicActivity[];
+  workHistory: import("@/lib/bunny-host/work-lifecycle").WorkRecord[];
   hostInstanceId: string | null;
   snapshotRevision: number;
   syncStatus: string | null;
@@ -848,6 +851,7 @@ export const useIsland = create<Island>((set, get) => {
       devices: snapshot.devices ?? [],
       events: reconciled.events,
       activities: reconciled.activities,
+      workHistory: reconciled.workHistory,
       hostInstanceId: reconciled.instanceId,
       snapshotRevision: reconciled.revision,
       syncStatus: reconciled.gap
@@ -985,6 +989,7 @@ export const useIsland = create<Island>((set, get) => {
       projects: [],
       events: [],
       activities: [],
+      workHistory: [],
       audit: [],
       devices: [],
       providerList: [],
@@ -1023,9 +1028,10 @@ export const useIsland = create<Island>((set, get) => {
   const reconcile = async (row: Uncertain) => {
     if (reconciling.has(row.operationId)) return;
     reconciling.add(row.operationId);
-    if (!get().uncertain.some((item) => item.operationId === row.operationId))
+    if (!get().uncertain.some((item) => item.operationId === row.operationId)) {
       set({ uncertain: [...get().uncertain, row] });
-    get().note(commandCaption({ code: "OUTCOME_UNKNOWN", message: "", outcome: "unknown" }));
+      get().note(commandCaption({ code: "OUTCOME_UNKNOWN", message: "", outcome: "unknown" }));
+    }
     try {
       for (let attempt = 1; attempt <= 6; attempt++) {
         if (!get().uncertain.some((item) => item.operationId === row.operationId)) return;
@@ -1035,9 +1041,32 @@ export const useIsland = create<Island>((set, get) => {
           return forget(row.operationId, "This device must pair again.");
         if (current.host === "online" && current.connection.state !== "host-changed") {
           const sameEpoch = !!row.epoch && current.hostIdentity?.epoch === row.epoch;
+          const stopping = ["stop", "mission.stop", "agent.stop"].includes(row.action);
+          const allowStopRetry = () => {
+            const state = current.tasks.find(t => t.id === row.targetId)?.state;
+            if (mayRetryStop(row, current.hostIdentity?.hostId, state) && !row.retryStop) {
+              set({ uncertain: get().uncertain.map(item => item === row ? { ...row, retryStop: true } : item) });
+              current.note("Stop unconfirmed. The task is still active. You can retry Stop.");
+            }
+          };
+          if (stopping) {
+            const raw = row.action === "stop" ? current.tasks : row.action === "mission.stop"
+              ? current.missions?.missions : current.agents?.agents;
+            const state = raw?.find(item => item.id === row.targetId)?.state;
+            const outcome = stopResolution(row.action, row.targetId, current.workHistory, state);
+            if (outcome) return forget(row.operationId, outcome);
+            if (!sameEpoch) {
+              allowStopRetry();
+              return;
+            }
+          }
           if (!sameEpoch) return forget(row.operationId, reconcileCaption("unknown", false));
           const status = await command("operation.status", { operationId: row.operationId });
           const data = status?.data as { state?: string; error?: string | null } | undefined;
+          if (stopping && (data?.state === "applied" || data?.state === "unknown")) {
+            if (data.state === "unknown") allowStopRetry();
+            return;
+          }
           if (data?.state && data.state !== "in_progress")
             return forget(row.operationId, reconcileCaption(data.state, true, data.error));
         }
@@ -1074,14 +1103,15 @@ export const useIsland = create<Island>((set, get) => {
       else before.note(caption);
       return null;
     }
-    if (
-      targetId &&
-      (before.pending[targetId] || before.uncertain.some((row) => row.targetId === targetId))
-    ) {
+    const prior = targetId ? before.uncertain.find(row => row.targetId === targetId) : undefined;
+    const retry = prior?.retryStop && action === "stop" &&
+      mayRetryStop(prior, before.hostIdentity?.hostId, before.tasks.find(t => t.id === targetId)?.state);
+    if (targetId && (before.pending[targetId] || (prior && !retry))) {
       before.note("Bunny is still confirming the previous action on this item.");
       return null;
     }
-    const operationId = mutating ? newOperationId() : undefined;
+    const operationId = retry ? prior.operationId : mutating ? newOperationId() : undefined;
+    if (retry) set({ uncertain: before.uncertain.filter(item => item !== prior) });
     const generation = accessGeneration;
     const identity = before.hostIdentity;
     const expect =
@@ -1132,6 +1162,7 @@ export const useIsland = create<Island>((set, get) => {
         action,
         targetId,
         since: Date.now(),
+        hostId: identity?.hostId,
         epoch: identity?.epoch ?? null,
       });
       return null;
@@ -1242,6 +1273,7 @@ export const useIsland = create<Island>((set, get) => {
     submitting: false,
     events: [],
     activities: [],
+    workHistory: [],
     hostInstanceId: null,
     snapshotRevision: 0,
     syncStatus: null,

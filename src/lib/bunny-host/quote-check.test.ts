@@ -131,17 +131,18 @@ test("Bunny reads the text a visitor sees, in its own browser, without cookies, 
     if (req.url !== "/") { res.writeHead(404); return res.end("gone, and that is the whole page"); }
     cookies.push(req.headers.cookie);
     res.writeHead(200, { "content-type": "text/html", "set-cookie": "seen=1; Max-Age=9999" });
-    res.end(`<title>Late page</title><p style="display:none">hidden orders for robots on this page</p><p id="a"></p><script>setTimeout(()=>{document.getElementById("a").textContent="This text arrives a little later."},300)</script>`);
+    res.end(`<title>Late page</title><meta property="article:modified_time" content="2026-11-01"><meta property="article:published_time" content="2025-02-03"><p style="display:none">hidden orders for robots on this page</p><p id="a"></p><script>setTimeout(()=>{document.getElementById("a").textContent="This text arrives a little later."},300)</script>`);
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
   const signal = AbortSignal.timeout(50_000);
   const reader = pageReader({ allowLoopback: true }), strict = pageReader();
   try {
-    let page: { title: string; text: string };
+    let page: { title: string; text: string; published?: string };
     try { page = await reader.read(url, signal); }
     catch (error) { if (/No browser could be launched|Cannot find package/.test(String(error))) return t.skip("no browser on this computer"); throw error; }
     assert.equal(page.title, "Late page");
+    assert.equal(page.published, "2025-02-03");
     assert.match(page.text, /This text arrives a little later\./);
     assert.doesNotMatch(page.text, /hidden orders/);
     await reader.close();

@@ -300,11 +300,23 @@ public final class CompanionClient: NSObject, URLSessionTaskDelegate {
 
     public func revoke(session paired: PairedSession) async throws {
         let req = try makeRequest(origin: paired.origin, path: "api/bunny-pair", method: "DELETE", token: paired.token)
-        let (data, resp) = try await self.session.data(for: req)
-        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              let bodyObj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              (bodyObj["signedOut"] as? Bool) == true,
-              (bodyObj["revoked"] as? Bool) == true else {
+        let (data, resp): (Data, URLResponse)
+        do {
+            (data, resp) = try await self.session.data(for: req)
+        } catch is URLError {
+            throw HostFailure(kind: .network, message: "The workstation could not be reached.")
+        }
+        try Self.confirmRevocation(status: (resp as? HTTPURLResponse)?.statusCode ?? 0, body: data)
+    }
+
+    /// Returns only when the workstation confirmed the revocation. A credential it no longer accepts is an `.auth` failure:
+    /// directly as 401, or from the workstation's page as `hostStatus` 401.
+    public static func confirmRevocation(status: Int, body: Data) throws {
+        let answer = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+        if status == 401 || ((200..<300).contains(status) && (answer["hostStatus"] as? Int) == 401) {
+            throw HostFailure.classifyRefusal(status: 401, code: nil, message: nil, retryAfterMs: 0, operationId: nil)
+        }
+        guard (200..<300).contains(status), (answer["signedOut"] as? Bool) == true, (answer["revoked"] as? Bool) == true else {
             throw HostFailure(kind: .protocolError, message: "Workstation did not confirm revocation.")
         }
     }

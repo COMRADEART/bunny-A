@@ -1,13 +1,17 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { CommandRefusedError } from "./failure.server.ts";
 import type { ActionManifest, RiskClass } from "../bunny-missions/types.ts";
 import type { HostSnapshot, SnapshotViewer } from "./contracts.ts";
 import type { OrchTask } from "../orch/types.ts";
+import type { LiveSkydiveSessionState } from "./live-skydive.server.ts";
+import type { NocaSnapshot } from "./noca/types.ts";
 import type { ProjectDetail } from "./project-types.ts";
 import { connectionDeviceView } from "./connections.ts";
 import { publicTask } from "./presentation.ts";
 import { isRemoteOllamaTag } from "../orch/exec.server.ts";
+import { redactSecrets } from "./ma4/action-broker.server.ts";
 
 /**
  * M-A-3 T9: the Host-side authority for paired devices. A paired device is a thin remote client of
@@ -36,6 +40,41 @@ export const TOOL_FREE_PROVIDERS: ReadonlySet<string> = new Set(["ollama"]);
 export function deviceMayLaunch(task: Pick<OrchTask, "provider" | "model">, remoteModels: readonly string[] = []) {
   const model = task.model ?? "";
   return TOOL_FREE_PROVIDERS.has(task.provider) && !!model && !isRemoteOllamaTag({ name: model }) && !remoteModels.includes(model);
+}
+/** The newest answers a device gets with every state, and how much of each: the state is read again every few seconds. */
+export const DEVICE_ANSWERS = 10;
+export const DEVICE_ANSWER_LENGTH = 20_000;
+/**
+ * Owner decision of 2026-12-29: a paired device may read the answers to the chats it started itself, and no other model
+ * text. The Host stamps `submittedBy` from the authenticated device, so no request can claim another one's chat. Only
+ * finished text of a local model without tools counts: research, missions, spoken turns and agents that work on files
+ * keep theirs on the workstation. A device that is paired again is a new device and does not get its earlier answers.
+ */
+export function deviceMayReadAnswer(task: OrchTask, principal: Pick<DevicePrincipal, "id">, localModels: readonly string[]) {
+  return task.submittedBy?.deviceId === principal.id && task.state === "completed" && !!task.output.trim()
+    && !task.mission && !task.tools && task.routingPrompt === undefined && deviceMayLaunch(task) && localModels.includes(task.model ?? "");
+}
+/** The models Ollama itself lists as stored here ("busy" is a reached Ollama at work), or null while it gives no list. */
+export function modelsStoredHere(providers: HostSnapshot["providers"]): string[] | null {
+  const ollama = providers.find((provider) => provider.id === "ollama");
+  return ollama?.availability === "ready" || ollama?.availability === "busy" ? (ollama.models ?? []).filter((model) => !ollama.remoteModels?.includes(model)) : null;
+}
+/** The list from before the restart; none when the file is missing or damaged. */
+export function readStoredModels(file: string): string[] {
+  try {
+    const list: unknown = JSON.parse(readFileSync(file, "utf8"));
+    return Array.isArray(list) ? list.filter((model): model is string => typeof model === "string") : [];
+  } catch { return []; }
+}
+/** Puts those answers back into a projection that has lost all model text. */
+export function withOwnAnswers(view: HostSnapshot, tasks: readonly OrchTask[], principal: Pick<DevicePrincipal, "id">, localModels: readonly string[]): HostSnapshot {
+  const answers = new Map(tasks.filter((task) => deviceMayReadAnswer(task, principal, localModels))
+    .sort((a, b) => b.createdAt - a.createdAt).slice(0, DEVICE_ANSWERS)
+    .map((task) => {
+      const text = hidePaths(redactSecrets(task.output));
+      return [task.id, text.length > DEVICE_ANSWER_LENGTH ? `${text.slice(0, DEVICE_ANSWER_LENGTH)}…\n\nThe rest is on your workstation.` : text];
+    }));
+  return { ...view, tasks: view.tasks.map((task) => (answers.has(task.id) ? { ...task, output: answers.get(task.id)! } : task)) };
 }
 export const APPROVAL_ON_HOST = "Approval required on Windows Host.";
 
@@ -446,6 +485,7 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
     freeMesh: snapshot.freeMesh
       ? { ...snapshot.freeMesh, config: { cloudflareAccountId: null, vendorConcurrency: snapshot.freeMesh.config.vendorConcurrency }, localRuntimes: snapshot.freeMesh.localRuntimes.map((r) => ({ ...r, baseUrl: "[loopback runtime on the Windows Host]" })) }
       : undefined,
+    noca: snapshot.noca ? nocaForDevice(snapshot.noca) : undefined,
     // Agent boxes run code on the workstation; devices neither see nor drive them.
     boxes: undefined,
     // Goals belong to the workstation: devices neither see nor steer them.
@@ -463,7 +503,7 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
       .map((device) => ({ ...device, expiresAt: principal.expiresAt, lastSeenAt: presence.lastSeen(principal.id) })),
     tasks: tasks
       .filter((task) => kept.has(task.id))
-      .map((task) => deviceTask(task)),
+      .map((task) => taskFor(task, principal.id)),
     providers: snapshot.providers.map((provider) => ({
       ...provider,
       executable: null,
@@ -493,17 +533,7 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
         }
       : snapshot.agents,
     // MA4-S2-T1: codes and states reach the phone; free-text failure details (which may quote executor errors) stay on the PC.
-    persistentTasks: snapshot.persistentTasks
-      ? {
-          ...snapshot.persistentTasks,
-          readOnly: snapshot.persistentTasks.readOnly ? "Task storage needs review on the Windows Host." : null,
-          tasks: snapshot.persistentTasks.tasks.map((task) => task.corrupt
-            ? { ...task, detail: "Review this task on the Windows Host." }
-            : { ...task, failure: task.failure ? { code: task.failure.code, detail: "Details are retained on the Windows Host." } : null,
-                // MA4-S2-T2: the phone learns that an action waits and what kind it is; names, paths and subjects stay on the PC.
-                pendingAction: task.pendingAction ? { ...task.pendingAction, target: task.pendingAction.connector, summary: `A ${task.pendingAction.connector} action is waiting for your permission on the PC.` } : null }),
-        }
-      : snapshot.persistentTasks,
+    persistentTasks: snapshot.persistentTasks ? longTasksFor(snapshot.persistentTasks, snapshot.tasks, principal.id) : snapshot.persistentTasks,
     // M-A-3 T13.1: credential state, provider limits and usage are workstation-owner settings.
     intelligence: undefined,
     modelIntelligence: undefined,
@@ -513,6 +543,54 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
     deviceConnections: snapshot.connections?.accounts.map(connectionDeviceView),
     skydrive: snapshot.skydrive ? { ...snapshot.skydrive, root: "[Bunny SkyDrive Vault]" } : undefined,
   };
+}
+
+export const NOCA_DEVICE_LABEL = "Computer task from the workstation";
+/** NOCA runs start on the workstation only, so a device follows and stops them without what was asked or what went wrong. */
+export function nocaForDevice(noca: NocaSnapshot): NocaSnapshot {
+  return {
+    ...noca,
+    runs: noca.runs.map((run) => ({ ...run, goal: NOCA_DEVICE_LABEL, lastError: run.lastError ? "Details are retained on the workstation." : null })),
+  };
+}
+
+/** Live Skydive reads the owner's screen: a device sees that it runs and may stop it, not what it saw or which apps are protected. */
+export function liveSkydiveForDevice(state: LiveSkydiveSessionState): LiveSkydiveSessionState {
+  return { ...state, shieldedApps: [], lastNarration: "", lastStopReason: state.lastStopReason ? "Stopped." : null };
+}
+
+type LongTasks = NonNullable<HostSnapshot["persistentTasks"]>;
+type LongTask = LongTasks["tasks"][number];
+export const OTHER_LONG_TASK_LABEL = "Task from the workstation";
+/** The long-running tasks that grew out of this device's own chats. */
+const ownLongTasks = (tasks: readonly OrchTask[], deviceId: string) =>
+  new Set(tasks.flatMap((task) => (task.persistentTaskId && task.submittedBy?.deviceId === deviceId ? [task.persistentTaskId] : [])));
+/** A long-running task takes its title from what was asked, so a device reads the title of its own only. */
+function longTaskFor(task: LongTask, own: ReadonlySet<string>): LongTask {
+  if (task.corrupt) return { ...task, detail: "Review this task on the Windows Host." };
+  const mine = own.has(task.id);
+  return {
+    ...task,
+    ...(mine ? {} : { title: OTHER_LONG_TASK_LABEL, blocked: task.blocked ? { code: task.blocked.code, detail: "Details are retained on the Windows Host." } : null }),
+    failure: task.failure ? { code: task.failure.code, detail: "Details are retained on the Windows Host." } : null,
+    // MA4-S2-T2: the phone learns that an action waits and what kind it is; names, paths and subjects stay on the PC.
+    pendingAction: task.pendingAction ? { ...task.pendingAction, target: task.pendingAction.connector, summary: `A ${task.pendingAction.connector} action is waiting for your permission on the PC.` } : null,
+  };
+}
+function longTasksFor(view: LongTasks, tasks: readonly OrchTask[], deviceId: string): LongTasks {
+  const own = ownLongTasks(tasks, deviceId);
+  return {
+    ...view,
+    readOnly: view.readOnly ? "Task storage needs review on the Windows Host." : null,
+    tasks: view.tasks.map((task) => longTaskFor(task, own)),
+    notifications: view.notifications.map((note) => (own.has(note.taskId) ? note : { ...note, text: "News about a task from the workstation." })),
+  };
+}
+/** The direct reply to a long-running task command, under the same rule as the snapshot. */
+export function longTaskReplyFor(reply: unknown, tasks: readonly OrchTask[], deviceId: string): unknown {
+  if (!reply || typeof reply !== "object") return reply;
+  if ("tasks" in reply && "notifications" in reply) return longTasksFor(reply as LongTasks, tasks, deviceId);
+  return "title" in reply || "corrupt" in reply ? longTaskFor(reply as LongTask, ownLongTasks(tasks, deviceId)) : reply;
 }
 
 type SnapshotMission = NonNullable<HostSnapshot["missions"]>["missions"][number];
@@ -533,13 +611,13 @@ function deviceTeamMission<T extends Pick<SnapshotMission, "root" | "requestedSc
 }
 
 /** Project read endpoints use the same privacy boundary as device snapshots, including retained team metadata. */
-export function deviceProjectDetail(detail: ProjectDetail): ProjectDetail {
+export function deviceProjectDetail(detail: ProjectDetail, deviceId: string): ProjectDetail {
   const folder = "[Project folder on the Windows Host]";
   return {
     ...detail,
     project: { ...detail.project, path: folder },
     missions: detail.missions.map((mission) => deviceTeamMission(mission)),
-    tasks: detail.tasks.map((task) => publicTask(deviceTask(task))),
+    tasks: detail.tasks.map((task) => publicTask(taskFor(task, deviceId))),
     agents: detail.agents.map((agent) => ({ ...agent, authorization: agent.authorization ? { ...agent.authorization, roots: agent.authorization.roots.map(() => folder), commands: agent.authorization.commands.map((command) => ({ ...command, cwd: folder })) } : agent.authorization })),
     workspaces: detail.workspaces.map((workspace) => ({ ...workspace, root: { ...workspace.root, path: folder }, scratch: { ...workspace.scratch, path: folder }, workspaceRoot: { ...workspace.workspaceRoot, path: folder }, ownershipMarker: "[Ownership evidence on the Windows Host]" })),
     artifacts: detail.artifacts.map((artifact) => ({ ...artifact, location: { kind: artifact.location.kind, mediaType: artifact.location.mediaType } as typeof artifact.location })),
@@ -564,9 +642,10 @@ export function deviceExpiresAt(createdAt: number, lastSeenAt: number | null, se
 /** Local folder paths never reach a paired device inside refusal text. */
 export function hidePaths(text: string) {
   return text
-    .replace(/[A-Za-z]:[\\/][^\s'"`,;)]*/g, "[Host path]")
+    // Not the "s:/" of a web address.
+    .replace(/(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s'"`,;)]*/g, "[Host path]")
     .replace(/\\\\[^\s'"`,;)]+/g, "[Host path]")
-    .replace(/(^|[\s'"`(])\/(?:Users|home|tmp|var|private|mnt|opt|root)\/[^\s'"`,;)]*/g, "$1[Host path]");
+    .replace(/(^|[\s'"`([{<|=:*]|file:\/\/)(?:~(?=\/[A-Za-z.])|\/(?:Users|home|tmp|var|private|mnt|opt|root|Volumes)(?=\/))\/[^\s'"`,;)\]}>|*]*/g, "$1[Host path]");
 }
 /** A device artifact read keeps the verified body and identity, never the Host file location. */
 export function deviceArtifactRead<T>(result: T, teamStep: (stepId: string) => boolean = () => false): T {
@@ -594,6 +673,39 @@ const REJECTION_DEVICE_LABEL = "Bunny's plan validation rejected this proposal (
  */
 /** What a paired device sees instead of a spoken voice turn's prompt (privacy#0). */
 export const VOICE_TURN_DEVICE_LABEL = "Voice question (workstation)";
+export const WORKSTATION_REQUEST_LABEL = "Request from the workstation";
+export const OTHER_DEVICE_REQUEST_LABEL = "Request from another device";
+
+/**
+ * Owner decision of 2026-12-29: a device reads the words of its own requests only. Of any other request it gets what it
+ * needs to follow and stop it. The fields are named one by one, so a field added later stays on the workstation until
+ * it is listed here. Mission steps keep their objective: a device follows and answers Missions as before.
+ */
+export function taskFor(task: OrchTask, deviceId: string): OrchTask {
+  if (task.mission || task.submittedBy?.deviceId === deviceId) return deviceTask(task);
+  const label = task.submittedBy ? OTHER_DEVICE_REQUEST_LABEL : task.routingPrompt !== undefined ? VOICE_TURN_DEVICE_LABEL : WORKSTATION_REQUEST_LABEL;
+  const route = "The reason for this route is on the workstation.";
+  return {
+    id: task.id, title: label, prompt: label,
+    projectId: task.projectId, mode: task.mode, state: task.state, provider: task.provider, model: task.model, manual: task.manual,
+    createdAt: task.createdAt, startedAt: task.startedAt, finishedAt: task.finishedAt,
+    decision: {
+      task_type: task.decision.task_type, complexity: task.decision.complexity, latency_priority: task.decision.latency_priority,
+      privacy_priority: task.decision.privacy_priority, context_requirement: task.decision.context_requirement,
+      recommended_provider: task.decision.recommended_provider, recommended_model: task.decision.recommended_model,
+      confidence: task.decision.confidence, reason: route, alternatives: [], scores: [],
+    },
+    output: "", logs: [], error: task.error, stopReason: task.stopReason, stopCleanup: task.stopCleanup,
+    pauseSupported: task.pauseSupported, exitCode: task.exitCode, retries: task.retries, maxRuntimeMs: task.maxRuntimeMs,
+    verification: task.verification, latestEvent: task.latestEvent,
+    // Counts only: a provider writes its own words next to them.
+    progress: task.progress?.kind === "determinate" ? { kind: "determinate", completed: task.progress.completed, total: task.progress.total, source: "Provider plan", current: null } : task.progress ? { kind: "indeterminate" } : null,
+    usage: task.usage ? { inputTokens: task.usage.inputTokens, outputTokens: task.usage.outputTokens, cachedInputTokens: task.usage.cachedInputTokens, source: "provider" } : null,
+    pid: null, processTree: null, processTreeAt: null, sessionId: null,
+    ...(task.reconciliation ? { reconciliation: { required: task.reconciliation.required, reason: "Review this task on the workstation.", at: task.reconciliation.at } } : {}),
+    ...(task.truthState ? { truthState: task.truthState } : {}),
+  };
+}
 
 export function deviceTask<T extends Pick<OrchTask, "prompt" | "routingPrompt" | "mission"> & { constraints?: OrchTask["constraints"]; cwd?: string; pid?: number | null; processTree?: unknown; processTreeAt?: number | null; sessionId?: string | null }>(task: T): T {
   // privacy#0: a voice turn's prompt carries spoken history and Bunny's earlier answers, and its routingPrompt is the spoken

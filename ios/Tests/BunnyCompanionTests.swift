@@ -190,6 +190,19 @@ enum BunnyCompanionTestRunner {
             check(signals == [.ready, .heartbeat, .invalidate], "byte stream emits every frame")
         }
 
+        // 9. An unpairing counts only when the workstation confirmed it
+        do {
+            func outcome(_ status: Int, _ body: String) -> String {
+                do { try CompanionClient.confirmRevocation(status: status, body: Data(body.utf8)); return "revoked" } catch let failure as HostFailure { return failure.kind == .auth ? "ended" : "unconfirmed" } catch { return "other" }
+            }
+            check(outcome(200, "{\"signedOut\":true,\"revoked\":true}") == "revoked", "confirmed revocation")
+            check(outcome(401, "") == "ended", "a refused credential is already revoked")
+            check(outcome(200, "{\"signedOut\":true,\"revoked\":false,\"hostStatus\":401}") == "ended", "refused behind the workstation's page")
+            for (status, body) in [(200, "{\"signedOut\":true,\"revoked\":false,\"hostStatus\":503}"), (200, "{}"), (200, "<html>"), (502, "{\"signedOut\":true,\"revoked\":true}"), (0, "")] {
+                check(outcome(status, body) == "unconfirmed", "must not count as revoked: \(status) \(body)")
+            }
+        }
+
         print("iOS BunnyCompanionCore tests: \(passed)/\(passed) checks passed!")
     }
 }

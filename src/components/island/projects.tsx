@@ -1,3 +1,4 @@
+import { WorkEvidence } from "./activity";
 import { useEffect, useState } from "react";
 import { Archive, ArrowLeft, Folder, Plus, RefreshCw, Search, Star } from "lucide-react";
 import { useIsland } from "@/store/use-island";
@@ -628,8 +629,9 @@ export function Projects() {
                     <article key={mission.id} className="project-history-row">
                       <div>
                         <h3>{mission.title}</h3>
+                        <WorkEvidence missionId={mission.id} />
                         <p>
-                          {mission.state.replaceAll("_", " ")} ·{" "}
+                          {store.workHistory.find((row) => row.kind === "mission" && row.id === mission.id)?.label ?? mission.state.replaceAll("_", " ")} ·{" "}
                           {date(mission.finishedAt ?? mission.updatedAt)}
                         </p>
                       </div>
@@ -655,7 +657,7 @@ export function Projects() {
                       <div>
                         <h3>{task.title}</h3>
                         <p>
-                          {task.state.replaceAll("_", " ")} · {NAMES[task.provider]} ·{" "}
+                          {store.workHistory.find((row) => row.kind === "task" && row.id === task.id)?.label ?? task.state.replaceAll("_", " ")} · {NAMES[task.provider]} ·{" "}
                           {task.model || "Model unknown"}
                         </p>
                         <small>

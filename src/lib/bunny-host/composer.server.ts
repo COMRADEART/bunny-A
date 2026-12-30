@@ -654,7 +654,10 @@ export function prepareComposerPrompt(options: PrepareComposerOptions): Prepared
     clearRequested: parsed.clearRequested,
     rawInput: options.input,
     cleanPrompt,
-    systemPrompt: systemPromptForComposer(parsed.mode, parsed.slashCommand),
+    systemPrompt: systemPromptForComposer(parsed.mode, parsed.slashCommand) +
+      (parsed.mode === "ask" && /^(?:please\s+)?(?:summari[sz]e|recap)\b/i.test(options.input.trim())
+        ? "\nSummarize only the supplied facts. Preserve uncertainty. Do not infer urgency, assign responsibility or propose next steps unless requested."
+        : ""),
     enrichedPrompt: enrichedPrompt || cleanPrompt,
     attachments,
     withChat: !!options.before,

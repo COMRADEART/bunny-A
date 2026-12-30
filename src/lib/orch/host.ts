@@ -2,7 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import type { HostSnapshot } from "../bunny-host/contracts.ts";
 import type { MissionView, JsonValue } from "../bunny-missions/types.ts";
 import type { OrchTask } from "./types";
-import { dashboardCommand, dashboardSnapshot } from "../bunny-host/presentation.ts";
+import { dashboardCommand, pageSnapshot } from "../bunny-host/presentation.ts";
 
 /** A Host answer the client acts on by `code`, never by message text (M-A-3 T9). */
 export type HostFailure = {
@@ -51,7 +51,7 @@ export const readBunnyHost = createServerFn({ method: "POST" })
     try {
       const reply = await hostCall(`/state?after=${Number(data.after ?? 0)}`);
       if (reply.status === 200)
-        return { ok: true, snapshot: dashboardSnapshot(reply.body as HostSnapshot) };
+        return { ok: true, snapshot: pageSnapshot(reply.body as HostSnapshot) };
       return hostFailure(reply);
     } catch (error) {
       const { outcome: _outcome, ...failure } = transportFailure(error, false);

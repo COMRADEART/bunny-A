@@ -1,3 +1,4 @@
+import { EngineHistory } from "./activity";
 import { useEffect, useRef, useState } from "react";
 import { deviceStatusPresentation, projectDeviceDiagnostics } from "@/lib/bunny-host/ma4/native-notifications";
 import { useRouterState } from "@tanstack/react-router";
@@ -797,6 +798,7 @@ function ActivityWorkspace({ now }: { now: number }) {
   return (
     <>
       <PageHeading title="Activity" detail="Actual operations, permission boundaries and verification outcomes." />
+      <EngineHistory />
       <div className="activity-filters">
         {choice("project", "Project", store.projects)}
         {choice("agent", "Agent", store.agents?.agents ?? [])}

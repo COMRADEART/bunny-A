@@ -143,6 +143,8 @@ test('T3R: real installed Host includes presentation stores in its marker and bo
       assert.equal(response.status,200);
       const state = await response.json();
       assert.ok(state.uiTheme && state.widgets && state.proactive, 'real presentation stores are initialized');
+      assert.ok(Array.isArray(state.presentation.work));
+      assert.doesNotThrow(() => hostStatePaths(root, { BUNNY_STATE_LAYOUT: '2' }), 'reading work history preserves the boot schema');
       await host.close(); host=undefined;
     }
   } finally {

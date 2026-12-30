@@ -59,6 +59,8 @@ export function reconcileSnapshot(
     cursor,
     events,
     activities: activities.slice(-240),
+    // Work comes from a fresh Host projection, including on an empty incremental read.
+    workHistory: snapshot.presentation?.work ?? [],
     gap,
     restarted,
     fresh:
