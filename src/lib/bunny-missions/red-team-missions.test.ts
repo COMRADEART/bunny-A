@@ -188,7 +188,7 @@ test("while nothing can be saved Stop ends a running model at once too", { timeo
   const host = await hostWithModels(() => ({ need: "answer", category: null })), missions = host.missions, manager = host.manager as Any; let stops = 0;
   try {
     for (const adapter of manager.registry.adapters.values()) { const launch = adapter.launch.bind(adapter); adapter.launch = (...given: Any[]) => { const session = launch(...given), stop = session.stop; session.stop = async () => { stops++; return stop(); }; return session; }; }
-    const made = (await host.command("mission.create", { objective: "x", mode: "fast", steps: [{ role: "Writer", objective: "write", executor: { kind: "model", prompt: "write a long text" }, providers: ["ollama"] }] })) as Any, id = (made.mission ?? made.body?.mission).id;
+    const made = (await host.command("mission.create", { objective: "x", mode: "fast", steps: [{ role: "Writer", objective: "write", executor: { kind: "model", prompt: "write a long text" }, providers: ["ollama"] }] })) as Any, id = (made.mission ?? made.body.mission).id;
     await host.command("mission.approve", { id }); await until(() => host.launched.length, "the model");
     const held = new DatabaseSync(join(host.directory, "host.sqlite")); held.exec("BEGIN IMMEDIATE"); manager.containment.pause();
     const stopped = missions.stop(id, "workstation"); await until(() => stops, "the model to be stopped", 4_000);
