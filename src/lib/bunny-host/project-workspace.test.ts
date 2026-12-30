@@ -246,7 +246,7 @@ check("T7 P25/P26 cross-project roots require explicit current resource scope", 
   f.workspaces.acquire(a.agentId, a.missionId, f.project.id);
   assert.throws(
     () => f.context.assertResource(f.project.id, a.missionId, join(f.b, "private.txt"), a.envelope),
-    /Cross-project/,
+    /belongs to the project “Private”/,
   );
   assert.throws(
     () => f.context.assertScan(f.project.id, a.missionId, f.parent, a.envelope),

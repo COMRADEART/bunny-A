@@ -231,6 +231,18 @@ for (const [who, options, input, delegated] of [
     await host.stop(id);
   } finally { db.close(); }
 });
+test("a long job of another provider ends when nothing is heard of it, and any sign of life counts", async () => {
+  const { db, host, launched, start, ended, timers } = await localHost();
+  try {
+    assert.equal(host.workQuietMs, 20 * 60_000); host.workQuietMs = 200;
+    const long = { override: "claude" as const, constraints: { maxRuntimeMs: 60 * 60_000 } };
+    const id = start(long); assert.deepEqual(timers(), [1, 1]);
+    for (const end = Date.now() + 600; Date.now() < end; await wait(20)) launched.at(-1)!.hooks.raw?.("stdout", "{}");
+    assert.equal(db.get(id).state, "running", "a tool that writes is a sign of life");
+    assert.equal((await ended(id)).stopReason, "Runtime limit reached. No sign of work for 20 minutes."); assert.deepEqual(timers(), [0, 0]);
+    host.workQuietMs = 20 * 60_000; const short = start({ override: "claude", constraints: { maxRuntimeMs: 10 * 60_000 } }); assert.deepEqual(timers(), [1, 0], "a short limit is enough"); await host.stop(short);
+  } finally { db.close(); }
+});
 test("no limit is left behind when a local answer ends, is stopped, or the Host closes", async () => {
   const { db, host, launched, start, timers } = await localHost({ quietMs: 5_000 });
   try {

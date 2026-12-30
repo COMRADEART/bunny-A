@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, relative } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { canonical, scopedPath, within, privateHostPath, stagingPath } from "../paths.server.ts";
 import { sha256 } from "../artifacts.server.ts";
 import type { ActionManifest, CapabilityResult, RiskClass } from "../types.ts";
@@ -278,11 +278,34 @@ export class GitCapability implements CapabilityAdapter {
     const hardened = context.remoteAuthority ? ["--no-pager", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + join(context.dataDirectory, "disabled-hooks"), "-c", "diff.external=", ...(args[0] === "diff" ? [args[0], "--no-ext-diff", "--no-textconv", ...args.slice(1)] : args)] : args;
     return runCommand("git", hardened, { cwd, signal, timeoutMs: Math.min(timeoutMs, context.timeoutMs),owner:{missionId:context.missionId,stepId:context.stepId,capabilityRunId:context.capabilityRunId,...(context.agentId ? {agentId:context.agentId} : {}),dataDirectory:context.dataDirectory,records:context.processOwnership,action:`git.${args[0]}`} });
   }
+  /**
+   * Why the repository Git really uses is not this Mission's, or null. An empty `.git` folder is no repository and a `.git`
+   * file can name any other one, so Git is asked. Its data may lie elsewhere for a linked worktree, which they name
+   * themselves, and for a module, whose settings name its folder: `top` is then that folder.
+   */
+  private async foreignRepository(top: string, cwd: string, context: ExecutionContext): Promise<string | null> {
+    if (!context.repositoryValidation) return null;
+    const place = (path: string) => canonical(path, realpathSync.native);
+    const wrong = place(top) === place(cwd) ? null : context.repositoryValidation(top);
+    if (wrong) return wrong;
+    const dirs = await this.git(["rev-parse", "--git-dir", "--git-common-dir"], cwd, context, 15_000);
+    const [own, common] = dirs.stdout.split(/\r?\n/).filter(Boolean).map((dir) => place(resolve(cwd, dir)));
+    if (dirs.exitCode !== 0 || !own || !common) return "Not done: Git did not say where this repository is kept.";
+    if (within(top, own)) return null;
+    if (own !== common) {
+      let named = ""; try { named = readFileSync(join(own, "gitdir"), "utf8").trim(); } catch { /* no worktree of Git's */ }
+      return named && place(dirname(resolve(own, named))) === place(top) ? null : "Not done: this folder uses the repository data of another folder.";
+    }
+    if ((await this.git(["config", "--file", join(own, "config"), "core.worktree"], cwd, context, 15_000)).exitCode === 0) return null;
+    return context.repositoryValidation(basename(own) === ".git" ? dirname(own) : own);
+  }
   async execute(action: string, params: Record<string, unknown>, context: ExecutionContext): Promise<CapabilityResult> {
     const cwd = cwdOf(params, context);
     if (context.boundedDelegation && !["git.status", "git.diff", "git.log", "git.tracked_files", "git.branch", "git.commit_info"].includes(action)) return fail("Delegated Git mutations are unsupported.");
     const inside = await this.git(["rev-parse", "--show-toplevel"], cwd, context, 15_000);
     if (inside.exitCode !== 0) return fail(`${cwd} is not inside a git repository.`);
+    const outside = await this.foreignRepository(resolve(cwd, inside.stdout.trim()), cwd, context);
+    if (outside) return refuse(outside);
     if (context.boundedDelegation) {
       scopedPath(cwd, inside.stdout.trim(), context.roots);
       const metadata = await this.git(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd, context, 15_000);

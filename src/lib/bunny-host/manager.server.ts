@@ -76,6 +76,8 @@ const TERMINAL: TaskState[] = ["completed", "failed", "stopped"];
 const TRANSCRIPT_LIMIT = 20 * 1024 * 1024;
 /** What a local answer may take when its request names no limit: this long without a word from the model, and this long in all. */
 const LOCAL_QUIET_MS = 2 * 60_000, LOCAL_TOTAL_MS = 15 * 60_000;
+/** A long job of another provider: a tool it runs may be silent for some minutes. */
+const WORK_QUIET_MS = 20 * 60_000;
 /** Hold key for a provider-sessions folder that could not be listed at startup (review round 5). */
 const FOLDER_UNREADABLE = "provider-sessions (folder unreadable)";
 const lastLine = (text: string) => text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).at(-1) ?? "";
@@ -232,6 +234,7 @@ export class TaskManager {
   /** Beside the deadline of a local answer without a limit of its own: runs out when the model sent nothing for a while. */
   quietTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Fields and not constants, so that a test need not wait for minutes. */
+  workQuietMs = WORK_QUIET_MS;
   localAnswerLimits = { quietMs: LOCAL_QUIET_MS, totalMs: LOCAL_TOTAL_MS };
   shutdownState: "open" | "closing" | "complete" = "open";
   private shutdownGate: Promise<{ stopped: string[]; detached: string[]; timersCleared: number }> | null = null;
@@ -472,7 +475,12 @@ export class TaskManager {
       timers.set(id, timer);
     };
     // `presentation.ts` reads the beginning of these reasons.
-    if (!this.takesItsTime(task)) return arm(this.runtimeTimers, Math.min(task.maxRuntimeMs ?? 120000, this.missionAttemptRuntimeLimit?.(task) ?? Infinity), "Runtime limit reached.");
+    if (!this.takesItsTime(task)) {
+      const limit = Math.min(task.maxRuntimeMs ?? 120000, this.missionAttemptRuntimeLimit?.(task) ?? Infinity);
+      arm(this.runtimeTimers, limit, "Runtime limit reached.");
+      if (limit > WORK_QUIET_MS) arm(this.quietTimers, this.workQuietMs, `Runtime limit reached. No sign of work for ${WORK_QUIET_MS / 60_000} minutes.`);
+      return;
+    }
     arm(this.runtimeTimers, this.localAnswerLimits.totalMs, `Runtime limit reached. One answer may take ${LOCAL_TOTAL_MS / 60_000} minutes.`);
     // Waiting for the local model and loading it count as silence. Its thoughts do not, although nobody is shown them.
     arm(this.quietTimers, this.localAnswerLimits.quietMs, `Runtime limit reached. No new text for ${LOCAL_QUIET_MS / 60_000} minutes.`);
@@ -2321,7 +2329,11 @@ export class TaskManager {
           this.providerUsage.refresh(),
         );
       },
-      raw: (stream, text) => record?.write(stream, text),
+      raw: (stream, text) => {
+        // Every line a tool of a long job writes is a sign of life; a local answer counts its text only.
+        if (!this.takesItsTime(this.db.get(id))) this.quietTimers.get(id)?.refresh();
+        record?.write(stream, text);
+      },
     };
     /** T3 §22/§24: one bounded relaunch — fresh authority snapshot, same hooks, per-attempt runtime budget. Returns null when the target cannot honor the same envelope. */
     let connectionReservation:number|null=null;

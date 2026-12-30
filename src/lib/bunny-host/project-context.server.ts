@@ -19,6 +19,10 @@ const placeOf = (path: string) => canonical(noLinks(path), realpathSync.native);
 /** Whether another project's folder holds a path. Most Mac and Windows disks ignore upper and lower case; elsewhere this only refuses more. */
 const holdsAnyCase = (root: string, path: string) =>
   process.platform === "linux" ? contained(root, path) : contained(root.toLowerCase(), path.toLowerCase());
+/** The place of a registered project; one whose folder is gone or no longer readable keeps the name it was stored with. */
+const placeOfProject = (path: string) => { try { return placeOf(path); } catch { return path; } };
+/** Another project is in the way. No answer of the owner to a single step changes that, so it is a refusal and says why. */
+export class ProjectBoundaryError extends Error {}
 /** Bounded references only. Project files never become authority or automatic cloud prompt bodies. */
 export class ProjectContextResolver {
   host: HostDatabase;
@@ -56,21 +60,21 @@ export class ProjectContextResolver {
       throw new Error("Private or secret-bearing resource is not Project context.");
     // M-A-3 T11: a team step may use only its own Agent's scratch; another member's scratch is refused like any Agent's.
     this.workspaces.assertResource(missionId, path, additionalBytes, agentId);
-    const own = projectId ? this.projects.forExecution(projectId).path : null;
+    const own = projectId ? placeOf(this.projects.forExecution(projectId).path) : null;
     const ancestors: string[] = []; for (let p = path; ; p = dirname(p)) { ancestors.push(p.toLowerCase()); if (dirname(p) === p) break; if (ancestors.length > 128) throw new Error("Path depth bound exceeded."); }
-    const rows = this.host.db.prepare(`SELECT id,record FROM projects WHERE json_valid(record) AND display_name<>'' AND lower(json_extract(record,'$.path')) IN (${ancestors.map(() => "?").join(",")}) LIMIT 101`).all(...ancestors) as { id: string; record: string }[];
+    const rows = this.host.db.prepare(`SELECT id,record FROM projects WHERE json_valid(record) AND display_name<>'' AND lower(json_extract(record,'$.path')) IN (${ancestors.map(() => "?").join(",")}) ORDER BY length(json_extract(record,'$.path')) DESC LIMIT 101`).all(...ancestors) as { id: string; record: string }[];
     if (rows.length > 100) throw new Error("Project identity ambiguity bound exceeded.");
     for (const row of rows) {
       if (row.id === projectId) continue;
       const p = JSON.parse(row.record);
       if (!holdsAnyCase(p.path, path)) continue;
       // The project's own files are its own, also when its folder lies in another project or was registered before.
-      if (own && contained(own, path) && contained(p.path, own)) continue;
+      if (own && contained(own, path) && holdsAnyCase(p.path, own)) continue;
       const scope = envelope?.permitted_resource_scopes.find(
         (ref) => ref.root === p.path && ref.identity,
       );
       if (!scope || !p.rootIdentity)
-        throw new Error("Cross-project access requires an explicit current T5 resource scope.");
+        throw new ProjectBoundaryError(`Not done: this place belongs to the project “${p.name}”. Choose that project in the chat to work there.`);
       validateIdentity({ path: p.path, identity: p.rootIdentity });
       if (!sameIdentity(scope.identity, rootIdentity(p.path))) throw new Error("Cross-project scope identity is stale.");
     }
@@ -81,6 +85,8 @@ export class ProjectContextResolver {
     path: string,
     envelope: AgenticAuthorizationEnvelope | null,
     agentId: string | null = null,
+    /** Every single entry is checked again by the one who asks, who leaves out what belongs to another project. */
+    filtered = false,
   ): void {
     path = placeOf(path);
     this.assertResource(projectId, missionId, path, envelope, 0, agentId);
@@ -89,26 +95,31 @@ export class ProjectContextResolver {
       contained(path, join(this.workspaces.base, "agents"))
     )
       throw new Error("Recursive project metadata cannot include private Host or Agent state.");
+    if (filtered) return;
     const roots = this.host.db.prepare("SELECT id,record FROM projects WHERE id IS NOT ? AND json_valid(record) AND display_name<>'' AND (lower(json_extract(record,'$.path'))=? OR instr(lower(json_extract(record,'$.path')),?)=1) LIMIT 101").all(projectId, path.toLowerCase(), path.toLowerCase() + sep) as { id: string; record: string }[];
     if (roots.length > 100) throw new Error("Recursive Project scope bound exceeded.");
-    const own = projectId ? this.projects.get(projectId).path : null;
+    const own = projectId ? placeOf(this.projects.get(projectId).path) : null;
     for (const row of roots) {
       const p = JSON.parse(row.record);
-      if (p.path === own) continue;
+      if (placeOfProject(p.path) === own) continue;
       if (
         holdsAnyCase(path, p.path) &&
         !envelope?.permitted_resource_scopes.some((scope) => scope.root === p.path)
       )
-        throw new Error("Recursive access would include another Project.");
+        throw new ProjectBoundaryError(`Not done: the project “${p.name}” lies inside this folder. Choose a folder without another project in it.`);
     }
   }
   /** Git works on the whole repository. When that is larger than the project, all of it has to be the project's to use. */
   assertRepository(projectId: string | null, missionId: string, path: string, envelope: AgenticAuthorizationEnvelope | null, agentId: string | null = null): void {
     path = placeOf(path);
-    this.assertScan(projectId, missionId, path, envelope, agentId);
-    for (let top = path; ; top = dirname(top)) {
-      if (existsSync(join(top, ".git"))) { if (top !== path) this.assertScan(projectId, missionId, top, envelope, agentId); return; }
-      if (dirname(top) === top) return;
+    let top = path;
+    while (!existsSync(join(top, ".git")) && dirname(top) !== top) top = dirname(top);
+    try {
+      this.assertScan(projectId, missionId, path, envelope, agentId);
+      if (top !== path && existsSync(join(top, ".git"))) this.assertScan(projectId, missionId, top, envelope, agentId);
+    } catch (error) {
+      if (!(error instanceof ProjectBoundaryError)) throw error;
+      throw new ProjectBoundaryError("Not done: Git works on the whole repository, and another project lies in it. Give this project a repository of its own, or run Git yourself.");
     }
   }
   resolve(

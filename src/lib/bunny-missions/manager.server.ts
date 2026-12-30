@@ -3,7 +3,7 @@ import { passingFault } from "../bunny-host/persistence.server.ts";
 import { requestDigest, requestTarget } from "./request-target.ts";
 import { liveHostCodeRuns } from "../bunny-host/owned-process-group.server.ts";
 import { createHash } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { TaskManager } from "../bunny-host/manager.server.ts";
 import type { HostEvent } from "../bunny-host/contracts.ts";
 import type { Mode, OrchTask, ProviderId, TaskConstraints, VerifySpec } from "../orch/types.ts";
@@ -59,7 +59,7 @@ import { APPROVAL_ON_HOST, deviceApprovalRefusal, deviceMayLaunch, ensureDeviceS
 import { WorkspaceCoordinator } from "./workspace.server.ts";
 import { CommandRefusedError, safeError, supervisedLoop, type SafeError ,
 } from "../bunny-host/failure.server.ts";
-import type { ProjectContextResolver } from "../bunny-host/project-context.server.ts";
+import { ProjectBoundaryError, type ProjectContextResolver } from "../bunny-host/project-context.server.ts";
 import { plannerDraft, teamLimits, TEAM_PLANNER_ID, TEAM_VERSION, validateOutputDir, validateRequirements, type TeamRole } from "./team.ts";
 import {
   activateRework, canonicalOutput, installTeamPlan, isTeam, liveTeamSteps, observableFiles, ownerHold, ownerRow, planningPhase, stopTeamAgentSteps,
@@ -247,6 +247,8 @@ export class MissionManager {
     this.inbox = new Inbox(this.store);
     this.bus = new CapabilityBus(this.store, this.artifacts, options.dataDirectory, (type, detail, missionId) => this.emit(type, detail, missionId),tasks.containment,
     );
+    this.bus.repositoryValidation = (request, path) => this.projectResourceCheck({ ...request, action: "git.status", params: { cwd: path } });
+    this.bus.projectDeny = (request) => this.projectBoundary(request);
     this.bus.agenticCheck = (request, risk, executable) => this.agenticCheck(request, risk, executable);
     this.bus.teamDeny = (request) => teamOperationDeny(this, request);
     this.bus.resourceValidation = (request,path) => this.projectResourceCheck({ ...request, action: "filesystem.read", params: { path } });
@@ -3714,49 +3716,50 @@ export class MissionManager {
       filesystem: !!task.constraints?.requiresFilesystem,
     };
   }
+  /** Why a step may not go into another project, or null. Every other doubt is `projectResourceCheck`'s, which may ask. */
+  private projectBoundary(request: CapabilityRequest): string | null {
+    try { this.assertProjectResource(request); return null; } catch (error) { return error instanceof ProjectBoundaryError ? error.message : null; }
+  }
   projectResourceCheck(request: CapabilityRequest): string | null {
-    if (!request.missionId || !this.projectContext) return null;
-    try {
-      const mission = this.store.mission(request.missionId);
-      const e = this.agentic.forMission(mission.id);
-      if (mission.projectId) {
-        const p = this.tasks.projects.forExecution(mission.projectId);
-        if (p.path !== mission.root) return "Project context changed; replan after relink.";
-      }
-      const params = request.params;
-      const path = resolve(
-        request.cwd,
-        typeof params.path === "string"
-          ? params.path
-          : typeof params.cwd === "string"
-            ? params.cwd
-            : ".",
-      );
-      if (
-        request.action.startsWith("filesystem.") ||
-        request.action.startsWith("git.") ||
-        request.action === "terminal.exec"
-      ) {
-        if (request.action.startsWith("git."))
-          this.projectContext.assertRepository(mission.projectId, mission.id, path, e, this.stepOwner(request.stepId));
-        else if (["filesystem.search", "filesystem.list"].includes(request.action))
-          this.projectContext.assertScan(mission.projectId, mission.id, path, e, this.stepOwner(request.stepId));
-        else
-          this.projectContext.assertResource(
-            mission.projectId,
-            mission.id,
-            path,
-            e,
-            request.action === "filesystem.write" && typeof params.content === "string"
-              ? Buffer.byteLength(params.content)
-              : 0,
-            this.stepOwner(request.stepId),
-          );
-      }
-      return null;
-    } catch {
+    try { return this.assertProjectResource(request); } catch (error) {
+      if (error instanceof ProjectBoundaryError) return error.message;
       return "Project/Agent workspace identity, resource scope or disk bound failed; review context.";
     }
+  }
+  private assertProjectResource(request: CapabilityRequest): string | null {
+    if (!request.missionId || !this.projectContext) return null;
+    const mission = this.store.mission(request.missionId);
+    const e = this.agentic.forMission(mission.id);
+    if (mission.projectId) {
+      const p = this.tasks.projects.forExecution(mission.projectId);
+      if (p.path !== mission.root) return "Project context changed; replan after relink.";
+    }
+    const params = request.params;
+    // Files are named by `path`; Git and commands work in `cwd` and never look at a `path`.
+    const place = request.action.startsWith("filesystem.") ? params.path : params.cwd;
+    const path = resolve(request.cwd, typeof place === "string" ? place : ".");
+    if (
+      request.action.startsWith("filesystem.") ||
+      request.action.startsWith("git.") ||
+      request.action === "terminal.exec"
+    ) {
+      if (request.action.startsWith("git.") || (request.action === "terminal.exec" && typeof params.command === "string" && /^git(?:\.exe)?$/i.test(basename(params.command))))
+        this.projectContext.assertRepository(mission.projectId, mission.id, path, e, this.stepOwner(request.stepId));
+      else if (["filesystem.search", "filesystem.list"].includes(request.action))
+        this.projectContext.assertScan(mission.projectId, mission.id, path, e, this.stepOwner(request.stepId), true);
+      else
+        this.projectContext.assertResource(
+          mission.projectId,
+          mission.id,
+          path,
+          e,
+          request.action === "filesystem.write" && typeof params.content === "string"
+            ? Buffer.byteLength(params.content)
+            : 0,
+          this.stepOwner(request.stepId),
+        );
+    }
+    return null;
   }
   agenticProviderCheck(task: OrchTask): string | null {
     if (!task.mission || !this.agentic.exists(task.mission.missionId)) return null;
