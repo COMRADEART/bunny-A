@@ -23,7 +23,7 @@ adapter.launch = (task, hooks) => launch({ ...task, maxRuntimeMs: Math.min(task.
   constraints: { ...task.constraints, contextTokens: 2048, outputTokens: 160 } }, hooks);
 const host = await startHost({ dataDirectory: directory, root, port: 43149, adapters: [adapter] });
 // This ignored local pointer contains a directory only, never a token. No credential is printed.
-writeFileSync('.grok/s1r-ui-directory.txt', directory);
+mkdirSync('.bunny-a', { recursive: true }); writeFileSync('.bunny-a/s1r-ui-directory.txt', directory);
 console.log('Isolated UI qualification Host ready. External inference blocked.');
 let closing = false;
 async function close() { if (closing) return; closing = true; await host.close(); }

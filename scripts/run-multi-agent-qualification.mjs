@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { runMultiAgentReliabilitySuite } from "../src/lib/bunny-host/ma4/multi-agent-reliability.server.ts";
-import { createOllamaModelCall } from "../src/lib/bunny-host/ma4/live-benchmark.server.ts";
+import { runMultiAgentReliabilitySuite } from "../tools/bench/multi-agent-reliability.server.ts";
+import { createOllamaModelCall } from "../tools/bench/live-benchmark.server.ts";
 
 async function main() {
   const model = "qwen2.5-coder:7b";

@@ -4,7 +4,6 @@ import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SkyDriveError, SkyDriveVault, normalizeVirtualPath } from "./skydrive.server.ts";
-import { CONNECTOR_REGISTRY, validateConnectorRegistration } from "./ma4/connector-registry.ts";
 
 function makeTempVault() {
   const dir = mkdtempSync(join(tmpdir(), "bunny-skydrive-test-"));
@@ -140,15 +139,6 @@ test("SkyDrive rejects symbolic link escape attempts", () => {
   } finally {
     cleanup();
   }
-});
-
-test("SkyDrive AI connector registration passes all T6-A least-privilege checks", () => {
-  const entry = CONNECTOR_REGISTRY.skydrive;
-  assert.ok(entry, "skydrive connector must be registered");
-  assert.equal(entry.enabledInProductionByDefault, true);
-  assert.equal(entry.liveQualificationStatus, "QUALIFIED_LOCAL");
-  const validation = validateConnectorRegistration(entry);
-  assert.equal(validation.ok, true, `Validation errors: ${validation.errors.join("; ")}`);
 });
 
 test("SkyDrive sync manifest cursor changes on mutation and temporary share links enforce revocation", () => {

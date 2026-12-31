@@ -8,7 +8,7 @@ import { TaskStore } from "./task-store.server.ts";
 import { PersistentTaskRuntime, type Executor } from "./task-runtime.server.ts";
 import { validateTask, sha256, type Envelope, type ExecutorFacts, type TaskSpec } from "./task-runtime.ts";
 import { localTest } from "./task-executors.server.ts";
-import { VerifiedExperienceManager } from "./verified-experience.server.ts";
+import { VerifiedExperienceManager } from "../../../../tools/bench/verified-experience.server.ts";
 import { createOutcomeRecord, isVerifiedSuccess } from "./outcome-measurement.ts";
 
 test("security regression: caller-provided rootPath and unregistered roots are strictly rejected", () => {

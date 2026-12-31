@@ -9,7 +9,7 @@ import {
   FROZEN_BENCHMARK_VERSION,
   BENCHMARK_MODEL,
   BENCHMARK_MODEL_DIGEST,
-} from "../../src/lib/bunny-host/ma4/live-benchmark.server.ts";
+} from "../../tools/bench/live-benchmark.server.ts";
 import {
   executeDeterministicTest,
   verifyTestReceipt,

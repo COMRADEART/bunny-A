@@ -29,8 +29,6 @@ Only you can do these:
 
 Bunny's code:
 
-- [ ] **Remove the rest of the old platform**: its sign-in (`src/lib/auth`), its connectors (`src/lib/app-data`) and the `.grok` folder. Its part in
-  the web pages is gone. The build still reads `.grok/app-env.json`, so one at a time.
 - [ ] **Split the largest files**, one at a time.
 - [ ] **One engine for running work** instead of several. Last, because everything depends on it.
 - [ ] **Goals:** the original grades-page review timed out. Its prompt and trace are missing. A [replacement grades workload](scripts/quality/README.md) passed three consecutive browser checks, including edit and reload. The original timeout remains unexplained.

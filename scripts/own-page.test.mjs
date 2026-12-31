@@ -10,7 +10,7 @@ import { desktopManifest, PAGE_HEADERS } from "../install/manifest.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const read = (path) => readFileSync(join(root, path), "utf8");
-const shipped = execFileSync("git", ["ls-files", "-co", "--exclude-standard", "src/components", "src/routes", "src/router.tsx", "public", "server", "install", "vite.config.ts", "scripts"], { cwd: root, encoding: "utf8" })
+const shipped = execFileSync("git", ["ls-files", "-co", "--exclude-standard", "src/components", "src/routes", "src/router.tsx", "public", "install", "vite.config.ts", "scripts"], { cwd: root, encoding: "utf8" })
   .split("\n").filter((path) => /\.(m?[jt]sx?|html|css|svg|webmanifest)$/.test(path) && !/\.test\./.test(path) && existsSync(join(root, path)));
 
 test("no page part loads code from another site", () => {

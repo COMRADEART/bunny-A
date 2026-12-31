@@ -86,7 +86,7 @@ try {
   for (const [edge, name] of [['top', 'notch-horizontal'], ['left', 'notch-side']]) await island(edge, name);
 
   // The dashboard (Tasks page): rendered, then the owner approves the waiting schedule with the panel's own button.
-  vite = spawn(process.execPath, ['scripts/with-app-env.mjs', process.execPath, 'node_modules/vite/bin/vite.js', 'dev', '--host', '127.0.0.1', '--port', String(webPort), '--strictPort'],
+  vite = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'dev', '--host', '127.0.0.1', '--port', String(webPort), '--strictPort'],
     { cwd: root, env: { ...process.env, BUNNY_HOST_DATA_DIRECTORY: data, BUNNY_REMOTE_ORIGIN: `https://${PHONE_HOST}:${tlsPort}`, __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: PHONE_HOST }, stdio: 'ignore' });
   for (let i = 0; i < 240; i++) { try { if ((await fetch(`http://127.0.0.1:${webPort}/`, { headers: { connection: 'close' } })).ok) break; } catch { /* starting */ } await new Promise(r => setTimeout(r, 500)); }
   const { chromium } = await import('playwright');

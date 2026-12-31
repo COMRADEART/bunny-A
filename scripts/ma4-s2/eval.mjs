@@ -17,15 +17,15 @@ import { runCodingWorkflow, STRATEGY_S1R4, STRATEGY_S2 } from '../../src/lib/bun
 import { runSandboxed, sandboxAvailability } from '../../src/lib/bunny-host/ma4/sandbox.server.ts';
 import { execute } from '../../src/lib/orch/exec.server.ts';
 import { HostDatabase } from '../../src/lib/bunny-host/persistence.server.ts';
-import { ExperienceMemory } from '../../src/lib/bunny-host/ma4/experience.server.ts';
-import { SkillRegistry } from '../../src/lib/bunny-host/ma4/skills.server.ts';
-import { taskTags } from '../../src/lib/bunny-host/ma4/skills.ts';
-import { buildGuidance, extractSkill, skillsSeen } from '../../src/lib/bunny-host/ma4/skill-learning.server.ts';
+import { ExperienceMemory } from '../../tools/bench/experience.server.ts';
+import { SkillRegistry } from '../../tools/bench/skills.server.ts';
+import { taskTags } from '../../tools/bench/skills.ts';
+import { buildGuidance, extractSkill, skillsSeen } from '../../tools/bench/skill-learning.server.ts';
 import { assignTeam, CODING_NEEDS, composeTeam, coordinatorChannel, gateCalls, planSchedule } from '../../src/lib/bunny-host/ma4/coordinator.ts';
 import { requirementsHash } from '../../src/lib/bunny-host/ma4/collaboration.ts';
 import { profileCodingTask } from '../../src/lib/bunny-host/ma4/task-intelligence.ts';
-import { TeamRuns } from '../../src/lib/bunny-host/ma4/team-run.server.ts';
-import { signTest, wilsonInterval } from '../../src/lib/bunny-host/ma4/role-performance.ts';
+import { TeamRuns } from '../../tools/bench/team-run.server.ts';
+import { signTest, wilsonInterval } from '../../tools/bench/role-performance.ts';
 
 const arg = (name, fallback) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : fallback; };
 const PHASE = arg('--phase', null);

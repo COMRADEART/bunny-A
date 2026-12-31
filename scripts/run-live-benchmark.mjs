@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { runLiveBenchmark, FROZEN_BENCHMARK_TASKS, BENCHMARK_MODEL } from "../src/lib/bunny-host/ma4/live-benchmark.server.ts";
+import { runLiveBenchmark, FROZEN_BENCHMARK_TASKS, BENCHMARK_MODEL } from "../tools/bench/live-benchmark.server.ts";
 
 async function main() {
   console.log(`Starting live benchmark on local Ollama model: ${BENCHMARK_MODEL}...`);

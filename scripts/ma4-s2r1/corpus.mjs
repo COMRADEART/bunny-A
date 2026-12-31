@@ -8,9 +8,9 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { HostDatabase } from '../../src/lib/bunny-host/persistence.server.ts';
-import { ExperienceMemory } from '../../src/lib/bunny-host/ma4/experience.server.ts';
-import { SkillRegistry } from '../../src/lib/bunny-host/ma4/skills.server.ts';
-import { attestApplicability, taskSignature } from '../../src/lib/bunny-host/ma4/relevance.ts';
+import { ExperienceMemory } from '../../tools/bench/experience.server.ts';
+import { SkillRegistry } from '../../tools/bench/skills.server.ts';
+import { attestApplicability, taskSignature } from '../../tools/bench/relevance.ts';
 import { S2_TASKS } from '../ma4-s2/eval-tasks.mjs';
 
 export const SCOPE = 'project:ma4-s2r1-eval';

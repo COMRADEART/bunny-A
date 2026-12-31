@@ -41,7 +41,7 @@ let vite = null;
 try {
   await state();
   await cmd('connector.roots.set', { roots: [{ id: 'atlas', label: 'Atlas project', path: project }] });
-  vite = spawn(process.execPath, ['scripts/with-app-env.mjs', process.execPath, 'node_modules/vite/bin/vite.js', 'dev', '--host', '127.0.0.1', '--port', String(webPort), '--strictPort'],
+  vite = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'dev', '--host', '127.0.0.1', '--port', String(webPort), '--strictPort'],
     { cwd: root, env: { ...process.env, BUNNY_HOST_DATA_DIRECTORY: data }, stdio: 'ignore' });
   for (let i = 0; i < 240; i++) { try { if ((await fetch(`http://127.0.0.1:${webPort}/`, { headers: { connection: 'close' } })).ok) break; } catch { /* starting */ } await new Promise(r => setTimeout(r, 500)); }
   const { chromium } = await import('playwright');

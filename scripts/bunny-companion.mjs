@@ -13,7 +13,7 @@ const PORT = 8084;
 const entry = fileURLToPath(new URL("../.output/server/index.mjs", import.meta.url));
 if (process.argv.includes("--build")) {
   // Without this setting the build is meant for the web host and lands in another folder; the page here stays the old one.
-  const vite = [fileURLToPath(new URL("./with-app-env.mjs", import.meta.url)), process.execPath, "node_modules/vite/bin/vite.js", "build", "--mode", "development"];
+  const vite = ["node_modules/vite/bin/vite.js", "build", "--mode", "development"];
   process.exit(spawnSync(process.execPath, vite, { cwd: fileURLToPath(new URL("..", import.meta.url)), stdio: "inherit", env: { ...process.env, JEV_DESKTOP_BUILD: "1" } }).status ?? 1);
 }
 if (!existsSync(entry)) {

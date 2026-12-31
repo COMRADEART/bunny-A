@@ -1,7 +1,8 @@
 # Bunny A — guide for coding agents
 
-Bunny A is a local-first AI workstation: a Node **Host** on the owner's Windows PC, a native **Windows client**
-(WPF, .NET 8) with a glass notch, and a native **Android companion** that pairs with the Host over HTTPS.
+Bunny A is a local-first AI workstation: a Node **Host** on the owner's computer (Mac or Windows), a native **Mac app**
+(SwiftUI), a native **Windows client** (WPF, .NET 8) with a glass notch, and native **Android** and **iPhone companions**
+that pair with the Host over HTTPS.
 Repository: `COMRADEART/bunny-A`; default branch `main` (protected, admins enforced).
 
 ## Layout
@@ -12,8 +13,10 @@ Repository: `COMRADEART/bunny-A`; default branch `main` (protected, admins enfor
 | `src/lib/bunny-missions/` | Mission engine, staging and remote-authority rules. |
 | `src/components/island/`, `src/routes/` | Web UI (TanStack Start + React 19) served by the Host and used by the remote view. |
 | `scripts/bunny-host.mjs` | Host entry for development (`npm run host`). |
+| `native/macos/` | The Mac app; see `native/macos/README.md`. |
 | `native/windows/` | `BunnyA.exe` WPF client and notch; see `native/windows/README.md`. |
 | `android/` | Native companion (no WebView, `INTERNET` permission only); JVM tests in `android/tests/`. |
+| `tools/bench/` | Measuring code only. The product never imports it. |
 | `install/` | Release launcher, `release-pin.json` (active) and `release-pin.candidate.json`. |
 | `releases/` | Built artifacts (MSIX, APK, AAB, zips) and their hashes. |
 | `docs/ux/e6r*/` | Current release-qualification records and gate verdicts. |
@@ -63,3 +66,5 @@ npm run build            # web build (CI runs this)
    stays HTTPS-only with a single permission; no telemetry leaves the device. Changes here need tests.
 5. **Merging:** update the branch from `main`, then merge only on that updated commit's green CI run.
 6. New non-trivial logic ships with a test next to it, in the style of the surrounding tests.
+7. **No unused files and no import circles:** `scripts/import-boundaries.test.mjs` fails on a source file nothing uses, on
+   product code that imports tests or `tools/`, and on files that load each other. `node scripts/import-boundaries.mjs` lists them.

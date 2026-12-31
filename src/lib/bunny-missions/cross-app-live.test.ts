@@ -4,7 +4,7 @@ import { fork, execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { createServer as allocate } from "node:net";
 import { join, resolve } from "node:path";
-import { evidenceDir } from "../bunny-host/test-evidence.ts";
+import { evidenceDir } from "../bunny-host/test-evidence.fixture.ts";
 import { mkdirSync, mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import {
   evaluateArtifactReuse,
   type VerifiedArtifactCacheEntry,
-} from "./adaptive-planner.ts";
+} from "../../../../tools/bench/adaptive-planner.ts";
 import type { TaskSpec, Envelope } from "./task-runtime.ts";
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { createServer } from "node:net";
 import { basename, join, resolve } from "node:path";
-import { evidenceDir } from "../bunny-host/test-evidence.ts";
+import { evidenceDir } from "../bunny-host/test-evidence.fixture.ts";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";

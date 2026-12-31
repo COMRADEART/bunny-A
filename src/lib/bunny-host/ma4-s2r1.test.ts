@@ -6,14 +6,14 @@ import assert from "node:assert/strict";
 import { HostDatabase } from "./persistence.server.ts";
 import { runCodingWorkflow, STRATEGY_S2, type CodingTask, type ModelCall, type Role } from "./ma4/coding-workflow.server.ts";
 import { gateCalls } from "./ma4/coordinator.ts";
-import { ExperienceMemory } from "./ma4/experience.server.ts";
-import { SkillRegistry } from "./ma4/skills.server.ts";
-import { usable, type SkillProposal } from "./ma4/skills.ts";
-import { buildGuidance } from "./ma4/skill-learning.server.ts";
+import { ExperienceMemory } from "../../../tools/bench/experience.server.ts";
+import { SkillRegistry } from "../../../tools/bench/skills.server.ts";
+import { usable, type SkillProposal } from "../../../tools/bench/skills.ts";
+import { buildGuidance } from "../../../tools/bench/skill-learning.server.ts";
 import {
   attestApplicability, eligibility, excerpt, experienceEligibility, GUIDANCE_MAX_CHARS, renderAdvisory, selectRelevant, signatureTags, skillContentHash,
   SKILL_EXCERPT_CHARS, taskSignature, type AttestedSkill, type GateContext,
-} from "./ma4/relevance.ts";
+} from "../../../tools/bench/relevance.ts";
 import type { SandboxRequest, SandboxResult } from "./ma4/sandbox.server.ts";
 
 const NOW = Date.parse("2026-10-23T12:00:00Z");

@@ -4,7 +4,7 @@
 //   node --experimental-strip-types scripts/ma4-s1r3/tool-probe.mjs [model ...]
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { z } from 'zod';
-import { runToolLoop, ollamaChat, demonstratedToolCalling, VALID_CALL } from '../../src/lib/bunny-host/ma4/ollama-tools.server.ts';
+import { runToolLoop, ollamaChat, demonstratedToolCalling, VALID_CALL } from '../../tools/bench/ollama-tools.server.ts';
 
 const ORIGIN = 'http://127.0.0.1:11434';
 const realFetch = globalThis.fetch; let refused = 0;

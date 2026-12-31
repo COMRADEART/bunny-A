@@ -4,7 +4,7 @@
 // `heldout` is run once, after the candidate is frozen (pre-registration §4); dev and s2 are development data.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { selectRelevant, taskSignature } from '../../src/lib/bunny-host/ma4/relevance.ts';
+import { selectRelevant, taskSignature } from '../../tools/bench/relevance.ts';
 import { S2R1_TASKS, RELEVANCE } from './eval-tasks.mjs';
 import { S2_TASKS } from '../ma4-s2/eval-tasks.mjs';
 import { openCorpus, SCOPE } from './corpus.mjs';

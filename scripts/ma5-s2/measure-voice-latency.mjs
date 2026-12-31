@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { startHost } from "../../src/lib/bunny-host/http.server.ts";
 import { defaultAdapters } from "../../src/lib/bunny-host/adapters.server.ts";
 import { launchVoiceWorker, selectSpeechEngine } from "../../src/lib/bunny-host/voice/voice-worker.server.ts";
-import { voiceStageTrace } from "../../src/lib/bunny-host/voice/voice-stages.ts";
+import { voiceStageTrace } from "../../tools/bench/voice-stages.ts";
 import { writeEvidence } from "../evidence-guard.mjs";
 
 const PORT = Number(process.env.BUNNY_E2E_PORT ?? 43196);

@@ -5,7 +5,7 @@ import { realpathSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { evidenceDir } from "./test-evidence.ts";
+import { evidenceDir } from "./test-evidence.fixture.ts";
 import { startHost } from "./http.server.ts";
 import { FilesystemCapability } from "../bunny-missions/capabilities/local.server.ts";
 import type { AgentSnapshot } from "./agent-types.ts";
