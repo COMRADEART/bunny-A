@@ -199,13 +199,15 @@ export async function sandboxed(launch: Launch, options: { project: string; writ
   // Said here: past this point the fence itself starts, and a missing program would look like one that ran.
   if (isAbsolute(launch.file)) accessSync(launch.file, constants.X_OK);
   const proxy = options.anySite || settings.sites.includes("*") ? null : await siteProxy([...APPROVED_SITES, ...settings.sites]);
+  let profile: string;
+  try { profile = sandboxProfile({ project: options.project, write: options.write, proxyPort: proxy?.port ?? null }); } catch (error) { proxy?.close(); throw error; }
   const at = proxy && `http://127.0.0.1:${proxy.port}`;
   // The settings of a repository stay closed, so a new branch does not note there where it came from; `git checkout -b` would fail over it.
   const count = Number(launch.env.GIT_CONFIG_COUNT) || 0, own = { ...launch.env, GIT_CONFIG_COUNT: String(count + 1), [`GIT_CONFIG_KEY_${count}`]: "branch.autoSetupMerge", [`GIT_CONFIG_VALUE_${count}`]: "false" };
   const env = at ? { ...own, HTTP_PROXY: at, HTTPS_PROXY: at, ALL_PROXY: at, http_proxy: at, https_proxy: at, all_proxy: at, NO_PROXY: "localhost,127.0.0.1,::1", no_proxy: "localhost,127.0.0.1,::1", NODE_USE_ENV_PROXY: "1" } : own;
   return {
     file: "/usr/bin/sandbox-exec",
-    args: ["-p", sandboxProfile({ project: options.project, write: options.write, proxyPort: proxy?.port ?? null }), launch.file, ...launch.args],
+    args: ["-p", profile, launch.file, ...launch.args],
     env,
     refused: () => [settings.problem, proxy?.refused.size ? `Bunny's sandbox did not let it reach: ${[...proxy.refused].join(", ")}. To approve a site, add it to "sites" in ${join(hostStatePaths().data, "sandbox.json")}.` : null].filter(Boolean).join(" ") || null,
     close: () => proxy?.close(),

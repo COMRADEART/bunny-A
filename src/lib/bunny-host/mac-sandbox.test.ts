@@ -377,3 +377,13 @@ test("a program stops what it started itself, and nothing else of the owner", ma
     assert.ok(Date.now() - from < 8_000);
   } finally { other.kill(); at.clean(); }
 });
+
+test("a start that is refused leaves no proxy behind", mac, async () => {
+  const at = place(), listening = () => spawnSync("/usr/sbin/lsof", ["-nP", "-a", "-p", String(process.pid), "-iTCP", "-sTCP:LISTEN", "-Fn"], { encoding: "utf8" }).stdout;
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: at.project }); mkdirSync(join(at.project, ".git/modules")); chmodSync(join(at.project, ".git/modules"), 0o000);
+    const before = listening();
+    await assert.rejects(sandboxed({ file: "/bin/echo", args: [], env: {} }, { project: at.project, write: true, settings: { off: false, sites: [], problem: null } }), /cannot be read/);
+    await new Promise((done) => setTimeout(done, 50)); assert.equal(listening(), before);
+  } finally { chmodSync(join(at.project, ".git/modules"), 0o700); at.clean(); }
+});
