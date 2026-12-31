@@ -237,11 +237,11 @@ async function compareAndWrite(id: string, home: string, frozen: string, top: st
     const hash = await hashOf(at, now), old = named(change.path) ? undefined : gone.get(change.path.toLowerCase());
     // The same name in other letters: it goes first, if the owner left it as it was.
     if (!named(change.path)) { if (old && named(old.path) && hash === old.from) todo.push({ change, seen: "none" }); else conflicts.push(change.path); continue; }
-    const sameKind = now.isSymbolicLink() === (change.kind === "link"), own = program(change.mode) === program(change.before);
+    const sameKind = now.isSymbolicLink() === (change.kind === "link"), own = change.from === null || program(change.mode) === program(change.before);
     if (hash === change.to && sameKind && (change.kind === "link" || own || program(now.mode) === program(change.mode))) continue;
     if (hash === change.from || (hash === change.to && sameKind)) { todo.push({ change, seen }); continue; }
     const both = sameKind && change.kind === "file" && change.from && change.before !== "120000" ? await merge(git, home, at, change.from, join(out, change.path)) : null;
-    if (both === null) conflicts.push(change.path); else { merged.push(change.path); if (both) todo.push({ change, seen }); }
+    if (both === null) conflicts.push(change.path); else { merged.push(change.path); if (both || !own) todo.push({ change, seen }); }
   }
   if (conflicts.length) throw new CopyHeld(`you changed ${conflicts.length === 1 ? "a file" : "files"} there meanwhile that the agent changed too: ${list(conflicts)}`);
   const before = JSON.parse(readFileSync(join(home, "ignored.json"), "utf8")) as Record<string, string>;
@@ -341,8 +341,7 @@ async function merge(git: ReturnType<typeof own>, home: string, at: string, base
   writeFileSync(files[0]!, mine); writeFileSync(files[1]!, (await git(["cat-file", "blob", base])).out); writeFileSync(files[2]!, agents);
   const both = await git(["merge-file", "-p", "-q", ...files]).then(({ out }) => out, () => null);
   if (!both) return null;
-  if (both.equals(mine)) return false;
-  writeFileSync(theirs, both); return true;
+  writeFileSync(theirs, both); return !both.equals(mine);
 }
 
 /** Copies nobody needs any more. */

@@ -141,6 +141,8 @@ test("the owner's rights to a file and a new spelling of its name stay", mac, as
   try {
     const { project, base } = await at.make(); at.put(project, { "t.sh": "two\n" }); chmodSync(join(at.root, "t.sh"), 0o755);
     await bringBack(at.data, at.id, at.root, base); assert.equal(at.read("t.sh"), "two\n"); assert.equal(statSync(join(at.root, "t.sh")).mode & 0o777, 0o755);
+    chmodSync(join(at.root, "a.txt"), 0o644); chmodSync(join(project, "a.txt"), 0o755); at.put(at.root, { "a.txt": "owner\n" });
+    assert.deepEqual((await bringBack(at.data, at.id, at.root, base)).merged, ["a.txt"]); assert.equal(at.read("a.txt"), "owner\n"); assert.ok(statSync(join(at.root, "a.txt")).mode & 0o100, "the agent's part of the change");
     renameSync(join(project, "README"), join(project, "readme")); renameSync(join(at.root, "README"), join(at.root, "ReadMe")); at.put(at.root, { "ReadMe": "owner\n" });
     await assert.rejects(bringBack(at.data, at.id, at.root, base), /readme/); assert.equal(at.read("ReadMe"), "owner\n");
   } finally { at.clean(); }
