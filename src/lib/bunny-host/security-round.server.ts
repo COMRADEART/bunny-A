@@ -383,7 +383,7 @@ export class SecurityRoundEngine {
     const count = (state: SecurityFinding["state"]) => run.findings.filter((item) => item.state === state).length, unproven = count("unproven");
     run.notes = run.notes.filter((note) => !note.startsWith("Not examined"));
     if (run.left.length) run.notes.push(`Not examined (${run.left.length}): ${run.left.slice(0, SECURITY_LIMITS.leftShown).join(", ")}${run.left.length > SECURITY_LIMITS.leftShown ? ", …" : ""}`);
-    run.summary = run.findings.length > unproven ? [`Fixed: ${count("fixed")}.`, `Still open: ${count("open")}.`, ...(unproven ? [`Not proven: ${unproven}.`] : [])].join(" ") : `${NOTHING}${unproven ? ` ${many(unproven, "suspicion")} could not be proven.` : ""}`;
+    run.summary = run.findings.length > unproven ? [`Fixed: ${count("fixed")}.`, `Still open: ${count("open")}.`, ...(unproven ? [`Not proven: ${unproven}.`] : [])].join(" ") : unproven ? `Nothing proven, but ${many(unproven, "suspicion")} to look at. That is not proof that the project is safe.` : NOTHING;
   }
 
   /** The prompt with as many files as fit beside the instructions and the answer. */

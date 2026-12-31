@@ -104,7 +104,7 @@ test("round: a suspicion without proof is listed apart and never sent to the def
     const round = await r.until(r.engine.start("p1").id, "completed", "paused");
     assert.deepEqual(round.findings.map((item) => [item.file, item.line, item.proof, item.state, item.by]), [["a.js", 2, "none", "unproven", "spear"]]);
     assert.ok(!r.asks.some((ask) => ask.who === "gada"));
-    assert.equal(round.summary, "Nothing found. That is not proof that the project is safe. 1 suspicion could not be proven.");
+    assert.equal(round.summary, "Nothing proven, but 1 suspicion to look at. That is not proof that the project is safe.");
     assert.throws(() => r.engine.apply(round.id), /no changes/i);
     r.engine.keep(round.id);
     assert.equal(r.engine.get(round.id).decision, "kept");
