@@ -167,6 +167,9 @@ import SwiftUI
       precondition(!MissionWords.canTryAgain(asks) && MissionWords.why(asks) == "Bunny needs your permission. You find the question under Approvals.")
       precondition(MissionWords.canTryAgain(mission("waiting_for_user", [:], ["requests": [["id": "r1", "resolvedAt": 5]]])))
       precondition(!MissionWords.canTryAgain(mission("waiting_for_user", [:], ["team": ["coordinatorId": "a"]])))
+      // All steps are done, but their files could not be brought into the owner's folder.
+      let held = mission("waiting_for_user", ["state": "completed"], ["copy": ["state": "held", "note": "You changed a.txt too."]])
+      precondition(MissionWords.canTryAgain(held) && MissionWords.why(held) == "You changed a.txt too.")
       // Those that wait for the owner stand first, however many came after them; the order stays otherwise.
       let many = (0..<20).map { ["id": "m\($0)", "state": "completed"] as [String: Any] } + [waiting]
       precondition(MissionWords.ordered(many).prefix(3).map { jsonStr($0, "id") } == ["test-wait", "m0", "m1"])

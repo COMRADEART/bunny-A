@@ -68,6 +68,15 @@ Programs that work for Bunny, and everything they start, run inside a sandbox of
 - **Internet:** this Mac (but not Bunny itself), the agents' own services and the usual sites for code and packages, such as GitHub, npm and PyPI. When a program asks for another site, the task names it.
 - **Approve more sites:** create `sandbox.json` in Bunny's data folder (`~/.local/state/Bunny-A/development`) with `{ "sites": ["example.com"] }`. A name includes everything below it, and `"*"` allows every site. `{ "off": true }` turns the sandbox off. It counts from the next program that starts; no program inside the sandbox can change the file.
 
+#### The private copy
+
+When agents of a Mission change files, they do so in a private copy of the project, not in your folder. So you see no changes while they work. When all steps are done and have passed their checks, Bunny brings the changed files into your folder in one go, without a commit, and the result lists them. Files that run or steer programs later, such as `package.json`, scripts and CI files, are named separately: look at those first.
+
+- **You changed a file too:** changes in different places of a text are merged. If both changed the same place, nothing is brought in and the Mission waits for you. It names the files and the folder of the copy. Make the files the same in both places, then try the Mission again; no agent works a second time.
+- **What stays behind:** files that `.gitignore` leaves out, such as build results, and installed packages. The result names them (not `node_modules`), and they stay in the copy for seven days. Commits and branches an agent made in the copy are not carried over, only the files.
+- **Stopped or failed:** your folder is unchanged, and the work so far stays in the copy for seven days.
+- **Without a copy, as before:** direct tasks outside a Mission, teams, plans approved on a phone, and plans that commit, use worktrees or name a full path in your folder. Also when the copy cannot be made, for example on a disk that is too slow; the Mission's events then say so.
+
 What it does not stop: a program can still send text to an approved site such as GitHub, and it can change anything in the project, also files that you start later yourself, such as build scripts or the settings of a Git repository it has just made. It can look up names on the internet, and it can use Ollama on this Mac. While you develop Bunny with `npm run dev`, that web app takes any program on this Mac for you. Tools that bring a macOS sandbox of their own, such as `swift build`, may need `{ "off": true }`. File, browser and app steps of a Mission are done by Bunny itself, not by a program in the sandbox; the approval menu decides about those.
 
 ### Execution Modes (Pills above the input box)

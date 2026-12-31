@@ -40,6 +40,8 @@ import {
   assertMissionTransition, assertStepTransition, blockedBy, classifyTaskFailure, enforcedIdempotent, holdsPlace, settled, uncertainRun, uncertainSkillRuns, MISSION_ACTIVE, missionProgress, readySteps, retryVerdict, STEP_DONE, validateGraph,
 } from "./machine.ts";
 import { MissionMemory } from "./memory.server.ts";
+import { copyRoots, onlyReturnIsLeft, returned, sweepMissionCopies, unfinishedWork, workplace } from "./mission-copy.server.ts";
+import { COPIES } from "./private-copy.server.ts";
 import { scopedPath } from "./paths.server.ts";
 import { operationContract, crossAppFailure } from "./cross-app.ts";
 import { sha256 } from "./artifacts.server.ts";
@@ -162,6 +164,10 @@ export class MissionManager {
    * count as verified in the Mission's result.
    */
   missionDelegated: ((missionId: string) => { open: number; awaitingOwner?: number; verified: number; unverified: number }) | null = null;
+  /** The Mission a worker's Mission works for. */
+  missionParent: ((missionId: string) => string | null) | null = null;
+  /** Missions whose files are on their way back from the private copy. */
+  readonly returning = new Set<string>();
   readonly admissionHolds = new Map<string, string>();
   readonly completionHolds = new Set<string>();
   /** M-A-3 T14: Missions with a step waiting for another Mission's workspace lock; woken when any step leaves a live state. */
@@ -430,10 +436,11 @@ export class MissionManager {
     this.workspace = new WorkspaceCoordinator(this.store);
     this.triggers = new TriggerEngine(this.store, (type, detail) => this.emit(type, detail, null), (trigger, cause) => this.act(trigger, cause),tasks.containment,
     );
-    tasks.workspaceRoots.push(join(options.dataDirectory, "worktrees"));
+    tasks.workspaceRoots.push(join(options.dataDirectory, "worktrees"), join(options.dataDirectory, COPIES));
     tasks.bus.on("event", this.listener);
     // Recovery reconciles persisted execution even while the feature flag is off.
     this.recover(); this.recovered=true;
+    sweepMissionCopies(this);
     if (this.cached.enabled) this.activate();
   }
 
@@ -1097,7 +1104,7 @@ export class MissionManager {
     const { mission, requestedScope, steps, agentic } = this.checkApproval(id, by, agenticRevision, planReference, coordinatorId);
     const extra = steps.some((step) => step.scope.isolation === "worktree")
       ? [join(this.dataDirectory, "worktrees", id.slice(0, 8))]
-      : [];
+      : copyRoots(this, mission, steps, !isTrustedLocalActor(by));
     const envelope = envelopeFrom(
       requestedScope,
       id,
@@ -1199,6 +1206,8 @@ export class MissionManager {
     // start() refuses while the Host is not accepting work; check first so a grant never leaves a ready, unstarted child.
     this.tasks.containment.assertAccepting("missions");
     const derived = derivedEnvelope(child.requestedScope, envelope, childId, remaining, this.cached.limits.maxMissionRuntimeMs, now);
+    const copies = copyRoots(this, child, this.store.steps(childId), isRemoteEnvelope(envelope));
+    derived.projectRoots.push(...copies); derived.filesystem.read.push(...copies); if (derived.filesystem.write.length) derived.filesystem.write.push(...copies);
     return { view: this.grant(child, derived, `${envelope.grantedBy} (covered by parent authorization ${envelope.id})`, true), reasons: [] };
   }
   start(mission: Mission): Mission {
@@ -1245,7 +1254,7 @@ export class MissionManager {
       return;
     }
     // M-A-3 T4 additive: while the mission's owning agent is paused, no NEW step is admitted; whatever was admitted already finishes.
-    if (this.missionPauseGate?.(id)) return;
+    if (this.missionPauseGate?.(id) || this.returning.has(id)) return;
     const envelope = mission.authorizationId
       ? this.store.authorization(mission.authorizationId)
       : null;
@@ -1309,7 +1318,7 @@ export class MissionManager {
     if (mission.team) { this.evaluateTeam(mission); return; }
     const steps = this.store.steps(mission.id);
     if (steps.every((step) => STEP_DONE.includes(step.state))) {
-      if (!this.holdForWorkers(mission)) this.completeMission(mission, steps);
+      if (!this.holdForWorkers(mission) && returned(this, mission)) this.completeMission(this.store.mission(mission.id), steps);
       return;
     }
     // Pending steps can only be waiting on something; if nothing is running or ready, the mission cannot move by itself.
@@ -1401,7 +1410,7 @@ export class MissionManager {
     const artifactIds = this.store.artifacts(mission.id).map((artifact) => artifact.id);
     const workers = this.missionDelegated?.(mission.id) ?? { verified: 0, unverified: 0 };
     const delegated = workers.verified + workers.unverified ? ` Workers: ${workers.verified} verified by Bunny${workers.unverified ? `, ${workers.unverified} not verified` : ""}.` : "";
-    const summary = `${steps.length}/${steps.length} steps completed. ${verified} independently verified by Bunny${unverified ? `; ${unverified} completed without independent verification (provider or capability output only)` : ""}.${delegated}`;
+    const summary = `${steps.length}/${steps.length} steps completed. ${verified} independently verified by Bunny${unverified ? `; ${unverified} completed without independent verification (provider or capability output only)` : ""}.${delegated}${mission.copy?.state === "returned" ? ` ${mission.copy.note}` : ""}`;
     current = this.setMission(current, { state: "completed", finishedAt: Date.now(), result: { summary, verifiedSteps: verified, unverifiedSteps: unverified, artifactIds }, accounting: this.accounting(current.id) ,
       }, "mission.completed", `Mission "${current.title}": ${summary}`,
     );
@@ -1441,7 +1450,7 @@ export class MissionManager {
         accounting: this.accounting(fresh.id),
       },
       "mission.failed",
-      `Mission "${fresh.title}" failed (${category}): ${detail}`,
+      `Mission "${fresh.title}" failed (${category}): ${detail}${unfinishedWork(this, fresh)}`,
     );
     this.workspace.releaseMission(fresh.id);
     for (const batch of this.store.endMissionBatches(fresh.id, "mission_ended", "bunny-mission"))
@@ -1554,6 +1563,14 @@ export class MissionManager {
         this.projectContext.resolve(project.id, mission.id, step.id, delegation);
     }
     let workspace = step.workspace ?? mission.root;
+    if (!step.team && step.scope.isolation === "shared") {
+      const place = await workplace(this, mission, envelope);
+      mission = this.store.mission(mission.id);
+      if (this.stopping.has(mission.id) || mission.state !== "running") return false;
+      if ("wait" in place) { this.workspaceWaits.add(mission.id); return false; }
+      if ("gone" in place) { this.stepFailed(mission, this.markRunning(step, null, null), "workspace_conflict", place.gone); return false; }
+      workspace = place.folder;
+    }
     if (step.scope.isolation === "worktree" && !step.workspace && step.scope.access === "write") {
       if (!existsSync(join(mission.root, ".git"))) workspace = mission.root;
       else {
@@ -1721,6 +1738,7 @@ export class MissionManager {
       mission,
       step,
       cwd: workspace,
+      ...(workspace !== mission.root && step.scope.isolation === "shared" ? { copyOf: mission.root } : {}),
       dependencies: this.dependencyResults(step),
       facts,
       notes: this.missionPromptFacts?.(mission.id) ?? [],
@@ -5118,7 +5136,7 @@ export class MissionManager {
         accounting: this.accounting(id),
       },
       "mission.stopped",
-      `Mission "${mission.title}" stopped by ${by}; child tasks stopped, nothing will be retried.${cleanupDetail}`,
+      `Mission "${mission.title}" stopped by ${by}; child tasks stopped, nothing will be retried.${cleanupDetail}${unfinishedWork(this, mission)}`,
     );
     return this.view(stopped);
   }
@@ -5170,6 +5188,13 @@ export class MissionManager {
     let mission = this.store.mission(id);
     if (!["failed", "waiting_for_user"].includes(mission.state))
       throw new CommandRefusedError("Only failed or waiting missions can be retried.");
+    // Nothing runs again, so this needs no approval that is still valid.
+    if (onlyReturnIsLeft(mission, this.store.steps(id))) {
+      if (mission.state === "failed") mission = this.setMission(mission, { state: "ready", finishedAt: null });
+      mission = this.setMission(mission, { state: "running", failure: null, copy: { ...mission.copy!, state: "working", note: null } }, "mission.retry", `${by} let the finished work be brought back again.`);
+      returned(this, mission);
+      return this.view(this.store.mission(id));
+    }
     const envelope = mission.authorizationId
       ? this.store.authorization(mission.authorizationId)
       : null;

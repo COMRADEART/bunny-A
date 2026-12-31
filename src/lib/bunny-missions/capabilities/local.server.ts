@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { canonical, scopedPath, within, privateHostPath, stagingPath } from "../paths.server.ts";
+import { copyAround } from "../private-copy.server.ts";
 import { sha256 } from "../artifacts.server.ts";
 import type { ActionManifest, CapabilityResult, RiskClass } from "../types.ts";
 import type { CapabilityAdapter, ExecutionContext } from "./bus.server.ts";
@@ -276,6 +277,9 @@ export class GitCapability implements CapabilityAdapter {
     return git ? { availability: "available" as const, detail: `git at ${git.file}.` } : { availability: "unavailable" as const, detail: "git executable not found on PATH." };
   }
   async git(args: string[], cwd: string, context: ExecutionContext, timeoutMs = 60_000, signal: AbortSignal = context.signal) {
+    // The Git settings of a private copy are the agents' own and can start programs, so Git reads them behind the fence.
+    const copy = copyAround(context.dataDirectory, cwd);
+    if (copy) return runCommand("git", ["--no-pager", ...args], { cwd, signal, timeoutMs: Math.min(timeoutMs, context.timeoutMs), fence: copy, owned: true, owner: { missionId: context.missionId, stepId: context.stepId, capabilityRunId: context.capabilityRunId, dataDirectory: context.dataDirectory, records: context.processOwnership, action: `git.${args[0]}` } });
     if (context.boundedDelegation) {
       const env: NodeJS.ProcessEnv = Object.fromEntries(["SystemRoot", "WINDIR", "TEMP", "TMP", "PATH"].flatMap(k => process.env[k] ? [[k, process.env[k]!]] : []));
       Object.assign(env, { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", GIT_ATTR_NOSYSTEM: "1" });
@@ -292,7 +296,7 @@ export class GitCapability implements CapabilityAdapter {
    * themselves, and for a module, whose settings name its folder: `top` is then that folder.
    */
   private async foreignRepository(top: string, cwd: string, context: ExecutionContext): Promise<string | null> {
-    if (!context.repositoryValidation) return null;
+    if (!context.repositoryValidation || copyAround(context.dataDirectory, cwd)) return null;
     const place = (path: string) => canonical(path, realpathSync.native);
     const wrong = place(top) === place(cwd) ? null : context.repositoryValidation(top);
     if (wrong) return wrong;

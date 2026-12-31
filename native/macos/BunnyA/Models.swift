@@ -374,10 +374,16 @@ enum MissionWords {
     private static func asks(_ mission: [String: Any]) -> Bool { jsonArray(mission, "requests").contains { jsonDouble($0, "resolvedAt") == 0 } }
     /// The step may already have taken effect, so it is not run again.
     private static func unsure(_ step: [String: Any]) -> Bool { jsonBool(jsonDict(step, "reconciliation") ?? [:], "required") }
+    /// The work is done in a private copy and could not be brought back; the Host says why.
+    private static func held(_ mission: [String: Any]) -> String? {
+        guard let copy = jsonDict(mission, "copy"), jsonStr(copy, "state") == "held" else { return nil }
+        return jsonStr(copy, "note")
+    }
     /// Why a mission waits or failed; empty for every other one.
     static func why(_ mission: [String: Any]) -> String {
         guard halted(mission) else { return "" }
         if asks(mission) { return "Bunny needs your permission. You find the question under Approvals." }
+        if let note = held(mission) { return note }
         let failed = jsonArray(mission, "steps").filter { jsonStr($0, "state") == "failed" }
         // Planning itself can fail; then the mission says why, not a step.
         guard let step = failed.first(where: unsure) ?? failed.first ?? (jsonDict(mission, "failure") == nil ? nil : mission) else { return "" }
@@ -389,7 +395,7 @@ enum MissionWords {
     static func canTryAgain(_ mission: [String: Any]) -> Bool {
         let steps = jsonArray(mission, "steps")
         return halted(mission) && !asks(mission) && jsonDict(mission, "team") == nil && !steps.contains(where: unsure)
-            && steps.contains { ["failed", "blocked"].contains(jsonStr($0, "state")) }
+            && (held(mission) != nil || steps.contains { ["failed", "blocked"].contains(jsonStr($0, "state")) })
     }
     /// Those that wait for the owner first; the order stays otherwise.
     static func ordered(_ missions: [[String: Any]]) -> [[String: Any]] {

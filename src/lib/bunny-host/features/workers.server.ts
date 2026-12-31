@@ -164,6 +164,7 @@ export function workersFeature(host: Host) {
       ? null
       : { text: mission.objective, allHere: envelope.providers.localOnly };
   };
+  host.missions.missionParent = (missionId) => workerStore.byChild(missionId)?.parentMissionId ?? null;
   host.missions.missionPromptFacts = (missionId) => workerStore.byChild(missionId)?.context ?? [];
   // M-A-3 T14: a parent completes only once its workers have reported; only Host-verified workers count as verified.
   host.missions.missionDelegated = (missionId) => {

@@ -54,6 +54,21 @@ test("keys, sign-ins and Bunny's own records cannot be read, other files can", m
   } finally { at.clean(); }
 });
 
+test("in a private copy the repository is the agent's own, and there is no way out of the copy", mac, () => {
+  const at = place(), home = join(at.data, "copies", "mission-0001"), project = join(home, "project");
+  try {
+    mkdirSync(project, { recursive: true }); mkdirSync(join(home, "base.git")); writeFileSync(join(home, "base.git", "config"), "ours"); writeFileSync(join(at.other, "kept"), "before");
+    const go = (script: string) => { const profile = sandboxProfile({ project, write: true, proxyPort: null, home: at.home, data: at.data }); const ran = spawnSync("/usr/bin/sandbox-exec", ["-p", profile, "/bin/sh", "-c", script], { cwd: project, encoding: "utf8" }); return `${ran.stdout}${ran.stderr}`; };
+    assert.equal(go("git init -q . && git config core.fsmonitor x && git config user.name t && git checkout -q -b two && mv .git old && git init -q . && echo fine"), "fine\n");
+    // A repository that would be followed for ever does not hold up the next start.
+    go("mkdir -p .git/modules && cd .git/modules && for i in 1 2 3 4 5 6 7 8; do mkdir -p a/modules && ln -s .. a/config && cd a/modules; done"); assert.equal(go("echo again"), "again\n");
+    for (const script of [`mv ${project} ${home}/away`, `mv ${project} /private/tmp/away-${process.pid}`, `mv ${home} ${at.data}/x`, `rmdir ${at.data}/copies`, `echo x > ${home}/base.git/config`, `mv ${home}/base.git gone`, `echo x > ${home}/new`, `mkdir ${at.data}/copies/mission-0002`, `echo x > ${at.other}/kept`,
+      `ln ${at.other}/kept mine && echo x > mine`, `ln -s ${at.other}/kept there && echo x > there`, `ln -s ${at.other} dir && echo x > dir/new`])
+      assert.match(go(script), /not permitted/, script);
+    assert.equal(readFileSync(join(at.other, "kept"), "utf8"), "before"); assert.equal(readFileSync(join(home, "base.git", "config"), "utf8"), "ours"); assert.equal(existsSync(join(at.other, "new")), false);
+  } finally { at.clean(); }
+});
+
 test("nothing can be left behind that runs later outside the fence", mac, () => {
   const at = place(), git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8", stdio: "pipe" });
   const commit = "git -c user.name=t -c user.email=t@t commit -q --allow-empty -m new && git log --format=%s -1";

@@ -106,7 +106,9 @@ export interface Fence { project: string; write: boolean; proxyPort: number | nu
 /** The rules for macOS. Of two rules that fit, the later one counts. */
 export function sandboxProfile(fence: Fence): string {
   const home = real(fence.home ?? homedir()), data = real(fence.data ?? hostStatePaths().data), project = real(fence.project);
-  const git = gitFolders(project), { trees, modules, files } = gitAddresses(git), gitFile = join(project, ".git"), fixed = git[0] !== real(gitFile) && lstatSync(gitFile, { throwIfNoEntry: false }) ? [gitFile] : [], addresses = [...fixed, ...files], claude = join(home, ".claude");
+  // The repository of a private copy belongs to the agents; nothing outside this fence ever asks it anything.
+  const copies = `${join(data, "copies")}/`, copy = project.startsWith(copies) && /^[^/]+\/project$/.test(project.slice(copies.length));
+  const git = copy ? [] : gitFolders(project), { trees, modules, files } = gitAddresses(git), gitFile = join(project, ".git"), fixed = !copy && git[0] !== real(gitFile) && lstatSync(gitFile, { throwIfNoEntry: false }) ? [gitFile] : [], addresses = [...fixed, ...files], claude = join(home, ".claude");
   const caches = [".npm", ".cache", ".yarn", ".pnpm-store", ".bun/install/cache", ".cargo/registry", ".cargo/git", ".gradle", ".m2", "go/pkg", ".nuget", ".swiftpm", "Library/Caches", "Library/pnpm", "Library/Developer/Xcode/DerivedData"];
   const secrets = [".ssh", ".aws", ".azure", ".gnupg", ".kube", ".config/gh", ".config/gcloud", ".docker", ".password-store", "Library/Messages", "Library/Mail", "Library/Cookies", "Library/Safari", "Library/Containers/com.apple.Safari",
     "Library/Application Support/Google/Chrome", "Library/Application Support/Microsoft Edge", "Library/Application Support/BraveSoftware", "Library/Application Support/Firefox", "Library/Application Support/Arc", "Library/Application Support/Chromium", "Library/Application Support/Vivaldi", "Library/Application Support/com.operasoftware.Opera"];
