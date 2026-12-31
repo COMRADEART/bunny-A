@@ -324,3 +324,16 @@ test("nothing of a repository can be hidden from the rules of the next run", mac
     try { assert.throws(() => inside(at, "true"), /cannot protect this Git repository.*Nothing was started/); } finally { chmodSync(join(at.project, ".git/modules"), 0o755); }
   } finally { at.clean(); }
 });
+
+test("what was said to local models stays closed: the cache, history, log and key of Ollama", mac, () => {
+  const at = place();
+  try {
+    for (const name of ["Library/Caches/ollama/kv-v1/a", ".ollama/history", ".ollama/logs/server.log", ".ollama/id_ed25519", ".ollama/cache/a"]) {
+      const file = join(at.home, name); mkdirSync(join(file, ".."), { recursive: true }); writeFileSync(file, "secret");
+      const { text } = inside(at, `cat ${file}; echo x >> ${file}`);
+      assert.doesNotMatch(text, /secret/, name); assert.equal(readFileSync(file, "utf8"), "secret", name);
+    }
+    mkdirSync(join(at.home, ".ollama/models")); writeFileSync(join(at.home, ".ollama/models/a"), "model");
+    assert.equal(inside(at, `cat ${at.home}/.ollama/models/a`).text, "model");
+  } finally { at.clean(); }
+});

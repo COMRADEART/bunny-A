@@ -1,6 +1,6 @@
 # Bunny A — Privacy Policy
 
-*Updated 2026-12-27. Covers the Mac and Windows workstations, Bunny Host, phone browser and Android and iOS companions.*
+*Updated 2026-12-30. Covers the Mac and Windows workstations, Bunny Host, phone browser and Android and iOS companions.*
 
 ## Summary
 
@@ -13,7 +13,9 @@ There are no analytics, advertising, tracking or crash-reporting services in the
   are stored in Bunny A's data folder on your computer. Old finished tasks and notifications are pruned automatically.
 - The Mac app saves chats and drafts locally, including project and attachment references, verification commands, acceptance criteria and the Local only setting. Delete individual chats from the history.
 - Speech is transcribed on your computer by a local Whisper model. Raw audio is not saved.
-- Local AI models (through Ollama) run on your computer; prompts sent to them do not leave it.
+- Local AI models (through Ollama) run on your computer; prompts sent to them do not leave it. Ollama itself can keep
+  recent conversations on your computer to answer faster (`~/Library/Caches/ollama` on a Mac). Programs in Bunny A's Mac
+  sandbox cannot read them.
 - Diagnostics are written locally and redacted. Bunny does not upload diagnostics automatically.
 - Bunny A keeps a list of errors and crashes on your computer so that they can be repaired. It leaves out keys, your
   requests and the contents of files. An error message of an AI provider is cleaned, but part of its text, even a
