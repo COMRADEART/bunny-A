@@ -11,7 +11,7 @@ import type { OrchTask } from "../orch/types.ts";
 type Body = Record<string, any>;
 test("the studio plans a goal at the Host; the plan waits for the owner, and a phone cannot lead it", async () => {
   const directory = mkdtempSync(join(tmpdir(), "bunny-studio-host-")), root = join(directory, "home"), path = join(directory, "game"); mkdirSync(root); mkdirSync(path);
-  let launched = 0; const port = 43931, base = `http://127.0.0.1:${port}`;
+  let launched = 0; const port = 44331, base = `http://127.0.0.1:${port}`;
   const host = await startHost({ dataDirectory: directory, root, port, missions: { adapters: [new FilesystemCapability(), new TerminalCapability(), new GitCapability(directory)] },
     adapters: [{ id: "claude", detect: async () => ({ ...providerBase("claude"), installed: true, authenticated: true, availability: "ready", capabilities: ["text", "filesystem", "terminal"], current_model: "fixture" }), launch: () => { launched++; throw new Error("Nothing may start before the owner approves."); } }] });
   const command = async (action: string, data: unknown = {}, token = host.token) => { const response = await fetch(`${base}/command`, { method: "POST", headers: { connection: "close", authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ action, data }) }); return { status: response.status, body: (await response.json()) as Body }; };
@@ -51,7 +51,7 @@ const start = async (at: { command: (action: string, data?: unknown) => Promise<
 
 test("the whole report reaches the repair, a PASS brings the work in, and one AI alone is named", mac, async () => {
   const report = [...Array.from({ length: 60 }, (_, i) => `Finding ${i + 1}: the rabbit is stuck in a hole, seen in game.js line ${i}`), "RESULT: FAIL"].join("\n");
-  await studio(43932, (task, role, nth) => { if (role === "Game" && nth === 2) works(task.cwd!); return { output: role === "Quality" ? (nth === 1 ? report : "All repaired.\n**RESULT: PASS**") : "done" }; }, async (at) => {
+  await studio(44332, (task, role, nth) => { if (role === "Game" && nth === 2) works(task.cwd!); return { output: role === "Quality" ? (nth === 1 ? report : "All repaired.\n**RESULT: PASS**") : "done" }; }, async (at) => {
     const id = await start(at), mission = await at.ended(id); assert.equal(mission.state, "completed", JSON.stringify(mission.steps.map((step: Body) => [step.role, step.state, step.failure])));
     const [, , , , fix, last] = at.tasks; for (const task of [fix!, last!]) for (let i = 1; i <= 60; i++) assert.ok(task.prompt.includes(`Finding ${i}:`), `finding ${i}`);
     assert.match(mission.result.summary, /^Quality's result is PASS\. The same AI built and checked it/); assert.deepEqual(mission.studio, { kind: "game", verdict: "PASS", sameAi: true, decided: false }); assert.ok(existsSync(join(at.path, "package.json")));
@@ -60,7 +60,7 @@ test("the whole report reaches the repair, a PASS brings the work in, and one AI
 });
 
 test("without a PASS the work stays out of the owner's folder until the owner brings it in", mac, async () => {
-  for (const [port, end, words] of [[43933, "RESULT: FAIL", /result is FAIL/], [43934, "I am not sure.", /no clear result/]] as const)
+  for (const [port, end, words] of [[44333, "RESULT: FAIL", /result is FAIL/], [44334, "I am not sure.", /no clear result/]] as const)
     await studio(port, (task, role, nth) => { if (role === "Game" && nth === 2) works(task.cwd!); return { output: role === "Quality" ? end : "done" }; }, async (at) => {
       const id = await start(at), held = await at.ended(id); assert.equal(held.state, "waiting_for_user"); assert.match(held.copy.note, words); assert.equal(existsSync(join(at.path, "package.json")), false);
       await at.command("mission.retry", { id }); const mission = await at.ended(id); assert.equal(mission.state, "completed"); assert.match(mission.result.summary, words); assert.match(mission.result.summary, /You brought the work in anyway/); assert.ok(existsSync(join(at.path, "package.json"))); assert.equal(at.tasks.length, 6, "nothing ran again");
@@ -68,10 +68,10 @@ test("without a PASS the work stays out of the owner's folder until the owner br
 });
 
 test("failing tests go back to the builder with what they said, a bounded number of times, and then the owner can try again", mac, async () => {
-  await studio(43935, (task, role, nth) => { if (role === "Game" && nth >= 2) works(task.cwd!, nth === 2 ? 1 : 0); return { output: role === "Quality" ? "RESULT: PASS" : "done" }; }, async (at) => {
+  await studio(44335, (task, role, nth) => { if (role === "Game" && nth >= 2) works(task.cwd!, nth === 2 ? 1 : 0); return { output: role === "Quality" ? "RESULT: PASS" : "done" }; }, async (at) => {
     const mission = await at.ended(await start(at)); assert.equal(mission.state, "completed", JSON.stringify(mission.failure)); assert.match(at.tasks[3]!.prompt, /did not pass Bunny's checks: npm test: exit 1[^]*rabbit is stuck/);
   });
-  await studio(43936, (task, role) => { if (role === "Game") works(task.cwd!, 1); return { output: "done" }; }, async (at) => {
+  await studio(44336, (task, role) => { if (role === "Game") works(task.cwd!, 1); return { output: "done" }; }, async (at) => {
     const id = await start(at), mission = await at.ended(id); assert.notEqual(mission.state, "completed"); const built = mission.steps[2]; assert.equal(built.state, "failed"); assert.equal(built.failure.category, "verification_failed"); assert.ok(!built.reconciliation?.required); assert.ok(built.attempts.length <= 3); assert.equal(existsSync(join(at.path, "package.json")), false);
     const again = (await at.command("mission.retry", { id, orPlan: true })).mission as Body; assert.ok(["running", "ready", "waiting_for_approval"].includes(again.state), again.state);
     if (again.state === "waiting_for_approval") assert.deepEqual(again.steps.slice(-6).map((step: Body) => step.role), ["Lead", "Game", "Game", "Quality", "Software", "Quality"], "the new plan is the studio's again");
@@ -79,7 +79,7 @@ test("failing tests go back to the builder with what they said, a bounded number
 });
 
 test("a project without npm uses its own check, and is asked for it", mac, async () => {
-  await studio(43937, (_task, role) => ({ output: role === "Quality" ? "RESULT: PASS" : "done" }), async (at) => {
+  await studio(44337, (_task, role) => ({ output: role === "Quality" ? "RESULT: PASS" : "done" }), async (at) => {
     await assert.rejects(start(at, { kind: "software" }), /does not know how the tests/);
     const mission = await at.ended(await start(at, { kind: "software", check: "/usr/bin/python3 -m unittest check" })); assert.equal(mission.state, "completed", JSON.stringify(mission.steps.map((step: Body) => step.failure))); assert.equal(mission.result.verifiedSteps, 2);
     assert.equal(readFileSync(join(at.path, "check.py"), "utf8").includes("unittest"), true);
@@ -87,7 +87,7 @@ test("a project without npm uses its own check, and is asked for it", mac, async
 });
 
 test("what the owner decided about one check says nothing about the next plan", mac, async () => {
-  for (const [port, first] of [[43938, "RESULT: PASS"], [43939, "RESULT: FAIL"]] as const) {
+  for (const [port, first] of [[44338, "RESULT: PASS"], [44339, "RESULT: FAIL"]] as const) {
     let folder = "";
     await studio(port, (task, role, nth) => { if (role === "Quality" && nth === 1) writeFileSync(join(folder, "a.txt"), "owner\n"); if (role === "Game" && nth === 2) { works(task.cwd!); writeFileSync(join(task.cwd!, "a.txt"), "agent\n"); } return { output: role === "Quality" ? (nth <= 2 ? first : "RESULT: FAIL") : "done" }; }, async (at) => {
       folder = at.path; const id = await start(at); let mission = await at.ended(id); assert.equal(mission.state, "waiting_for_user");
@@ -100,7 +100,7 @@ test("what the owner decided about one check says nothing about the next plan", 
 
 test("a new plan brings new calls, and a builder that was cut off can be tried again", mac, async () => {
   let good = false;
-  await studio(43940, (task, role, nth) => { if (role === "Game" && nth % 2 === 0) works(task.cwd!); if (role === "Software") works(task.cwd!, good ? 0 : 1); return { output: role === "Quality" ? "RESULT: PASS" : "done" }; }, async (at) => {
+  await studio(44340, (task, role, nth) => { if (role === "Game" && nth % 2 === 0) works(task.cwd!); if (role === "Software") works(task.cwd!, good ? 0 : 1); return { output: role === "Quality" ? "RESULT: PASS" : "done" }; }, async (at) => {
     const id = await start(at); let mission = await at.ended(id), plans = 0;
     for (let i = 0; i < 20 && plans < 2; i++) {
       assert.notEqual(mission.failure?.category, "budget_exceeded"); const next = (await at.command("mission.retry", { id, orPlan: true })).mission as Body;
@@ -109,7 +109,7 @@ test("a new plan brings new calls, and a builder that was cut off can be tried a
     }
     assert.equal(plans, 2); assert.ok(at.tasks.length > 12, `${at.tasks.length} calls`); assert.equal(mission.state, "completed", JSON.stringify([mission.failure, mission.steps.map((step: Body) => step.failure)]));
   });
-  await studio(43941, (task, role, nth) => { if (role === "Game" && nth === 2) { writeFileSync(join(task.cwd!, "half.txt"), "half"); return { ok: false, output: "the program ended" }; } if (role === "Game" && nth > 2) works(task.cwd!); return { output: role === "Quality" ? "RESULT: PASS" : "done" }; }, async (at) => {
+  await studio(44341, (task, role, nth) => { if (role === "Game" && nth === 2) { writeFileSync(join(task.cwd!, "half.txt"), "half"); return { ok: false, output: "the program ended" }; } if (role === "Game" && nth > 2) works(task.cwd!); return { output: role === "Quality" ? "RESULT: PASS" : "done" }; }, async (at) => {
     const id = await start(at); let mission = await at.ended(id);
     assert.equal(mission.state, "waiting_for_user"); assert.ok(mission.steps.some((step: Body) => step.reconciliation?.required)); assert.equal((await at.command("studio.report", { id })).data.work.endsWith("/project"), true);
     const before = at.tasks.length; at.alive(true);
