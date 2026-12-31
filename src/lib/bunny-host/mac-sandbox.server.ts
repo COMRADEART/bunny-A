@@ -130,6 +130,10 @@ export function sandboxProfile(fence: Fence): string {
     // Nor may a folder that holds something protected be carried away, changed there and brought back.
     `(deny file-write-unlink ${[...new Set([project, ...git, ...trees, ...modules, ...addresses, claude, join(claude, "projects"), join(home, ".cline/data/settings"), data].flatMap(upward))].map(only).join(" ")} ${matching(`^${pattern(claude)}/projects/[^/]+$`)})`,
     "(deny appleevent-send)", "(deny lsopen)", "(deny job-creation)",
+    // Two calls that change a file through a handle for reading, past every rule about writing.
+    "(deny system-fcntl (fcntl-command 80 110))",
+    // Other programs of the owner, Bunny's Host among them, cannot be stopped from inside, and no disk is put over a folder.
+    "(deny signal)", "(allow signal (target same-sandbox))", "(deny file-mount file-unmount mach-priv-task-port process-info-setcontrol)",
     ...(fence.proxyPort === null ? [] : ["(deny network-outbound)", '(allow network-outbound (remote ip "localhost:*") (remote unix-socket))']),
     // A caller on this computer counts as the owner there.
     `(deny network-outbound ${ownPorts().map((port) => `(remote ip "localhost:${port}")`).join(" ")})`,

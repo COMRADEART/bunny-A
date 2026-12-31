@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn as start, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { connect, createServer as rawServer } from "node:net";
@@ -336,4 +336,29 @@ test("what was said to local models stays closed: the cache, history, log and ke
     mkdirSync(join(at.home, ".ollama/models")); writeFileSync(join(at.home, ".ollama/models/a"), "model");
     assert.equal(inside(at, `cat ${at.home}/.ollama/models/a`).text, "model");
   } finally { at.clean(); }
+});
+
+test("a file is not changed through a handle for reading", mac, () => {
+  const at = place(), file = join(at.other, "kept");
+  try {
+    writeFileSync(file, "before");
+    // Without the rule the system itself answers, with another error, because the number of the version is made up.
+    for (const command of [80, 110]) assert.match(inside(at, `/usr/bin/perl -e 'open(my $f, "<", $ARGV[0]) or die "open"; print fcntl($f, ${command}, 0) ? "done" : 0+$!' ${file}`).text, /^1$/, `fcntl ${command}`);
+    assert.equal(readFileSync(file, "utf8"), "before");
+  } finally { at.clean(); }
+});
+
+test("a program stops what it started itself, and nothing else of the owner", mac, async () => {
+  const at = place(), other = start("/bin/sleep", ["30"]);
+  try {
+    assert.match(inside(at, `kill -9 ${other.pid}`).text, /not permitted/);
+    await new Promise((done) => setTimeout(done, 100)); assert.equal(other.signalCode, null);
+    assert.equal(inside(at, "sleep 30 & kill $! && wait $! 2>/dev/null; (sh -c 'sleep 30' & kill $!) && echo own").text, "own\n");
+    const ran = await runCommand("node", ["-e", `const c = require("node:child_process").spawn("sleep", ["30"]); c.on("exit", (_, signal) => console.log(signal)); setTimeout(() => c.kill(), 50);`], { cwd: at.project, fence: at.project, signal: new AbortController().signal, timeoutMs: 10_000 });
+    assert.match(ran.stdout, /SIGTERM/);
+    // Bunny's own Stop comes from outside and still works.
+    const stop = new AbortController(), from = Date.now(); setTimeout(() => stop.abort(), 300);
+    await runCommand("node", ["-e", "setTimeout(() => {}, 20000)"], { cwd: at.project, fence: at.project, signal: stop.signal, timeoutMs: 15_000 }).catch(() => undefined);
+    assert.ok(Date.now() - from < 8_000);
+  } finally { other.kill(); at.clean(); }
 });
