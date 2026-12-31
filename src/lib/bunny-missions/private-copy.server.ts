@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, constants, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync, type BigIntStats, type Stats } from "node:fs";
 import { copyFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -38,10 +38,10 @@ export const arrivedBefore = (error: unknown): number => (error as { arrived?: n
 /** More than this does not come back by itself. */
 const MOST_BYTES = 2 * 1024 ** 3, MOST_FILES = 200_000, MOST_DEPTH = 120, MERGE_BYTES = 20 * 1024 ** 2;
 
-const run = (file: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; timeout?: number; ok?: number[] } = {}) => new Promise<{ code: number; out: Buffer }>((done, fail) => {
+const run = (file: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; timeout?: number; ok?: number[] } = {}) => new Promise<{ code: number; out: Buffer; err: string }>((done, fail) => {
   const child = execFile(file, args, { cwd: options.cwd, env: options.env, timeout: options.timeout ?? GIT_MS, killSignal: "SIGKILL", maxBuffer: 512 * 1024 * 1024, encoding: "buffer" }, (error, out, err) => {
     const code = error ? (typeof error.code === "number" ? error.code : -1) : 0;
-    if (code === 0 || options.ok?.includes(code)) done({ code, out }); else fail(new Error(`${basename(file)} ${args.find((arg) => !arg.startsWith("-")) ?? ""} failed: ${err.toString("utf8").trim().slice(-300) || error?.message}`));
+    if (code === 0 || options.ok?.includes(code)) done({ code, out, err: err.toString("utf8") }); else fail(new Error(`${basename(file)} ${args.find((arg) => !arg.startsWith("-")) ?? ""} failed: ${err.toString("utf8").trim().slice(-300) || error?.message}`));
   });
   child.stdin?.on("error", () => undefined); child.stdin?.end(options.input ?? "");
 });
@@ -50,10 +50,12 @@ const bare = (): NodeJS.ProcessEnv => ({ PATH: "/usr/bin:/bin", HOME: "/var/empt
 const own = (home: string, work = join(home, "project")) => (args: string[], options: { input?: string; ok?: number[] } = {}) =>
   run(GIT, args, { ...options, cwd: work, env: { ...bare(), GIT_DIR: join(home, "base.git"), GIT_WORK_TREE: work } });
 const parts = (out: Buffer) => out.toString("utf8").split("\0").filter(Boolean);
+/** Names that the disk of a Mac takes for the same, in other letters or with accents written another way, become equal. */
+const fold = (path: string) => path.normalize("NFD").toUpperCase().toLowerCase().normalize("NFC");
 const missing = (error: unknown) => ["ENOENT", "ENOTDIR"].includes((error as { code?: string }).code ?? "");
 const stat = (path: string): Stats | undefined => { try { return lstatSync(path); } catch (error) { if (missing(error)) return undefined; throw error; } };
 
-/** Opens what is locked or unreadable, and takes away pipes and sockets, on which every reader would wait. No agent may reach the folder. */
+/** Only for a folder out of every agent's reach: a swapped folder would lead these programs elsewhere. Opens what is locked or unreadable, and takes away pipes and sockets, on which every reader would wait. */
 const unlock = (folder: string) => run("/usr/bin/find", [folder,
   "(", "-flags", "+uchg,uappnd", "-exec", "/usr/bin/chflags", "-h", "nouchg,nouappnd", "{}", ";", "-false", ")",
   "-o", "(", "!", "-type", "l", "-acl", "-exec", "/bin/chmod", "-N", "{}", ";", "-false", ")",
@@ -112,12 +114,16 @@ async function ignored(home: string, work = join(home, "project")): Promise<Reco
 /** Makes the copy, or throws and leaves nothing. */
 export async function makeCopy(data: string, id: string, root: string): Promise<{ project: string; base: string }> {
   const home = copyHome(data, id), project = join(home, "project");
-  await remove(home); mkdirSync(project, { recursive: true, mode: 0o700 }); mkdirSync(home, { recursive: true, mode: 0o700 });
+  await dropCopy(data, id); mkdirSync(project, { recursive: true, mode: 0o700 }); mkdirSync(home, { recursive: true, mode: 0o700 });
   try {
     // Shares the disk blocks with the original until one side changes. Takes a second for 10,000 files.
     // Without the repository: it is not needed, and Git may be changing it right now.
     const all = readdirSync(root).filter((name) => !/^\.git$/i.test(name)).map((name) => join(root, name));
-    for (let i = 0; i < all.length; i += 500) await run("/bin/cp", ["-c", "-R", "-p", ...all.slice(i, i + 500), `${project}/`], { timeout: COPY_MS });
+    for (let i = 0; i < all.length; i += 500) {
+      const { code, err } = await run("/bin/cp", ["-c", "-R", "-p", ...all.slice(i, i + 500), `${project}/`], { timeout: COPY_MS, ok: [1] });
+      // A build or a server that is running takes files away meanwhile; the copy is then as if made a moment later.
+      if (code && (!err.trim() || err.trim().split("\n").some((line) => !line.endsWith(": No such file or directory")))) throw new Error(`cp failed: ${err.trim().slice(-300)}`);
+    }
     await unlock(project);
     for (const path of await nested(project)) await remove(path);
     const git = own(home);
@@ -142,17 +148,28 @@ export async function makeCopy(data: string, id: string, root: string): Promise<
   } catch (error) { await dropCopy(data, id).catch(() => undefined); throw error; }
 }
 
-export const dropCopy = (data: string, id: string) => remove(copyHome(data, id));
+/** First away from the agents, who may write only below `<id>/project`, then removed. */
+export async function dropCopy(data: string, id: string) {
+  const home = copyHome(data, id), old = join(data, COPIES, `.old-${id}-${randomUUID()}`);
+  if (!stat(home)) return;
+  renameSync(home, old); await remove(old);
+}
 
-/** Gives the copy back to the agents, also after a crash in the middle of bringing back. */
-export function thaw(data: string, id: string) { const home = copyHome(data, id); if (stat(join(home, "frozen")) && !stat(join(home, "project"))) renameSync(join(home, "frozen"), join(home, "project")); }
+/** Gives the copy back to the agents, also after a crash in the middle of bringing back. What a process left running put in its place meanwhile is not the work, and goes aside. */
+export function thaw(data: string, id: string) {
+  const home = copyHome(data, id), project = join(home, "project"), frozen = join(home, "frozen");
+  for (let tries = 0; stat(frozen); tries++) {
+    try { if (stat(project)) renameSync(project, join(home, `astray-${randomUUID()}`)); renameSync(frozen, project); }
+    catch (error) { if (tries > 1000) throw error; } // it was put there again in between
+  }
+}
 
 interface Change { path: string; kind: "file" | "link" | "gone"; mode: string; before: string; from: string | null; to: string | null }
 export interface Returned { changed: string[]; removed: string[]; merged: string[]; /** Files that run later, by themselves or with the next usual command. */ runsLater: string[]; /** Left in the copy, because the project's rules leave them out. */ left: string[] }
 
 /** Hooks and settings of tools, package scripts, builds, CI, and everything marked as a program. */
 const RUNS_LATER = new RegExp([
-  String.raw`(^|/)(package\.json|npm-shrinkwrap\.json|[^/]*lock[^/]*\.(json|ya?ml)|(yarn|cargo|uv|poetry|flake|deno|bun)\.lockb?|\.(npm|yarn|pnpm|env|bazel|mocha|eslint|babel|prettier|swc|lintstaged|stylelint)rc(\.[^/]*)?|\.yarnrc\.yml|\.pnp\.[^/]*|\.pnpmfile\.[^/]*|bunfig\.toml|\.gitmodules|\.gitattributes|\.mcp\.json|\.pre-commit-config\.yaml|lefthook[^/]*|\.?mise\.toml|\.tool-versions|\.travis\.yml|\.gitlab-ci\.yml|azure-pipelines\.yml|jenkinsfile[^/]*|appveyor\.yml)$`,
+  String.raw`(^|/)(package\.json|deno\.jsonc?|lerna\.json|pnpm-workspace\.yaml|brewfile|\.(lldbinit|gdbinit|gitconfig)|npm-shrinkwrap\.json|[^/]*lock[^/]*\.(json|ya?ml)|(yarn|cargo|uv|poetry|flake|deno|bun)\.lockb?|\.(npm|yarn|pnpm|env|bazel|mocha|eslint|babel|prettier|swc|lintstaged|stylelint)rc(\.[^/]*)?|\.yarnrc\.yml|\.pnp\.[^/]*|\.pnpmfile\.[^/]*|bunfig\.toml|\.gitmodules|\.gitattributes|\.mcp\.json|\.pre-commit-config\.yaml|lefthook[^/]*|\.?mise\.toml|\.tool-versions|\.travis\.yml|\.gitlab-ci\.yml|azure-pipelines\.yml|jenkinsfile[^/]*|appveyor\.yml)$`,
   String.raw`(^|/)((gnu)?makefile|[^/]*\.mk|cmakelists\.txt|[^/]*\.cmake|\.?justfile|taskfile\.ya?ml|rakefile|gemfile|podfile|fastfile|vagrantfile|procfile|dockerfile[^/]*|[^/]*\.dockerfile|(docker-)?compose[^/]*\.ya?ml|build(\.bazel)?|workspace(\.bazel)?|module\.bazel|meson\.build|pom\.xml|[^/]*\.gradle(\.kts)?|gradle[^/]*\.properties|gradlew?|mvnw|build\.(rs|zig|sbt|sh)|cargo\.toml|go\.(mod|work)|package\.swift|project\.pbxproj|[^/]*\.(podspec|gemspec|xcconfig|xcscheme|csproj|fsproj|vbproj|vcxproj|sln|props|targets|nix|command|sh|zsh|bash|fish|ps1|bat|cmd|code-workspace|pth))$`,
   String.raw`(^|/)(setup\.(py|cfg)|conftest\.py|sitecustomize\.py|noxfile\.py|tox\.ini|pytest\.ini|pyproject\.toml|pipfile|manage\.py|(claude|agents|gemini)\.md|\.cursorrules|\.clinerules|\.windsurfrules|[^/]*\.config\.[cm]?[jt]s|(gulpfile|gruntfile|jakefile)\.[^/]*)$`,
   String.raw`(^|/)(\.husky|\.githooks|\.git-hooks|\.github|\.gitlab|\.circleci|\.buildkite|\.vscode|\.idea|\.fleet|\.zed|\.claude|\.cursor|\.codex|\.gemini|\.clinerules|\.windsurf|\.devcontainer|\.cargo|\.mvn|\.yarn|\.config|\.bundle)/`,
@@ -176,13 +193,15 @@ async function hashOf(path: string, info: Stats): Promise<string> {
  */
 export async function bringBack(data: string, id: string, root: string, base: string, still: () => void = () => undefined): Promise<Returned> {
   const home = copyHome(data, id), frozen = join(home, "frozen"), state = { arrived: 0 };
-  if (!stat(frozen)) {
-    if (!stat(join(home, "project"))?.isDirectory()) throw new CopyHeld("the private copy is gone");
-    // Agents may write only below `project`. A process that one of them left running loses its hold with this one step.
-    renameSync(join(home, "project"), frozen);
-  }
-  try { return await compareAndWrite(id, home, frozen, realpathSync(root), base, still, state); }
-  catch (error) { throw Object.assign(error instanceof Error ? error : new Error(String(error)), { arrived: state.arrived }); }
+  thaw(data, id);
+  if (!stat(join(home, "project"))) throw new CopyHeld("the private copy is gone");
+  // Agents may write only below `project`. A process that one of them left running loses its hold with this one step.
+  renameSync(join(home, "project"), frozen);
+  try {
+    // Asked now, when nobody can put a link in its place any more.
+    if (!stat(frozen)?.isDirectory()) throw new CopyHeld("the private copy is gone");
+    return await compareAndWrite(id, home, frozen, realpathSync(root), base, still, state);
+  } catch (error) { throw Object.assign(error instanceof Error ? error : new Error(String(error)), { arrived: state.arrived }); }
   finally { thaw(data, id); }
 }
 
@@ -207,9 +226,9 @@ async function compareAndWrite(id: string, home: string, frozen: string, top: st
     found.push({ path: raw[i + 1]!, before, mode, kind: mode === "000000" ? "gone" : mode === "120000" ? "link" : "file", from: none.test(from) ? null : from, to: none.test(to) ? null : to });
   }
   for (const { path } of found) if (isAbsolute(path) || path.split("/").some((name) => name === ".." || /^\.git$/i.test(name) || name === part)) throw new CopyHeld(`${path} is no place for a file of the project`);
-  const outside = await leftOut(top, found.map((change) => change.path)), changes = found.filter((change) => !outside.has(change.path));
-  const gone = new Map(changes.filter((change) => change.kind === "gone").map((change) => [change.path.toLowerCase(), change]));
   const tree = parts((await git(["ls-tree", "-r", "-z", after])).out).map((line) => ({ link: line.startsWith("120000 "), path: line.slice(line.indexOf("\t") + 1) }));
+  const outside = await leftOut(home, frozen, top, found.map((change) => change.path), tree), changes = found.filter((change) => !outside.has(change.path));
+  const gone = new Map(changes.filter((change) => change.kind === "gone").map((change) => [fold(change.path), change]));
   checkRepositories(top, tree, changes, gone);
 
   const out = join(home, "out"); await remove(out); mkdirSync(out);
@@ -220,7 +239,7 @@ async function compareAndWrite(id: string, home: string, frozen: string, top: st
 
   const named = exactly(top), conflicts: string[] = [], merged: string[] = [], todo: { change: Change; seen: string }[] = [];
   /** No folder on the way may lead somewhere else. */
-  const way = (path: string, planned: boolean) => { const names = path.split("/").slice(0, -1); for (let i = 1; i <= names.length; i++) { const folder = names.slice(0, i).join("/"), info = stat(join(top, folder)); if (!info) return true; if (!info.isDirectory()) return planned && gone.has(folder.toLowerCase()); } return true; };
+  const way = (path: string, planned: boolean) => { const names = path.split("/").slice(0, -1); for (let i = 1; i <= names.length; i++) { const folder = names.slice(0, i).join("/"), info = stat(join(top, folder)); if (!info) return true; if (!info.isDirectory()) return planned && gone.has(fold(folder)); } return true; };
   const program = (mode: string | number) => (typeof mode === "string" ? mode === "100755" : !!(mode & 0o111));
   for (const change of changes) {
     const at = join(top, change.path), seen = print(at), now = stat(at);
@@ -232,9 +251,9 @@ async function compareAndWrite(id: string, home: string, frozen: string, top: st
     }
     if (!now) { todo.push({ change, seen }); continue; }
     // A folder makes way only when the agents removed all that is in it.
-    if (now.isDirectory()) { if (inFolder(at).every((path) => gone.has(join(change.path, path).toLowerCase()))) todo.push({ change, seen: "none" }); else conflicts.push(change.path); continue; }
+    if (now.isDirectory()) { if (inFolder(at).filter((path) => basename(path) !== ".DS_Store").every((path) => gone.has(fold(join(change.path, path))))) todo.push({ change, seen: "none" }); else conflicts.push(change.path); continue; }
     if (!now.isFile() && !now.isSymbolicLink()) { conflicts.push(change.path); continue; }
-    const hash = await hashOf(at, now), old = named(change.path) ? undefined : gone.get(change.path.toLowerCase());
+    const hash = await hashOf(at, now), old = named(change.path) ? undefined : gone.get(fold(change.path));
     // The same name in other letters: it goes first, if the owner left it as it was.
     if (!named(change.path)) { if (old && named(old.path) && hash === old.from) todo.push({ change, seen: "none" }); else conflicts.push(change.path); continue; }
     const sameKind = now.isSymbolicLink() === (change.kind === "link"), own = change.from === null || program(change.mode) === program(change.before);
@@ -267,6 +286,7 @@ async function compareAndWrite(id: string, home: string, frozen: string, top: st
         const mine = stat(at), mode = mine?.isFile() ? mine.mode & 0o777 : stat(from)!.mode & 0o777;
         chmodSync(fresh, mine?.isFile() && program(change.mode) === program(change.before) ? mode : program(change.mode) ? mode | 0o100 | ((mode & 0o044) >> 2) : mode & ~0o111);
       }
+      if (way(change.path, false) && stat(at)?.isDirectory()) try { clear(at); } catch { late.push(change.path); continue; }
       // Looked at once more in the same moment: what the owner saved since then is not written over.
       if (!way(change.path, false) || print(at) !== seen) { late.push(change.path); continue; }
       renameSync(fresh, at); state.arrived++;
@@ -281,37 +301,50 @@ async function compareAndWrite(id: string, home: string, frozen: string, top: st
 /** Everything in a folder but folders. */
 const inFolder = (folder: string): string[] => readdirSync(folder, { withFileTypes: true }).flatMap((one) => (one.isDirectory() ? inFolder(join(folder, one.name)).map((path) => join(one.name, path)) : [one.name]));
 
+/** Takes away a folder that holds nothing but empty folders and what Finder writes. Throws at anything else. */
+function clear(folder: string) {
+  for (const one of readdirSync(folder, { withFileTypes: true })) if (one.isDirectory()) clear(join(folder, one.name)); else if (one.name === ".DS_Store") unlinkSync(join(folder, one.name));
+  rmdirSync(folder);
+}
+
 /** What the owner's repository leaves out by rules the copy does not know, such as those in a folder above the project. */
-async function leftOut(top: string, paths: string[]): Promise<Set<string>> {
+async function leftOut(home: string, frozen: string, top: string, paths: string[], tree: { path: string; link: boolean }[]): Promise<Set<string>> {
   const ask = (cwd: string, args: string[], input?: string) => run(GIT, ["-c", "core.fsmonitor=false", ...args], { cwd, input, ok: [1, 128], env: { ...bare(), HOME: homedir(), GIT_CONFIG_GLOBAL: undefined, GIT_CONFIG_NOSYSTEM: undefined } });
-  const { code, out } = await ask(top, ["rev-parse", "--show-toplevel"]), repository = code === 0 ? out.toString("utf8").trim() : "";
-  if (!repository || !paths.length) return new Set();
+  const { code, out } = await ask(top, ["rev-parse", "--show-toplevel"]), told = code === 0 ? out.toString("utf8").trim() : "", repository = told && realpathSync(told);
+  // The rules of the project itself were followed already, as the agents left them.
+  if (!repository || repository === top || !paths.length) return new Set();
+  const inside = relative(repository, top);
   // A project that is left out as a whole follows no rules from there.
-  if (realpathSync(repository) !== top && (await ask(repository, ["check-ignore", "-q", "--no-index", "--", relative(realpathSync(repository), top)])).code === 0) return new Set();
-  const inner = new Map<string, boolean>(), other = (folder: string): boolean => { if (folder === ".") return false; if (!inner.has(folder)) inner.set(folder, other(dirname(folder)) || !!stat(join(top, folder, ".git")) || !!stat(join(top, folder))?.isSymbolicLink()); return inner.get(folder)!; };
-  const asked = paths.filter((path) => !other(dirname(path)));
-  if (!asked.length) return new Set();
-  const told = await ask(top, ["check-ignore", "-z", "--stdin"], `${asked.join("\0")}\0`);
-  if (told.code === 128) throw new CopyHeld("Git could not say which of the files it leaves out");
-  return new Set(parts(told.out));
+  if ((await ask(repository, ["check-ignore", "-q", "--no-index", "--", `./${inside}`])).code === 0) return new Set();
+  // A folder with nothing but the rules: the owner's above the project, the agents' within.
+  const rules = join(home, "rules"), take = async (from: string, to: string) => { if (!stat(from)?.isFile()) return; mkdirSync(dirname(to), { recursive: true }); await copyFile(from, to); };
+  await remove(rules); mkdirSync(join(rules, inside), { recursive: true });
+  await run(GIT, ["init", "-q", "--template=", rules], { env: bare() });
+  for (let up = dirname(inside); ; up = dirname(up)) { await take(join(repository, up, ".gitignore"), join(rules, up, ".gitignore")); if (up === ".") break; }
+  await take(resolve(repository, (await ask(repository, ["rev-parse", "--git-path", "info/exclude"])).out.toString("utf8").trim()), join(rules, ".git/info/exclude"));
+  for (const { path, link } of tree) if (!link && basename(path) === ".gitignore") await take(join(frozen, path), join(rules, inside, path));
+  const [ruled, tracked] = await Promise.all([ask(rules, ["check-ignore", "-z", "--no-index", "--stdin"], paths.map((path) => `${join(inside, path)}\0`).join("")), ask(top, ["ls-files", "-z"])]);
+  if (ruled.code === 128 || tracked.code) throw new CopyHeld("Git could not say which of the files it leaves out");
+  const kept = new Set(parts(tracked.out));
+  return new Set(parts(ruled.out).map((path) => path.slice(inside.length + 1)).filter((path) => !kept.has(path)));
 }
 
 /** Git takes any folder with these names for a repository and reads its settings, which can start programs. Counted is what will be there: from the agents, and already in the owner's folder. */
 function checkRepositories(top: string, tree: { path: string }[], changes: Change[], gone: Map<string, Change>) {
-  const near = new Set(changes.filter((change) => change.to).flatMap(({ path }) => { const names = path.toLowerCase().split("/"); return names.flatMap((name, i) => (/^(head|config|commondir|objects|refs)$/.test(name) ? [names.slice(0, i).map((one) => `${one}/`).join("")] : [])); }));
+  const near = new Set(changes.filter((change) => change.to).flatMap(({ path }) => { const names = fold(path).split("/"); return names.flatMap((name, i) => (/^(head|config|commondir|objects|refs)$/.test(name) ? [names.slice(0, i).map((one) => `${one}/`).join("")] : [])); }));
   if (!near.size) return;
   const all = new Set<string>();
-  for (const { path } of tree) { const names = path.toLowerCase().split("/"); for (let i = 1; i <= names.length; i++) all.add(names.slice(0, i).join("/")); }
+  for (const { path } of tree) { const names = fold(path).split("/"); for (let i = 1; i <= names.length; i++) all.add(names.slice(0, i).join("/")); }
   for (const place of near) { const has = (name: string) => all.has(`${place}${name}`) || (!!stat(join(top, place, name)) && !gone.has(`${place}${name}`)); if (has("head") && (has("commondir") || (has("objects") && has("refs")))) throw new CopyHeld(`${place || "the project folder"} would be a Git repository of its own`); }
 }
 
 /** No link may lead out of the project or into its repository, also not by way of another link. */
 function checkLinks(top: string, tree: { path: string; link: boolean }[], changes: Change[], target: (path: string) => string, gone: Map<string, Change>) {
-  const fresh = new Map(changes.filter((change) => change.kind === "link").map((change) => [change.path.toLowerCase(), target(change.path)]));
+  const fresh = new Map(changes.filter((change) => change.kind === "link").map((change) => [fold(change.path), target(change.path)]));
   if (!fresh.size) return;
-  const other = new Set(changes.filter((change) => change.kind === "file").map((change) => change.path.toLowerCase()));
+  const other = new Set(changes.filter((change) => change.kind === "file").map((change) => fold(change.path)));
   const there = (path: string) => { const info = stat(join(top, path)); return info?.isSymbolicLink() ? readlinkSync(join(top, path)) : undefined; };
-  const then = (path: string) => { const key = path.toLowerCase(); return fresh.get(key) ?? (other.has(key) || gone.has(key) ? undefined : there(path)); };
+  const then = (path: string) => { const key = fold(path); return fresh.get(key) ?? (other.has(key) || gone.has(key) ? undefined : there(path)); };
   const inside = (link: string, to: string, look: (path: string) => string | undefined): boolean => {
     let hops = 0;
     const walk = (from: string[], text: string): string[] | null => {
@@ -329,7 +362,7 @@ function checkLinks(top: string, tree: { path: string; link: boolean }[], change
     return !!walk(link.split("/").slice(0, -1), to);
   };
   for (const change of changes) if (change.kind === "link" && !inside(change.path, target(change.path), then)) throw new CopyHeld(`${change.path} is a link that leads out of the project`);
-  for (const { path, link } of tree) { const to = link && !fresh.has(path.toLowerCase()) ? there(path) : undefined; if (to !== undefined && inside(path, to, there) && !inside(path, to, then)) throw new CopyHeld(`${path} would become a link that leads out of the project`); }
+  for (const { path, link } of tree) { const to = link && !fresh.has(fold(path)) ? there(path) : undefined; if (to !== undefined && inside(path, to, there) && !inside(path, to, then)) throw new CopyHeld(`${path} would become a link that leads out of the project`); }
 }
 
 /** Both sides' changes in one text, written over `theirs`: true, false when the owner's file has them all already, null where they touch the same lines. */
@@ -347,5 +380,6 @@ async function merge(git: ReturnType<typeof own>, home: string, at: string, base
 /** Copies nobody needs any more. */
 export async function sweepCopies(data: string, keep: (id: string) => boolean) {
   let names: string[] = []; try { names = readdirSync(join(data, COPIES)); } catch { return; }
-  for (const id of names) if (/^[\w-]{8,64}$/.test(id) && !keep(id)) await dropCopy(data, id).catch(() => undefined); // the next start tries again
+  for (const id of names) if (id.startsWith(".old-")) await remove(join(data, COPIES, id)).catch(() => undefined);
+  else if (/^[\w-]{8,64}$/.test(id) && !keep(id)) await dropCopy(data, id).catch(() => undefined); // the next start tries again
 }

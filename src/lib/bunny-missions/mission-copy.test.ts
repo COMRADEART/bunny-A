@@ -134,3 +134,17 @@ test("a new plan after a conflict still brings the work back, and Stop waits for
     assert.equal(at.state(id), "completed"); assert.equal(at.read("n399.txt"), "n"); assert.match(at.missions.mission(id).result!.summary, /whole list/);
   } finally { await at.clean(); }
 });
+
+test("a worker that comes during the return waits, and works in the copy before anything arrives", mac, async () => {
+  const at = await setup();
+  try {
+    const id = await at.start([agent("Builder")]), { task, finish } = await at.turn(1); let open = 0, child = "";
+    for (let i = 0; i < 1500; i++) writeFileSync(join(task.cwd!, `n${i}.txt`), `${i}`);
+    at.missions.missionParent = (one) => (one === child ? id : null); at.missions.missionDelegated = ((one: string) => ({ open: one === id ? open : 0 })) as never;
+    finish(done); await until(() => existsSync(join(copyHome(at.dir, id), "frozen")), "the return");
+    open = 1; const plan = at.missions.create({ objective: "Help", mode: "fast", origin: "workstation" } as never); child = plan.id;
+    await until(() => !at.missions.returning.has(id), "the return to give way"); assert.equal(existsSync(join(at.root, "n0.txt")), false); assert.equal(at.state(id), "running");
+    assert.ok(existsSync(join(task.cwd!, "n0.txt")), "the copy is in its place for the worker");
+    open = 0; at.missions.schedule(id); await until(() => at.state(id) === "completed", "the end"); assert.equal(at.read("n1499.txt"), "1499");
+  } finally { await at.clean(); }
+});

@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { arrivedBefore, bringBack, copyHome, CopyHeld, dropCopy, makeCopy } from "./private-copy.server.ts";
+import { arrivedBefore, bringBack, copyHome, CopyHeld, dropCopy, makeCopy, sweepCopies, thaw } from "./private-copy.server.ts";
 
 const mac = { skip: process.platform === "darwin" ? false : "private copies are made on a Mac" };
 const git = (cwd: string, ...args: string[]) => execFileSync("/usr/bin/git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8", stdio: "pipe" }).trim();
@@ -184,4 +184,62 @@ test("locked and unreadable folders, pipes, very deep folders and huge files", m
     execFileSync("mkfile", ["-n", "3g", join(project, "huge")]); await assert.rejects(bringBack(at.data, at.id, at.root, base), /more than Bunny brings back/);
     await dropCopy(at.data, at.id); assert.equal(existsSync(copyHome(at.data, at.id)), false);
   } finally { execFileSync("chflags", ["-R", "nouchg", at.root]); at.clean(); }
+});
+
+test("what a process left running puts in the place of the copy is never taken for the work", mac, async () => {
+  const at = await place();
+  try {
+    const { project, base } = await at.make(), victim = join(at.data, "victim"); at.put(victim, { "secret": "s" }); at.put(project, { "b.txt": "work" });
+    at.put(at.root, { "a.txt": "owner\n" }); at.put(project, { "a.txt": "agent\n" });
+    await assert.rejects(bringBack(at.data, at.id, at.root, base, () => undefined).finally(() => undefined), CopyHeld);
+    // Another folder, or a link, while the work is away.
+    for (const fake of [() => at.put(project, { "fake": "f" }), () => symlinkSync(victim, project)]) {
+      renameSync(project, join(copyHome(at.data, at.id), "frozen")); fake(); thaw(at.data, at.id);
+      assert.ok(lstatSync(project).isDirectory()); assert.deepEqual(readdirSync(project).filter((name) => /fake|secret|b\.txt/.test(name)), ["b.txt"]);
+    }
+    at.put(project, { "a.txt": "owner\n", "second.txt": "2" });
+    assert.deepEqual((await bringBack(at.data, at.id, at.root, base, () => at.put(project, { "fake": "f" }))).changed.sort(), ["a.txt", "b.txt", "second.txt"]);
+    assert.equal(existsSync(join(project, "fake")), false);
+    rmSync(project, { recursive: true }); symlinkSync(victim, project);
+    await assert.rejects(bringBack(at.data, at.id, at.root, base), /copy is gone/); assert.equal(existsSync(join(at.root, "secret")), false);
+  } finally { at.clean(); }
+});
+
+test("a copy is removed only where no agent can reach it, and leftovers go at the next start", mac, async () => {
+  const at = await place();
+  try {
+    const { project } = await at.make(); mkdirSync(join(project, "ro")); at.put(project, { "ro/x": "x" }); execFileSync("chflags", ["uchg", join(project, "ro/x")]);
+    const dropping = dropCopy(at.data, at.id); assert.equal(existsSync(copyHome(at.data, at.id)), false, "away in the first step"); await dropping;
+    const copies = join(at.data, "copies"); assert.deepEqual(readdirSync(copies), []);
+    mkdirSync(join(copies, ".old-mission-0001-x/project"), { recursive: true }); await sweepCopies(at.data, () => true); assert.deepEqual(readdirSync(copies), []);
+  } finally { at.clean(); }
+});
+
+test("rules that the agents changed count as they left them; rules above the project stay the owner's", mac, async () => {
+  const at = await place({ files: { ".gitignore": ".env*\n" } });
+  try {
+    const { project, base } = await at.make(); at.put(project, { ".gitignore": ".env*\n!.env.example\n", ".env.example": "A=", ".env.local": "secret", ":!odd": "o" });
+    const back = await bringBack(at.data, at.id, at.root, base);
+    assert.deepEqual([back.changed.sort(), back.left], [[".env.example", ".gitignore", ":!odd"], [".env.local"]]);
+  } finally { at.clean(); }
+  const part = await place();
+  try {
+    const sub = join(part.root, "sub"); part.put(part.root, { ".gitignore": "*.log\ndist\n", "sub/.gitignore": "tmp\n", "sub/kept.log": "k", "sub/a": "a" });
+    execFileSync("git", ["add", "-A"], { cwd: part.root }); execFileSync("git", ["add", "-f", "sub/kept.log"], { cwd: part.root });
+    const { project, base } = await makeCopy(part.data, part.id, sub);
+    part.put(project, { ".gitignore": "!good.log\n", "good.log": "g", "bad.log": "b", "dist/x": "x", "kept.log": "changed", "tmp/y": "y", ":(exclude)z": "z" });
+    const back = await bringBack(part.data, part.id, sub, base);
+    assert.deepEqual([back.changed.sort(), back.left.sort()], [[".gitignore", ":(exclude)z", "good.log", "kept.log", "tmp/y"], ["bad.log", "dist/x"]]);
+  } finally { part.clean(); }
+});
+
+test("a folder makes way although empty folders and Finder's file are in it; accents cannot hide a link", mac, async () => {
+  const at = await place({ files: { "d/x": "x" } });
+  try {
+    mkdirSync(join(at.root, "d/empty/deep"), { recursive: true }); at.put(at.root, { "d/.DS_Store": "f", "d/empty/.DS_Store": "f" });
+    const { project, base } = await at.make(); rmSync(join(project, "d"), { recursive: true }); at.put(project, { "d": "file" });
+    await bringBack(at.data, at.id, at.root, base); assert.equal(at.read("d"), "file");
+    mkdirSync(join(project, "p/q/r"), { recursive: true }); symlinkSync("../../..", join(project, "p/q/r", "\u00e9")); symlinkSync("p/q/r/e\u0301/../outside", join(project, "out"));
+    await assert.rejects(bringBack(at.data, at.id, at.root, base), /out is a link that leads out/);
+  } finally { at.clean(); }
 });

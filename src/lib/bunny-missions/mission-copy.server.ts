@@ -3,7 +3,7 @@ import { basename, join, relative } from "node:path";
 import { isRemoteEnvelope } from "./authorization.server.ts";
 import type { MissionManager } from "./manager.server.ts";
 import { canonical, within } from "./paths.server.ts";
-import { arrivedBefore, bringBack, copyProject, CopyHeld, dropCopy, makeCopy, sweepCopies, thaw, type Returned } from "./private-copy.server.ts";
+import { arrivedBefore, bringBack, copyHome, copyProject, CopyHeld, dropCopy, makeCopy, sweepCopies, thaw, type Returned } from "./private-copy.server.ts";
 import { STEP_DONE } from "./machine.ts";
 import type { AuthorizationEnvelope, Mission, MissionStep } from "./types.ts";
 
@@ -61,10 +61,12 @@ export async function workplace(m: MissionManager, mission: Mission, envelope: A
     owner = m.store.mission(id);
     if (owner.copy?.state === "none") return { folder: mission.root };
   }
+  // Out of reach while its files are on their way to the owner's folder.
+  if (m.returning.has(id)) return { wait: true };
   const folder = copyProject(m.dataDirectory, id);
   thaw(m.dataDirectory, id);
   if (!lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) return { gone: "The private copy with the work so far is gone. Start the Mission again." };
-  return { folder: canonical(folder) };
+  return { folder: join(canonical(copyHome(m.dataDirectory, id)), "project") };
 }
 
 const many = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
@@ -84,21 +86,21 @@ export function returned(m: MissionManager, mission: Mission): boolean {
   if (mission.copy?.state !== "working" && mission.copy?.state !== "held") return true;
   if (m.returning.has(mission.id)) return false;
   m.returning.add(mission.id);
-  m.tasks.containment.background({ subsystem: "missions", missionId: mission.id }, () => giveBack(m, mission.id).finally(() => m.returning.delete(mission.id)), (error) => m.containMission(mission.id, error));
+  m.tasks.containment.background({ subsystem: "missions", missionId: mission.id }, () => giveBack(m, mission.id).finally(() => { m.returning.delete(mission.id); for (const one of [...m.workspaceWaits]) if (one !== mission.id) m.schedule(one); }), (error) => m.containMission(mission.id, error));
   return false;
 }
 
 async function giveBack(m: MissionManager, id: string) {
   const mission = m.store.mission(id), folder = copyProject(m.dataDirectory, id), lock = m.workspace.acquire(id, `copy:${id}`, mission.root, "exclusive");
   if (!lock.ok) { m.workspaceWaits.add(id); return; } // woken when that work ends
-  const live = () => !m.closed && !m.stopping.has(id) && m.store.mission(id).state === "running";
+  const live = () => !m.closed && !m.stopping.has(id) && m.store.mission(id).state === "running" && !m.missionDelegated?.(id).open; // a worker that came meanwhile first finishes in the copy
   let over = () => {}; const arriving = new Promise<void>((done) => (over = done));
   try {
     let back: Returned;
     try {
       if (mission.projectId && m.tasks.projects.forExecution(mission.projectId).path !== mission.root) throw new CopyHeld("the project is now in another folder");
       // From the first file on, Stop and the end of Bunny wait until all have arrived.
-      back = await bringBack(m.dataDirectory, id, mission.root, mission.copy!.base, () => { if (!live()) throw new CopyHeld("the Mission was stopped"); m.arriving.set(id, arriving); });
+      back = await bringBack(m.dataDirectory, id, mission.root, mission.copy!.base, () => { if (!live()) throw new CopyHeld("the Mission was stopped or got a new worker"); m.arriving.set(id, arriving); });
     } catch (error) {
       if (!m.arriving.has(id) && !live()) return;
       const arrived = arrivedBefore(error), why = error instanceof Error ? error.message : String(error);
