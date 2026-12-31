@@ -54,8 +54,8 @@ test("the whole report reaches the repair, a PASS brings the work in, and one AI
   await studio(43932, (task, role, nth) => { if (role === "Game" && nth === 2) works(task.cwd!); return { output: role === "Quality" ? (nth === 1 ? report : "All repaired.\n**RESULT: PASS**") : "done" }; }, async (at) => {
     const id = await start(at), mission = await at.ended(id); assert.equal(mission.state, "completed", JSON.stringify(mission.steps.map((step: Body) => [step.role, step.state, step.failure])));
     const [, , , , fix, last] = at.tasks; for (const task of [fix!, last!]) for (let i = 1; i <= 60; i++) assert.ok(task.prompt.includes(`Finding ${i}:`), `finding ${i}`);
-    assert.match(mission.result.summary, /^Quality's result is PASS\. The same AI built and checked it/); assert.deepEqual([mission.studio.verdict, mission.studio.sameAi, mission.studio.steps], ["PASS", true, []]); assert.ok(existsSync(join(at.path, "package.json")));
-    const shown = await at.command("studio.report", { id }); assert.deepEqual(shown.data.reports.map((text: string) => text.split("\n").length), [61, 2]);
+    assert.match(mission.result.summary, /^Quality's result is PASS\. The same AI built and checked it/); assert.deepEqual(mission.studio, { kind: "game", verdict: "PASS", sameAi: true, decided: false }); assert.ok(existsSync(join(at.path, "package.json")));
+    const shown = await at.command("studio.report", { id }); assert.deepEqual(shown.data.reports.map((text: string) => text.split("\n").length), [61, 2]); assert.deepEqual(shown.data.titles, ["Test report", "Final check"]);
   });
 });
 
@@ -84,4 +84,34 @@ test("a project without npm uses its own check, and is asked for it", mac, async
     const mission = await at.ended(await start(at, { kind: "software", check: "/usr/bin/python3 -m unittest check" })); assert.equal(mission.state, "completed", JSON.stringify(mission.steps.map((step: Body) => step.failure))); assert.equal(mission.result.verifiedSteps, 2);
     assert.equal(readFileSync(join(at.path, "check.py"), "utf8").includes("unittest"), true);
   }, (path) => writeFileSync(join(path, "check.py"), "import unittest\nclass T(unittest.TestCase):\n  def test_a(self): self.assertTrue(True)\n"));
+});
+
+test("what the owner decided about one check says nothing about the next plan", mac, async () => {
+  for (const [port, first] of [[43938, "RESULT: PASS"], [43939, "RESULT: FAIL"]] as const) {
+    let folder = "";
+    await studio(port, (task, role, nth) => { if (role === "Quality" && nth === 1) writeFileSync(join(folder, "a.txt"), "owner\n"); if (role === "Game" && nth === 2) { works(task.cwd!); writeFileSync(join(task.cwd!, "a.txt"), "agent\n"); } return { output: role === "Quality" ? (nth <= 2 ? first : "RESULT: FAIL") : "done" }; }, async (at) => {
+      folder = at.path; const id = await start(at); let mission = await at.ended(id); assert.equal(mission.state, "waiting_for_user");
+      await at.command("mission.retry", { id }); mission = await at.ended(id); assert.match(mission.copy.note, /a\.txt/, "the owner's own edit is in the way"); assert.equal(mission.studio.decided, first !== "RESULT: PASS");
+      await at.command("mission.replan", { id }); assert.deepEqual([at.mission(id).copy.state, at.mission(id).copy.note], ["working", null]); await at.command("mission.approve", { id, start: true });
+      mission = await at.ended(id); assert.equal(mission.state, "waiting_for_user"); assert.match(mission.copy.note, /result is FAIL/); assert.equal(mission.studio.decided, false); assert.equal(existsSync(join(at.path, "package.json")), false);
+    }, (path) => writeFileSync(join(path, "a.txt"), "old\n"));
+  }
+});
+
+test("a new plan brings new calls, and a builder that was cut off can be tried again", mac, async () => {
+  let good = false;
+  await studio(43940, (task, role, nth) => { if (role === "Game" && nth % 2 === 0) works(task.cwd!); if (role === "Software") works(task.cwd!, good ? 0 : 1); return { output: role === "Quality" ? "RESULT: PASS" : "done" }; }, async (at) => {
+    const id = await start(at); let mission = await at.ended(id), plans = 0;
+    for (let i = 0; i < 20 && plans < 2; i++) {
+      assert.notEqual(mission.failure?.category, "budget_exceeded"); const next = (await at.command("mission.retry", { id, orPlan: true })).mission as Body;
+      if (next.state === "waiting_for_approval") { plans++; if (plans === 2) good = true; await at.command("mission.approve", { id, start: true }); }
+      mission = await at.ended(id);
+    }
+    assert.equal(plans, 2); assert.ok(at.tasks.length > 12, `${at.tasks.length} calls`); assert.equal(mission.state, "completed", JSON.stringify([mission.failure, mission.steps.map((step: Body) => step.failure)]));
+  });
+  await studio(43941, (task, role, nth) => { if (role === "Game" && nth === 2) { writeFileSync(join(task.cwd!, "half.txt"), "half"); return { ok: false, output: "the program ended" }; } if (role === "Game" && nth > 2) works(task.cwd!); return { output: role === "Quality" ? "RESULT: PASS" : "done" }; }, async (at) => {
+    const id = await start(at); let mission = await at.ended(id);
+    if (mission.state !== "completed") { assert.equal((await at.command("studio.report", { id })).data.work.endsWith("/project"), true); await at.command("mission.retry", { id, orPlan: true }); mission = await at.ended(id); }
+    assert.equal(mission.state, "completed", JSON.stringify(mission.failure)); assert.ok(existsSync(join(at.path, "half.txt")), "it went on from the files that were there");
+  });
 });

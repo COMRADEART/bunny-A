@@ -74,37 +74,42 @@ export const kindOf = (goal: string): StudioKind => (/\b(video ?)?games?\b|\b(pl
 /** How the tests of the project are started. Agents add `npm test` where nothing is there yet; a project of another kind has to say it. */
 export function studioCheck(root: string, said: string): string {
   if (said.trim()) { ownerCheck(said); return said.trim(); }
-  const there = readdirSync(root).filter((name) => !name.startsWith(".") && !/^(docs|assets|readme.*|licen[cs]e.*|.*\.(md|txt))$/i.test(name));
-  if (there.length && !there.includes("package.json")) throw new Error("Bunny does not know how the tests of this project are started. Write it into the field for the check, for example: python3 -m unittest");
+  let names: string[];
+  try { names = readdirSync(root); } catch { throw new Error("The folder of this project cannot be opened. Look whether it is still there."); }
+  const there = names.filter((name) => !name.startsWith(".") && !/^(docs|assets|readme.*|licen[cs]e.*|.*\.(md|txt))$/i.test(name));
+  if (there.length && !there.includes("package.json")) throw new Error("Bunny does not know how the tests of this project are started. Write it into the field for the check: npm test when the agents shall add tests with Node, or for example python3 -m unittest");
   return "npm test";
 }
 
 /** Each plan has its own folder for the brief and the design, so no paper of the owner or of an earlier plan is replaced. */
-function papers(root: string, goal: string): string {
+function papers(root: string, goal: string, taken: string[]): string {
   const name = goal.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "") || "plan";
-  for (let n = 1; ; n++) { const path = `docs/studio/${name}${n > 1 ? `-${n}` : ""}`; if (!existsSync(join(root, path))) return path; }
+  for (let n = 1; ; n++) { const path = `docs/studio/${name}${n > 1 ? `-${n}` : ""}`; if (!taken.includes(path) && !existsSync(join(root, path))) return path; }
 }
 
 /** The steps of a Mission for this goal, as `mission.create` takes them. */
-export function studioSteps(data: string, goal: string, kind: StudioKind, root: string, check: string): { [key: string]: JsonValue }[] {
+export function studioSteps(data: string, goal: string, kind: StudioKind, root: string, check: string, taken: string[] = []): { folder: string; steps: { [key: string]: JsonValue }[] } {
   if (!goal.trim() || goal.length > GOAL_CHARS) throw new Error(`Say what to make, in at most ${GOAL_CHARS.toLocaleString("en-US")} characters.`);
-  const folder = papers(root, goal), commands = ownerCheck(check);
-  return RECIPES[kind].map((part) => {
+  const folder = papers(root, goal, taken), commands = ownerCheck(check);
+  return { folder, steps: RECIPES[kind].map((part) => {
     const skill = studioSkill(data, part.skill);
     return {
       role: skill.agent, access: skill.access, dependsOn: part.after, timeoutMs: part.minutes * 60_000, ...(part.unlike ? { independentOf: part.unlike } : {}),
       objective: `${skill.name} for: ${goal.trim()}\n\nBRIEF.md and DESIGN.md of this work are in the folder ${folder}. The check that Bunny runs after building and repairing: ${check}\n\nWork by this skill:\n${skill.text}`,
       ...(part.tests ? { verification: commands.map((one) => ({ kind: "command", command: one.command, args: one.args, expectExit: 0, timeoutMs: 15 * 60_000 })) } : {}),
     };
-  });
+  }) };
 }
 
 export type Verdict = "PASS" | "FAIL" | "NONE";
-/** The last line of a report decides, and only when it is nothing else. */
+/** The last line of a report decides, and only when it is nothing else and no line of the report says the opposite. */
 export function verdictOf(report: string): Verdict {
-  const last = report.split(/\r?\n/).map((line) => line.replace(/[*_`#>]/g, "").trim()).filter(Boolean).at(-1) ?? "";
-  return (/^RESULT:\s*(PASS|FAIL)\.?$/i.exec(last)?.[1]?.toUpperCase() as Verdict | undefined) ?? "NONE";
+  const lines = report.split(/\r?\n/).map((line) => line.replace(/[*_`#]/g, "").trim()).filter(Boolean);
+  const said = lines.map((line) => /^RESULT:\s*(PASS|FAIL)\.?$/i.exec(line)?.[1]?.toUpperCase() as Verdict | undefined), last = said.at(-1);
+  return last && said.every((one) => !one || one === last) ? last : "NONE";
 }
+/** For one plan: six steps with their repairs. A new plan, which the owner approves again, brings as many again. */
+export const STUDIO_CALLS = 40, STUDIO_RETRIES = 12;
 /** All that an agent answered in a step. */
 export function wholeAnswer(m: MissionManager, step: MissionStep): string {
   for (const id of step.result?.artifactIds ?? []) try { const { artifact, body } = m.store.artifact(id); if (artifact.provenance.startsWith("provider:")) return body ?? readFileSync((artifact.location as { path: string }).path, "utf8"); } catch { /* pruned */ }
@@ -117,20 +122,25 @@ const NOT_PASSED = { FAIL: "Quality's result is FAIL", NONE: "Quality gave no cl
  * private copy, and the owner decides. False: the Mission waits.
  */
 export function judged(m: MissionManager, mission: Mission, steps: MissionStep[]): boolean {
-  const studio = mission.studio, last = steps.at(-1);
-  if (!studio || studio.decided || !last || (mission.copy?.state !== "working" && mission.copy?.state !== "held")) return true;
+  const studio = mission.studioPlan, last = steps.at(-1);
+  if (!studio || !last || studio.decided === last.id || (mission.copy?.state !== "working" && mission.copy?.state !== "held")) return true;
   const verdict = verdictOf(wholeAnswer(m, last));
   if (verdict === "PASS") return true;
   const note = `${NOT_PASSED[verdict]}, so the work is not in your folder yet. Nothing in your folder was changed. Read the report, then bring the work in anyway, or stop this Mission and make a new plan.`;
   m.setMission(mission, { state: "waiting_for_user", copy: { ...mission.copy!, state: "held", note } }, "mission.waiting_for_user", `Mission ${mission.id}: ${note}`);
   return false;
 }
+/** The owner's Try again brings the work in: noted for exactly this check, and only when it was no PASS. */
+export function decidedNow(m: MissionManager, mission: Mission, steps: MissionStep[]): Pick<Mission, "studioPlan"> {
+  const last = steps.at(-1);
+  return mission.studioPlan && last && verdictOf(wholeAnswer(m, last)) !== "PASS" ? { studioPlan: { ...mission.studioPlan, decided: last.id } } : {};
+}
 /** For the result line and the page: what Quality said, and whether another AI than the builder said it. */
 export function studioResult(m: MissionManager, mission: Mission, steps: MissionStep[]) {
-  if (!mission.studio) return null;
+  if (!mission.studioPlan) return null;
   const last = steps.at(-1), verdict = last?.role === "Quality" && last.state === "completed" ? verdictOf(wholeAnswer(m, last)) : null;
   const by = (step: MissionStep | undefined) => step?.accounting.provider ?? null, sameAi = !!by(last) && (last!.preferences.independentOf ?? []).some((id) => by(steps.find((step) => step.id === id)) === by(last));
-  return { kind: mission.studio.kind, verdict, sameAi, decided: !!mission.studio.decided };
+  return { kind: mission.studioPlan.kind, verdict, sameAi, decided: !!last && mission.studioPlan.decided === last.id };
 }
 export function studioWords(m: MissionManager, mission: Mission, steps: MissionStep[]): string {
   const result = studioResult(m, mission, steps);

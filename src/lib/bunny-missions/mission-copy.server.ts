@@ -162,3 +162,5 @@ export function sweepMissionCopies(m: MissionManager) {
     catch (error) { return !(error instanceof Error && error.message === "Unknown mission."); } // not to be read is not the same as gone
   });
 }
+/** The work of a studio Mission lies in its private copy, so repeating a step that was cut off can harm nothing of the owner's. */
+export const inStudioCopy = (mission: Mission) => !!mission.studioPlan && (mission.copy?.state === "working" || mission.copy?.state === "held");

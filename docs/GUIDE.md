@@ -196,15 +196,19 @@ edited in the meantime stay as they are. Only use it on projects that are yours.
 
 Open **Tasks & Agents (`⌘3`) → Studio**, or type `/studio` and what to make. Choose a project folder and press **Make a plan**. Four agents
 share the work: **Lead** writes a brief with numbered requirements, **Game** or **Software** designs and builds it, **Quality** checks it,
-Software repairs what was found, and Quality decides at the end: PASS or FAIL. **Read the report** shows both reports in full.
+Software repairs what was found, and Quality decides at the end: PASS or FAIL. **Reports and work** shows what Quality
+wrote, and opens the private copy in Finder while the work lies there.
 
 - **You decide first.** The whole plan waits under Approvals. Nothing runs before you approve it.
 - **Without a PASS the work does not come in by itself (Mac).** It stays in the private copy. Read the report, then choose **Bring it in
   anyway** or **Stop**. Where no private copy can be made, the agents work in your folder; then the result only says FAIL.
 - **Tests.** Bunny itself starts the tests after building and after repairing: with `npm test`, or with what you write into **Check**. A
-  project of another kind needs that. When they fail, the agent gets their output and repairs its work, twice at most by itself; after that you decide.
+  project of another kind needs that. When they fail, the agent gets their output and repairs its work, twice at most by itself; after that you choose **Try
+  again** or **Stop**. When a step has used up its tries, Bunny makes a new plan for you to approve, at most two for one Mission.
 - **Who checks.** Quality cannot change files. It uses another AI than the builder when one is available; otherwise the page says that the
   same AI did both. With Claude, Quality only reads the files and does not start the game or program itself.
+- **When it is cut off,** for example by a restart, **Try again** goes on from the files in the private copy. An approval lasts two hours at
+  most; work that takes longer asks you before each further step.
 - **Papers.** Brief and design go into a new folder below `docs/studio` for each plan, so your own documents stay as they are.
 - **Skills** are the texts the agents work by. Read or change them on the same page; **Back to Bunny's text** undoes your change. Which
   agent uses a skill, and whether it may change files, stays fixed. A change counts from the next plan on.

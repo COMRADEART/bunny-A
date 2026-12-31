@@ -875,7 +875,7 @@ final class AppStore: ObservableObject {
     @Published var studioSkillsProblem: String?
     @Published var studioCheck = ""
     /// Quality's reports of the Mission whose report is open.
-    @Published var studioReport: (id: String, texts: [String], problem: String?)?
+    @Published var studioReport: (id: String, texts: [String], titles: [String], work: String, problem: String?)?
     /// What each finished round would change, once the owner asked to see it.
     /// Whole researches by their id, and the parts the owner left out before the start.
     @Published var researchRuns: [String: [String: Any]] = [:]

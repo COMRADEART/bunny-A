@@ -372,6 +372,10 @@ enum MissionWords {
     }
     private static func halted(_ mission: [String: Any]) -> Bool { ["waiting_for_user", "failed"].contains(jsonStr(mission, "state")) }
     private static func asks(_ mission: [String: Any]) -> Bool { jsonArray(mission, "requests").contains { jsonDouble($0, "resolvedAt") == 0 } }
+    /// The studio works in a private copy; a step that was cut off there can go on from the files that are in it.
+    private static func inStudioCopy(_ mission: [String: Any]) -> Bool {
+        jsonDict(mission, "studio") != nil && ["working", "held"].contains(jsonStr(jsonDict(mission, "copy") ?? [:], "state"))
+    }
     /// The step may already have taken effect, so it is not run again.
     private static func unsure(_ step: [String: Any]) -> Bool { jsonBool(jsonDict(step, "reconciliation") ?? [:], "required") }
     /// The work is done in a private copy and could not be brought back; the Host says why.
@@ -388,18 +392,19 @@ enum MissionWords {
         // Planning itself can fail; then the mission says why, not a step.
         guard let step = failed.first(where: unsure) ?? failed.first ?? (jsonDict(mission, "failure") == nil ? nil : mission) else { return "" }
         let role = jsonStr(step, "role", default: "It")
+        if unsure(step) && inStudioCopy(mission) { return "\(role) was cut off. Your folder was not changed; Try again goes on in the private copy." }
         if unsure(step) { return "\(role) may already have done something, so Bunny does not repeat it. Look at the result; for what is missing, start a new mission." }
         return "\(role) could not finish" + (reasons[jsonStr(jsonDict(step, "failure") ?? [:], "category")].map { ": " + $0 } ?? "") + "."
     }
     /// Quality did not pass the studio's work, which waits in the private copy for the owner.
     static func bringsInAnyway(_ mission: [String: Any]) -> Bool {
         guard let studio = jsonDict(mission, "studio"), held(mission) != nil else { return false }
-        return jsonStr(studio, "verdict") != "PASS" && !jsonBool(studio, "decided")
+        return ["FAIL", "NONE"].contains(jsonStr(studio, "verdict")) && !jsonBool(studio, "decided")
     }
     /// A team is planned again through its coordinator, not here.
     static func canTryAgain(_ mission: [String: Any]) -> Bool {
         let steps = jsonArray(mission, "steps")
-        return halted(mission) && !asks(mission) && jsonDict(mission, "team") == nil && !steps.contains(where: unsure)
+        return halted(mission) && !asks(mission) && jsonDict(mission, "team") == nil && (inStudioCopy(mission) || !steps.contains(where: unsure))
             && (held(mission) != nil || steps.contains { ["failed", "blocked"].contains(jsonStr($0, "state")) })
     }
     /// Those that wait for the owner first; the order stays otherwise.

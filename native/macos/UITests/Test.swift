@@ -431,6 +431,8 @@ import SwiftUI
     let studioSteps: [[String: Any]] = [("Lead", "completed"), ("Game", "completed"), ("Game", "running"), ("Quality", "pending"), ("Software", "pending"), ("Quality", "pending")].map { ["role": $0.0, "state": $0.1] }
     let studioHeld: [String: Any] = ["id": "m3", "title": "Studio: a shop page", "state": "waiting_for_user", "steps": studioSteps.map { ["role": $0["role"]!, "state": "completed"] }, "copy": ["state": "held", "note": "Quality's result is FAIL, so the work is not in your folder yet. Nothing in your folder was changed."], "studio": ["kind": "software", "verdict": "FAIL", "sameAi": true, "decided": false]]
     precondition(MissionWords.bringsInAnyway(studioHeld) && MissionWords.canTryAgain(studioHeld) && MissionWords.why(studioHeld).hasPrefix("Quality's result is FAIL"))
+    let studioCut: [String: Any] = ["id": "m4", "state": "waiting_for_user", "steps": [["role": "Game", "state": "failed", "reconciliation": ["required": true]]], "copy": ["state": "working"], "studio": ["kind": "game"]]
+    precondition(MissionWords.canTryAgain(studioCut) && MissionWords.why(studioCut).contains("cut off") && !MissionWords.canTryAgain(studioCut.filter { $0.key != "studio" }) && !MissionWords.canTryAgain(studioCut.merging(["copy": ["state": "none"]]) { $1 }))
     precondition(!MissionWords.bringsInAnyway(studioHeld.merging(["studio": ["verdict": "FAIL", "decided": true]]) { $1 }) && !MissionWords.bringsInAnyway(studioHeld.filter { $0.key != "studio" }), "any other held work is tried again")
     s.snapshot = ["projects": [["id": "p1", "name": "Rabbit game", "path": "/Users/me/rabbit"]], "missions": ["enabled": true, "missions": [["id": "m1", "title": "Studio: a small browser game about rabbits", "state": "running", "steps": studioSteps, "studio": ["kind": "game"]], studioHeld, ["id": "m2", "title": "Something else", "state": "running", "steps": []]]]]
     precondition(s.studioMissions.map { jsonStr($0, "id") } == ["m1", "m3"])
@@ -440,7 +442,7 @@ import SwiftUI
     s.standIn = HostStandIn(command: { action, data, _ in
       if action != "studio.skills" { studioSent.append((action, data)) } // the open page asks for these by itself
       if studioRefuses { return CommandResult(ok: false, data: [:], error: "This skill belongs to Quality.", uncertain: false, operationId: "t") }
-      return CommandResult(ok: true, data: ["data": action == "studio.report" ? ["reports": ["1. The cart loses its content after a reload. Blocks.\nRESULT: FAIL", "Point 1 is still open.\nRESULT: FAIL"]] : ["skills": [studioSkill]]], error: nil, uncertain: false, operationId: "t")
+      return CommandResult(ok: true, data: ["data": action == "studio.report" ? ["reports": ["1. The cart loses its content after a reload. Blocks.\nRESULT: FAIL", "Point 1 is still open.\nRESULT: FAIL"], "titles": ["Test report", "Final check"]] : ["skills": [studioSkill]]], error: nil, uncertain: false, operationId: "t")
     }, state: { studioState })
     wait { await s.sendChat(prompt: "/studio a small game") }
     precondition(s.studioGoal == "a small game" && s.selectedTab == .tasks && s.tasksSubTab == .studio && studioSent.isEmpty, "the chat only opens the page")

@@ -1,7 +1,11 @@
 import { kindOf, resetSkill, saveSkill, studioCheck, studioResult, studioSkills, studioSteps, STUDIO_AGENTS, wholeAnswer } from "../../bunny-missions/studio.server.ts";
+import { copyProject } from "../../bunny-missions/private-copy.server.ts";
 import { WorkstationRequiredError } from "../device-authority.server.ts";
 import { CommandRefusedError } from "../failure.server.ts";
 import type { Commands, Host } from "./host.server.ts";
+
+/** The end stays: there the result is. */
+const shorter = (text: string, most = 200_000) => (text.length > most ? `${text.slice(0, most / 2)}\n[… ${text.length - most} characters left out here …]\n${text.slice(-most / 2)}` : text);
 
 /** The studio: a goal becomes a plan for Lead, Game, Software and Quality. The plan waits for the owner like every Mission. */
 export function studioFeature(host: Host) {
@@ -20,15 +24,17 @@ export function studioFeature(host: Host) {
       if (!project) throw new CommandRefusedError("Bunny does not know this project any more. Choose another one.");
       const kind = call.data.kind === "game" || call.data.kind === "software" ? call.data.kind : kindOf(goal);
       const check = plainly(() => studioCheck(project.path, String(call.data.check ?? "")));
-      const steps = plainly(() => studioSteps(host.dataDirectory, goal, kind, project.path, check));
-      call.extra = { mission: host.missions.create({ objective: goal, title: `Studio: ${goal}`.slice(0, 80), mode: "deep", projectId, origin: "workstation", steps, check, studio: { kind, steps } }), data: { kind, check } };
+      const taken = host.missions.store.missions(500).flatMap((one) => (one.studioPlan && one.root === project.path ? [one.studioPlan.folder] : []));
+      const { folder, steps } = plainly(() => studioSteps(host.dataDirectory, goal, kind, project.path, check, taken));
+      call.extra = { mission: host.missions.create({ objective: goal, title: `Studio: ${goal}`.slice(0, 80), mode: "deep", projectId, origin: "workstation", steps, check, studioPlan: { kind, steps, folder } }), data: { kind, check } };
     },
     "studio.report": (call) => {
       local(call);
       const id = String(call.data.id ?? ""), { mission, steps } = plainly(() => ({ mission: host.missions.mission(id), steps: host.missions.store.steps(id) }));
-      if (!mission.studio) throw new CommandRefusedError("This Mission is not from the studio.");
-      const reports = steps.filter((step) => step.role === "Quality" && step.state === "completed").map((step) => wholeAnswer(host.missions, step).slice(0, 60_000));
-      call.extra = { data: { reports, result: studioResult(host.missions, mission, steps) } };
+      if (!mission.studioPlan) throw new CommandRefusedError("This Mission is not from the studio.");
+      const checks = steps.filter((step) => step.role === "Quality" && step.state === "completed"), reports = checks.map((step) => shorter(wholeAnswer(host.missions, step)));
+      const titles = checks.map((step) => ((step.preferences.independentOf?.length ?? 0) > 1 ? "Final check" : "Test report")); // only the final one looks at two agents' work
+      call.extra = { data: { reports, titles, result: studioResult(host.missions, mission, steps), work: ["working", "held"].includes(mission.copy?.state ?? "") ? copyProject(host.dataDirectory, id) : null } };
     },
   };
   return { commands };

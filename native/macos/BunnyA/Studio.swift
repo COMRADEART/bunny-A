@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// The studio: a goal becomes a plan for Lead, Game, Software and Quality. The plan waits under Approvals like every Mission.
@@ -96,16 +97,22 @@ struct StudioScreen: View {
                 if !verdict.isEmpty {
                     let (words, color) = Self.verdict(verdict)
                     Text(words).font(.system(size: 12, weight: .bold)).foregroundColor(color)
-                    Button(report?.id == id ? "Close report" : "Read the report") { Task { await store.openStudioReport(report?.id == id ? nil : id) } }
+                }
+                if ["working", "held"].contains(jsonStr(jsonDict(mission, "copy") ?? [:], "state")) || jsonArray(mission, "steps").contains(where: { jsonStr($0, "role") == "Quality" && jsonStr($0, "state") == "completed" }) {
+                    Button(report?.id == id ? "Close" : "Reports and work") { Task { await store.openStudioReport(report?.id == id ? nil : id) } }
                         .buttonStyle(GlassSecondaryButtonStyle()).controlSize(.small)
                 }
             }
+            if let failed = jsonArray(mission, "steps").last(where: { jsonStr($0, "state") == "failed" }), let failure = jsonDict(failed, "failure"), jsonStr(failure, "category") == "verification_failed" {
+                Text(jsonStr(failure, "detail").prefix(1500)).font(.system(size: 11, design: .monospaced)).foregroundColor(BunnyPalette.muted).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
             if jsonBool(studio, "sameAi") { Text("The same AI built and checked this, because no other one was free.").font(.system(size: 11.5)).foregroundColor(BunnyPalette.warning) }
             if let report, report.id == id {
-                if let problem = report.problem { warning(problem) }
+                if let problem = report.problem { warning(problem) } else if report.texts.isEmpty { Text("There is no report yet.").font(.system(size: 12)).foregroundColor(BunnyPalette.muted) }
+                if !report.work.isEmpty { Button("Show the work so far in Finder") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: report.work) }.buttonStyle(GlassSecondaryButtonStyle()).controlSize(.small) }
                 ForEach(Array(report.texts.enumerated()), id: \.offset) { index, text in
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(index == report.texts.count - 1 && index > 0 ? "Final check" : "Test report").font(.system(size: 12, weight: .semibold)).foregroundColor(BunnyPalette.text)
+                        Text(report.titles.indices.contains(index) ? report.titles[index] : "Report").font(.system(size: 12, weight: .semibold)).foregroundColor(BunnyPalette.text)
                         Text(text).font(.system(size: 12)).foregroundColor(BunnyPalette.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(10).frame(maxWidth: .infinity, alignment: .leading).background(BunnyPalette.field.opacity(0.9)).cornerRadius(8)
@@ -197,11 +204,11 @@ extension AppStore {
     }
     func openStudioReport(_ id: String?) async {
         guard let id else { studioReport = nil; return }
-        studioReport = (id, [], nil)
+        studioReport = (id, [], [], "", nil)
         let res = await sendCommand("studio.report", data: ["id": id])
         guard studioReport?.id == id else { return }
-        let texts = (jsonDict(res.data, "data") ?? res.data)["reports"] as? [String] ?? []
-        studioReport = (id, texts, res.ok ? nil : "The report could not be read: \(res.error ?? "Bunny did not answer.")")
+        let data = jsonDict(res.data, "data") ?? res.data, texts = data["reports"] as? [String] ?? []
+        studioReport = (id, texts, data["titles"] as? [String] ?? [], jsonStr(data, "work"), res.ok ? nil : "The report could not be read: \(res.error ?? "Bunny did not answer.")")
     }
     func loadStudioSkills() async {
         guard connected else { return }
