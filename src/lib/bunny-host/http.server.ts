@@ -12,7 +12,7 @@ import { HostDatabase, passingFault } from "./persistence.server.ts";
 import { TaskManager, type ManagerOptions } from "./manager.server.ts";
 import { API_KEY_SHAPE } from "./jev-secrets.server.ts";
 import { sampleHost } from "../orch/telemetry.server.ts";
-import { localInference } from "../orch/local-inference.ts";
+import { localInference, type InferenceClass } from "../orch/local-inference.ts";
 import { validateVerifySpec, verifyTask } from "./verification.server.ts";
 import type { Mode, OrchTask, Project, ProviderId, TaskConstraints } from "../orch/types.ts";
 import { ModelApprovalRequired } from "./ma4/selection.ts";
@@ -80,7 +80,8 @@ import { noteFrom, parseLayer, parseScope, rank, render, withoutOverruled, type 
 import { localEmbed, memoryBlock, SharedMemory, withMemory } from "./shared-memory.server.ts";
 import { driveForDevice, type DeviceDrive } from "./device-skydrive.ts";
 import { SkyDriveError, SKYDRIVE_MAX_FILE_BYTES, SkyDriveVault, skyDriveRootFor } from "./skydrive.server.ts";
-import { ollamaBaseUrl, onThisMachine, CHAT_IDLE_MS, idleAbort, selectOllamaModel, usableLocalModels, leastThinking, repeats, runsOnThisMachine } from "./ollama-local.server.ts";
+import { CHAT_IDLE_MS, idleAbort, selectOllamaModel, usableLocalModels, leastThinking, repeats, runsOnThisMachine } from "./ollama-local.server.ts";
+import { ollamaBaseUrl, ollamaGenerate, ollamaUnload, onThisMachine } from "../orch/model-gateway.server.ts";
 import { remoteReadiness } from "./remote-readiness.server.ts";
 import { parseSectionTags, stateDelta, STATE_SECTIONS_HEADER } from "./state-delta.ts";
 import { MAX_RUNNING_DIVES, SkyDiveEngine } from "./skydive.server.ts";
@@ -717,10 +718,10 @@ async function openHost(
   sharedMemory.later();
   const categories = new CategoryStore(db);
   /** The local chat model that sorts requests and notes. Never a cloud model. */
-  const sorter = async (chosen: string | null, signal: AbortSignal) => {
+  const sorter = async (chosen: string | null, signal: AbortSignal, cls: InferenceClass = "background"): Promise<LocalModel> => {
     const base = ollamaBaseUrl();
     const model = await selectOllamaModel({ base, requested: chosen, localOnly: true, signal }).then((choice) => choice.model, () => null);
-    return { base, model, context: model ? await localContextTokens(base, model, signal) : null, signal };
+    return { base, model, context: model ? await localContextTokens(base, model, signal) : null, signal, cls, count: (read, written) => tokenUse.add("chat", read, written) };
   };
   const sortingStops = new AbortController();
   const suggestions = new SuggestionStore(db);
@@ -758,6 +759,7 @@ async function openHost(
   const liveSkydive = new LiveSkydiveEngine({ onTokens: (read, written) => tokenUse.add("live", read, written) });
   // NVIDIA-Labs NOCA (Open Computer Agent): observation-bound, exact-call approval, evidence-gated runtime.
   const noca = new NocaRuntime({
+    onTokens: (read, written) => tokenUse.add("task", read, written),
     stateFile: join(dataDirectory, "noca.json"),
     controllers: createLocalNocaControllers({ skyDriveRoot: skyDrive.root }),
     resolveProject: (projectId) => {
@@ -832,11 +834,10 @@ async function openHost(
   };
   const localChat = (kind: TokenKind): GoalChat => async ({ model: requested, messages, schema, maxTokens, signal, temperature = 0.4 }) => {
     const { base, model, context } = await goalModel(requested, signal);
-    const reply = await streamLocalChat({ base, model, messages, format: schema, signal, options: { num_ctx: context, num_predict: maxTokens, temperature, presence_penalty: 0 } });
-    tokenUse.add(kind, reply.promptTokens, reply.outputTokens);
+    const reply = await streamLocalChat({ base, model, messages, format: schema, signal, options: { num_ctx: context, num_predict: maxTokens, temperature, presence_penalty: 0 }, count: (read, written) => tokenUse.add(kind, read, written) });
     return reply;
   };
-  const unloadModel = async (model: string) => { await fetch(`${ollamaBaseUrl()}/api/generate`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, keep_alive: 0 }), signal: AbortSignal.timeout(10_000) }); };
+  const unloadModel = (model: string) => ollamaUnload(ollamaBaseUrl(), model);
   // Measures the installed models on the jobs a goal is made of; goals then use the best one for each job.
   const modelLab = new ModelLab({
     stateFile: join(dataDirectory, "model-lab.json"),
@@ -935,21 +936,19 @@ async function openHost(
           if (refusal) return { ok: false, output: "", model: null, provider: "ollama", error: refusal };
           if (chosenModel) {
             const { think, thinks } = await leastThinking(ollamaBase, chosenModel, signal);
-            const chatRes = await fetch(`${ollamaBase}/api/chat`, {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({
+            const chatRes = await ollamaGenerate({
+              base: ollamaBase, path: "/api/chat", cls: "background", signal, timeoutMs: 60_000,
+              count: (read, written) => tokenUse.add("skydive", read, written),
+              body: {
                 model: chosenModel,
                 stream: false,
                 think,
                 options: { num_predict: thinks ? 2_400 : 900, temperature: 0.35 }, // the prompts ask for far less; this only stops a runaway
                 messages: [{ role: "user", content: prompt }],
-              }),
-              signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
+              },
             });
             if (chatRes.ok) {
               const data = (await boundedJson(chatRes)) as { message?: { content?: string }; model?: string; done_reason?: string; prompt_eval_count?: number; eval_count?: number };
-              tokenUse.add("skydive", data.prompt_eval_count, data.eval_count);
               const content = (data.message?.content ?? "").trim();
               if (content) {
                 return { ok: true, output: content, cut: data.done_reason === "length", model: data.model ?? chosenModel, provider: "ollama", error: null };
@@ -1283,13 +1282,13 @@ async function openHost(
       } else if (feedback) {
         messages.at(-1)!.content += " " + feedback;
       }
-      const response = await fetch(`${input.base}/api/chat`, {
-        method: "POST", headers: { "content-type": "application/json" }, signal: input.signal,
-        body: JSON.stringify({
+      const response = await ollamaGenerate({
+        base: input.base, path: "/api/chat", cls: "interactive", signal: input.signal, count: (read, written) => tokenUse.add("chat", read, written),
+        body: {
           model: input.model, stream: false, think: input.think,
           options: { temperature: input.revision ? (attempt ? 0.5 : 0) : input.mode === "plan" ? 0.25 : 0.35, ...(input.context ? { num_ctx: input.context } : {}) },
           messages,
-        }),
+        },
       }).catch((error: unknown) => {
         if (nearest && !input.signal.aborted) return null; // Stop still stops; only a lost connection leaves the short answer
         throw error;
@@ -1304,7 +1303,6 @@ async function openHost(
       if (!payload || (payload.error && nearest)) break;
       if (payload.error) throw new CodedRefusal("INFERENCE_FAILED", localModelProblem(payload.error) ?? payload.error, 502);
       if (payload.done === false) payload.done_reason = "length"; // broken off in the middle
-      tokenUse.add("chat", payload.prompt_eval_count, payload.eval_count);
       promptTokens += payload.prompt_eval_count ?? 0;
       outputTokens += payload.eval_count ?? 0;
       const problem = input.revision?.problem(payload.message?.content ?? "");
@@ -1356,12 +1354,9 @@ async function openHost(
     toLookAt++;
     looking = looking.then(async () => {
       sortingStops.signal.throwIfAborted();
-      const release = await localInference.acquire(`suggest-${Date.now()}`, "background", sortingStops.signal);
-      try {
-        const text = await find(await sorter(null, sortingStops.signal));
-        if (text && !lotus.list(["shared"]).some((note) => note.value.toLowerCase() === text.toLowerCase()) && suggestions.add({ ...about, text }, Date.now()))
-          manager.emit(db.event("memory.suggested", null, "Bunny suggests something to remember."));
-      } finally { release(); }
+      const text = await find(await sorter(null, sortingStops.signal));
+      if (text && !lotus.list(["shared"]).some((note) => note.value.toLowerCase() === text.toLowerCase()) && suggestions.add({ ...about, text }, Date.now()))
+        manager.emit(db.event("memory.suggested", null, "Bunny suggests something to remember."));
     }).catch(() => undefined).finally(() => { toLookAt--; });
   };
   const learnFromChat = (typed: string, localOnly: boolean) => suggestLater({ missionId: null, about: null, localOnly }, (model) => findStatement(typed, model));
@@ -2248,10 +2243,9 @@ async function openHost(
             learnFromChat(rawText, input.localOnly === true);
             return;
           }
-          const chatRes = await fetch(`${ollamaBase}/api/chat`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
+          const chatRes = await ollamaGenerate({
+            base: ollamaBase, path: "/api/chat", cls: "interactive", started: idle.touch, count: (read, written) => tokenUse.add("chat", read, written),
+            body: {
               model: chosenModel,
               stream: true,
               think,
@@ -2261,7 +2255,7 @@ async function openHost(
                 ...history.messages,
                 { role: "user", content: question },
               ],
-            }),
+            },
             signal: AbortSignal.any([controller.signal, idle.signal]),
           });
           if (!chatRes.ok || !chatRes.body) {
@@ -2307,7 +2301,6 @@ async function openHost(
                 if (part.done_reason === "length") broken ??= "The answer reached the length limit of the model and breaks off here.";
                 inputTokens = part.prompt_eval_count ?? 0;
                 outputTokens = part.eval_count ?? 0;
-                tokenUse.add("chat", inputTokens, outputTokens);
               }
             } catch {
               // Ignore malformed partial frame
@@ -3534,7 +3527,7 @@ async function openHost(
             let decision = decisionFromWords(input, before);
             if (!decision) {
               const chosen = wanted && (await runsOnThisMachine(ollamaBaseUrl(), wanted, stopped.signal)) ? wanted : null;
-              decision = await decideNeed({ text: input, before, ...(await sorter(chosen, stopped.signal)) });
+              decision = await decideNeed({ text: input, before, ...(await sorter(chosen, stopped.signal, "interactive")) });
             }
             extra = { data: decision, timing: { classificationMs: Date.now() - classificationAt } };
             break;

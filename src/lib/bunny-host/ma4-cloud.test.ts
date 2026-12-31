@@ -15,7 +15,7 @@ const provider = (fetcher: typeof fetch) => new CompatibleProvider("https://api.
 const request = { requestId: "r1", model: MODEL, prompt: "synthetic fixture", maxTokens: 64, timeoutMs: 2000 };
 
 test("cloud models: a disabled one is never routable, sensitive data stays local, plain HTTP is refused", () => {
-  const cloud = { id: MODEL, provider: "groq", contextTokens: 131072, maxOutputTokens: 8192, input: ["text"], output: ["text"], languages: [], tools: true, structured: true, enabled: false } as unknown as Parameters<typeof modelExclusion>[0];
+  const cloud = { id: MODEL, provider: "groq", contextTokens: 131072, maxOutputTokens: 8192, input: ["text"], output: ["text"], languages: [], tools: true, structured: true, tier: "rate-limited-free", evidence: "official-documentation", verifiedAt: "2026-10-21T00:00:00.000Z", enabled: false } as unknown as Parameters<typeof modelExclusion>[0];
   const need = { contextTokens: 100, outputTokens: 10, structured: false, tools: false, input: ["text"], language: null, sensitive: false } as Parameters<typeof modelExclusion>[1];
   assert.match(modelExclusion(cloud, need)!, /disabled/);
   assert.match(modelExclusion({ ...cloud, enabled: true }, { ...need, sensitive: true })!, /local inference/);

@@ -15,6 +15,7 @@ export default tseslint.config(
       ".nitro/**",
       "node_modules/**",
       "releases/**",
+      ".tmp-*/**", // folders of running tests
       "test-results/**",
       "screenshots/**",
       ".bunny-a/**",

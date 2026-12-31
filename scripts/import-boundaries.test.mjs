@@ -1,6 +1,7 @@
 // The product stays free of unused files, test code and circles of files that load each other.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { importGraph, isTest, loops, specifiers, unused } from "./import-boundaries.mjs";
 
@@ -37,4 +38,12 @@ test("no files load each other in a circle", () => {
 const LARGEST_TYPE_LOOP = 75;
 test("the largest circle of type imports does not grow", () => {
   assert.ok((loops(graph, true)[0]?.length ?? 0) <= LARGEST_TYPE_LOOP, `now ${loops(graph, true)[0]?.length}`);
+});
+
+test("only the model gateway talks to Ollama", () => {
+  const door = "src/lib/orch/model-gateway.server.ts";
+  // The words may stand in texts and comments; an address of Ollama, or a request to one of its paths, may not.
+  const direct = product.filter((path) => path.startsWith("src/lib/") && path !== door)
+    .filter((path) => /https?:\/\/[\w.[\]:]+:11434|fetch\w*\(\s*[^,)]*\/api\/(?:chat|generate|embed|embeddings|tags|show|ps|pull|create|delete|version)\b/.test(readFileSync(new URL(`../${path}`, import.meta.url), "utf8")));
+  assert.deepEqual(direct, [], `use ${door}`);
 });

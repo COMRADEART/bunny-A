@@ -1,3 +1,5 @@
+import { ollamaGenerate, type TokenCount } from "../orch/model-gateway.server.ts";
+import type { InferenceClass } from "../orch/local-inference.ts";
 import type { Category } from "./categories.server.ts";
 
 /**
@@ -139,22 +141,20 @@ export function decisionFromWords(text: string, before: Exchange | null): Decisi
 
 const cut = (text: string) => (text.length > 600 ? `${text.slice(0, 300)} … ${text.slice(-300)}` : text);
 
-export interface LocalModel { base: string; model: string | null; context: number | null; signal: AbortSignal; patience?: number }
+export interface LocalModel { base: string; model: string | null; context: number | null; signal: AbortSignal; patience?: number; cls?: InferenceClass; count?: TokenCount }
 interface Question extends LocalModel { text: string; before: Exchange | null; /** An entry of the memory, not something the owner asks for. */ note?: boolean }
 
 /** The local model's reply in a fixed form, or undefined without a usable one. Rejects only when `signal` stops it. */
 export async function askLocal<T>(at: LocalModel, rules: string, content: string, format: object, most: number): Promise<T | undefined> {
   if (!at.model) return undefined;
   try {
-    const response = await fetch(`${at.base}/api/chat`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
+    const response = await ollamaGenerate({
+      base: at.base, path: "/api/chat", cls: at.cls ?? "background", count: at.count ?? null, signal: at.signal, timeoutMs: at.patience ?? PATIENCE,
+      body: {
         model: at.model, stream: false, think: false, format,
         options: { temperature: 0, num_predict: most, ...(at.context ? { num_ctx: at.context } : {}) },
         messages: [{ role: "system", content: rules }, { role: "user", content }],
-      }),
-      signal: AbortSignal.any([at.signal, AbortSignal.timeout(at.patience ?? PATIENCE)]),
+      },
     });
     return (JSON.parse(((await response.json()) as { message?: { content?: string } }).message?.content ?? "") as T | null) ?? undefined;
   } catch { at.signal.throwIfAborted(); return undefined; }

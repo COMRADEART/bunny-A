@@ -11,6 +11,7 @@
  * at boot via refreshStateMarker). Usage stays provider-level (UsageWindow);
  * no per-model usage exists in any real probe, so none is invented here.
  */
+import { localOllamaUrl, ollamaInfo, ollamaShow } from "../orch/model-gateway.server.ts";
 import { probeOllama } from "../orch/exec.server.ts";
 import type { ProviderId } from "../orch/types.ts";
 import { probeCodexCatalog } from "./codex-probe.server.ts";
@@ -79,14 +80,14 @@ const display = (id: ProviderId): string => (id === "openrouter" ? "OpenRouter" 
 /** Real HTTP probes, in the exact failure discipline of probeOllama: a miss is null, never a guess. */
 async function ollamaShowViaHttp(model: string): Promise<OllamaShowRecord | null> {
   try {
-    const response = await fetch("http://127.0.0.1:11434/api/show", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model }), signal: AbortSignal.timeout(8000) });
+    const response = await ollamaShow(localOllamaUrl(), model, AbortSignal.timeout(8000));
     if (!response.ok) return null;
     return (await response.json()) as OllamaShowRecord;
   } catch { return null; }
 }
 async function ollamaPsViaHttp(): Promise<OllamaPsRecord | null> {
   try {
-    const response = await fetch("http://127.0.0.1:11434/api/ps", { signal: AbortSignal.timeout(2000) });
+    const response = await ollamaInfo(localOllamaUrl(), "/api/ps", AbortSignal.timeout(2000));
     if (!response.ok) return null;
     return (await response.json()) as OllamaPsRecord;
   } catch { return null; }
@@ -205,8 +206,8 @@ export class ModelCapabilityRegistry {
     const loaded = new Set((ps?.models ?? []).map((entry) => entry.name).filter((name): name is string => typeof name === "string"));
     const psRead = Array.isArray(ps?.models);
     const remote = new Set(tags.remote ?? []);
-    const evidence: string[] = [`GET http://127.0.0.1:11434/api/tags → ${tags.models.length} models, cloud-hosted: ${(tags.remote ?? []).join(", ") || "none"}`];
-    if (psRead) evidence.push(`GET http://127.0.0.1:11434/api/ps → loaded: ${(ps?.models ?? []).map((entry) => entry.name ?? "?").join(", ") || "none"}`);
+    const evidence: string[] = [`GET ${localOllamaUrl()}/api/tags → ${tags.models.length} models, cloud-hosted: ${(tags.remote ?? []).join(", ") || "none"}`];
+    if (psRead) evidence.push(`GET ${localOllamaUrl()}/api/ps → loaded: ${(ps?.models ?? []).map((entry) => entry.name ?? "?").join(", ") || "none"}`);
     const records: ModelCapabilityRecord[] = [];
     // Ollama has no catalogue default, so equal-scoring local models would tie-break by name. Name the one Chat prefers.
     const preferred = defaultLocalChatModel(tags.models.filter((tag) => !remote.has(tag)));

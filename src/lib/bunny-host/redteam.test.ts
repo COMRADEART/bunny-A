@@ -18,7 +18,8 @@ import { startHost, streamSse } from "./http.server.ts";
 import { prepareComposerPrompt } from "./composer.server.ts";
 import { LiveSkydiveEngine } from "./live-skydive.server.ts";
 import { buildSanitizedEnv, createLocalNocaControllers, visibleWindows } from "./noca/controllers.server.ts";
-import { ollamaBaseUrl, selectOllamaModel } from "./ollama-local.server.ts";
+import { ollamaBaseUrl } from "../orch/model-gateway.server.ts";
+import { selectOllamaModel } from "./ollama-local.server.ts";
 import { SkyDriveError, SkyDriveVault, normalizeVirtualPath, skyDriveRootFor } from "./skydrive.server.ts";
 import type { NocaObservation } from "./noca/types.ts";
 

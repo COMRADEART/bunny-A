@@ -1,5 +1,6 @@
 import { isRemoteOllamaTag } from "../orch/exec.server.ts";
-import { ollamaBaseUrl, selectOllamaModel } from "./ollama-local.server.ts";
+import { selectOllamaModel } from "./ollama-local.server.ts";
+import { ollamaBaseUrl, ollamaGenerate, ollamaInfo, ollamaShow } from "../orch/model-gateway.server.ts";
 import { isEmbeddingModel } from "./router.ts";
 import { createHash, randomUUID } from "node:crypto";
 
@@ -492,10 +493,7 @@ async function resolveOllamaVisionModel(
     if (named) return { model: choice.model, error: choice.model ? null : "Failed to query Ollama tags." };
   }
 
-  const tagsRes = await fetch(`${baseUrl}/api/tags`, {
-    method: "GET",
-    signal,
-  });
+  const tagsRes = await ollamaInfo(baseUrl, "/api/tags", signal);
   if (!tagsRes.ok) {
     return {
       model: null,
@@ -530,12 +528,7 @@ async function resolveOllamaVisionModel(
       return { model: null, error: "Aborted while probing Ollama vision capabilities." };
     }
     try {
-      const showRes = await fetch(`${baseUrl}/api/show`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ model: candidate }),
-        signal,
-      });
+      const showRes = await ollamaShow(baseUrl, candidate, signal);
       if (!showRes.ok) continue;
       const showJson = (await showRes.json()) as { capabilities?: unknown };
       if (
@@ -576,11 +569,9 @@ function createDefaultOllamaVisionRunner(ollamaHost?: string, onTokens?: LiveSky
       }
       resolvedModel = resolved.model;
 
-      const chatRes = await fetch(`${baseUrl}/api/chat`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        signal: req.signal,
-        body: JSON.stringify({
+      const chatRes = await ollamaGenerate({
+        base: baseUrl, path: "/api/chat", cls: "interactive", signal: req.signal, count: onTokens ?? null,
+        body: {
           model: resolvedModel,
           stream: false,
           think: false,
@@ -593,7 +584,7 @@ function createDefaultOllamaVisionRunner(ollamaHost?: string, onTokens?: LiveSky
             { role: "system", content: req.systemPrompt },
             { role: "user", content: req.userPrompt, images: [req.imageBase64] },
           ],
-        }),
+        },
       });
 
       if (!chatRes.ok) {
@@ -613,7 +604,6 @@ function createDefaultOllamaVisionRunner(ollamaHost?: string, onTokens?: LiveSky
         prompt_eval_count?: number;
         eval_count?: number;
       };
-      onTokens?.(data.prompt_eval_count, data.eval_count);
       const output = typeof data.message?.content === "string"
         ? data.message.content
         : typeof data.response === "string"

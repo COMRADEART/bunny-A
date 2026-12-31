@@ -68,3 +68,5 @@ npm run build            # web build (CI runs this)
 6. New non-trivial logic ships with a test next to it, in the style of the surrounding tests.
 7. **No unused files and no import circles:** `scripts/import-boundaries.test.mjs` fails on a source file nothing uses, on
    product code that imports tests or `tools/`, and on files that load each other. `node scripts/import-boundaries.mjs` lists them.
+8. **One door to Ollama:** `src/lib/orch/model-gateway.server.ts`. It holds the address, the queue, the time limits and the token
+   count. The same test fails when another file talks to Ollama itself.

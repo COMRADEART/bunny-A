@@ -1,5 +1,6 @@
 import { defaultLocalChatModel, isEmbeddingModel } from "../router.ts";
-import { ollamaBaseUrl, selectOllamaModel } from "../ollama-local.server.ts";
+import { selectOllamaModel } from "../ollama-local.server.ts";
+import { ollamaBaseUrl, ollamaGenerate, type TokenCount } from "../../orch/model-gateway.server.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -82,6 +83,8 @@ export type NocaRuntimeOptions = {
     signal: AbortSignal;
   }) => Promise<NocaAssessorOutput | null>;
   onUpdate?: (eventType: string, detail: string) => void;
+  /** Hears of the tokens that planning used. */
+  onTokens?: TokenCount;
   observationTtlMs?: number;
   now?: () => number;
 };
@@ -134,7 +137,7 @@ async function defaultOllamaPlanner(req: {
   requirements: string[];
   model: string | null;
   signal: AbortSignal;
-}): Promise<NocaPlannerOutput | null> {
+}, count: TokenCount | null): Promise<NocaPlannerOutput | null> {
   try {
     const ollamaBase = ollamaBaseUrl();
     const model = await pickOllamaChatModel(ollamaBase, req.model, req.signal);
@@ -160,10 +163,9 @@ async function defaultOllamaPlanner(req: {
       .filter(Boolean)
       .join("\n\n");
 
-    const res = await fetch(`${ollamaBase}/api/chat`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
+    const res = await ollamaGenerate({
+      base: ollamaBase, path: "/api/chat", cls: "interactive", signal: req.signal, timeoutMs: 45_000, count,
+      body: {
         model,
         stream: false,
         think: false,
@@ -173,8 +175,7 @@ async function defaultOllamaPlanner(req: {
           { role: "system", content: system },
           { role: "user", content: user },
         ],
-      }),
-      signal: AbortSignal.any([req.signal, AbortSignal.timeout(45_000)]),
+      },
     });
     if (!res.ok) return null;
     const body = (await res.json()) as { message?: { content?: string } };
@@ -315,7 +316,7 @@ export class NocaRuntime {
     this.stateFile = options.stateFile;
     this.controllers = options.controllers;
     this.resolveProject = options.resolveProject;
-    this.runPlannerModel = options.runPlannerModel ?? defaultOllamaPlanner;
+    this.runPlannerModel = options.runPlannerModel ?? ((req) => defaultOllamaPlanner(req, options.onTokens ?? null));
     this.runAssessorModel = options.runAssessorModel;
     this.onUpdate = options.onUpdate;
     this.now = options.now ?? Date.now;

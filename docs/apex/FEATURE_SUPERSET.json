@@ -298,8 +298,8 @@
       "status": "IMPLEMENTED_UNVERIFIED",
       "basis": "code+tests",
       "bunnyEvidence": [
-        "src/lib/bunny-host/ma4/replan.server.ts",
-        "src/lib/bunny-host/ma4/replan.test.ts"
+        "src/lib/bunny-missions/manager.server.ts",
+        "src/lib/bunny-missions/missions.test.ts"
       ],
       "competitorRefs": [
         "langchain-ai/langgraph",
@@ -410,8 +410,9 @@
       "status": "PARTIAL",
       "basis": "code+tests",
       "bunnyEvidence": [
-        "src/lib/bunny-host/ma4/resource-scheduler.ts",
-        "src/lib/bunny-host/ma4/memory-fairness.test.ts"
+        "src/lib/orch/local-inference.ts",
+        "src/lib/orch/model-gateway.server.ts",
+        "src/lib/orch/model-gateway.test.ts"
       ],
       "competitorRefs": [
         "vllm-project/vllm"
@@ -501,7 +502,8 @@
       "status": "PARTIAL",
       "basis": "code+tests",
       "bunnyEvidence": [
-        "src/lib/bunny-host/ma4/relevance.ts"
+        "src/lib/bunny-host/lotus.ts",
+        "src/lib/bunny-host/shared-memory.server.ts"
       ],
       "competitorRefs": [
         "mem0ai/mem0",
@@ -608,7 +610,8 @@
       "status": "IMPLEMENTED_UNVERIFIED",
       "basis": "code+tests",
       "bunnyEvidence": [
-        "src/lib/bunny-host/ma4/memory-fairness.test.ts"
+        "src/lib/bunny-host/lotus.ts",
+        "src/lib/bunny-host/lotus.test.ts"
       ],
       "competitorRefs": [
         "mem0ai/mem0"
@@ -625,8 +628,8 @@
       "status": "IMPLEMENTED_UNVERIFIED",
       "basis": "code+tests",
       "bunnyEvidence": [
-        "src/lib/bunny-host/ma4/skill-learning.server.ts",
-        "src/lib/bunny-host/ma4/verified-experience.test.ts"
+        "src/lib/bunny-missions/skills.server.ts",
+        "src/lib/bunny-missions/skills-learning.test.ts"
       ],
       "competitorRefs": [
         "letta-ai/letta"
@@ -699,7 +702,8 @@
       "status": "PARTIAL",
       "basis": "search-only",
       "bunnyEvidence": [
-        "src/lib/bunny-host/voice/voice-stages.ts"
+        "native/voice/BunnyVoiceWorkerMac.swift",
+        "native/voice/BunnyVoiceWorker.cs"
       ],
       "competitorRefs": [
         "rhasspy/piper",
@@ -942,7 +946,7 @@
       "status": "IMPLEMENTED_UNVERIFIED",
       "basis": "code+tests",
       "bunnyEvidence": [
-        "src/lib/bunny-host/ma4/skills.server.ts",
+        "src/lib/bunny-missions/skills.server.ts",
         "docs/ma4-s2/SKILL_REGISTRY.md"
       ],
       "competitorRefs": [
@@ -958,17 +962,15 @@
       "category": "extensions",
       "capability": "MCP client integration",
       "brief": "§14",
-      "status": "PARTIAL",
-      "basis": "search-only",
-      "bunnyEvidence": [
-        "src/lib/app-data/client.server.ts"
-      ],
+      "status": "MISSING",
+      "basis": "code",
+      "bunnyEvidence": [],
       "competitorRefs": [
         "modelcontextprotocol/typescript-sdk",
         "CherryHQ/cherry-studio",
         "nanbingxyz/5ire"
       ],
-      "gap": "Scope of MCP client support not audited",
+      "gap": "The cited client belonged to the former platform and was never part of the product; it is removed",
       "team": "H",
       "acceptance": "Connect an MCP server with scoped permissions through Approval Center"
     },
@@ -1007,17 +1009,14 @@
       "category": "extensions",
       "capability": "OAuth PKCE connectors (mail, calendar, docs)",
       "brief": "§14",
-      "status": "IMPLEMENTED_UNVERIFIED",
-      "basis": "code+tests",
-      "bunnyEvidence": [
-        "src/lib/bunny-host/oauth-pkce.server.ts",
-        "src/lib/bunny-host/oauth-pkce.test.ts"
-      ],
+      "status": "MISSING",
+      "basis": "code",
+      "bunnyEvidence": [],
       "competitorRefs": [
         "n8n-io/n8n",
         "langgenius/dify"
       ],
-      "gap": "",
+      "gap": "The sign-in module had tests but no product code used it; it is removed",
       "team": "H",
       "acceptance": "Scope downgrade test"
     },
@@ -1068,8 +1067,7 @@
       "status": "IMPLEMENTED_UNVERIFIED",
       "basis": "code+tests",
       "bunnyEvidence": [
-        "native/windows/BunnyA/Services/NotchModel.cs",
-        "src/components/island/notch-state-map.ts"
+        "native/windows/BunnyA/Services/NotchModel.cs"
       ],
       "competitorRefs": [
         "TheBoredTeam/boring.notch"
@@ -1320,7 +1318,7 @@
       "status": "IMPLEMENTED_UNVERIFIED",
       "basis": "code+tests",
       "bunnyEvidence": [
-        "src/lib/bunny-host/ma4/connector-registry.ts",
+        "src/lib/bunny-host/ma4/action-broker.server.ts",
         "src/lib/bunny-host/ma4-s2t2-adversarial.test.ts"
       ],
       "competitorRefs": [

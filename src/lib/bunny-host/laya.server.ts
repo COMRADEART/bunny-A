@@ -7,6 +7,7 @@
  * unknown. A model may route only for task classes it passed a deterministic
  * local benchmark on. No runtime or no Laya tag => a truthful Missing/Offline.
  */
+import { localOllamaUrl, ollamaGenerate, ollamaInfo } from "../orch/model-gateway.server.ts";
 import type { HostDatabase } from "./persistence.server.ts";
 import type { ModelCapabilityRecord, ModelCapabilitySnapshot } from "./model-capability.server.ts";
 import { isLayaModel, layaCapabilityMatrix, LAYA_BENCHMARK_COVERS, type LayaBenchmark } from "./intelligence.ts";
@@ -33,13 +34,11 @@ export type LayaRuntime = {
   digests: () => Promise<Map<string, string> | null>;
 };
 
-async function ollamaGenerate(model: string, prompt: string, signal: AbortSignal) {
+async function generate(model: string, prompt: string, signal: AbortSignal) {
   try {
-    const response = await fetch("http://127.0.0.1:11434/api/generate", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model, prompt, stream: false, options: { temperature: 0 } }),
-      signal,
+    const response = await ollamaGenerate({
+      base: localOllamaUrl(), path: "/api/generate", cls: "background", signal, count: null, // a measurement the owner starts by hand
+      body: { model, prompt, stream: false, options: { temperature: 0 } },
     });
     if (!response.ok) return { ok: false, output: "" };
     const body = (await response.json()) as { response?: unknown };
@@ -50,7 +49,7 @@ async function ollamaGenerate(model: string, prompt: string, signal: AbortSignal
 }
 async function ollamaLoadedBytes(model: string) {
   try {
-    const response = await fetch("http://127.0.0.1:11434/api/ps", { signal: AbortSignal.timeout(2000) });
+    const response = await ollamaInfo(localOllamaUrl(), "/api/ps", AbortSignal.timeout(2000));
     if (!response.ok) return null;
     const body = (await response.json()) as { models?: { name?: string; size_vram?: number; size?: number }[] };
     const row = body.models?.find((entry) => entry.name === model);
@@ -61,7 +60,7 @@ async function ollamaLoadedBytes(model: string) {
 }
 async function ollamaDigests() {
   try {
-    const response = await fetch("http://127.0.0.1:11434/api/tags", { signal: AbortSignal.timeout(3000) });
+    const response = await ollamaInfo(localOllamaUrl(), "/api/tags", AbortSignal.timeout(3000));
     if (!response.ok) return null;
     const body = (await response.json()) as { models?: { name?: unknown; digest?: unknown }[] };
     const digests = new Map<string, string>();
@@ -71,7 +70,7 @@ async function ollamaDigests() {
     return null;
   }
 }
-export const OLLAMA_LAYA_RUNTIME: LayaRuntime = { generate: ollamaGenerate, loadedBytes: ollamaLoadedBytes, digests: ollamaDigests };
+export const OLLAMA_LAYA_RUNTIME: LayaRuntime = { generate, loadedBytes: ollamaLoadedBytes, digests: ollamaDigests };
 
 /**
  * Deterministic checks: the model's own output is compared, never trusted as proof of other work. A task class

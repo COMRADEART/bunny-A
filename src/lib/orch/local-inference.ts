@@ -22,10 +22,13 @@ export class LocalInferenceQueue {
   private readonly counts = { interactive: 0, background: 0, starvationOverrides: 0 };
 
   private readonly slots: number;
+  private readonly reserve: number;
   private readonly maxInteractiveStreak: number;
   private readonly now: () => number;
 
-  constructor(slots = 1, maxInteractiveStreak = 3, now: () => number = () => Date.now()) {
+  /** `reserve`: places only interactive requests may use on top of `slots`, so that they need not wait for background work. */
+  constructor(slots = 1, maxInteractiveStreak = 3, now: () => number = () => Date.now(), reserve = 0) {
+    this.reserve = reserve;
     this.slots = slots;
     this.maxInteractiveStreak = maxInteractiveStreak;
     this.now = now;
@@ -77,10 +80,11 @@ export class LocalInferenceQueue {
   }
 
   private pump() {
-    while (this.running < this.slots && this.waiters.length > 0) {
+    while (this.waiters.length > 0) {
       const interactive = this.waiters.find((w) => w.cls === "interactive");
       const background = this.waiters.find((w) => w.cls === "background");
       const overrode = !!interactive && !!background && this.streak >= this.maxInteractiveStreak;
+      if (this.running >= this.slots && (!interactive || overrode || this.running >= this.slots + this.reserve)) return;
       const next = (interactive && !overrode ? interactive : background)!;
       this.waiters.splice(this.waiters.indexOf(next), 1);
       if (next.onAbort) next.signal!.removeEventListener("abort", next.onAbort);
@@ -95,5 +99,8 @@ export class LocalInferenceQueue {
   }
 }
 
-/** The Host-wide queue every local generation passes through (orch/exec.server.ts execute() and the MA4 tool chat). */
-export const localInference = new LocalInferenceQueue();
+/**
+ * The Host-wide queue every local generation passes through (`model-gateway.server.ts`). Background work goes one at a time.
+ * What the owner waits for has a place of its own: Ollama then decides whether both fit in the memory, as it did before.
+ */
+export const localInference = new LocalInferenceQueue(1, 3, undefined, 1);

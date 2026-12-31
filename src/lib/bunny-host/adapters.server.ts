@@ -1,3 +1,4 @@
+import { localOllamaUrl, ollamaInfo } from "../orch/model-gateway.server.ts";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { statSync } from "node:fs";
 import { promisify } from "node:util";
@@ -180,15 +181,15 @@ export class OllamaAdapter implements ProviderAdapter {
     live.availability = found.up && found.models.length ? "ready" : found.up ? "unavailable" : live.installed ? "offline" : "not_installed";
     live.models = found.models; live.remoteModels = found.remote ?? [];
     live.current_model = defaultLocalChatModel(found.models.filter((model) => !live.remoteModels!.includes(model))) ?? defaultLocalChatModel(found.models);
-    live.evidence = [`GET http://127.0.0.1:11434/api/tags → ${found.up ? `${found.models.length} models${live.remoteModels.length ? `, cloud-hosted: ${live.remoteModels.join(", ")}` : ""}` : "unreachable"}`];
-    live.detail = found.up ? found.models.join(", ") || "Service reachable; no models installed." : live.installed ? "Installed, but the service is unreachable at 127.0.0.1:11434." : "Not detected on this workstation.";
+    live.evidence = [`GET ${localOllamaUrl()}/api/tags → ${found.up ? `${found.models.length} models${live.remoteModels.length ? `, cloud-hosted: ${live.remoteModels.join(", ")}` : ""}` : "unreachable"}`];
+    live.detail = found.up ? found.models.join(", ") || "Service reachable; no models installed." : live.installed ? `Installed, but the service is unreachable at ${new URL(localOllamaUrl()).host}.` : "Not detected on this workstation.";
     if (found.up) {
       try {
-        const version = await fetch("http://127.0.0.1:11434/api/version", { signal: AbortSignal.timeout(2000) });
+        const version = await ollamaInfo(localOllamaUrl(), "/api/version", AbortSignal.timeout(2000));
         if (version.ok) live.version = ((await version.json()) as { version?: string }).version ?? null;
       } catch { /* Version is informational. */ }
       try {
-        const response = await fetch("http://127.0.0.1:11434/api/ps", { signal: AbortSignal.timeout(2000) });
+        const response = await ollamaInfo(localOllamaUrl(), "/api/ps", AbortSignal.timeout(2000));
         if (response.ok) {
           const loaded = await response.json() as { models?: { name?: string; size_vram?: number; context_length?: number }[] };
           const current = loaded.models?.find((model) => model.name && !isEmbeddingModel(model.name) && found.models.includes(model.name));

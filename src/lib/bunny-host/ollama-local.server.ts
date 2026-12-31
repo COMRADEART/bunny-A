@@ -1,16 +1,8 @@
 import { isRemoteOllamaTag } from "../orch/exec.server.ts";
+import { ollamaGenerate, ollamaInfo, ollamaShow, onThisMachine, type TokenCount } from "../orch/model-gateway.server.ts";
+import type { InferenceClass } from "../orch/local-inference.ts";
 import { totalmem } from "node:os";
 import { defaultLocalChatModel, isEmbeddingModel } from "./router.ts";
-
-/** OLLAMA_HOST as Ollama itself accepts it: the scheme is optional, and a listen-on-all address is dialed on loopback. */
-export function ollamaBaseUrl(raw: string | undefined = process.env.OLLAMA_HOST): string {
-  const value = raw?.trim() || "http://127.0.0.1:11434";
-  const url = (/^https?:\/\//i.test(value) ? value : `http://${value}`).replace(/\/+$/, "");
-  return url.replace(/^(https?:\/\/)(?:0\.0\.0\.0|\[::\])(?=[:/]|$)/i, "$1127.0.0.1");
-}
-export const onThisMachine = (base: string) => {
-  try { return ["127.0.0.1", "localhost", "[::1]"].includes(new URL(base).hostname); } catch { return false; }
-};
 
 /**
  * Whether this model runs on this computer, asked now: the Host's own list can be half a minute old, or from before Ollama
@@ -19,7 +11,7 @@ export const onThisMachine = (base: string) => {
 export async function runsOnThisMachine(base: string, model: string, signal: AbortSignal): Promise<boolean> {
   if (!onThisMachine(base)) return false;
   try {
-    const response = await fetch(`${base}/api/tags`, { signal: AbortSignal.any([signal, AbortSignal.timeout(4_000)]) });
+    const response = await ollamaInfo(base, "/api/tags", AbortSignal.any([signal, AbortSignal.timeout(4_000)]));
     if (!response.ok) return false;
     const tags = ((await response.json()) as { models?: { name?: string; remote_host?: unknown; remote_model?: unknown }[] }).models ?? [];
     const tag = tags.find((entry) => entry.name === model || entry.name === `${model}:latest`);
@@ -30,7 +22,7 @@ export async function runsOnThisMachine(base: string, model: string, signal: Abo
 /** Local chat models this computer can hold with room left to work, smallest first. */
 export async function usableLocalModels(base: string, signal: AbortSignal, memory = totalmem()): Promise<{ name: string; size: number }[]> {
   if (!onThisMachine(base)) return [];
-  const response = await fetch(`${base}/api/tags`, { signal: AbortSignal.any([signal, AbortSignal.timeout(4_000)]) });
+  const response = await ollamaInfo(base, "/api/tags", AbortSignal.any([signal, AbortSignal.timeout(4_000)]));
   if (!response.ok) throw new Error(`Ollama returned HTTP ${response.status}.`);
   const tags = ((await response.json()) as { models?: { name?: string; size?: number; remote_host?: unknown; remote_model?: unknown }[] }).models ?? [];
   return tags.filter((tag) => tag.name && !isRemoteOllamaTag(tag) && !isEmbeddingModel(tag.name) && (tag.size ?? 0) <= memory * 0.7)
@@ -56,7 +48,7 @@ export async function selectOllamaModel(input: {
   if (requested && !input.localOnly) return { model: requested, refusal: null };
   const hosted = `Local only is on, but ${requested} is hosted, not on this computer.`;
   if (requested && isRemoteOllamaTag({ name: requested })) return { model: null, refusal: hosted };
-  const response = await fetch(`${input.base}/api/tags`, { signal: AbortSignal.any([input.signal, AbortSignal.timeout(4_000)]) });
+  const response = await ollamaInfo(input.base, "/api/tags", AbortSignal.any([input.signal, AbortSignal.timeout(4_000)]));
   if (!response.ok) return { model: null, refusal: null };
   const tags = ((await response.json()) as { models?: { name?: string; remote_host?: unknown; remote_model?: unknown }[] }).models ?? [];
   if (requested) {
@@ -72,14 +64,14 @@ export async function selectOllamaModel(input: {
  * what this computer can hold, never more than the model supports. Null when Ollama cannot say.
  */
 export async function localContextTokens(base: string, model: string, signal: AbortSignal): Promise<number | null> {
-  const get = async (path: string, body?: object) => {
-    const response = await fetch(`${base}${path}`, { ...(body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {}), signal: AbortSignal.any([signal, AbortSignal.timeout(4_000)]) });
+  const get = async (asked: (signal: AbortSignal) => Promise<Response>) => {
+    const response = await asked(AbortSignal.any([signal, AbortSignal.timeout(4_000)]));
     return response.ok ? ((await response.json()) as Record<string, unknown>) : {};
   };
   try {
-    const loaded = (((await get("/api/ps")).models ?? []) as { name?: string; context_length?: number }[]).find((entry) => entry.name === model || entry.name === `${model}:latest`);
+    const loaded = (((await get((limit) => ollamaInfo(base, "/api/ps", limit))).models ?? []) as { name?: string; context_length?: number }[]).find((entry) => entry.name === model || entry.name === `${model}:latest`);
     if (loaded?.context_length) return loaded.context_length;
-    const info = ((await get("/api/show", { model })).model_info ?? {}) as Record<string, unknown>;
+    const info = ((await get((limit) => ollamaShow(base, model, limit))).model_info ?? {}) as Record<string, unknown>;
     const most = Object.entries(info).find(([key]) => key.endsWith(".context_length"))?.[1];
     return typeof most === "number" && most > 0 ? Math.min(most, totalmem() < 24 * 2 ** 30 ? 8_192 : 32_768) : null;
   } catch { signal.throwIfAborted(); return null; }
@@ -97,7 +89,7 @@ export async function leastThinking(base: string, model: string, signal: AbortSi
   const key = `${base} ${model}`;
   if (!quietest.has(key)) {
     try {
-      const response = await fetch(`${base}/api/show`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model }), signal: AbortSignal.any([signal, AbortSignal.timeout(4_000)]) });
+      const response = await ollamaShow(base, model, AbortSignal.any([signal, AbortSignal.timeout(4_000)]));
       if (!response.ok) return { think: false, thinks: false };
       const values = ((await response.json()) as { thinking?: { values?: unknown } }).thinking?.values;
       const known = Array.isArray(values) ? values : [];
@@ -128,14 +120,14 @@ export function repeats(text: string): boolean {
 }
 
 /** One streamed local answer. It may take as long as it needs, but not go silent. */
-export async function streamLocalChat(input: { base: string; model: string; messages: object[]; options: Record<string, number>; format?: object; signal: AbortSignal; idleMs?: number }) {
+export async function streamLocalChat(input: { base: string; model: string; messages: object[]; options: Record<string, number>; format?: object; signal: AbortSignal; idleMs?: number; cls?: InferenceClass; count?: TokenCount }) {
   const think = input.format ? false : (await leastThinking(input.base, input.model, input.signal)).think;
   const idle = idleAbort(input.idleMs ?? CHAT_IDLE_MS);
+  idle.clear(); // waiting for other work is not silence
   try {
-    const response = await fetch(`${input.base}/api/chat`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: input.model, stream: true, think, options: input.options, messages: input.messages, ...(input.format ? { format: input.format } : {}) }),
+    const response = await ollamaGenerate({
+      base: input.base, path: "/api/chat", cls: input.cls ?? "background", count: input.count ?? null, started: idle.touch,
+      body: { model: input.model, stream: true, think, options: input.options, messages: input.messages, ...(input.format ? { format: input.format } : {}) },
       signal: AbortSignal.any([input.signal, idle.signal]),
     });
     if (!response.ok || !response.body) {
