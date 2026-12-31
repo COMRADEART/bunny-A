@@ -330,7 +330,7 @@ Measured on an Apple M6 with 32 GB. Test your own with `/models`.
 | Chat and looking at the screen | `qwen3.5:9b` | about 0.5–2 s for an answer, 3.8 s for a picture |
 | Writing code and reviewing, in Goals | `inkling-2-mini` | 88 of 100 for code, 100 for review |
 | Planning, in Goals | `nemotron-3.5-bolt:e4b` | best at planning in the same test |
-| Long texts | `qwen3:30b-a3b` | about 4.4 tokens a second |
+| Long texts | `qwen3:30b-a3b` | about 46 tokens a second |
 | Search in your memory | `nomic-embed-text` | never offered for chat |
 
 A local model may take its time: an answer stops only after 2 minutes in which the model sends nothing, or after 15 minutes in all. Bunny runs one local answer at a time, and waiting for the one before counts as well: a second question may stop after 2 minutes and has to be sent again.
@@ -338,7 +338,7 @@ A local model may take its time: an answer stops only after 2 minutes in which t
 --- | :--- | :--- |
 | **Daily Chat, Code & Live Skydive Vision** | **`qwen3.5:9b`** (default) | ~0.5–2 s chat · ~3.8 s vision |
 | **Deeper Visual Analysis & Reasoning** | **`inkling-2-mini:latest`** | ~8.5 s vision · ~6.9 tok/s |
-| **Heavy Text / Code MoE** | **`qwen3:30b-a3b`** | ~7.6 s cold · ~4.4 tok/s |
+| **Heavy Text / Code MoE** | **`qwen3:30b-a3b`** | ~7.6 s cold · ~46 tok/s |
 | **Local Embeddings** | **`nomic-embed-text:latest`** | 768d in ~326 ms (auto-guarded from Chat) |
 
 ---
