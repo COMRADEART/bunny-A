@@ -3,7 +3,7 @@ import { basename, join, relative } from "node:path";
 import { isRemoteEnvelope } from "./authorization.server.ts";
 import type { MissionManager } from "./manager.server.ts";
 import { canonical, within } from "./paths.server.ts";
-import { bringBack, copyProject, CopyHeld, dropCopy, makeCopy, sweepCopies, type Returned } from "./private-copy.server.ts";
+import { arrivedBefore, bringBack, copyProject, CopyHeld, dropCopy, makeCopy, sweepCopies, thaw, type Returned } from "./private-copy.server.ts";
 import { STEP_DONE } from "./machine.ts";
 import type { AuthorizationEnvelope, Mission, MissionStep } from "./types.ts";
 
@@ -52,9 +52,9 @@ export async function workplace(m: MissionManager, mission: Mission, envelope: A
     if (!making.has(id)) {
       const lock = m.workspace.acquire(id, `copy:${id}`, mission.root, "shared");
       if (!lock.ok) return { wait: true };
-      making.set(id, makeCopy(m.dataDirectory, id, mission.root).then(
+      making.set(id, makeCopy(m.dataDirectory, id, mission.root).catch(() => makeCopy(m.dataDirectory, id, mission.root)).then(
         ({ base }) => { m.setMission(m.store.mission(id), { copy: { state: "working", base, note: null } }, "mission.copy_made", `Agents work in a private copy of ${mission.root}. Your folder changes when the work is finished and checked.`); },
-        (error: Error) => { m.setMission(m.store.mission(id), { copy: { state: "none", base: "", note: null } }, "mission.copy_not_made", `No private copy could be made (${error.message.slice(0, 300)}), so agents work in ${mission.root} itself.`); },
+        (error: Error) => { m.setMission(m.store.mission(id), { copy: { state: "none", base: "", note: "No private copy could be made, so agents worked in your folder itself." } }, "mission.copy_not_made", `No private copy could be made (${error.message.slice(0, 300)}), so agents work in ${mission.root} itself.`); },
       ).finally(() => { m.workspace.release(`copy:${id}`); making.delete(id); }));
     }
     await making.get(id);
@@ -62,6 +62,7 @@ export async function workplace(m: MissionManager, mission: Mission, envelope: A
     if (owner.copy?.state === "none") return { folder: mission.root };
   }
   const folder = copyProject(m.dataDirectory, id);
+  thaw(m.dataDirectory, id);
   if (!lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) return { gone: "The private copy with the work so far is gone. Start the Mission again." };
   return { folder: canonical(folder) };
 }
@@ -73,14 +74,14 @@ export function returnedWords(back: Returned, folder: string): string {
   return [
     all ? `Brought ${many(all)} into your folder: ${names([...back.changed, ...back.removed.map((path) => `${path} (removed)`)])}. Nothing was committed.` : "No file in your folder needed a change.",
     back.merged.length ? `Merged with your own changes: ${names(back.merged)}.` : "",
-    back.runsLater.length ? `Look at these first, because they run or steer programs later: ${names(back.runsLater)}.` : "",
+    back.runsLater.length ? `Look at these first, because they run or steer programs later: ${names(back.runsLater, 20)}.` : "",
     back.left.length ? `Not brought back, because the project's .gitignore leaves them out: ${names(back.left)}. They stay in ${folder} for ${COPY_DAYS} days.` : "",
   ].filter(Boolean).join(" ");
 }
 
 /** True when nothing is left to bring back. Otherwise it is brought back now, and the Mission completes after that. */
 export function returned(m: MissionManager, mission: Mission): boolean {
-  if (mission.copy?.state !== "working") return true;
+  if (mission.copy?.state !== "working" && mission.copy?.state !== "held") return true;
   if (m.returning.has(mission.id)) return false;
   m.returning.add(mission.id);
   m.tasks.containment.background({ subsystem: "missions", missionId: mission.id }, () => giveBack(m, mission.id).finally(() => m.returning.delete(mission.id)), (error) => m.containMission(mission.id, error));
@@ -91,25 +92,33 @@ async function giveBack(m: MissionManager, id: string) {
   const mission = m.store.mission(id), folder = copyProject(m.dataDirectory, id), lock = m.workspace.acquire(id, `copy:${id}`, mission.root, "exclusive");
   if (!lock.ok) { m.workspaceWaits.add(id); return; } // woken when that work ends
   const live = () => !m.closed && !m.stopping.has(id) && m.store.mission(id).state === "running";
-  let back: Returned;
+  let over = () => {}; const arriving = new Promise<void>((done) => (over = done));
   try {
-    if (mission.projectId && m.tasks.projects.forExecution(mission.projectId).path !== mission.root) throw new CopyHeld("the project is now in another folder");
-    back = await bringBack(m.dataDirectory, id, mission.root, mission.copy!.base, () => { if (!live()) throw new CopyHeld("the Mission was stopped"); });
-  } catch (error) {
-    if (!live()) return;
-    const known = error instanceof CopyHeld, why = error instanceof Error ? error.message : String(error);
-    const note = `The work is done but not in your folder yet: ${why}. ${known ? "Nothing in your folder was changed." : "Look at your folder: a part may have arrived."} The work is in ${folder}. Make these files the same in both places, or remove them there, then choose Try again.`;
-    m.setMission(m.store.mission(id), { state: "waiting_for_user", copy: { ...mission.copy!, state: "held", note } }, "mission.waiting_for_user", `Mission ${id}: ${note}`);
-    return;
-  } finally { m.workspace.release(`copy:${id}`); }
-  const note = returnedWords(back, folder);
-  for (const artifact of m.store.artifacts(id)) if (artifact.location.kind === "file" && within(folder, artifact.location.path)) {
-    const row = m.store.artifact(artifact.id);
-    m.store.saveArtifact({ ...row.artifact, location: { ...artifact.location, path: join(mission.root, relative(canonical(folder), canonical(artifact.location.path))) } }, row.body);
-  }
-  const current = m.setMission(m.store.mission(id), { copy: { ...mission.copy!, state: "returned", note } }, "mission.copy_returned", note);
-  if (!back.left.length) dropCopy(m.dataDirectory, id);
-  if (current.state === "running" && !m.holdForWorkers(current)) m.completeMission(current, m.store.steps(id));
+    let back: Returned;
+    try {
+      if (mission.projectId && m.tasks.projects.forExecution(mission.projectId).path !== mission.root) throw new CopyHeld("the project is now in another folder");
+      // From the first file on, Stop and the end of Bunny wait until all have arrived.
+      back = await bringBack(m.dataDirectory, id, mission.root, mission.copy!.base, () => { if (!live()) throw new CopyHeld("the Mission was stopped"); m.arriving.set(id, arriving); });
+    } catch (error) {
+      if (!m.arriving.has(id) && !live()) return;
+      const arrived = arrivedBefore(error), why = error instanceof Error ? error.message : String(error);
+      const note = `The work is done but ${arrived ? "only a part of it is" : "not"} in your folder${arrived ? "" : " yet"}: ${why}. ${arrived ? `${many(arrived)} arrived; the others were left as they are.` : "Nothing in your folder was changed."} The work is in ${folder}. Make these files the same in both places, or remove them there, then choose Try again.`;
+      m.setMission(m.store.mission(id), { state: "waiting_for_user", copy: { ...mission.copy!, state: "held", note } }, "mission.waiting_for_user", `Mission ${id}: ${note}`);
+      return;
+    }
+    const all = [...back.changed, ...back.removed];
+    if (all.length > 8) await m.artifacts.create({ missionId: id, stepId: null, type: "text", title: "Files brought back", mediaType: "text/plain", provenance: "bunny:private-copy", verification: "verified",
+      inline: [["Run or steer programs later", back.runsLater], ["Changed or new", back.changed], ["Removed", back.removed], ["Merged with your changes", back.merged], ["Left in the copy", back.left]].map(([title, paths]) => `${title as string}: ${paths!.length}\n${(paths as string[]).join("\n")}`).join("\n\n") });
+    const note = returnedWords(back, folder) + (all.length > 8 ? ' The result "Files brought back" has the whole list.' : "");
+    for (const artifact of m.store.artifacts(id)) if (artifact.location.kind === "file" && within(folder, artifact.location.path)) {
+      const row = m.store.artifact(artifact.id);
+      m.store.saveArtifact({ ...row.artifact, location: { ...artifact.location, path: join(mission.root, relative(canonical(folder), canonical(artifact.location.path))) } }, row.body);
+    }
+    const current = m.setMission(m.store.mission(id), { copy: { ...mission.copy!, state: "returned", note } }, "mission.copy_returned", note);
+    if (current.state === "running" && !m.holdForWorkers(current)) m.completeMission(current, m.store.steps(id));
+    // The work is safe by now; what cannot be cleaned up stays for the next start.
+    if (!back.left.length) void dropCopy(m.dataDirectory, id).catch(() => undefined);
+  } finally { m.workspace.release(`copy:${id}`); m.arriving.delete(id); over(); }
 }
 
 /** The owner chose Retry, and only the way back is missing. */
@@ -119,5 +128,9 @@ export const onlyReturnIsLeft = (mission: Mission, steps: MissionStep[]) => (mis
 export const unfinishedWork = (m: MissionManager, mission: Mission) => mission.copy?.state === "working" || mission.copy?.state === "held" ? ` Your folder was not changed; the work so far stays in ${copyProject(m.dataDirectory, mission.id)} for ${COPY_DAYS} days.` : "";
 
 export function sweepMissionCopies(m: MissionManager) {
-  sweepCopies(m.dataDirectory, (id) => { try { const { finishedAt } = m.store.mission(id); return finishedAt === null || Date.now() - finishedAt < COPY_DAYS * 86_400_000; } catch { return false; } });
+  void sweepCopies(m.dataDirectory, (id) => {
+    if (m.closed) return true;
+    try { const { finishedAt } = m.store.mission(id); return finishedAt === null || Date.now() - finishedAt < COPY_DAYS * 86_400_000; }
+    catch (error) { return !(error instanceof Error && error.message === "Unknown mission."); } // not to be read is not the same as gone
+  });
 }

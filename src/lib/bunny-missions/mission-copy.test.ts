@@ -74,7 +74,7 @@ test("a conflict holds everything back; Retry brings it in, even when the approv
     const envelope = at.missions.store.authorization(at.missions.mission(id).authorizationId!)!; at.missions.store.saveAuthorization({ ...envelope, expiresAt: 1 });
     writeFileSync(join(task.cwd!, "a.txt"), "owner\n"); at.missions.retry(id, "workstation");
     await until(() => at.state(id) === "completed", "the end");
-    assert.equal(at.read("b.txt"), "b\n"); assert.equal(at.launched.length, 1, "no agent worked again"); assert.equal(existsSync(copyHome(at.dir, id)), false);
+    assert.equal(at.read("b.txt"), "b\n"); assert.equal(at.launched.length, 1, "no agent worked again"); await until(() => !existsSync(copyHome(at.dir, id)), "the copy to go");
   } finally { await at.clean(); }
 });
 
@@ -116,5 +116,21 @@ test("a worker uses the copy of the Mission it works for", mac, async () => {
     await until(() => at.state(child) === "completed", "the worker"); assert.equal(existsSync(join(at.root, "c.txt")), false, "the parent brings it back");
     open = 0; at.missions.schedule(parent);
     await until(() => at.state(parent) === "completed", "the parent"); assert.equal(at.read("a.txt") + at.read("c.txt"), "parent\nchild\n");
+  } finally { await at.clean(); }
+});
+
+test("a new plan after a conflict still brings the work back, and Stop waits for files on their way", mac, async () => {
+  const at = await setup();
+  try {
+    const id = await at.start([agent("Builder")]), { task, finish } = await at.turn(1);
+    writeFileSync(join(task.cwd!, "a.txt"), "agent\n"); writeFileSync(join(at.root, "a.txt"), "owner\n"); finish(done);
+    await until(() => at.state(id) === "waiting_for_user", "the conflict");
+    await at.missions.replan(id, "workstation", [agent("Fixer")]); at.missions.approve(id, "workstation");
+    const second = await at.turn(2); assert.equal(second.task.cwd, task.cwd);
+    writeFileSync(join(task.cwd!, "a.txt"), "owner\n"); for (let i = 0; i < 400; i++) writeFileSync(join(task.cwd!, `n${i}.txt`), "n");
+    second.finish(done);
+    await until(() => existsSync(join(at.root, "n0.txt")), "the first file");
+    await assert.rejects(at.missions.stop(id, "workstation"), /already ended/);
+    assert.equal(at.state(id), "completed"); assert.equal(at.read("n399.txt"), "n"); assert.match(at.missions.mission(id).result!.summary, /whole list/);
   } finally { await at.clean(); }
 });

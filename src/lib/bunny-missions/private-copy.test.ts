@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { bringBack, copyHome, CopyHeld, dropCopy, makeCopy } from "./private-copy.server.ts";
+import { arrivedBefore, bringBack, copyHome, CopyHeld, dropCopy, makeCopy } from "./private-copy.server.ts";
 
 const mac = { skip: process.platform === "darwin" ? false : "private copies are made on a Mac" };
 const git = (cwd: string, ...args: string[]) => execFileSync("/usr/bin/git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8", stdio: "pipe" }).trim();
@@ -32,8 +32,8 @@ test("the owner's folder changes only at the end: new, changed, removed, renamed
     assert.match(at.read("a.txt"), /^ONE[^]*not committed\n$/); assert.equal(at.read("readme"), "read"); assert.equal(existsSync(join(at.root, "gone")), false);
     assert.ok(lstatSync(join(at.root, "run.sh")).mode & 0o100); assert.ok(lstatSync(join(at.root, "link")).isSymbolicLink());
     assert.equal(git(at.root, "log", "--format=%s"), "first", "no commit appears by itself");
-    assert.deepEqual((await bringBack(at.data, at.id, at.root, base)).changed, [], "once more after a crash changes nothing"); assert.equal(at.read("readme"), "read");
-    dropCopy(at.data, at.id); assert.equal(existsSync(copyHome(at.data, at.id)), false);
+    const inode = lstatSync(join(at.root, "a.txt")).ino; assert.deepEqual(await bringBack(at.data, at.id, at.root, base), back, "once more after a crash says the same"); assert.equal(lstatSync(join(at.root, "a.txt")).ino, inode, "and writes nothing"); assert.equal(at.read("readme"), "read");
+    await dropCopy(at.data, at.id); assert.equal(existsSync(copyHome(at.data, at.id)), false);
   } finally { at.clean(); }
 });
 
@@ -103,12 +103,83 @@ test("without a repository, in a part of one, in a worktree and with ignored fil
       const { project, base } = await makeCopy(at.data, at.id, root);
       if (kind === "tree") { assert.equal(git(project, "branch", "--show-current"), "other"); assert.match(git(project, "branch"), /work/); }
       at.put(project, { "n.txt": "n", "dist/app.js": "built", ".env": "KEY=1", "node_modules/m/index.js": "" });
-      const back = await bringBack(at.data, at.id, root, base), rules = kind !== "part" && kind !== "empty";
+      const back = await bringBack(at.data, at.id, root, base), rules = kind !== "empty";
       assert.equal(readFileSync(join(root, "n.txt"), "utf8"), "n", kind);
-      assert.deepEqual(back.left.sort(), rules ? [".env", "dist/"] : [], kind); assert.equal(existsSync(join(root, "dist")), !rules, kind); assert.equal(existsSync(join(root, "node_modules")), false);
+      assert.deepEqual(back.left.sort(), !rules ? [] : [".env", kind === "part" ? "dist/app.js" : "dist/"], kind); assert.equal(existsSync(join(root, "dist")), !rules, kind); assert.equal(existsSync(join(root, "node_modules")), false);
     } finally { at.clean(); }
   }
   // Kept in the repository although the rules leave it out.
   const at = await place({ files: { "kept.log": "1" } });
   try { const { project, base } = await at.make(); at.put(project, { "kept.log": "2" }); assert.deepEqual((await bringBack(at.data, at.id, at.root, base)).changed, ["kept.log"]); } finally { at.clean(); }
+});
+
+test("a process that an agent left running has lost its hold before Bunny looks", mac, async () => {
+  const at = await place();
+  try {
+    const { project, base } = await at.make(); let seen = "";
+    at.put(project, { "b.txt": "agent" });
+    await bringBack(at.data, at.id, at.root, base, () => { seen = readdirSync(copyHome(at.data, at.id)).sort().join(); });
+    assert.match(seen, /frozen/); assert.doesNotMatch(seen, /project/, "the one folder agents may write is away while Bunny reads and compares");
+    assert.ok(existsSync(project), "and back afterwards");
+    // A crash in between: the next run goes on.
+    renameSync(project, join(copyHome(at.data, at.id), "frozen")); assert.deepEqual((await bringBack(at.data, at.id, at.root, base)).changed, ["b.txt"]); assert.ok(existsSync(project));
+  } finally { at.clean(); }
+});
+
+test("what the owner saves at the last moment is not written over", mac, async () => {
+  const at = await place();
+  try {
+    const { project, base } = await at.make(); at.put(project, { "a.txt": "agent\n", "b.txt": "agent" }); rmSync(join(project, "src/b.ts"));
+    await assert.rejects(bringBack(at.data, at.id, at.root, base, () => at.put(at.root, { "a.txt": "owner\n", "src/b.ts": "owner" })), (error: Error) => /last moment: .*a\.txt|last moment: src\/b\.ts, a\.txt/.test(error.message) && arrivedBefore(error) === 1);
+    assert.deepEqual([at.read("a.txt"), at.read("src/b.ts"), at.read("b.txt")], ["owner\n", "owner", "agent"]);
+    assert.deepEqual(readdirSync(at.root).filter((name) => name.endsWith(".part")), []);
+  } finally { at.clean(); }
+});
+
+test("the owner's rights to a file and a new spelling of its name stay", mac, async () => {
+  const at = await place({ files: { "t.sh": "one\n", "README": "read\n" } });
+  try {
+    const { project, base } = await at.make(); at.put(project, { "t.sh": "two\n" }); chmodSync(join(at.root, "t.sh"), 0o755);
+    await bringBack(at.data, at.id, at.root, base); assert.equal(at.read("t.sh"), "two\n"); assert.equal(statSync(join(at.root, "t.sh")).mode & 0o777, 0o755);
+    renameSync(join(project, "README"), join(project, "readme")); renameSync(join(at.root, "README"), join(at.root, "ReadMe")); at.put(at.root, { "ReadMe": "owner\n" });
+    await assert.rejects(bringBack(at.data, at.id, at.root, base), /readme/); assert.equal(at.read("ReadMe"), "owner\n");
+  } finally { at.clean(); }
+});
+
+test("a file becomes a folder, a folder a file or a link", mac, async () => {
+  const at = await place({ files: { "d": "file", "e/x": "x", "e/y": "y", "lib/z": "z" } });
+  try {
+    const { project, base } = await at.make();
+    rmSync(join(project, "d")); at.put(project, { "d/x": "in" }); rmSync(join(project, "e"), { recursive: true }); at.put(project, { "e": "now a file" }); renameSync(join(project, "lib"), join(project, "lib2")); symlinkSync("lib2", join(project, "lib"));
+    at.put(at.root, { "e/mine": "owner" });
+    await assert.rejects(bringBack(at.data, at.id, at.root, base), CopyHeld); assert.equal(at.read("e/mine"), "owner"); assert.equal(at.read("d"), "file"); rmSync(join(at.root, "e/mine"));
+    await bringBack(at.data, at.id, at.root, base);
+    assert.deepEqual([at.read("d/x"), at.read("e"), at.read("lib/z")], ["in", "now a file", "z"]); assert.ok(lstatSync(join(at.root, "lib")).isSymbolicLink());
+  } finally { at.clean(); }
+});
+
+test("a Git repository in parts, and links by way of links, are held back too", mac, async () => {
+  const at = await place();
+  try {
+    const { project, base } = await at.make();
+    at.put(at.root, { "t/objects/x": "", "t/refs/x": "" }); at.put(project, { "t/HEAD": "ref: refs/heads/x", "t/config": "[core]" });
+    await assert.rejects(bringBack(at.data, at.id, at.root, base), /t\/ would be a Git repository/); rmSync(join(project, "t"), { recursive: true });
+    mkdirSync(join(project, "p/q/r"), { recursive: true }); symlinkSync("../../..", join(project, "p/q/r/d"));
+    for (const target of ["p/q/r/d/../outside", "p/q/r/d/.git/hooks"]) { symlinkSync(target, join(project, "h")); await assert.rejects(bringBack(at.data, at.id, at.root, base), /h is a link that leads out/); rmSync(join(project, "h")); }
+    symlinkSync("p/q/r/d/src", join(project, "h")); await bringBack(at.data, at.id, at.root, base); assert.equal(at.read("h/b.ts"), "b\n", "a harmless one arrives");
+  } finally { at.clean(); }
+});
+
+test("locked and unreadable folders, pipes, very deep folders and huge files", mac, async () => {
+  const at = await place({ files: { "ro/x": "x", "src/c": "c" } });
+  try {
+    chmodSync(join(at.root, "ro"), 0o555); execFileSync("chflags", ["uchg", join(at.root, "a.txt")]);
+    const { project, base } = await at.make();
+    at.put(project, { "ro/x": "agent", "b.txt": "b" }); chmodSync(join(project, "src"), 0o000); execFileSync("mkfifo", [join(project, "pipe")]); mkdirSync(join(project, "shut/in"), { recursive: true }); chmodSync(join(project, "shut"), 0o555);
+    chmodSync(join(at.root, "ro"), 0o755);
+    const back = await bringBack(at.data, at.id, at.root, base); assert.deepEqual([back.changed.sort(), back.removed], [["b.txt", "ro/x"], []], "a folder that cannot be read is not a removed one");
+    mkdirSync(join(project, ...Array.from({ length: 130 }, () => "d")), { recursive: true }); await assert.rejects(bringBack(at.data, at.id, at.root, base), /deep/); rmSync(join(project, "d"), { recursive: true });
+    execFileSync("mkfile", ["-n", "3g", join(project, "huge")]); await assert.rejects(bringBack(at.data, at.id, at.root, base), /more than Bunny brings back/);
+    await dropCopy(at.data, at.id); assert.equal(existsSync(copyHome(at.data, at.id)), false);
+  } finally { execFileSync("chflags", ["-R", "nouchg", at.root]); at.clean(); }
 });

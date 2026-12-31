@@ -168,6 +168,8 @@ export class MissionManager {
   missionParent: ((missionId: string) => string | null) | null = null;
   /** Missions whose files are on their way back from the private copy. */
   readonly returning = new Set<string>();
+  /** Those whose first file is already in the owner's folder: nothing stops them halfway. */
+  readonly arriving = new Map<string, Promise<void>>();
   readonly admissionHolds = new Map<string, string>();
   readonly completionHolds = new Set<string>();
   /** M-A-3 T14: Missions with a step waiting for another Mission's workspace lock; woken when any step leaves a live state. */
@@ -1255,6 +1257,8 @@ export class MissionManager {
     }
     // M-A-3 T4 additive: while the mission's owning agent is paused, no NEW step is admitted; whatever was admitted already finishes.
     if (this.missionPauseGate?.(id) || this.returning.has(id)) return;
+    // Only the finished files are missing in the owner's folder: no time limit or approval is needed for that.
+    if (onlyReturnIsLeft(mission, this.store.steps(id))) { this.evaluate(mission); return; }
     const envelope = mission.authorizationId
       ? this.store.authorization(mission.authorizationId)
       : null;
@@ -1410,7 +1414,7 @@ export class MissionManager {
     const artifactIds = this.store.artifacts(mission.id).map((artifact) => artifact.id);
     const workers = this.missionDelegated?.(mission.id) ?? { verified: 0, unverified: 0 };
     const delegated = workers.verified + workers.unverified ? ` Workers: ${workers.verified} verified by Bunny${workers.unverified ? `, ${workers.unverified} not verified` : ""}.` : "";
-    const summary = `${steps.length}/${steps.length} steps completed. ${verified} independently verified by Bunny${unverified ? `; ${unverified} completed without independent verification (provider or capability output only)` : ""}.${delegated}${mission.copy?.state === "returned" ? ` ${mission.copy.note}` : ""}`;
+    const summary = `${steps.length}/${steps.length} steps completed. ${verified} independently verified by Bunny${unverified ? `; ${unverified} completed without independent verification (provider or capability output only)` : ""}.${delegated}${mission.copy?.note ? ` ${mission.copy.note}` : ""}`;
     current = this.setMission(current, { state: "completed", finishedAt: Date.now(), result: { summary, verifiedSteps: verified, unverifiedSteps: unverified, artifactIds }, accounting: this.accounting(current.id) ,
       }, "mission.completed", `Mission "${current.title}": ${summary}`,
     );
@@ -5029,6 +5033,7 @@ export class MissionManager {
 
   /** `note` is written before the Mission's own notes: an Agent's Stop. */
   async stop(id: string, by: string, note?: () => void): Promise<MissionView> {
+    await this.arriving.get(id);
     const mission = this.store.mission(id);
     if (["completed", "stopped"].includes(mission.state))
       throw new CommandRefusedError("Mission has already ended.");
@@ -5804,6 +5809,7 @@ export class MissionManager {
     this.deactivate();
     this.tasks.bus.off("event", this.listener);
     this.wakes.close();
+    await Promise.all(this.arriving.values());
     await this.tasks.shutdown();
     await this.bus.close();
   }
