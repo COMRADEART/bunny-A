@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { passingFault } from "../bunny-host/persistence.server.ts";
+import { passingFault } from "../bunny-host/faults.ts";
 import { requestDigest, requestTarget } from "./request-target.ts";
 import { liveHostCodeRuns } from "../bunny-host/owned-process-group.server.ts";
 import { createHash } from "node:crypto";

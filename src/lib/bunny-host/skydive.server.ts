@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { passingFault } from "./persistence.server.ts";
-import { dirname } from "node:path";
+import { Runs, type RunStore, type Work } from "./runs.server.ts";
 
 /**
  * Bunny SkyDive — Multi-Altitude Deep-Dive Research & Swarm Mode.
@@ -66,6 +64,8 @@ export type SkyDiveRecord = {
   updatedAt: number;
   finishedAt: number | null;
   savedSkyDrivePath: string | null;
+  /** False: the owner did not want it saved to SkyDrive by itself. */
+  archive?: boolean;
   error: string | null;
   horizon: SkyDiveStageRecord;
   tracks: SkyDiveTrack[];
@@ -114,6 +114,8 @@ export type SkyDiveModelResult = {
 };
 
 export type SkyDiveEngineDeps = {
+  runs: RunStore;
+  /** Where an older Bunny kept its dives; they are taken over once. */
   stateFile: string;
   runModel: (req: SkyDiveModelRequest) => Promise<SkyDiveModelResult>;
   archiveToSkyDrive?: (path: string, markdown: string, actor: string) => void;
@@ -218,15 +220,15 @@ export function renderSkyDiveMarkdown(dive: SkyDiveRecord): string {
   return lines.filter((l) => l !== undefined).join("\n");
 }
 
-function writeJsonAtomic(filePath: string, data: unknown): void {
-  mkdirSync(dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${randomUUID()}.tmp`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
-  renameSync(tmp, filePath);
+/** Ends a dive: what was at work in it ends with it. */
+function end(dive: SkyDiveRecord, status: "failed" | "cancelled" | "interrupted"): void {
+  dive.status = status;
+  dive.updatedAt = dive.finishedAt = Date.now();
+  for (const stage of [dive.horizon, ...dive.tracks, dive.canopy, dive.touchdown]) if (stage.state === "running") stage.state = "cancelled";
 }
 
 export const MAX_RUNNING_DIVES = 3;
-const KEPT_DIVES = 50, KEPT_REPORTS = 1000;
+const KEPT_REPORTS = 1000;
 /** Whose report a file is. It outlives the dive, of which only the newest are kept. */
 type SkyDiveReport = { path: string; actor: string };
 
@@ -235,79 +237,58 @@ const FROM_MEMORY = `You have no sources and cannot look anything up: this is wr
 
 export class SkyDiveEngine {
   private readonly deps: SkyDiveEngineDeps;
-  private dives: SkyDiveRecord[] = [];
-  private reports: SkyDiveReport[] = [];
-  private readonly controllers = new Map<string, AbortController>();
+  private readonly dives: Runs<SkyDiveRecord>;
 
   constructor(deps: SkyDiveEngineDeps) {
     this.deps = deps;
-    this.load();
-  }
-
-  private load(): void {
-    if (!existsSync(this.deps.stateFile)) {
-      this.dives = [];
-      return;
-    }
-    try {
-      const parsed = JSON.parse(readFileSync(this.deps.stateFile, "utf8")) as { dives?: SkyDiveRecord[]; reports?: SkyDiveReport[] };
-      if (!Array.isArray(parsed?.dives)) throw new Error("no dives");
-      this.dives = parsed.dives.filter((dive) => dive && typeof dive.id === "string" && Array.isArray(dive.tracks) && dive.horizon && dive.canopy && dive.touchdown);
-      if (this.dives.length < parsed.dives.length) copyFileSync(this.deps.stateFile, `${this.deps.stateFile}.damaged-${Date.now()}`);
-      this.reports = (Array.isArray(parsed.reports) ? parsed.reports : []).filter((row) => typeof row?.path === "string" && typeof row.actor === "string");
-      for (const dive of this.dives) this.remember(dive); // a file written before reports were listed
-      // Any dive that was mid-air when the Host stopped must recover honestly as "interrupted".
-      let changed = false;
-      const now = Date.now();
-      for (const dive of this.dives) {
-        if (dive.status === "running") {
-          dive.status = "interrupted";
-          dive.error = "Host restarted while SkyDive was in progress.";
-          dive.updatedAt = now;
-          dive.finishedAt = now;
-          if (dive.horizon.state === "running") dive.horizon.state = "cancelled";
-          for (const t of dive.tracks) if (t.state === "running") t.state = "cancelled";
-          if (dive.canopy.state === "running") dive.canopy.state = "cancelled";
-          if (dive.touchdown.state === "running") dive.touchdown.state = "cancelled";
-          changed = true;
-        }
-      }
-      if (changed) this.save();
-    } catch (error) {
-      if (passingFault(error)) return; // read well, only not written
-      this.dives = [];
-      renameSync(this.deps.stateFile, `${this.deps.stateFile}.damaged-${Date.now()}`); // kept for recovery, never overwritten
-    }
-  }
-
-  private save(): void {
-    writeJsonAtomic(this.deps.stateFile, {
-      schema: SKYDIVE_SCHEMA,
-      dives: this.dives.slice(0, KEPT_DIVES),
-      reports: this.reports,
+    deps.runs.db.exec("CREATE TABLE IF NOT EXISTS skydive_reports(path TEXT PRIMARY KEY, actor TEXT NOT NULL)");
+    this.dives = new Runs(deps.runs, {
+      kind: "skydive",
+      states: { running: "running", completed: "completed", failed: "failed", cancelled: "stopped", interrupted: "interrupted" },
+      atOnce: MAX_RUNNING_DIVES,
+      kept: 50,
+      // A dive that was mid-air when the Host stopped says so; it is not flown again by itself.
+      restart: (dive) => { end(dive, "interrupted"); dive.error = "Host restarted while SkyDive was in progress."; },
+      valid: (dive) => Array.isArray(dive.tracks) && !!dive.horizon && !!dive.canopy && !!dive.touchdown,
+      work: (dive, run) => this.executeDive(dive, run),
+      failed: (dive, error) => { end(dive, "failed"); dive.error = error instanceof Error ? error.message : String(error); },
+      check: (dive) => (dive.touchdown.output ? null : "The briefing is empty."),
+      ended: (dive) => dive.status === "completed"
+        ? this.deps.onUpdate?.("skydive.completed", `SkyDive touched down at 0 ft: ${dive.topic.slice(0, 80)}`, dive)
+        : this.deps.onUpdate?.("skydive.failed", `SkyDive failed at ${dive.altitude.toLocaleString()} ft: ${dive.error}`, dive),
+    });
+    this.dives.importFile(deps.stateFile, (parsed) => {
+      if (!Array.isArray(parsed.dives)) throw new Error("no dives");
+      const dives = parsed.dives as SkyDiveRecord[], reports = Array.isArray(parsed.reports) ? (parsed.reports as SkyDiveReport[]) : [];
+      return { records: dives, more: () => {
+        for (const row of reports) if (typeof row?.path === "string" && typeof row.actor === "string") this.remember({ savedSkyDrivePath: row.path, actor: row.actor });
+        for (const dive of dives) if (dive?.id) this.remember(dive); // a file written before reports were listed
+      } };
     });
   }
 
-  private remember({ savedSkyDrivePath: path, actor }: SkyDiveRecord): void {
-    if (path && !this.reports.some((row) => row.path === path)) this.reports = [...this.reports, { path, actor }].slice(-KEPT_REPORTS);
+  private remember({ savedSkyDrivePath: path, actor }: Pick<SkyDiveRecord, "savedSkyDrivePath" | "actor">): void {
+    if (!path) return;
+    this.deps.runs.db.prepare("INSERT OR IGNORE INTO skydive_reports(path, actor) VALUES(?,?)").run(path, actor);
+    this.deps.runs.db.prepare("DELETE FROM skydive_reports WHERE rowid NOT IN (SELECT rowid FROM skydive_reports ORDER BY rowid DESC LIMIT ?)").run(KEPT_REPORTS);
   }
 
   /** The files Bunny saved for the dives of one actor. */
   reportsOf(actor: string): Set<string> {
-    return new Set(this.reports.flatMap((row) => (row.actor === actor ? [row.path] : [])));
+    return new Set((this.deps.runs.db.prepare("SELECT path FROM skydive_reports WHERE actor=?").all(actor) as { path: string }[]).map((row) => row.path));
   }
 
-  list(): SkyDiveRecord[] {
-    return this.dives;
+  list(): readonly SkyDiveRecord[] {
+    return this.dives.list();
   }
 
   get(id: string): SkyDiveRecord | null {
-    return this.dives.find((d) => d.id === id) ?? null;
+    return this.dives.get(id);
   }
 
   /** With an `actor`, only what that actor started: a paired device does not learn of other dives. */
   snapshot(actor?: string): SkyDiveSnapshot {
-    const dives = actor === undefined ? this.dives : this.dives.filter((d) => d.actor === actor);
+    const dives = this.list().filter((d) => actor === undefined || d.actor === actor);
     const activeCount = dives.filter((d) => d.status === "running").length;
     return {
       schema: SKYDIVE_SCHEMA,
@@ -345,7 +326,7 @@ export class SkyDiveEngine {
       throw new Error("SkyDive requires a topic or objective.");
     }
     // Each dive makes many model calls; without a bound, repeated starts would swamp this computer.
-    if (this.dives.filter((dive) => dive.status === "running").length >= MAX_RUNNING_DIVES)
+    if (this.list().filter((dive) => dive.status === "running").length >= MAX_RUNNING_DIVES)
       throw new Error(`${MAX_RUNNING_DIVES} SkyDives are already running. Wait for one to finish or cancel it.`);
     const preset = parseSkyDivePreset(input.preset);
     const localOnly = input.localOnly !== false;
@@ -397,37 +378,19 @@ export class SkyDiveEngine {
       touchdown: emptyStage(0, "Touchdown Briefing (0 ft)"),
     };
 
-    this.dives.unshift(dive);
-    // Memory keeps what the file keeps.
-    this.dives = this.dives.filter((kept, index) => index < 50 || kept.status === "running");
-    this.save();
-
-    const controller = new AbortController();
-    this.controllers.set(dive.id, controller);
+    if (input.saveToSkyDrive === false) dive.archive = false;
+    this.dives.add(dive);
     this.deps.onUpdate?.("skydive.started", `SkyDive launched at 30,000 ft: ${topic.slice(0, 80)}`, dive);
-
-    void this.executeDive(dive, controller.signal, input.saveToSkyDrive !== false);
     return dive;
   }
 
   cancel(id: string): SkyDiveRecord | null {
     const dive = this.get(id);
     if (!dive) return null;
-    const ctrl = this.controllers.get(id);
-    if (ctrl) {
-      ctrl.abort();
-      this.controllers.delete(id);
-    }
     if (dive.status === "running") {
-      const now = Date.now();
-      dive.status = "cancelled";
-      dive.updatedAt = now;
-      dive.finishedAt = now;
-      if (dive.horizon.state === "running") dive.horizon.state = "cancelled";
-      for (const t of dive.tracks) if (t.state === "running") t.state = "cancelled";
-      if (dive.canopy.state === "running") dive.canopy.state = "cancelled";
-      if (dive.touchdown.state === "running") dive.touchdown.state = "cancelled";
-      this.save();
+      end(dive, "cancelled");
+      void this.dives.halt(id);
+      this.dives.save(dive);
       this.deps.onUpdate?.("skydive.cancelled", `SkyDive cancelled at ${dive.altitude.toLocaleString()} ft.`, dive);
     }
     return dive;
@@ -443,7 +406,7 @@ export class SkyDiveEngine {
     dive.savedSkyDrivePath = relPath;
     this.remember(dive);
     dive.updatedAt = Date.now();
-    this.save();
+    this.dives.save(dive);
     return relPath;
   }
 
@@ -451,20 +414,20 @@ export class SkyDiveEngine {
     dive: SkyDiveRecord,
     stage: SkyDiveStageRecord | SkyDiveTrack,
     prompt: string,
-    signal: AbortSignal,
+    { signal, step }: Work,
   ): Promise<boolean> {
     if (signal.aborted || dive.status !== "running") return false;
     stage.state = "running";
     stage.startedAt = Date.now();
     dive.updatedAt = stage.startedAt;
-    this.save();
+    this.dives.save(dive);
 
-    const res = await this.deps.runModel({
+    const res = await step("focus" in stage ? stage.id : stage.label, "read_only", () => this.deps.runModel({
       prompt,
       localOnly: dive.localOnly,
       model: dive.requestedModel,
       signal,
-    });
+    }));
     const end = Date.now();
     stage.finishedAt = end;
     stage.durationMs = end - (stage.startedAt ?? end);
@@ -473,7 +436,7 @@ export class SkyDiveEngine {
 
     if (signal.aborted || dive.status !== "running") {
       stage.state = "cancelled";
-      this.save();
+      this.dives.save(dive);
       return false;
     }
 
@@ -481,128 +444,99 @@ export class SkyDiveEngine {
       stage.state = "failed";
       stage.error = res.error ?? "Model execution failed.";
       dive.updatedAt = end;
-      this.save();
+      this.dives.save(dive);
       return false;
     }
 
     stage.state = "completed";
     stage.output = res.cut ? wholeSentences(res.output) : res.output.trim();
     dive.updatedAt = end;
-    this.save();
+    this.dives.save(dive);
     return true;
   }
 
-  private async executeDive(dive: SkyDiveRecord, signal: AbortSignal, saveToSkyDrive: boolean): Promise<void> {
-    try {
-      // 1. 30,000 ft — Horizon Scan
-      dive.altitude = 30000;
-      const trackNames = dive.tracks.map((t) => `${t.name} (${t.focus})`).join("; ");
-      const horizonPrompt = [
-        `You are Bunny SkyDive at 30,000 ft (Horizon Scan).`,
-        `Topic: ${dive.topic}`,
-        `Preset: ${dive.preset}`,
-        `Upcoming specialist tracks: ${trackNames}`,
-        FROM_MEMORY,
-        `Produce a crisp 5-bullet high-altitude framing: core objective, key constraints, primary unknowns, and what each track should verify. At most 120 words.`,
-      ].join("\n");
+  private async executeDive(dive: SkyDiveRecord, run: Work): Promise<void> {
+    const { signal } = run;
+    // 1. 30,000 ft — Horizon Scan
+    dive.altitude = 30000;
+    const trackNames = dive.tracks.map((t) => `${t.name} (${t.focus})`).join("; ");
+    const horizonPrompt = [
+      `You are Bunny SkyDive at 30,000 ft (Horizon Scan).`,
+      `Topic: ${dive.topic}`,
+      `Preset: ${dive.preset}`,
+      `Upcoming specialist tracks: ${trackNames}`,
+      FROM_MEMORY,
+      `Produce a crisp 5-bullet high-altitude framing: core objective, key constraints, primary unknowns, and what each track should verify. At most 120 words.`,
+    ].join("\n");
 
-      const okHorizon = await this.runStage(dive, dive.horizon, horizonPrompt, signal);
-      if (!okHorizon) {
-        if (dive.status === "running") this.failDive(dive, dive.horizon.error ?? "Horizon scan failed.");
-        return;
-      }
-      this.deps.onUpdate?.("skydive.altitude", `SkyDive descended to 15,000 ft (running ${dive.tracks.length} tracks).`, dive);
-
-      // 2. 15,000 ft — Freefall Specialist Tracks (sequential to respect local GPU/VRAM fairness)
-      dive.altitude = 15000;
-      for (const track of dive.tracks) {
-        if (signal.aborted || dive.status !== "running") return;
-        const trackPrompt = [
-          `You are Bunny SkyDive at 15,000 ft (Freefall Track: ${track.name}).`,
-          `Topic: ${dive.topic}`,
-          `Track Focus: ${track.focus}`,
-          `Horizon Framing:\n${dive.horizon.output.slice(0, 1200)}`,
-          FROM_MEMORY,
-          `Explain ONLY this track in 4-6 concrete bullets. At most 170 words.`,
-        ].join("\n\n");
-        const okTrack = await this.runStage(dive, track, trackPrompt, signal);
-        if (!okTrack && (signal.aborted || dive.status !== "running")) return;
-      }
-      if (!dive.tracks.some((t) => t.state === "completed")) {
-        this.failDive(dive, "All Freefall specialist tracks failed.");
-        return;
-      }
-
-      // 3. 5,000 ft — Canopy Cross-Check
-      dive.altitude = 5000;
-      this.deps.onUpdate?.("skydive.altitude", `SkyDive opened canopy at 5,000 ft (cross-checking tracks).`, dive);
-      const trackDigest = dive.tracks
-        .map((t) => `### ${t.name}\n${t.output || `[Failed: ${t.error}]`}`)
-        .join("\n\n")
-        .slice(0, 4500);
-      const canopyPrompt = [
-        `You are Bunny SkyDive at 5,000 ft (Canopy Cross-Check).`,
-        `Topic: ${dive.topic}`,
-        `Specialist Track Reports:\n${trackDigest}`,
-        FROM_MEMORY,
-        `Identify: (1) highest-confidence agreements, (2) contradictions or blind spots across tracks, and (3) top 2 risks to verify before acting. At most 150 words.`,
-      ].join("\n\n");
-      const okCanopy = await this.runStage(dive, dive.canopy, canopyPrompt, signal);
-      if (!okCanopy) {
-        if (dive.status === "running") this.failDive(dive, dive.canopy.error ?? "Canopy cross-check failed.");
-        return;
-      }
-
-      // 4. 0 ft — Touchdown Briefing
-      dive.altitude = 0;
-      this.deps.onUpdate?.("skydive.altitude", `SkyDive approaching 0 ft Touchdown Briefing.`, dive);
-      const touchdownPrompt = [
-        `You are Bunny SkyDive at 0 ft (Touchdown Briefing).`,
-        `Topic: ${dive.topic}`,
-        `Cross-Check Findings:\n${dive.canopy.output.slice(0, 1800)}`,
-        `Track Highlights:\n${trackDigest.slice(0, 2600)}`,
-        FROM_MEMORY,
-        `Write the final briefing with: 1) Executive Answer (2-3 sentences), 2) Key Findings (3-5 bullets), 3) Concrete Next Steps (3 numbered steps). At most 220 words.`,
-      ].join("\n\n");
-      const okTouchdown = await this.runStage(dive, dive.touchdown, touchdownPrompt, signal);
-      if (!okTouchdown) {
-        if (dive.status === "running") this.failDive(dive, dive.touchdown.error ?? "Touchdown briefing failed.");
-        return;
-      }
-
-      const now = Date.now();
-      dive.status = "completed";
-      dive.updatedAt = now;
-      dive.finishedAt = now;
-
-      if (saveToSkyDrive && this.deps.archiveToSkyDrive) {
-        try {
-          this.exportToSkyDrive(dive.id, dive.actor);
-        } catch {
-          // Archiving is best-effort; the dive itself succeeded.
-        }
-      }
-
-      this.save();
-      this.deps.onUpdate?.("skydive.completed", `SkyDive touched down at 0 ft: ${dive.topic.slice(0, 80)}`, dive);
-    } catch (err) {
-      if (dive.status === "running") {
-        this.failDive(dive, err instanceof Error ? err.message : String(err));
-      }
-    } finally {
-      this.controllers.delete(dive.id);
+    const okHorizon = await this.runStage(dive, dive.horizon, horizonPrompt, run);
+    if (!okHorizon) {
+      if (signal.aborted) return;
+      throw new Error(dive.horizon.error ?? "Horizon scan failed.");
     }
-  }
+    this.deps.onUpdate?.("skydive.altitude", `SkyDive descended to 15,000 ft (running ${dive.tracks.length} tracks).`, dive);
 
-  private failDive(dive: SkyDiveRecord, message: string): void {
-    const now = Date.now();
-    dive.status = "failed";
-    dive.error = message;
-    dive.updatedAt = now;
-    dive.finishedAt = now;
-    const tell = () => { this.save(); this.deps.onUpdate?.("skydive.failed", `SkyDive failed at ${dive.altitude.toLocaleString()} ft: ${message}`, dive); };
-    // A full disk is often why it failed, and must not end the Host as well.
-    const again = () => { try { tell(); } catch { setTimeout(again, 5_000).unref(); } };
-    again();
+    // 2. 15,000 ft — Freefall Specialist Tracks (sequential to respect local GPU/VRAM fairness)
+    dive.altitude = 15000;
+    for (const track of dive.tracks) {
+      if (signal.aborted || dive.status !== "running") return;
+      const trackPrompt = [
+        `You are Bunny SkyDive at 15,000 ft (Freefall Track: ${track.name}).`,
+        `Topic: ${dive.topic}`,
+        `Track Focus: ${track.focus}`,
+        `Horizon Framing:\n${dive.horizon.output.slice(0, 1200)}`,
+        FROM_MEMORY,
+        `Explain ONLY this track in 4-6 concrete bullets. At most 170 words.`,
+      ].join("\n\n");
+      const okTrack = await this.runStage(dive, track, trackPrompt, run);
+      if (!okTrack && (signal.aborted || dive.status !== "running")) return;
+    }
+    if (!dive.tracks.some((t) => t.state === "completed")) {
+      throw new Error("All Freefall specialist tracks failed.");
+    }
+
+    // 3. 5,000 ft — Canopy Cross-Check
+    dive.altitude = 5000;
+    this.deps.onUpdate?.("skydive.altitude", `SkyDive opened canopy at 5,000 ft (cross-checking tracks).`, dive);
+    const trackDigest = dive.tracks
+      .map((t) => `### ${t.name}\n${t.output || `[Failed: ${t.error}]`}`)
+      .join("\n\n")
+      .slice(0, 4500);
+    const canopyPrompt = [
+      `You are Bunny SkyDive at 5,000 ft (Canopy Cross-Check).`,
+      `Topic: ${dive.topic}`,
+      `Specialist Track Reports:\n${trackDigest}`,
+      FROM_MEMORY,
+      `Identify: (1) highest-confidence agreements, (2) contradictions or blind spots across tracks, and (3) top 2 risks to verify before acting. At most 150 words.`,
+    ].join("\n\n");
+    const okCanopy = await this.runStage(dive, dive.canopy, canopyPrompt, run);
+    if (!okCanopy) {
+      if (signal.aborted) return;
+      throw new Error(dive.canopy.error ?? "Canopy cross-check failed.");
+    }
+
+    // 4. 0 ft — Touchdown Briefing
+    dive.altitude = 0;
+    this.deps.onUpdate?.("skydive.altitude", `SkyDive approaching 0 ft Touchdown Briefing.`, dive);
+    const touchdownPrompt = [
+      `You are Bunny SkyDive at 0 ft (Touchdown Briefing).`,
+      `Topic: ${dive.topic}`,
+      `Cross-Check Findings:\n${dive.canopy.output.slice(0, 1800)}`,
+      `Track Highlights:\n${trackDigest.slice(0, 2600)}`,
+      FROM_MEMORY,
+      `Write the final briefing with: 1) Executive Answer (2-3 sentences), 2) Key Findings (3-5 bullets), 3) Concrete Next Steps (3 numbered steps). At most 220 words.`,
+    ].join("\n\n");
+    const okTouchdown = await this.runStage(dive, dive.touchdown, touchdownPrompt, run);
+    if (!okTouchdown) {
+      if (signal.aborted) return;
+      throw new Error(dive.touchdown.error ?? "Touchdown briefing failed.");
+    }
+
+    dive.status = "completed";
+    dive.updatedAt = dive.finishedAt = Date.now();
+    if (dive.archive !== false && this.deps.archiveToSkyDrive) {
+      // The dive itself succeeded; its briefing is here also when it cannot be saved there.
+      try { await run.step("archive", "idempotent", () => { this.exportToSkyDrive(dive.id, dive.actor); }); } catch { /* it can be exported later */ }
+    }
   }
 }

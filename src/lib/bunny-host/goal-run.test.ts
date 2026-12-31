@@ -1,9 +1,13 @@
+import { RunStore } from "./runs.server.ts";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addedTwice, checkFile, copiedEntry, entriesWanted, fitCode, fitText, lostEntries, onlyLooks, withoutRepeats, codeClues, fitHistory, fitMemory, GoalEngine, GOAL_FORMAT, GOAL_SCHEMA, joinReply, looseFind, mergeOutput, missingReferences, parseOutput, stitch, type GoalChat, type GoalDeps } from "./goal-run.server.ts";
+/** Everything the engine wrote down. */
+const savedRuns = (dir: string) => { const db = new DatabaseSync(join(dir, "runs.sqlite")); try { return JSON.stringify([db.prepare("SELECT * FROM runs").all(), db.prepare("SELECT * FROM run_steps").all()]); } finally { db.close(); } };
 
 const signalless = (text: string, truncated = false) => ({ text, truncated, outputTokens: 1, model: "fake" });
 const file = (name: string, body: string, notes = "") => `=== FILE: ${name} ===\n${body}\n=== END FILE ===\n${notes ? `=== NOTES ===\n${notes}\n=== END NOTES ===` : ""}`;
@@ -21,7 +25,7 @@ function rig(answer: (ask: Ask, index: number, signal: AbortSignal) => ReturnTyp
   const times = new Map<string, number>();
   const deps: GoalDeps = {
     tryPage: options.tryPage,
-    stateFile: join(dir, "goals.json"),
+    runs: new RunStore(new DatabaseSync(join(dir, "runs.sqlite"))), stateFile: join(dir, "goals.json"),
     contextTokens: async () => options.context ?? 32_768,
     retryDelaysMs: [1, 1, 1],
     outageDelaysMs: options.outageDelaysMs ?? [],
@@ -617,7 +621,7 @@ test("goal: a very long goal stays within its window, its limits and its state f
     assert.ok(Math.max(...late) < Math.max(...early) * 1.5, `${Math.max(...early)} at first, ${Math.max(...late)} at the end`);
     assert.ok(shortened > 2, "its memory is tidied again and again");
     assert.ok(run.notes.length <= 6_000 + 700, `${run.notes.length} characters of notes`);
-    assert.ok(statSync(join(r.dir, "goals.json")).size < 200_000);
+    assert.ok(savedRuns(r.dir).length < 200_000);
     assert.equal(r.awake.now, 0);
   } finally { await r.clean(); }
 });
@@ -661,7 +665,7 @@ test("goal: what the owner told Bunny to remember stands behind the goal in ever
     await r.until(id, "completed");
     assert.equal(about.at(-1), "make it\nadd a map");
     assert.match(r.asks.at(-1)!.prompt, /<\/memory>\n\nTHE OWNER ADDED:\n- add a map/);
-    for (const [where, text] of [["the state file", readFileSync(join(r.dir, "goals.json"), "utf8")], ["the snapshot", JSON.stringify(r.engine.snapshot())], ["the run", JSON.stringify(run)], ["the events", JSON.stringify(r.events)]]) assert.doesNotMatch(text!, /teal|<memory>/, where);
+    for (const [where, text] of [["the database", savedRuns(r.dir)], ["the snapshot", JSON.stringify(r.engine.snapshot())], ["the run", JSON.stringify(run)], ["the events", JSON.stringify(r.events)]]) assert.doesNotMatch(text!, /teal|<memory>/, where);
   } finally { await r.clean(); }
 });
 

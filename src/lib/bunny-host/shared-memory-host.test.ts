@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startHost } from "./http.server.ts";
@@ -73,7 +73,7 @@ async function boot({ found = true, replies = [] as string[], refusal = null as 
   const state = async (token = host.token) => (await (await fetch(`${base}/state`, { headers: { authorization: `Bearer ${token}` } })).json()) as Body;
   while (found && !((await state()).providers as Body[]).some((row) => row.id === "ollama" && row.models?.includes(LOCAL))) await new Promise((done) => setTimeout(done, 25));
   return {
-    directory, asked, formed, tags, launched, command, ok, state,
+    directory, db: host.manager.db.db, asked, formed, tags, launched, command, ok, state,
     chat: async (input: string, more: object = {}) => (await (await post("/chat/stream", { input, ...more })).text()).trim().split("\n").map((line) => JSON.parse(line) as Body),
     pair: async () => ((await (await post("/pair", { code: (await ok("pairing.create")).pairCode, name: "Phone" })).json()) as { token: string }).token,
     until: async <T,>(what: string, read: () => T | undefined | false | Promise<T | undefined | false>): Promise<T> => {
@@ -278,7 +278,7 @@ test("a Goal reads the shared memory: private entries only for a model that is s
       }
     }
     const { goals, events } = await h.state();
-    assert.doesNotMatch(readFileSync(join(h.directory, "goals.json"), "utf8") + JSON.stringify([goals, events]), /Always GLB|birthday/);
+    assert.doesNotMatch(JSON.stringify([h.db.prepare("SELECT * FROM runs").all(), goals, events]), /Always GLB|birthday/);
   } finally { await h.close(); }
 });
 

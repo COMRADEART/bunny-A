@@ -1,4 +1,6 @@
 // A replacement for the historical grades task. No installed Host, project files or cloud access.
+import { RunStore } from "../../src/lib/bunny-host/runs.server.ts";
+import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { cpus, platform, release, tmpdir } from "node:os";
@@ -108,6 +110,7 @@ async function trial(n) {
     started = Date.now();
   const log = (...args) => console.log(n, Date.now() - started, ...args);
   const engine = new GoalEngine({
+    runs: new RunStore(new DatabaseSync(":memory:")),
     stateFile: join(dir, "goals.json"),
     contextTokens: async () => 8192,
     files: {

@@ -9,6 +9,7 @@ import { type Commands, type Host, same } from "./host.server.ts";
 export function securityFeature(host: Host) {
   // Three attackers and a defender on a copy of one of the owner's own projects. It takes a project and nothing else.
   const securityRounds = new SecurityRoundEngine({
+    runs: host.runs,
     stateFile: join(host.dataDirectory, "security-rounds.json"),
     folder: join(host.dataDirectory, "security"),
     project: (id) => { const project = host.projects.registry.forExecution(id); return { name: project.name, path: project.path }; },

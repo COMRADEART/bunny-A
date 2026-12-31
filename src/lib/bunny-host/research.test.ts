@@ -1,3 +1,4 @@
+import { RunStore } from "./runs.server.ts";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
@@ -38,7 +39,7 @@ function desk(pages = PAGES, database = new DatabaseSync(":memory:"), compare?: 
     changed: () => undefined,
     ...(compare ? { compare } : {}),
   };
-  const desk = new ResearchDesk(database, tools);
+  const desk = new ResearchDesk(new RunStore(database), tools);
   const until = async (status: string) => { for (let i = 0; i < 400; i++) { const now = desk.list()[0]!; if (now.status === status) return now; await new Promise((next) => setTimeout(next, 5)); } throw new Error(`stayed ${desk.list()[0]!.status}, not ${status}`); };
   return { desk, runs, until, database, closed: () => closed, most: () => most };
 }
@@ -368,4 +369,13 @@ test("citations and publication metadata do not count as missing measurements an
   assert.match(assess("The pool opens for 31 visitors per source 1.").warnings.join(), /number/);
   assert.match(assess("The pool opens on 2026-03-02.").warnings.join(), /number/);
   assert.deepEqual(assess(rows[0]!.quote, rows).related, [2]);
+});
+
+test("research an older Bunny saved is taken over once, a damaged one is left out, and one it was in the middle of says so", () => {
+  const db = new DatabaseSync(":memory:"), row = (id: string, status: string) => JSON.stringify({ id, question: "q", status, parts: [{ question: "p", state: "searching", error: null }], findings: [], answer: [], createdAt: 1, changedAt: 1, startedAt: 1, finishedAt: null, error: null });
+  db.exec("CREATE TABLE research (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, record TEXT NOT NULL)");
+  for (const [n, [id, record]] of ([["a", row("a", "completed")], ["bad", "{"], ["b", row("b", "searching")]] as const).entries()) db.prepare("INSERT INTO research VALUES(?,?,?)").run(id, n, record);
+  const tools = { changed: () => undefined } as unknown as ResearchTools;
+  for (let start = 0; start < 2; start++) assert.deepEqual(new ResearchDesk(new RunStore(db), tools).list().map((item) => `${item.id} ${item.status}`).sort(), ["a completed", "b interrupted"]);
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM research").get() as { n: number }).n, 3);
 });

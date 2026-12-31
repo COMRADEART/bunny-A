@@ -1,3 +1,5 @@
+import { RunStore } from "./runs.server.ts";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -258,7 +260,7 @@ const CIRCLES = "thinks and never answers", USED_UP = "thinks until its room for
 async function goal(replies: (prompt: string, model: string | null) => string, works: (html: string) => string[], until: string, used: (html: string) => string[] = () => []) {
   const dir = mkdtempSync(join(tmpdir(), "bunny-goal-page-")), files = new Map<string, string>(), models: string[] = [], rooms: number[] = [];
   const engine = new GoalEngine({
-    stateFile: join(dir, "goals.json"), contextTokens: async () => 32_768, retryDelaysMs: [1],
+    runs: new RunStore(new DatabaseSync(join(dir, "runs.sqlite"))), stateFile: join(dir, "goals.json"), contextTokens: async () => 32_768, retryDelaysMs: [1],
     files: { list: (folder) => [...files].filter(([path]) => path.startsWith(`${folder}/`)).map(([path, text]) => ({ path, size: text.length, updatedAt: 0 })), read: (path) => files.get(path)!, write: (path, content) => void files.set(path, content) },
     tryPage: async (all) => ({ problems: works(all.get("index.html") ?? ""), log: used(all.get("index.html") ?? "") }),
     pickModel: (role, avoid) => (role === "code" ? ["coder", "second"].find((name) => !avoid.includes(name)) ?? null : role),

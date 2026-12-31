@@ -1,3 +1,5 @@
+import { RunStore } from "./runs.server.ts";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -8,6 +10,8 @@ import { GoalEngine, oneAtATime, type GoalChat } from "./goal-run.server.ts";
 import { tryPage } from "./page-check.server.ts";
 import { attackPages, proveAttack } from "./security-probe.server.ts";
 import { SecurityRoundEngine, type SecurityRoundDeps } from "./security-round.server.ts";
+/** Everything the engine wrote down. */
+const savedRuns = (dir: string) => { const db = new DatabaseSync(join(dir, "runs.sqlite")); try { return JSON.stringify([db.prepare("SELECT * FROM runs").all(), db.prepare("SELECT * FROM run_steps").all()]); } finally { db.close(); } };
 
 const KEY = "ghp_" + "a1B2".repeat(9);
 const SERVER = 'app.get("/f", (req, res) => {\n  res.sendFile(path.join(root, req.query.name));\n});\n';
@@ -32,7 +36,7 @@ function rig(files: Record<string, string>, answer: (ask: Ask, index: number, si
     return { text: await answer(ask, asks.length - 1, signal), truncated: false, promptTokens: 50, outputTokens: 1, model: "fake" };
   };
   const engine = new SecurityRoundEngine({
-    stateFile: join(dir, "security-rounds.json"), folder: join(dir, "security"), project: (id) => { if (id !== "p1") throw new Error("Project not found."); return { name: "My project", path: root }; },
+    runs: new RunStore(new DatabaseSync(join(dir, "runs.sqlite"))), stateFile: join(dir, "security-rounds.json"), folder: join(dir, "security"), project: (id) => { if (id !== "p1") throw new Error("Project not found."); return { name: "My project", path: root }; },
     chat, contextTokens: async () => 32_768, retryDelaysMs: [1, 1], tryPage: async () => null, attackPages: async () => ({ tried: 0, shown: [] }), proveAttack: async () => null,
     onUpdate: (type, detail) => events.push(`${type} ${detail}`), ...more,
   });
@@ -59,7 +63,7 @@ test("round: three attack in turn, the defender fixes, a second attack finds not
     const report = r.engine.report(round.id);
     assert.deepEqual(report.changes.map((item) => item.file).slice(0, 2), ["config.js", "server.js"]);
     assert.ok(report.changes.find((item) => item.file === "server.js")!.lines.some((line) => line.kind === "+" && /basename/.test(line.text)));
-    for (const text of [JSON.stringify(report), JSON.stringify(r.engine.snapshot()), r.events.join("\n"), readFileSync(join(r.dir, "security-rounds.json"), "utf8")]) assert.ok(!text.includes(KEY), "the key is never shown in full");
+    for (const text of [JSON.stringify(report), JSON.stringify(r.engine.snapshot()), r.events.join("\n"), savedRuns(r.dir)]) assert.ok(!text.includes(KEY), "the key is never shown in full");
 
     assert.deepEqual(r.engine.apply(round.id).refused, []);
     assert.match(r.read("server.js"), /basename/);
@@ -261,7 +265,7 @@ test("round and goal: never at work at the same time", async () => {
   const r = rig({ "server.js": SERVER }, (ask) => busy(ask.who === "gada" ? goodFix(ask.prompt) : nothing), { turn });
   const files = new Map<string, string>();
   const goals = new GoalEngine({
-    stateFile: join(r.dir, "goals.json"), turn, contextTokens: async () => 32_768, retryDelaysMs: [1],
+    runs: new RunStore(new DatabaseSync(join(r.dir, "goals.sqlite"))), stateFile: join(r.dir, "goals.json"), turn, contextTokens: async () => 32_768, retryDelaysMs: [1],
     files: { list: (folder) => [...files].filter(([path]) => path.startsWith(`${folder}/`)).map(([path, text]) => ({ path, size: text.length, updatedAt: 0 })), read: (path) => files.get(path)!, write: (path, text) => { files.set(path, text); } },
     chat: async ({ schema }) => busy({ text: !schema ? "=== FILE: a.js ===\nlet a = 1;\n=== END FILE ===" : "complete" in (schema as { properties: object }).properties ? '{"complete":true,"summary":"s","steps":[]}' : '{"steps":[{"title":"a","detail":"a","files":["a.js"]}]}', truncated: false, outputTokens: 1, model: "fake" }),
   });

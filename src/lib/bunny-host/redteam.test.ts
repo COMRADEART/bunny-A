@@ -1,3 +1,4 @@
+import { RunStore } from "./runs.server.ts";
 import { runBunnyCliPlan } from "./macos-local-bridge.server.ts";
 import { SkyDiveEngine, MAX_RUNNING_DIVES } from "./skydive.server.ts";
 import { NocaRuntime } from "./noca/runtime.server.ts";
@@ -367,6 +368,7 @@ test("SkyDive: only a few run at once", async () => {
   const root = temp("dives");
   try {
     const engine = new SkyDiveEngine({
+      runs: new RunStore(new DatabaseSync(":memory:")),
       stateFile: join(root, "skydive.json"),
       runModel: ({ signal }: { signal: AbortSignal }) => new Promise((done) => signal.addEventListener("abort", () => done({ ok: false, output: "", model: null, provider: null, error: "Cancelled" }), { once: true })),
     } as unknown as ConstructorParameters<typeof SkyDiveEngine>[0]);

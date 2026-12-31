@@ -1,3 +1,4 @@
+import { RunStore } from "./runs.server.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -49,7 +50,8 @@ import { PersistentTaskRuntime } from "./ma4/task-runtime.server.ts";
 import { TaskStore } from "./ma4/task-store.server.ts";
 import { TaskManager } from "./manager.server.ts";
 import { stopOwnedChildren } from "./owned-processes.server.ts";
-import { HostDatabase, passingFault } from "./persistence.server.ts";
+import { HostDatabase } from "./persistence.server.ts";
+import { passingFault } from "./faults.ts";
 import { publicEventDetail, publicTask } from "./presentation.ts";
 import { ProjectService } from "./project-service.server.ts";
 import { splitQuestion } from "./research.server.ts";
@@ -147,7 +149,7 @@ async function openHost(
   const releaseFolder = options.ephemeral ? () => undefined : holdDataFolder(dataDirectory);
   undo.push(releaseFolder);
   // The database is gone but other work of the owner is there: that is no first start, and is said.
-  const lost = !options.ephemeral && (statSync(paths.database, { throwIfNoEntry: false })?.size ?? 0) === 0 && ["goals.json", "skydive.json"].some((name) => existsSync(join(dataDirectory, name)));
+  const lost = !options.ephemeral && (statSync(paths.database, { throwIfNoEntry: false })?.size ?? 0) === 0 && ["goals.json", "goals.json.imported", "skydive.json", "skydive.json.imported"].some((name) => existsSync(join(dataDirectory, name)));
   const db = new HostDatabase(options.ephemeral ? ":memory:" : paths.database);
   undo.push(() => db.close());
   // Each try waits for a held database, and nobody is answered meanwhile: 5 s are for once, not for every try of a pause.
@@ -278,7 +280,7 @@ async function openHost(
   });
   manager.setExecutionRuntime({ ptasks, connected, proactive });
   const projects = new ProjectService(missions, agents);
-  const { host, add, commands } = hostParts({ db, manager, agents, missions, projects, dataDirectory, paths, options, heldMissions, undo, containment, ptasks, proactive, connected, reports, unsaved, betaFeedback, saveStop });
+  const { host, add, commands } = hostParts({ db, manager, agents, missions, projects, dataDirectory, paths, options, heldMissions, undo, containment, ptasks, proactive, connected, reports, unsaved, betaFeedback, saveStop, runs: new RunStore(db.db) });
   for (const feature of [boxesFeature, personalAgentsFeature, memoryFeature, skydriveFeature, nocaFeature, modelsFeature, researchFeature, goalsFeature, securityFeature]) add(feature(host));
   // Listens from here on: what the recovery above found was ended by the restart, not by an error of its own.
   reports.attach((what) => manager.emit(db.event("error.reported", null, what)), {

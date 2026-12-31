@@ -7,7 +7,7 @@ import {
 } from "../device-authority.server.ts";
 import { CommandRefusedError, HostUnavailableError, registerDiagnosticSecret } from "../failure.server.ts";
 import { body, deviceName, equal, FailureLimiter, hash, json, text } from "../http-io.server.ts";
-import { passingFault } from "../persistence.server.ts";
+import { passingFault } from "../faults.ts";
 import { workReader } from "../work-lifecycle.server.ts";
 import type { Commands, Host } from "./host.server.ts";
 

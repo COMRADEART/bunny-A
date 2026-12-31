@@ -1,3 +1,4 @@
+import type { RunStore } from "../runs.server.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { MissionManager } from "../../bunny-missions/manager.server.ts";
 import type { MissionView } from "../../bunny-missions/types.ts";
@@ -68,6 +69,8 @@ export interface HostCore {
   reports: ErrorReports;
   unsaved: UnsavedStops;
   betaFeedback: LocalBetaFeedbackStore;
+  /** Where all long work is kept. */
+  runs: RunStore;
   saveStop: (actor: string) => <T>(write: () => T, kind: StopKind, id: string) => Promise<T>;
 }
 

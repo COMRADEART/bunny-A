@@ -11,6 +11,7 @@ import { type Commands, type Host, same } from "./host.server.ts";
 /** Goals: long work toward one aim, step by step. */
 export function goalsFeature(host: Host) {
   const goals = new GoalEngine({
+    runs: host.runs,
     stateFile: join(host.dataDirectory, "goals.json"),
     turn: host.turn,
     contextTokens: host.goalWindow,

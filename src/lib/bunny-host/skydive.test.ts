@@ -1,3 +1,5 @@
+import { RunStore } from "./runs.server.ts";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -22,6 +24,7 @@ test("SkyDive runs 30,000 ft -> 15,000 ft -> 5,000 ft -> 0 ft Touchdown and arch
     let callCount = 0;
 
     const engine = new SkyDiveEngine({
+      runs: new RunStore(new DatabaseSync(join(dir, "runs.sqlite"))),
       stateFile: join(dir, "skydive.json"),
       runModel: async ({ prompt }) => {
         callCount++;
@@ -72,6 +75,7 @@ test("SkyDive cancellation stops cleanly and Host restart recovers running dives
   try {
     const stateFile = join(dir, "skydive.json");
     const engine = new SkyDiveEngine({
+      runs: new RunStore(new DatabaseSync(join(dir, "runs.sqlite"))),
       stateFile,
       runModel: async ({ signal }) => {
         await new Promise((resolve) => {
@@ -100,6 +104,7 @@ test("SkyDive cancellation stops cleanly and Host restart recovers running dives
       "utf8",
     );
     const restarted = new SkyDiveEngine({
+      runs: new RunStore(new DatabaseSync(join(dir, "runs.sqlite"))),
       stateFile,
       runModel: async () => ({ ok: true, output: "", model: null, provider: null }),
     });
@@ -116,6 +121,7 @@ test("SkyDive has no sources, so every step is told so and the briefing says so"
   try {
     const prompts: string[] = [];
     const engine = new SkyDiveEngine({
+      runs: new RunStore(new DatabaseSync(join(dir, "runs.sqlite"))),
       stateFile: join(dir, "skydive.json"),
       runModel: async ({ prompt }) => {
         prompts.push(prompt);
@@ -148,6 +154,7 @@ test("a step that ran into the length limit ends with its last whole sentence", 
   const dir = mkdtempSync(join(tmpdir(), "bunny-skydive-cut-"));
   try {
     const engine = new SkyDiveEngine({
+      runs: new RunStore(new DatabaseSync(join(dir, "runs.sqlite"))),
       stateFile: join(dir, "skydive.json"),
       runModel: async ({ prompt }) => ({ ok: true, output: "It is done. It was cut", cut: prompt.includes("0 ft (Touchdown"), model: "qwen3.5:9b", provider: "ollama" }),
     });

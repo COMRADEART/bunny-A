@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { passingFault, type HostDatabase } from "./persistence.server.ts";
+import { type HostDatabase } from "./persistence.server.ts";
+import { passingFault } from "./faults.ts";
 import type { CreateMission, MissionManager } from "../bunny-missions/manager.server.ts";
 import type { JsonValue, MissionStep } from "../bunny-missions/types.ts";
 import { CommandRefusedError } from "./failure.server.ts";

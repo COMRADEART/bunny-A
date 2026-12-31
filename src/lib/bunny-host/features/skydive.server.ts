@@ -13,6 +13,7 @@ export function skydiveFeature(host: Host) {
   // Bunny SkyDive: multi-altitude deep-dive research & swarm mode.
   // Fast local-first Ollama path (think:false avoids 60s hidden-reasoning stalls on Qwen3/3.5), falling back to manager.submit.
   const skyDive = new SkyDiveEngine({
+    runs: host.runs,
     stateFile: join(host.dataDirectory, "skydive.json"),
     runModel: async ({ prompt, localOnly, model, signal }) => {
       if (signal.aborted) return { ok: false, output: "", model: null, provider: null, error: "Cancelled" };

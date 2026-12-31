@@ -2,10 +2,11 @@ import { reportCalculation } from "./report-calculation.ts";
 import { TokenGauge } from "./token-count.ts";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, posix } from "node:path";
+import { join, posix } from "node:path";
 import { Script } from "node:vm";
+import { Runs, type RunStore } from "./runs.server.ts";
 import { slugifyTopic } from "./skydive.server.ts";
 
 /**
@@ -41,6 +42,8 @@ export type GoalFiles = {
   write: (path: string, content: string) => void;
 };
 export type GoalDeps = {
+  runs: RunStore;
+  /** Where an older Bunny kept its goals; they are taken over once. */
   stateFile: string;
   chat: GoalChat;
   /** The window of the model that will answer, in tokens. */
@@ -578,9 +581,7 @@ export function fromChanges(changes: readonly { file: string; find: string; repl
 
 export class GoalEngine {
   private readonly deps: GoalDeps;
-  private runs: GoalRun[] = [];
-  private active: { id: string; controller: AbortController; done: Promise<void> } | null = null;
-  private closing = false;
+  private readonly runs: Runs<GoalRun>;
   /** The last page tried, so unchanged files are not tried twice. */
   private tried: { key: string; runId: string; repairRequested?: boolean; result: { problems: string[]; log: string[] } | null } | null = null;
   /** The page a repair was last ordered for, by what it did in use. */
@@ -588,31 +589,49 @@ export class GoalEngine {
 
   constructor(deps: GoalDeps) {
     this.deps = deps;
-    if (!existsSync(deps.stateFile)) return;
-    try {
-      const parsed = JSON.parse(readFileSync(deps.stateFile, "utf8")) as { runs?: GoalRun[] };
-      if (!Array.isArray(parsed?.runs)) throw new Error("no runs");
-      this.runs = parsed.runs.filter((run) => run && typeof run.id === "string" && typeof run.goal === "string" && Array.isArray(run.steps) && run.steps.every((step) => step && typeof step === "object"));
-      if (this.runs.length < parsed.runs.length) copyFileSync(deps.stateFile, `${deps.stateFile}.damaged-${Date.now()}`);
-      for (const run of this.runs) for (const step of run.steps) if (step.state === "running") step.state = "pending";
-    } catch {
-      renameSync(deps.stateFile, `${deps.stateFile}.damaged-${Date.now()}`); // kept for recovery, never overwritten
-    }
+    this.runs = new Runs(deps.runs, {
+      kind: "goal",
+      states: { queued: "queued", running: "running", paused: "paused", completed: "completed", stopped: "stopped" },
+      atOnce: 1, // two would only take turns on the same graphics memory
+      kept: GOAL_LIMITS.kept,
+      restart: () => undefined, // every step is saved when it ends, so a goal goes on with the next one
+      valid: (run) => typeof run.goal === "string" && Array.isArray(run.steps) && run.steps.every((step) => step && typeof step === "object"),
+      work: async (run, { signal }) => {
+        const release = deps.keepAwake?.();
+        try {
+          if (deps.turn) run.activity = "Waiting until Bunny's other work is done";
+          const next = await deps.turn?.(signal);
+          try { await this.work(run, signal); } finally { next?.(); }
+        } finally { release?.(); }
+      },
+      failed: (run, error) => Object.assign(run, { status: "paused", reason: problemLine(error), activity: "Paused", finishedAt: null }),
+      check: (run) => (run.steps.some((step) => step.state === "pending" || step.state === "running") ? "Planned work is not done yet." : null),
+      // It ended by itself. Unlike a pause the owner asked for, that is news.
+      ended: (run) => run.status === "completed"
+        ? this.update(run, "goal.completed", `Goal completed: ${clip(run.goal, 120)}`)
+        : this.update(run, "goal.needs_owner", `Goal ${run.status}: ${clip(run.goal, 60)}: ${clip(run.reason ?? "", 120)}`),
+      idle: () => {
+        for (const model of this.loaded) void deps.unload?.(model).catch(() => undefined);
+        this.loaded.clear();
+      },
+    });
+    this.runs.importFile(deps.stateFile, (parsed) => { if (!Array.isArray(parsed.runs)) throw new Error("no runs"); return { records: parsed.runs as GoalRun[] }; });
+    for (const run of this.runs.list()) for (const step of run.steps) if (step.state === "running") step.state = "pending";
   }
 
   /** Continues whatever was unfinished when the Host stopped. */
-  resumeAll() { this.pump(); }
-  async close() { this.closing = true; const active = this.active; active?.controller.abort(); await active?.done; }
+  resumeAll() { this.runs.next(); }
+  close() { return this.runs.close(); }
 
   get(id: string): GoalRun {
-    const run = this.runs.find((item) => item.id === id);
+    const run = this.runs.get(id);
     if (!run) throw new Error("This goal does not exist.");
     return run;
   }
   snapshot() {
     return {
       schema: GOAL_SCHEMA,
-      runs: this.runs.slice(0, 20).map((run) => ({
+      runs: this.runs.list().slice(0, 20).map((run) => ({
         id: run.id, goal: clip(run.goal, 300), status: run.status, folder: run.folder, activity: run.activity, reason: run.reason, model: run.modelUsed, round: run.round,
         done: run.steps.filter((step) => step.state === "done" || step.state === "problem").length, total: run.steps.length,
         steps: run.steps.slice(-14).map(({ id, title, state, note }) => ({ id, title, state, note })),
@@ -633,10 +652,8 @@ export class GoalEngine {
       modelCalls: 0, outputTokens: 0, inputTokens: 0, activeMs: 0, limitMs: hours * 3_600_000, createdAt: now, updatedAt: now, finishedAt: null,
     };
     if (input.seed?.trim()) this.deps.files.write(`${run.folder}/${SEED}`, input.seed);
-    this.runs.unshift(run);
-    this.runs = this.runs.filter((item, index) => index < GOAL_LIMITS.kept || !["completed", "stopped"].includes(item.status));
-    this.update(run, "goal.started", `Goal started: ${clip(goal, 80)}`);
-    this.pump();
+    this.runs.add(run);
+    this.deps.onUpdate?.("goal.started", `Goal started: ${clip(goal, 80)}`);
     return run;
   }
   async stop(id: string, status: "stopped" | "paused" = "stopped"): Promise<GoalRun> {
@@ -646,9 +663,9 @@ export class GoalEngine {
     run.reason = null;
     run.activity = status === "paused" ? "Paused" : "Stopped";
     if (status === "stopped") run.finishedAt = Date.now();
-    if (this.active?.id === id) { this.active.controller.abort(); await this.active?.done; }
+    await this.runs.halt(id);
     this.update(run, `goal.${status}`, `Goal ${status}: ${clip(run.goal, 80)}`);
-    this.pump();
+    this.runs.next();
     return run;
   }
   /** Continues a paused, stopped or finished goal. One that used up its time gets the same amount again. */
@@ -661,7 +678,7 @@ export class GoalEngine {
     if (run.steps.length >= GOAL_LIMITS.steps) run.steps = [...run.steps.filter((step) => step.state !== "pending").slice(-10), ...run.steps.filter((step) => step.state === "pending")];
     Object.assign(run, { status: "queued", reason: null, finishedAt: null, activity: "Waiting to continue" });
     this.update(run, "goal.resumed", `Goal continued: ${clip(run.goal, 80)}`);
-    this.pump();
+    this.runs.next();
     return run;
   }
   /** The owner's word during a run. It joins the goal for good and the next step sees it. */
@@ -676,54 +693,14 @@ export class GoalEngine {
     return ["completed", "paused", "stopped"].includes(run.status) ? this.resume(id) : run;
   }
 
-  private save() {
-    mkdirSync(dirname(this.deps.stateFile), { recursive: true });
-    const tmp = `${this.deps.stateFile}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ schema: GOAL_SCHEMA, runs: this.runs }), { mode: 0o600 });
-    renameSync(tmp, this.deps.stateFile);
-  }
   private update(run: GoalRun, type: string, detail: string) {
     run.updatedAt = Date.now();
-    this.save();
+    this.runs.save(run);
     this.deps.onUpdate?.(type, detail);
   }
 
   /** Models that answered since memory was last given back. */
   private readonly loaded = new Set<string>();
-  /** One goal at a time: two would only take turns on the same graphics memory. */
-  private pump() {
-    if (this.closing || this.active) return;
-    const run = [...this.runs].reverse().find((item) => item.status === "running") ?? [...this.runs].reverse().find((item) => item.status === "queued");
-    if (!run) return;
-    const controller = new AbortController();
-    run.status = "running";
-    const release = this.deps.keepAwake?.();
-    const work = async () => {
-      if (this.deps.turn) run.activity = "Waiting until Bunny's other work is done";
-      const next = await this.deps.turn?.(controller.signal);
-      try { await this.work(run, controller.signal); } finally { next?.(); }
-    };
-    const done = work().catch((error: unknown) => {
-      if (controller.signal.aborted) return; // stop, pause or Host shutdown already said why
-      run.status = "paused";
-      run.reason = problemLine(error);
-      run.activity = "Paused";
-    }).finally(() => {
-      release?.();
-      this.active = null;
-      if (this.closing) { this.save(); return; }
-      // It ended by itself. Unlike a pause the owner asked for, that is news.
-      if (!controller.signal.aborted) {
-        if (run.status === "completed") this.update(run, "goal.completed", `Goal completed: ${clip(run.goal, 120)}`);
-        else this.update(run, "goal.needs_owner", `Goal ${run.status}: ${clip(run.goal, 60)}: ${clip(run.reason ?? "", 120)}`);
-      }
-      this.pump();
-      if (this.active) return; // the next goal probably needs the same model
-      for (const model of this.loaded) void this.deps.unload?.(model).catch(() => undefined);
-      this.loaded.clear();
-    }).catch((error: unknown) => console.error("Goal state could not be saved:", problemLine(error))); // a full disk must not stop the Host
-    this.active = { id: run.id, controller, done };
-  }
 
   private async work(run: GoalRun, signal: AbortSignal) {
     // A resume starts a new attempt. Within one attempt, do not chase renamed

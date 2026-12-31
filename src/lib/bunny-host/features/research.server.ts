@@ -29,7 +29,7 @@ export function researchFeature(host: Host) {
     try { host.manager.approve(id); } catch (error) { stop(); throw error; }
     return { done, stop };
   };
-  const research = new ResearchDesk(host.db.db, {
+  const research = new ResearchDesk(host.runs, {
     run: researchRun,
     reader: host.options.pages ?? (() => pageReader()),
     changed: (row) => {

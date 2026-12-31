@@ -1,4 +1,5 @@
 // Offline writer audit. No search, owner account or network outside loopback.
+import { RunStore } from "../../src/lib/bunny-host/runs.server.ts";
 import { DatabaseSync } from "node:sqlite";
 import { ResearchDesk } from "../../src/lib/bunny-host/research.server.ts";
 import { setTimeout as delay } from "node:timers/promises";
@@ -48,7 +49,7 @@ for (const [name, venue, day, other, count, items, landmark] of scenarios) {
     statement: i === 3 ? quote.replace("does not permit", "permits") : quote,
   }));
   const db = new DatabaseSync(":memory:");
-  const desk = new ResearchDesk(db, {
+  const desk = new ResearchDesk(new RunStore(db), {
     run(tool, prompt, ms) {
       const controller = new AbortController();
       const done = (async () => {

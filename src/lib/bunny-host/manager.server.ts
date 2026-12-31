@@ -28,7 +28,8 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { canTransition } from "../orch/machine.ts";
 import type { Mode, OrchTask, Project, ProviderId, ProviderLive, TaskState, HostSample, TaskProgress, TokenUsage, ProcessInfo, ProviderExecutionScope, TaskConstraints, RouteDecision ,
 } from "../orch/types.ts";
-import { HostDatabase, passingFault, storageFault } from "./persistence.server.ts";
+import { HostDatabase, storageFault } from "./persistence.server.ts";
+import { passingFault } from "./faults.ts";
 import { MODEL_SOURCE_PROVIDERS, ModelCapabilityRegistry, type ModelCapabilityOptions } from "./model-capability.server.ts";
 import { bunnyRoute, eligibility, inferredConstraints, preferenceUnavailable, runsLocally } from "./router.ts";
 import { defaultAdapters } from "./adapters.server.ts";
