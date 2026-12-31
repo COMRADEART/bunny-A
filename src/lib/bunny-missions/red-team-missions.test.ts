@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type RequestListener } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -394,6 +394,72 @@ test("file steps run in a project that lies in another one, and in a folder that
     rmSync(inner, { recursive: true }); mkdirSync(join(env.root, "taken")); mkdirSync(inner);
     const again = registry.register("project-h", inner); assert.notEqual(again.id, one.id);
     assert.equal(await run(again.id, join(inner, "e.txt"), [list]), "completed"); assert.equal(existsSync(join(inner, "e.txt")), true);
+  } finally { await env.close(); }
+});
+
+test("git keeps to the project's own repository, refusals say why, and a project around another one can list and search", { timeout: 90_000 }, async () => {
+  const env = await setup(), outer = join(realpathSync.native(env.root), "Übung shared"), mine = join(outer, "mine"), side = join(outer, "side"); for (const folder of [outer, mine, side]) mkdirSync(folder);
+  const registry = env.host.missions.tasks.projects;
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8" });
+  const run = async (projectId: string, action: string, params: Any = {}) => {
+    const made = await env.command("mission.create", { objective: "Look", mode: "fast", projectId, approvals: "bypass", steps: [step(action, params, { access: "write", maxRetries: 0 })] }); assert.ok(made.mission, JSON.stringify(made));
+    await until(() => ["completed", "failed"].includes(env.view(made.mission.id).state) || env.view(made.mission.id).requests.some((one: Any) => !one.resolvedAt), "the end or a question");
+    const view = env.view(made.mission.id); await env.host.missions.stop(made.mission.id, "workstation").catch(() => {});
+    return { state: view.state, asked: view.requests.length, text: JSON.stringify(view) };
+  };
+  try {
+    git(outer, "init", "-q"); git(outer, "config", "user.name", "t"); git(outer, "config", "user.email", "t@t"); git(outer, "commit", "-q", "--allow-empty", "-m", "start");
+    writeFileSync(join(side, "side.txt"), "needle beside"); writeFileSync(join(mine, "mine.txt"), "needle mine"); writeFileSync(join(outer, "top.txt"), "needle top"); git(outer, "add", "side/side.txt");
+    const all = registry.register("shared", outer), one = registry.register("mine", mine), two = registry.register("side", side);
+    const refused = async (params: Any, what: string, action = "git.commit") => {
+      const end = await run(one.id, action, params); assert.equal(end.state, "failed", what + end.text.slice(0, 3000)); assert.equal(end.asked, 0, `${what}: no question`);
+      assert.match(end.text, /Git works on the whole repository/, what); assert.equal(git(outer, "log", "--oneline").trim().split("\n").length, 1, `${what}: nothing committed`);
+    };
+    await refused({ message: "m" }, "a part of the repository");
+    await refused({ command: "git", args: ["commit", "-m", "m"] }, "git as a command", "terminal.exec");
+    mkdirSync(join(mine, ".git")); await refused({ message: "m" }, "an empty .git folder"); rmSync(join(mine, ".git"), { recursive: true });
+    writeFileSync(join(mine, ".git"), "gitdir: ../.git\n"); await refused({ message: "m" }, "a .git file that leads out"); rmSync(join(mine, ".git"));
+    // A repository made up inside the project whose shared data are the outer one's, or that borrows its objects.
+    mkdirSync(join(mine, ".git", "refs"), { recursive: true }); mkdirSync(join(mine, ".git", "objects")); writeFileSync(join(mine, ".git", "HEAD"), git(outer, "symbolic-ref", "HEAD").replace(/^/, "ref: ")); writeFileSync(join(mine, ".git", "commondir"), "../../.git\n");
+    const forged = await run(one.id, "git.commit", { message: "m" }); assert.equal(forged.state, "failed", "a made-up worktree"); assert.equal(git(outer, "log", "--oneline").trim().split("\n").length, 1); rmSync(join(mine, ".git"), { recursive: true });
+    git(mine, "init", "-q"); writeFileSync(join(mine, ".git", "objects", "info", "alternates"), join(outer, ".git", "objects") + "\n");
+    assert.equal((await run(one.id, "git.diff", { against: git(outer, "rev-parse", "HEAD").trim() })).state, "failed", "borrowed objects");
+    const lent = join(outer, ".git", "objects"), info = join(mine, ".git", "objects", "info"), head = git(outer, "rev-parse", "HEAD").trim();
+    writeFileSync(join(info, "alternates"), `"${lent}"\n`); assert.equal((await run(one.id, "git.diff", { against: head })).state, "failed", "borrowed objects, in quotes");
+    mkdirSync(join(mine, "hop", "info"), { recursive: true }); writeFileSync(join(mine, "hop", "info", "alternates"), lent + "\n"); writeFileSync(join(info, "alternates"), join(mine, "hop") + "\n");
+    const hop = await run(one.id, "git.diff", { against: head }); assert.equal(hop.state, "failed", "borrowed objects, over a stop"); assert.match(hop.text, /borrows data/); rmSync(join(mine, "hop"), { recursive: true });
+    rmSync(join(mine, ".git"), { recursive: true });
+    // An old entry whose folder cannot even be read as a path is in nobody's way.
+    const broken = registry.get(two.id); registry.save({ ...broken, id: "00000000-0000-4000-8000-000000000000", path: "/old\u0001place" });
+    assert.equal((await run(one.id, "filesystem.write", { path: join(mine, "w.txt"), content: "x" })).state, "completed", "one unusable entry stops nobody");
+    // The way out the refusal names is open to Bunny too.
+    const init = await run(one.id, "terminal.exec", { command: "git", args: ["init", "-q"] }); assert.equal(init.state, "completed", init.text.slice(0, 3000)); assert.ok(existsSync(join(mine, ".git"))); rmSync(join(mine, ".git"), { recursive: true });
+    // Repositories of their own: also a linked worktree and one whose data lie elsewhere.
+    git(mine, "init", "-q"); assert.equal((await run(one.id, "git.status")).state, "completed");
+    // Git uses `cwd` only, so nothing else in the request may stand in for it.
+    const hidden = await run(one.id, "git.status", { path: mine, cwd: side }); assert.notEqual(hidden.state, "completed", "the folder git really uses");
+    rmSync(join(mine, ".git"), { recursive: true });
+    const tree = join(realpathSync.native(env.root), "tree"); git(outer, "worktree", "add", "-q", "-b", "other", tree); const linked = registry.register("tree", tree);
+    assert.equal((await run(linked.id, "git.status")).state, "completed", "a linked worktree");
+    // Another project's file: a plain no at once, instead of a question that comes back after every answer.
+    const file = await run(one.id, "filesystem.read", { path: join(side, "side.txt") }); assert.equal(file.state, "failed"); assert.equal(file.asked, 0); assert.match(file.text, /belongs to the project “side”/);
+    registry.update(two.id, { lifecycle: "ARCHIVED" }, registry.get(two.id).revision);
+    const gone = await run(one.id, "filesystem.read", { path: join(side, "side.txt") }); assert.equal(gone.state, "failed"); assert.match(gone.text, /project “side”, which was removed/);
+    const files = (env.host.missions.bus as Any).adapters.get("filesystem"), execute = files.execute.bind(files); let given = "";
+    files.execute = async (...args: Any[]) => { const result = await execute(...args); given = JSON.stringify(result.output?.entries ?? result.output?.matches); return result; };
+    // The project around them sees its own files, never those of the projects inside.
+    for (const [action, params] of [["filesystem.list", { path: outer }], ["filesystem.search", { path: outer, query: "needle" }]] as const) {
+      const seen = await run(all.id, action, params); assert.equal(seen.state, "completed", action); assert.match(given, /top\.txt/, action); assert.doesNotMatch(given, /side|mine/, action);
+    }
+    if (existsSync(mine.replace("mine", "MINE"))) {
+      renameSync(mine, join(outer, "Mine")); assert.equal((await run(one.id, "filesystem.write", { path: join(outer, "Mine", "n.txt"), content: "x" })).state, "completed", "renamed only in case");
+      assert.equal(registry.register("mine", join(outer, "Mine")).id, one.id);
+      // The number of a disk changes with a restart on macOS and Linux only; on Windows another number is another disk.
+      if (process.platform !== "win32") {
+        const row = registry.get(two.id); registry.save({ ...row, rootIdentity: row.rootIdentity!.replace(/^\d+/, "7") }); renameSync(side, join(outer, "Side"));
+        assert.equal(registry.register("side", join(outer, "Side")).id, two.id, "also after the disk got another number");
+      }
+    }
   } finally { await env.close(); }
 });
 

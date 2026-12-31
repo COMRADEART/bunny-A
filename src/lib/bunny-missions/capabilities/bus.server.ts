@@ -14,6 +14,7 @@ import type {
 
 export type ExecutionContext = {
   resourceValidation?: (path: string) => string | null;
+  repositoryValidation?: (path: string) => string | null;
   browserOrigins?: string[];
   crossApp?: boolean;
   revalidate?: () => string | null;
@@ -107,6 +108,10 @@ export class CapabilityBus {
   agenticCheck: ((request: CapabilityRequest, risk: RiskClass, executable?: Resolved | null) => string | null) | null = null;
   /** M-A-3 T11: hard refusal of a team step operation outside its Host-planned scope (wired by MissionManager). */
   teamDeny: ((request: CapabilityRequest) => string | null) | null = null;
+  /** Why this step may not go into another project, or null: a refusal, since no answer to a question would change it. */
+  projectDeny: ((request: CapabilityRequest) => string | null) | null = null;
+  /** Whether the repository Git itself reports is this Mission's to use. */
+  repositoryValidation: ((request: CapabilityRequest, path: string) => string | null) | null = null;
   agenticAdmit: ((request: CapabilityRequest, runId: string, executable?: Resolved | null) => { id?: string; reason?: string; timeoutMs?: number; scriptHash?: string }) | null = null;
   agenticFinish: ((id: string, ok: boolean) => void) | null = null;
   /** M-A-3 T9R-F01: the valid trusted-desktop grant (request id) for this exact request, installed by MissionManager. */
@@ -191,6 +196,8 @@ export class CapabilityBus {
     // deny, never an ask: no one-time answer, batch, grant or device answer can widen an Agent's planned scope.
     const team = request.missionId && request.stepId ? this.teamDeny?.(request) ?? null : null;
     if (team) return { decision: "deny", reason: team, risk };
+    const elsewhere = request.missionId ? this.projectDeny?.(request) ?? null : null;
+    if (elsewhere) return { decision: "deny", reason: elsewhere, risk };
     const violation = this.agenticCheck?.(request, risk, executable);
     // M-A-3 T9R-F01: while a trusted-desktop execution runs in a folder, Mission changes there wait, so the code the
     // workstation approved cannot be rewritten underneath it (scripts and the modules they load at run time).
@@ -386,7 +393,7 @@ export class CapabilityBus {
       const currentViolation = delegated.revalidate?.();
       if (currentViolation) throw new Error(currentViolation);
       started = true;
-      result = await found.adapter.execute(request.action, request.params, { ...delegated, resourceValidation: path => this.resourceValidation?.(request,path) ?? null, missionId: request.missionId, stepId: request.stepId, ...(request.agentId ? { agentId: request.agentId } : {}), capabilityRunId:base.id, ...(request.skill ? { skill: true as const } : {}), ...(request.direct || request.oneTime || request.oneTimeAction === request.action ? { answered: true as const } : {}), processOwnership, cwd: request.cwd, roots: request.roots, dataDirectory: this.dataDirectory, signal: controller.signal, timeoutMs, executable, desktopBatch: delegated.desktopBatch ?? desktopBatch, boundedEnvironment, boundedDelegation: !!agenticAdmission.id, boundedScriptHash: admitted?.scriptHash, remoteAuthority: !!request.envelope && isRemoteEnvelope(request.envelope) });
+      result = await found.adapter.execute(request.action, request.params, { ...delegated, resourceValidation: path => this.resourceValidation?.(request,path) ?? null, repositoryValidation: path => this.repositoryValidation?.(request,path) ?? null, missionId: request.missionId, stepId: request.stepId, ...(request.agentId ? { agentId: request.agentId } : {}), capabilityRunId:base.id, ...(request.skill ? { skill: true as const } : {}), ...(request.direct || request.oneTime || request.oneTimeAction === request.action ? { answered: true as const } : {}), processOwnership, cwd: request.cwd, roots: request.roots, dataDirectory: this.dataDirectory, signal: controller.signal, timeoutMs, executable, desktopBatch: delegated.desktopBatch ?? desktopBatch, boundedEnvironment, boundedDelegation: !!agenticAdmission.id, boundedScriptHash: admitted?.scriptHash, remoteAuthority: !!request.envelope && isRemoteEnvelope(request.envelope) });
       if(processOwnership.length) result={...result,output:{...(result.output && typeof result.output === "object" ? result.output : {value:result.output}),processOwnership}};
     } catch (error) {
       const message = safeError(error).message;

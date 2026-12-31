@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { HostDatabase } from "./persistence.server.ts";
@@ -32,6 +32,8 @@ const label = (value: unknown, max: number, lines = false): string => {
 };
 
 /** Extends the canonical Host projects table. Membership is context, never executable authority. */
+/** One folder in two spellings, as after a change of upper and lower case only. */
+const samePlace = (stored: string, now: string) => { try { return realpathSync.native(stored) === now; } catch { return false; } };
 export class ProjectRegistry {
   host: HostDatabase;
   workspaceRoot: string;
@@ -329,7 +331,7 @@ export class ProjectRegistry {
       )
       .all(except) as { id: string; path: string; rootIdentity: string | null }[];
     return (
-      rows.find((row) => row.path === root.path && sameIdentity(row.rootIdentity, root.identity)) ??
+      rows.find((row) => sameIdentity(row.rootIdentity, root.identity) && (row.path === root.path || samePlace(row.path, root.path))) ??
       rows.find((row) => row.rootIdentity === root.identity && this.holds(row))
     )?.id;
   }
