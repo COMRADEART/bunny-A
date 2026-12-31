@@ -5,6 +5,7 @@ import {
   type Approval, type ChangeClass, type GoalLink, type GoalMet, type GoalSpec, type GoalState, type MonitorSpec, type MonitorState, type NotificationCategory,
   type NotificationPrefs, type Outcome, type ProactivePolicy, type ScheduleSpec, type ScheduleState,
 } from "./proactive.ts";
+import { atomically } from "../run-parts.server.ts";
 import { sha256 } from "./task-runtime.ts";
 
 /**
@@ -104,12 +105,7 @@ export class ProactiveStore {
     if (!row) host.db.prepare("INSERT INTO settings(key,value) VALUES('ma4_proactive_schema',?)").run(String(PROACTIVE_SCHEMA_VERSION));
   }
   get db() { return this.host.db; }
-  private tx<T>(work: () => T): T {
-    this.db.exec("BEGIN IMMEDIATE");
-    try { const result = work(); this.db.exec("COMMIT"); return result; }
-    catch (error) { // A full disk makes SQLite take everything back by itself.
-      if (this.db.isTransaction) try { this.db.exec("ROLLBACK"); } catch (rollback) { throw new AggregateError([error, rollback], "Proactive store transaction and rollback failed."); } throw error; }
-  }
+  private tx<T>(work: () => T): T { return atomically(this.db, work); }
   private row(kind: Kind, id: string) { return this.db.prepare("SELECT kind,id,state,version,record,record_sha256 FROM ma4_proactive WHERE kind=? AND id=?").get(kind, id) as Row | undefined; }
 
   insert<K extends Kind>(kind: K, record: RecordOf<K>, actor: string, now: number, notify: NewNotification[] = []): { record: RecordOf<K>; version: number } {

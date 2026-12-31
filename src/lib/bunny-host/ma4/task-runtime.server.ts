@@ -5,6 +5,7 @@ import type { ChildProcess } from "node:child_process";
 import { killOwnedTree } from "../owned-processes.server.ts";
 import { isTrustedLocalActor } from "../../bunny-missions/authorization.server.ts";
 import { CHECKPOINT_SECRET_PATTERNS } from "../agent-checkpoint.server.ts";
+import { cutOff, Wakes, Workers, type Worker } from "../run-parts.server.ts";
 import { gateCalls, coordinatorChannel, type CoordinatorChannel } from "./coordinator.ts";
 import type { S2Role } from "./collaboration.ts";
 import type { ModelCall } from "./coding-workflow.server.ts";
@@ -90,7 +91,7 @@ export type RuntimeDeps = {
   /** Look up digest for a model id, ensuring non-null served model identity in outcomes. */
   modelDigest?: (model: string) => string | null;
 };
-type Active = { lease: Lease; abort: AbortController; done: Promise<void>; children: Set<ChildProcess> };
+type Active = Worker & { lease: Lease; children: Set<ChildProcess> };
 const WORKSTATION = "workstation";
 export const PRUNE_EVERY_MS = 3_600_000;
 const shortError = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 200);
@@ -100,7 +101,7 @@ export class PersistentTaskRuntime {
   readonly instanceId: string;
   private deps: RuntimeDeps;
   private executors: Map<string, Executor>;
-  private active = new Map<string, Active>();
+  private active = new Workers<{ lease: Lease; children: Set<ChildProcess> }>();
   private terminalCleanup = new Map<string, Promise<void>>();
   private served = new Map<string, number>();
   private channels = new Map<string, CoordinatorChannel>();
@@ -138,7 +139,7 @@ export class PersistentTaskRuntime {
 
   private gate: ReturnType<typeof gateCalls>;
   private timer: ReturnType<typeof setInterval> | null = null;
-  private pending: ReturnType<typeof setImmediate> | null = null;
+  private readonly wakes = new Wakes(() => void this.tick().catch(error => this.emit("ptask.scheduler_error", shortError(error), null)));
   private lastBeat = 0;
   private lastPrune = 0;
   private dead = false;
@@ -531,31 +532,25 @@ export class PersistentTaskRuntime {
   async close(): Promise<void> {
     this.closed = true;
     if (this.timer) clearInterval(this.timer);
-    if (this.pending) clearImmediate(this.pending);
-    this.pending = null;
-    for (const a of this.active.values()) a.abort.abort("host-shutdown");
-    await Promise.allSettled([...this.active.values()].map(a => a.done));
+    this.wakes.close();
+    await this.active.haltAll("host-shutdown");
     await Promise.all(this.terminalCleanup.values());
   }
   /** Test seam: the Host dies now. Nothing more is written; leases stay as they were, exactly like a killed process. */
   crash(): void {
     this.dead = true; this.closed = true;
     if (this.timer) clearInterval(this.timer);
-    if (this.pending) clearImmediate(this.pending);
-    this.pending = null;
-    for (const a of this.active.values()) a.abort.abort("crash");
+    this.wakes.close();
+    void this.active.haltAll("crash");
   }
   /** A terminal task is not evidence of resource disposal. This barrier rejects on cleanup failure. */
   async waitForCleanup(taskId: string): Promise<void> { await this.terminalCleanup.get(taskId); }
   async idle(): Promise<void> {
-    while (this.active.size || this.pending) { await Promise.allSettled([...this.active.values()].map(a => a.done)); await new Promise(r => setImmediate(r)); }
+    while (this.active.size || this.wakes.waiting) { await this.active.ended(); await new Promise(r => setImmediate(r)); }
     await Promise.all(this.terminalCleanup.values());
   }
 
-  wake(): void {
-    if (this.closed || this.pending) return;
-    this.pending = setImmediate(() => { this.pending = null; void this.tick().catch(error => this.emit("ptask.scheduler_error", shortError(error), null)); });
-  }
+  wake(): void { this.wakes.call(); }
 
   /** Lease heartbeat, sleep detection, stale-lease reclamation, deadlines and remote cancel requests. Cheap when idle. */
   async maintain(): Promise<void> {
@@ -610,12 +605,12 @@ export class PersistentTaskRuntime {
         }
         if (record.controls.cancelRequested) { // told to end: it needs no worker, and no open window, for that
           this.write(record.id, { actor: "recovery", reason: record.revokedAt ? "authority revoked" : "cancelled", now, to: record.revokedAt ? "FAILED" : "CANCELLED", leaseOp: { kind: "fence" }, expectVersion: row.version,
-            ...(op ? { operation: { key: op.key, stepId: op.stepId, category: op.category, state: op.category === "idempotent" ? "needs_verify" as const : "interrupted" as const } } : {}),
+            ...(op ? { operation: { key: op.key, stepId: op.stepId, category: op.category, state: cutOff(op.category) } } : {}),
             mutate: r => { if (index >= 0) r.steps[index].state = "pending"; if (r.revokedAt) r.failure = { code: "AUTHORITY_REVOKED", detail: "The owner revoked this task's authority." }; } });
           continue;
         }
         const recovered = this.write(record.id, { actor: "recovery", reason: startup ? "Host restarted; recovering" : "worker lease expired; recovering", now, to: "RESUMING", leaseOp: { kind: "fence" }, expectVersion: row.version,
-          ...(op ? { operation: { key: op.key, stepId: op.stepId, category: op.category, state: op.category === "idempotent" ? "needs_verify" as const : "interrupted" as const } } : {}),
+          ...(op ? { operation: { key: op.key, stepId: op.stepId, category: op.category, state: cutOff(op.category) } } : {}),
           mutate: r => { if (index >= 0) r.steps[index].state = "pending"; },
           checkpoint: { phase: "recovered", step: op?.stepId ?? null, startup } });
         if (startup && !policy.resumeOnStart)
@@ -691,9 +686,7 @@ export class PersistentTaskRuntime {
           leaseOp: { kind: "claim", holder: this.instanceId, ttlMs: this.leaseMs }, mutate: x => { x.blocked = null; x.controls.pauseRequested = false; }, checkpoint: { phase: "claimed" } });
       } catch (error) { if (error instanceof TaskConflictError) continue; throw error; }
       this.served.set(r.projectId, now);
-      const active: Active = { lease: { holder: this.instanceId, fence: claimed.fence }, abort: new AbortController(), done: Promise.resolve(), children: new Set() };
-      this.active.set(r.id, active);
-      active.done = this.work(r.id, active).finally(() => { this.active.delete(r.id); this.wake(); });
+      this.active.begin(r.id, { lease: { holder: this.instanceId, fence: claimed.fence }, children: new Set() }, a => this.work(r.id, a), () => this.wake());
     }
   }
   private settle(id: string, version: number, to: TaskState, reason: string, failure?: { code: TaskFailureCode; detail: string }, notify?: NonNullable<Update["notify"]>, mutate?: (r: TaskRecord) => void) {
@@ -862,7 +855,7 @@ export class PersistentTaskRuntime {
         notify: [this.note("recovery_blocked", record, "an action may or may not have happened; your decision is needed", key)] });
       return;
     }
-    const opState = known ? "failed" : executor.category === "idempotent" ? "needs_verify" : "interrupted";
+    const opState = known ? "failed" : cutOff(executor.category);
     commit({ reason: `step ${spec.id} attempt failed`, operation: { key, stepId: spec.id, category: executor.category, state: opState },
       mutate: r => { r.usage.workMs += workMs; r.steps[index] = { ...r.steps[index], state: "pending", error: failed.error.slice(0, 200) }; } });
   }

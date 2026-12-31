@@ -10,6 +10,7 @@ Repository: `COMRADEART/bunny-A`; default branch `main` (protected, admins enfor
 | Path | What it is |
 |---|---|
 | `src/lib/bunny-host/` | The Host: missions, agents, routing, approvals, devices, voice. Most tests live beside the code. |
+| `src/lib/bunny-host/features/` | The commands of the Host, one file for each feature. |
 | `src/lib/bunny-missions/` | Mission engine, staging and remote-authority rules. |
 | `src/components/island/`, `src/routes/` | Web UI (TanStack Start + React 19) served by the Host and used by the remote view. |
 | `scripts/bunny-host.mjs` | Host entry for development (`npm run host`). |
@@ -75,3 +76,7 @@ npm run build            # web build (CI runs this)
 10. **The Host by feature:** `src/lib/bunny-host/http.server.ts` starts and stops the Host and checks each request. What a feature
    does, and the commands it answers, is one file in `src/lib/bunny-host/features/`. A feature reaches another only through
    the `Host` type in `host.server.ts`; two features that answer the same command stop the start.
+11. **One engine for long work:** `src/lib/bunny-host/run-parts.server.ts` holds the rules all kinds share: a receipt before each
+   effect, what happens to a step that was cut off, Stop, and waking. Goals, security rounds, SkyDives and research are recipes for
+   `runs.server.ts`; persistent tasks (and the automations that start them) and Missions keep their own records and use the parts.
+   New long work is a recipe. Do not write another queue, retry rule or state file.

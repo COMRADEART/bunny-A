@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, readFileSync, renameSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { passingFault } from "./faults.ts";
+import { atomically, cutOff, Receipts, Workers, type StepEffect } from "./run-parts.server.ts";
 
 /**
  * The one engine under all long work: goals, security rounds, SkyDives and research. A kind of work is a recipe, which
@@ -27,8 +28,6 @@ const NEXT: Record<RunState, readonly RunState[]> = {
 };
 export const FINISHED: readonly RunState[] = ["completed", "failed", "stopped", "interrupted"];
 
-/** What a step does to the world. It decides what happens when nobody knows whether it was finished. */
-export type StepEffect = "read_only" | "idempotent" | "irreversible";
 export class UncertainStep extends Error {
   constructor(key: string) { super(`Bunny was interrupted during "${key}" and cannot know whether it happened. Look at the result, then decide.`); }
 }
@@ -61,43 +60,32 @@ export interface Recipe<T extends RunRecord> {
 
 export class RunStore {
   readonly db: DatabaseSync;
+  readonly receipts: Receipts;
   constructor(db: DatabaseSync) {
     this.db = db;
+    this.receipts = new Receipts(db);
     db.exec(`CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, kind TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL, changed_at INTEGER NOT NULL, record TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS runs_kind ON runs(kind, created_at);
       CREATE TABLE IF NOT EXISTS run_changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, from_state TEXT, to_state TEXT NOT NULL, at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS run_changes_run ON run_changes(run_id, seq);
-      CREATE TABLE IF NOT EXISTS run_steps(run_id TEXT NOT NULL, key TEXT NOT NULL, effect TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, result TEXT, at INTEGER NOT NULL, PRIMARY KEY(run_id, key));
       CREATE TABLE IF NOT EXISTS run_imports(kind TEXT PRIMARY KEY, at INTEGER NOT NULL);`);
-  }
-  /** All of it or nothing. Also inside a transaction that is under way already. */
-  all<R>(work: () => R): R {
-    if (this.db.isTransaction) return work();
-    this.db.exec("BEGIN IMMEDIATE");
-    try { const result = work(); this.db.exec("COMMIT"); return result; }
-    catch (error) { if (this.db.isTransaction) this.db.exec("ROLLBACK"); throw error; }
   }
   rows(kind: string) { return this.db.prepare("SELECT id, state, record FROM runs WHERE kind=? ORDER BY created_at DESC, rowid DESC").all(kind) as { id: string; state: RunState; record: string }[]; }
   changes(id: string) { return this.db.prepare("SELECT from_state AS 'from', to_state AS 'to', at FROM run_changes WHERE run_id=? ORDER BY seq").all(id) as { from: RunState | null; to: RunState; at: number }[]; }
-  steps(id: string) { return this.db.prepare("SELECT key, effect, state, attempts FROM run_steps WHERE run_id=? ORDER BY rowid").all(id) as { key: string; effect: StepEffect; state: "started" | "done" | "failed"; attempts: number }[]; }
   save(kind: string, record: RunRecord, from: RunState | null, to: RunState): void {
     const now = Date.now();
-    this.all(() => {
+    atomically(this.db, () => {
       this.db.prepare("INSERT INTO runs(id, kind, state, created_at, changed_at, record) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state, changed_at=excluded.changed_at, record=excluded.record")
         .run(record.id, kind, to, record.createdAt, now, JSON.stringify(record));
-      if (from !== to) this.db.prepare("INSERT INTO run_changes(run_id, from_state, to_state, at) VALUES(?,?,?,?)").run(record.id, from, to, now);
+      this.note(record.id, from, to, now);
     });
   }
-  remove(id: string): void { this.all(() => { for (const [table, column] of [["runs", "id"], ["run_changes", "run_id"], ["run_steps", "run_id"]]) this.db.prepare(`DELETE FROM ${table} WHERE ${column}=?`).run(id); }); }
-  step(id: string, key: string) { return this.db.prepare("SELECT effect, state, result FROM run_steps WHERE run_id=? AND key=?").get(id, key) as { effect: StepEffect; state: string; result: string | null } | undefined; }
-  begin(id: string, key: string, effect: StepEffect): void {
-    this.db.prepare("INSERT INTO run_steps(run_id, key, effect, state, attempts, result, at) VALUES(?,?,?,'started',1,NULL,?) ON CONFLICT(run_id, key) DO UPDATE SET state='started', attempts=attempts+1, at=excluded.at").run(id, key, effect, Date.now());
-  }
-  finish(id: string, key: string, state: "done" | "failed", result: string | null): void { this.db.prepare("UPDATE run_steps SET state=?, result=?, at=? WHERE run_id=? AND key=?").run(state, result, Date.now(), id, key); }
+  note(id: string, from: string | null, to: string, now = Date.now()): void { if (from !== to) this.db.prepare("INSERT INTO run_changes(run_id, from_state, to_state, at) VALUES(?,?,?,?)").run(id, from, to, now); }
+  remove(id: string): void { atomically(this.db, () => { for (const [table, column] of [["runs", "id"], ["run_changes", "run_id"], ["run_steps", "run_id"]]) this.db.prepare(`DELETE FROM ${table} WHERE ${column}=?`).run(id); }); }
   /** Work saved before this engine is taken over once. Its old place stays as it was, or is renamed by the caller. */
   importOnce(kind: string, read: () => void): void {
     if (this.db.prepare("SELECT 1 FROM run_imports WHERE kind=?").get(kind)) return;
-    this.all(() => { read(); this.db.prepare("INSERT INTO run_imports(kind, at) VALUES(?,?)").run(kind, Date.now()); });
+    atomically(this.db, () => { read(); this.db.prepare("INSERT INTO run_imports(kind, at) VALUES(?,?)").run(kind, Date.now()); });
   }
 }
 
@@ -107,7 +95,7 @@ export class Runs<T extends RunRecord> {
   private readonly recipe: Recipe<T>;
   private records: T[] = [];
   private readonly saved = new Map<string, RunState>();
-  private readonly working = new Map<string, { controller: AbortController; done: Promise<void> }>();
+  private readonly working = new Workers();
   private closing = false;
 
   constructor(store: RunStore, recipe: Recipe<T>) {
@@ -145,7 +133,7 @@ export class Runs<T extends RunRecord> {
       return;
     }
     const good = found.records.filter((record) => { try { return !!record && typeof record.id === "string" && !!this.recipe.states[record.status] && this.recipe.valid(record); } catch { return false; } });
-    this.store.all(() => {
+    atomically(this.store.db, () => {
       for (const record of [...good].reverse()) if (!this.saved.has(record.id)) this.store.save(this.recipe.kind, record, null, this.state(record));
       found.more?.();
     });
@@ -191,15 +179,10 @@ export class Runs<T extends RunRecord> {
     return record;
   }
   /** Ends the work on a run, whose new status is set already, and waits for it. */
-  async halt(id: string, reason?: Error): Promise<void> {
-    const at = this.working.get(id);
-    at?.controller.abort(reason);
-    await at?.done;
-  }
+  halt(id: string, reason?: Error): Promise<void> { return this.working.halt(id, reason); }
   async close(patience = Infinity): Promise<void> {
     this.closing = true;
-    for (const { controller } of this.working.values()) controller.abort(new Error("Bunny is closing."));
-    const all = Promise.allSettled([...this.working.values()].map(({ done }) => done));
+    const all = this.working.haltAll(new Error("Bunny is closing."));
     let late: ReturnType<typeof setTimeout> | undefined;
     await (patience === Infinity ? all : Promise.race([all, new Promise((done) => { late = setTimeout(done, patience); })]));
     clearTimeout(late);
@@ -213,14 +196,9 @@ export class Runs<T extends RunRecord> {
     for (const record of waiting) { if (this.working.size >= this.recipe.atOnce) return; this.begin(record); }
   }
   private begin(record: T): void {
-    const controller = new AbortController(), { signal } = controller;
     const running = Object.keys(this.recipe.states).find((status) => this.recipe.states[status] === "running")!;
     if (this.state(record) !== "running") record.status = running;
-    let ended = () => {};
-    const done = new Promise<void>((resolve) => { ended = resolve; });
-    // The entry stands before the work begins, which may end at once.
-    this.working.set(record.id, { controller, done });
-    const work = async () => {
+    this.working.begin(record.id, {}, async ({ abort: { signal } }) => {
       try {
         this.save(record);
         await this.recipe.work(record, { signal, step: (key, effect, act) => this.step(record.id, key, effect, act, signal) });
@@ -229,38 +207,40 @@ export class Runs<T extends RunRecord> {
       } catch (error) {
         if (!signal.aborted) this.recipe.failed(record, error); // Stop, Pause or the end of the Host said why already
       }
-    };
-    void work().then(() => this.settle(record, signal)).finally(ended);
+      this.settle(record, signal);
+    }, () => {
+      this.next();
+      if (!this.working.size && !this.closing) this.recipe.idle?.();
+    });
   }
-  private async settle(record: T, signal: AbortSignal): Promise<void> {
+  private settle(record: T, signal: AbortSignal): void {
     const tell = () => { this.save(record); if (!signal.aborted && !this.closing) this.recipe.ended?.(record); };
     try { tell(); }
     catch (error) {
       console.error(`The state of a ${this.recipe.kind} could not be saved:`, error instanceof Error ? error.message : String(error));
       // A full disk is often why it failed. It passes, and must not end the Host as well.
-      if (!passingFault(error)) return this.leave(record);
+      if (!passingFault(error)) return;
       const again = () => { if (!this.closing) try { tell(); } catch { setTimeout(again, 5_000).unref(); } };
       setTimeout(again, 5_000).unref();
     }
-    this.leave(record);
   }
-  private leave(record: T): void {
-    this.working.delete(record.id);
-    this.next();
-    if (!this.working.size && !this.closing) this.recipe.idle?.();
-  }
-  private async step<R>(id: string, key: string, effect: StepEffect, act: () => Promise<R> | R, signal: AbortSignal): Promise<R> {
+  private async step<R>(id: string, stepId: string, category: StepEffect, act: () => Promise<R> | R, signal: AbortSignal): Promise<R> {
     signal.throwIfAborted();
-    const before = this.store.step(id, key);
-    if (before?.state === "done") return (before.result === null ? undefined : JSON.parse(before.result)) as R;
-    if (before?.state === "started" && before.effect === "irreversible") throw new UncertainStep(key);
-    this.store.begin(id, key, effect);
+    const { receipts } = this.store, key = `${id}:${stepId}`, before = receipts.get(key);
+    if (before?.state === "succeeded") return (before.receipt === null ? undefined : JSON.parse(before.receipt)) as R;
+    if (before?.state === "started") receipts.end(key, cutOff(before.category), Date.now()); // the Host ended in the middle of it
+    if (receipts.get(key)?.state === "uncertain") throw new UncertainStep(stepId);
+    receipts.start({ key, owner: id, stepId, category }, Date.now());
     let result: R;
     try { result = await act(); }
-    // One that was cut off keeps its "started": nobody knows how far it came.
-    catch (error) { if (!signal.aborted) this.store.finish(id, key, "failed", null); throw error; }
-    if (signal.aborted) return result; // cut off as well, and the work said so in its own way
-    this.store.finish(id, key, "done", result === undefined ? null : JSON.stringify(result));
+    catch (error) {
+      // When this cannot be written it stays "started", and the next start judges it by the same rule.
+      try { receipts.end(key, signal.aborted ? cutOff(category) : "failed", Date.now()); } catch { /* the error below counts */ }
+      throw error;
+    }
+    // Reading that was stopped halfway may give half an answer. An effect that came back did happen, stopped or not.
+    if (signal.aborted && category === "read_only") receipts.end(key, "interrupted", Date.now());
+    else receipts.end(key, "succeeded", Date.now(), result === undefined ? null : JSON.stringify(result));
     return result;
   }
 }

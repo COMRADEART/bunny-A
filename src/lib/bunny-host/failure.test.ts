@@ -734,7 +734,7 @@ test("T3: disabled Missions reconcile interrupted execution without scheduling o
     assert.equal(restarted.enabled(), false);
     assert.equal(restarted.mission(mission.id).state, "waiting_for_user");
     assert.equal(restarted.store.step(step.id).failure?.category, "host_restart");
-    assert.equal(restarted.pending.size, 0);
+    assert.equal(restarted.wakes.waiting, false);
     await restarted.close();
   } finally {
     await h.cleanup();

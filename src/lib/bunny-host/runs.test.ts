@@ -66,7 +66,7 @@ test("after a restart a run goes on without repeating finished steps, or says th
     await tick(); assert.equal(did.length, 2, "nothing works before the Host says so");
     after.next(); await tick();
     assert.deepEqual([did, after.get("a")!.status, after.get("a")!.result], [["first", "second", "second"], "completed", "7"]);
-    assert.deepEqual(store.steps("a").map((row) => [row.key, row.state, row.attempts]), [["first", "done", 1], ["second", "done", 2]]);
+    assert.deepEqual(store.receipts.of("a").map((row) => [row.stepId, row.state, row.attempts]), [["first", "succeeded", 1], ["second", "succeeded", 2]]);
 
     const other = new Runs(open(), kind({ kind: "other", work: () => new Promise(() => undefined) })); other.add(job("b")); await tick();
     const told = new Runs(open(), kind({ kind: "other", restart: (row) => { row.status = "interrupted"; } }));

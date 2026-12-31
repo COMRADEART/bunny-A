@@ -1,3 +1,5 @@
+import { cutOff, Wakes, type StepEffect } from "../bunny-host/run-parts.server.ts";
+import { RunStore } from "../bunny-host/runs.server.ts";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { passingFault } from "../bunny-host/faults.ts";
 import { requestDigest, requestTarget } from "./request-target.ts";
@@ -136,7 +138,9 @@ export class MissionManager {
   agentic: AgenticStore;
   tasks: TaskManager; store: MissionStore; bus: CapabilityBus; artifacts: ArtifactStore; memory: MissionMemory; inbox: Inbox;
   skills: SkillLibrary; workspace: WorkspaceCoordinator; triggers: TriggerEngine; dataDirectory: string;
-  cached: MissionConfig; recovered = false; ticking = new Set<string>(); again = new Set<string>(); pending = new Map<string, ReturnType<typeof setImmediate>>();
+  cached: MissionConfig; recovered = false; runs: RunStore;
+  /** Looks at a Mission's graph, never twice at once for the same one. */
+  readonly wakes = new Wakes((id) => this.tasks.containment.background({ subsystem: "missions", missionId: id }, () => this.tick(id), (error) => this.containMission(id, error)));
   watchdog: ReturnType<typeof setInterval> | null = null; healthTimer: ReturnType<typeof setInterval> | null = null; closed = false;
   stopping = new Set<string>();
   containing = new Set<string>();
@@ -188,6 +192,7 @@ export class MissionManager {
   constructor(tasks: TaskManager, options: MissionManagerOptions) {
     this.tasks = tasks; this.dataDirectory = options.dataDirectory;
     this.store = new MissionStore(tasks.db);
+    this.runs = new RunStore(tasks.db.db);
     this.agentic = new AgenticStore(tasks.db, this.store, tasks.instanceId);
     this.staging = new DeviceStaging(tasks.db, options.dataDirectory);
     tasks.missionScopeCheck = (task, phase = "check") => {
@@ -586,6 +591,7 @@ export class MissionManager {
     const next = { ...mission, ...patch, updatedAt: Date.now() };
     const event = this.tasks.db.transaction(() => {
       this.store.saveMission(next);
+      this.runs.note(next.id, owned.state, next.state);
       return type ? this.tasks.db.event(type, null, detail ?? "", mission.id) : null;
     });
     if (event) this.tasks.emit(event);
@@ -608,6 +614,7 @@ export class MissionManager {
       this.stampLifecycle(step.approvedOnce.requestId, "WITHDRAWN", "bunny-host", `The step ${patch.state ?? step.state} ended this one-time answer${patch.approvedOnce ? " (a later answer replaced it)" : ""}.`);
     const next = { ...step, ...patch };
     const event = this.tasks.db.transaction(() => {
+      this.receipt(owned, next);
       this.store.saveStep(next);
       return type
         ? this.tasks.db.event(type, null, `${detail ?? ""} (step ${step.id})`, step.missionId)
@@ -1194,44 +1201,21 @@ export class MissionManager {
 
   // ── scheduling ────────────────────────────────────────────────────────────
   schedule(id: string) {
-    if (
-      this.closed ||
-      this.pending.has(id) ||
-      this.containing.has(id) ||
-      !this.tasks.containment.allows("missions")
-    )
-      return;
-    this.pending.set(
-      id,
-      setImmediate(() => {
-        this.pending.delete(id);
-        this.tasks.containment.background(
-          { subsystem: "missions", missionId: id },
-          () => this.tick(id),
-          (error) => this.containMission(id, error),
-        );
-      }),
-    );
+    if (!this.closed && !this.containing.has(id) && this.tasks.containment.allows("missions")) this.wakes.call(id);
   }
   async tick(id: string) {
     // Re-added by launch() if a step still waits for another Mission's workspace.
     this.workspaceWaits.delete(id);
-    if (this.ticking.has(id)) {
-      this.again.add(id);
-      return;
-    }
-    this.ticking.add(id);
-    try {
-      await this.tickOnce(id);
-    } catch (error) {
-      await this.tasks.containment.contain(error, "boundary", {
-        owner: { subsystem: "missions", missionId: id },
-        fail: (error) => this.containMission(id, error),
-      });
-    } finally {
-      this.ticking.delete(id);
-      if (this.again.delete(id)) this.schedule(id);
-    }
+    await this.wakes.alone(id, async () => {
+      try {
+        await this.tickOnce(id);
+      } catch (error) {
+        await this.tasks.containment.contain(error, "boundary", {
+          owner: { subsystem: "missions", missionId: id },
+          fail: (error) => this.containMission(id, error),
+        });
+      }
+    });
   }
   async tickOnce(id: string) {
     let mission = this.store.mission(id);
@@ -1458,10 +1442,7 @@ export class MissionManager {
     const mission = this.store.mission(id);
     if (!["running", "verifying", "waiting_for_user", "ready"].includes(mission.state)) return;
     this.containing.add(id);
-    this.again.delete(id);
-    const pending = this.pending.get(id);
-    if (pending) clearImmediate(pending);
-    this.pending.delete(id);
+    this.wakes.drop(id);
     try {
       for (const step of this.store.steps(id))
         if (STEP_LIVE.includes(step.state))
@@ -4270,6 +4251,23 @@ export class MissionManager {
    * M-A-3 T13.3 N-C: whether re-running this step could repeat a change: model work not declared read, any capability
    * or skill that is not read-only, unless the Host itself enforces duplicate protection for it. Fails closed.
    */
+  private effectOf(step: MissionStep): StepEffect {
+    if (this.writeCapable(step)) return "irreversible";
+    return step.team?.kind === "write_file" || (step.executor.kind === "capability" && enforcedIdempotent(step.executor.action, step.executor.params)) ? "idempotent" : "read_only";
+  }
+  /**
+   * The receipt of a step, written with its change of state: before its work begins, and when it is over. A step whose
+   * outcome nobody knows is refused here too, below every rule about retries, until the owner has decided.
+   */
+  private receipt(from: MissionStep, to: MissionStep) {
+    const { receipts } = this.runs, live = (step: MissionStep) => ["running", "verifying"].includes(step.state), now = Date.now();
+    const start = () => receipts.start({ key: to.id, owner: to.missionId, stepId: to.id, category: this.effectOf(to) }, now);
+    if (!live(from) && live(to)) return start();
+    const decided = !!from.reconciliation?.required !== !!to.reconciliation?.required;
+    if (live(to) || (!live(from) && !decided)) return;
+    if (!receipts.get(to.id)) start(); // it began under an older Bunny
+    receipts.end(to.id, to.reconciliation?.required ? "uncertain" : to.state === "completed" ? "succeeded" : to.state === "stopped" ? cutOff(this.effectOf(from)) : "failed", now);
+  }
   writeCapable(step: MissionStep): boolean {
     // A team write always runs under teamWrite's pre-image guard (Host-enforced dedup), whatever its stored params say.
     if (step.team?.kind === "write_file") return false;
@@ -5755,8 +5753,7 @@ export class MissionManager {
     this.closed = true;
     this.deactivate();
     this.tasks.bus.off("event", this.listener);
-    for (const handle of this.pending.values()) clearImmediate(handle);
-    this.pending.clear();
+    this.wakes.close();
     await this.tasks.shutdown();
     await this.bus.close();
   }
