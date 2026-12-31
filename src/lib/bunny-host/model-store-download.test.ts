@@ -8,7 +8,7 @@ import test from "node:test";
 import { ModelStore, type ModelStoreDeps } from "./model-store.server.ts";
 
 const GB = 1e9;
-const manifest = (size: number) => Response.json({ layers: [{ mediaType: "application/vnd.ollama.image.model", size }, { mediaType: "application/vnd.ollama.image.license", size: 1000 }] });
+const manifest = (size: number) => Response.json({ layers: [{ mediaType: "application/vnd.ollama.image.model", size }, { mediaType: "application/vnd.ollama.image.license", size: 1000, digest: `sha256:${"a".repeat(64)}` }] });
 const SIZES: Record<string, number> = { "library/qwen3.5/manifests/9b": 6.6 * GB, "library/qwen3.5/manifests/4b": 3.3 * GB, "library/gpt-oss/manifests/120b": 65 * GB, "Qwen/Q-GGUF/manifests/Q4_K_M": 5 * GB };
 
 async function shop(more: Partial<ModelStoreDeps> = {}, folder = mkdtempSync(join(tmpdir(), "bunny-model-store-"))) {
@@ -26,7 +26,7 @@ async function shop(more: Partial<ModelStoreDeps> = {}, folder = mkdtempSync(joi
   const deps: ModelStoreDeps = {
     stateFile: join(folder, "model-store.json"), base: () => `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     computer: async () => ({ memory: 32 * 2 ** 30, diskFree: 600 * GB, graphics: null }),
-    fetch: async (url) => { asked.push(url); const size = Object.entries(SIZES).find(([path]) => url.endsWith(path))?.[1]; return size ? manifest(size) : new Response("{}", { status: 404 }); },
+    fetch: async (url) => { asked.push(url); if (url.includes("/qwen3.5/blobs/sha256:a")) return new Response("\n  Apache License\nVersion 2.0\n"); const size = Object.entries(SIZES).find(([path]) => url.endsWith(path))?.[1]; return size ? manifest(size) : new Response("{}", { status: 404 }); },
     busy: () => null, changed: async () => { events.push("changed"); }, onUpdate: (type, detail) => events.push(`${type} ${detail}`), ...more,
   };
   const store = new ModelStore(deps);
@@ -45,6 +45,7 @@ test("the page: this computer, exact sizes, what fits, and what is installed", a
     const page = s.store.snapshot(), one = (name: string) => page.suggested.find((row) => row.name === name)!;
     assert.deepEqual([one("qwen3.5:9b").fit, one("gpt-oss:120b").fit, one("gemma4:e4b").fit], ["well", "big", null]);
     assert.equal(one("qwen3.5:9b").size, 6.6 * GB + 1000);
+    assert.deepEqual([one("qwen3.5:9b").licence, one("gpt-oss:120b").licence], ["Apache License", null]);
     assert.deepEqual(page.installed, [{ name: "old:1b", size: 1 * GB, fit: "well" }]);
     assert.ok(s.asked.every((url) => url.startsWith("https://registry.ollama.ai/v2/")));
   } finally { await s.close(); done(s.folder); }
@@ -75,7 +76,8 @@ test("stop ends it at Ollama too, continue goes on, and a second stop takes it o
     s.store.stop("qwen3.5:9b"); assert.equal(s.row("qwen3.5:9b")?.status, "stopped");
     await s.until("Ollama noticed", () => s.pulls[0]!.gone);
     await s.store.download("qwen3.5:9b"); assert.equal(s.row("qwen3.5:9b")?.got, 2 * GB, "it does not jump back to nothing");
-    await s.until("it goes on", () => s.pulls.length === 2); s.pulls[1]!.end(); await s.until("done", () => s.row("qwen3.5:9b")?.status === "done");
+    await s.until("it goes on", () => s.pulls.length === 2);
+    s.pulls[1]!.send({ status: "x", digest: "sha256:a", completed: 1 * GB }, { status: "x", digest: "sha256:b", completed: 1.5 * GB }); await s.until("2.5 GB", () => s.row("qwen3.5:9b")?.got === 2.5 * GB); s.pulls[1]!.end(); await s.until("done", () => s.row("qwen3.5:9b")?.status === "done");
     s.store.stop("qwen3.5:9b"); assert.equal(s.row("qwen3.5:9b"), undefined);
     assert.throws(() => s.store.stop("qwen3.5:9b"), /not being downloaded/);
   } finally { await s.close(); done(s.folder); }

@@ -102,9 +102,19 @@ export class ModelStore {
     const response = await this.deps.fetch(manifestUrl(name), AbortSignal.timeout(ASK_MS));
     if ([400, 401, 403, 404].includes(response.status)) return null;
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const layers = ((await response.json()) as { layers?: { size?: number; mediaType?: string }[] }).layers;
+    const layers = ((await response.json()) as { layers?: { size?: number; mediaType?: string; digest?: string }[] }).layers;
     if (!Array.isArray(layers) || !layers.some((layer) => layer.mediaType?.endsWith(".model"))) return null;
-    return { name, size: layers.reduce((sum, layer) => sum + whole(layer.size), 0), licence: null };
+    return { name, size: layers.reduce((sum, layer) => sum + whole(layer.size), 0), licence: await this.licence(name, layers.find((layer) => layer.mediaType?.endsWith(".license"))?.digest) };
+  }
+
+  /** The title of the licence, which stands in its first line. Null when it cannot be read: the size matters more. */
+  private async licence(name: string, digest: string | undefined): Promise<string | null> {
+    if (!digest || !/^sha256:[0-9a-f]{64}$/.test(digest)) return null;
+    try {
+      const response = await this.deps.fetch(manifestUrl(name).replace(/\/manifests\/[^/]+$/, `/blobs/${digest}`), AbortSignal.timeout(ASK_MS));
+      const title = response.ok ? (await response.text()).split("\n").map((line) => line.replace(/^[#\s]+/, "").trim()).find(Boolean) : null;
+      return title && title.length <= 80 ? title : null;
+    } catch { return null; }
   }
 
   async search(raw: string): Promise<void> {
@@ -216,7 +226,8 @@ export class ModelStore {
       if (part.status === "success") ended = true;
       if (part.digest && part.completed !== undefined) {
         parts.set(part.digest, whole(part.completed));
-        row.got = Math.min(row.size, [...parts.values()].reduce((sum, bytes) => sum + bytes, 0));
+        // After "Continue" Ollama counts up again what is already here: the bar does not jump back for that.
+        row.got = Math.min(row.size, Math.max(row.got, [...parts.values()].reduce((sum, bytes) => sum + bytes, 0)));
       }
     };
     try {
