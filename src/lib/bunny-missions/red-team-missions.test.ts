@@ -454,8 +454,11 @@ test("git keeps to the project's own repository, refusals say why, and a project
     if (existsSync(mine.replace("mine", "MINE"))) {
       renameSync(mine, join(outer, "Mine")); assert.equal((await run(one.id, "filesystem.write", { path: join(outer, "Mine", "n.txt"), content: "x" })).state, "completed", "renamed only in case");
       assert.equal(registry.register("mine", join(outer, "Mine")).id, one.id);
-      const row = registry.get(two.id); registry.save({ ...row, rootIdentity: row.rootIdentity!.replace(/^\d+/, "7") }); renameSync(side, join(outer, "Side"));
-      assert.equal(registry.register("side", join(outer, "Side")).id, two.id, "also after the disk got another number");
+      // The number of a disk changes with a restart on macOS and Linux only; on Windows another number is another disk.
+      if (process.platform !== "win32") {
+        const row = registry.get(two.id); registry.save({ ...row, rootIdentity: row.rootIdentity!.replace(/^\d+/, "7") }); renameSync(side, join(outer, "Side"));
+        assert.equal(registry.register("side", join(outer, "Side")).id, two.id, "also after the disk got another number");
+      }
     }
   } finally { await env.close(); }
 });
