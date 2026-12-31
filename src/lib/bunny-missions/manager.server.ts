@@ -48,7 +48,7 @@ import { eligibility, runsLocally } from "../bunny-host/router.ts";
 import { ADAPTER_TOOL_CONTRACTS } from "../bunny-host/routing.server.ts";
 /** Child task states in which its provider session may be alive (T13.3 N-C). */
 const CHILD_LAUNCHED: string[] = ["launching", "running", "verifying", "waiting_for_input", "waiting_for_agent_approval", "paused"];
-import { planMission, PLANNER_ID } from "./planner.server.ts";
+import { ownerCheck, planMission, withOwnerCheck, PLANNER_ID } from "./planner.server.ts";
 import { SkillLibrary, fill } from "./skills.server.ts";
 import { MissionStore, redact } from "./store.server.ts";
 import { TriggerEngine } from "./triggers.server.ts";
@@ -84,7 +84,7 @@ export type MissionManagerOptions = {
   /** M-A-3 T11: test-only fault seeding constructed in-process by an acceptance harness (never from HTTP/env/config). */
   teamFaults?: TeamFaults;
 };
-export type CreateMission = { objective: string; title?: string; mode: Mode; projectId?: string | null; steps?: unknown; localOnly?: boolean; providers?: ProviderId[] | null; origin: string ;
+export type CreateMission = { objective: string; /** The owner's check, one line. Only from the computer: it runs code. */ check?: string; title?: string; mode: Mode; projectId?: string | null; steps?: unknown; localOnly?: boolean; providers?: ProviderId[] | null; origin: string ;
   modelSelection?: ModelSelection;
   /** M-A-3 T11: a multi-Agent Team Mission; identities come from AgentRuntime, requirements from the user. */
   team?: { coordinatorAgentId: string; plannerAgentId: string; requirements?: unknown; outputDir?: unknown; limits?: unknown };
@@ -757,7 +757,16 @@ export class MissionManager {
         planRevisions: 0, outputDir, limits, requirements: validateRequirements(input.team.requirements), members: [{ agentId: input.team.plannerAgentId, role: "planner" }],
         reworkRounds: 0, proposal: null, rejected: [], offerFiles: observableFiles(root, outputDir), git: existsSync(join(root, ".git")), browserFixture: null };
     }
+    let check: Mission["ownerCheck"];
+    if (input.check !== undefined) {
+      if (input.team) throw new CommandRefusedError("A team checks its work against its requirements; a check command does not apply to it.");
+      try { check = ownerCheck(input.check); } catch (error) { throw new CommandRefusedError(error instanceof Error ? error.message : "The check is not valid."); }
+      // A script may still be written by the work itself; a program must be there.
+      const missing = check.find((one) => !/[\\/]/.test(one.command) && !resolveCommand(one.command, project?.path ?? this.tasks.defaultRoot));
+      if (missing) throw new CommandRefusedError(`Bunny cannot run your check, because it finds no program called "${missing.command}" on this computer.`);
+    }
     const mission: Mission = {
+      ...(check ? { ownerCheck: check } : {}),
       ...((input.modelSelection ?? ownerDirective(objective)) ? { modelSelection: SelectionSchema.parse(input.modelSelection ?? ownerDirective(objective)) } : {}),
       ...(team ? { team } : {}),
       id: crypto.randomUUID(),
@@ -837,7 +846,7 @@ export class MissionManager {
       `Planning with ${mission.team ? TEAM_PLANNER_ID : PLANNER_ID}.`,
     );
     try {
-      const plan = applySelection(teamPlan ?? planMission({
+      const plan = applySelection(teamPlan ?? withOwnerCheck(planMission({
         objective: current.objective,
         mode: current.mode,
         root: current.root,
@@ -845,7 +854,7 @@ export class MissionManager {
         available: (action) => ["available", "degraded"].includes(this.bus.availability(action)),
         limits: this.cached.limits,
         explicit,
-      }), current.modelSelection);
+      }), current.ownerCheck), current.modelSelection);
       const ids = new Map(plan.steps.map((step) => [step.key, crypto.randomUUID()]));
       const kept = this.store.steps(current.id).filter((step) => step.state === "completed");
       const remap = (key: string | undefined) => key === undefined ? undefined : ids.get(key) ?? (() => { throw new Error(`Team step reference ${key} is unknown.`); })();

@@ -379,3 +379,16 @@ test("research an older Bunny saved is taken over once, a damaged one is left ou
   for (let start = 0; start < 2; start++) assert.deepEqual(new ResearchDesk(new RunStore(db), tools).list().map((item) => `${item.id} ${item.status}`).sort(), ["a completed", "b interrupted"]);
   assert.equal((db.prepare("SELECT COUNT(*) AS n FROM research").get() as { n: number }).n, 3);
 });
+
+test("a part of the question without a checked passage is named, to the writer and in the answer", async () => {
+  const h = desk(), plan = h.desk.plan("Which database works offline?", ["What is fast on one device?", "What syncs later?", "What does it cost?"]);
+  h.desk.start(plan.id);
+  h.runs[0]!.finish(found(FAST)); h.runs[1]!.finish(found()); h.runs[2]!.finish(found(["It costs nothing.", "https://gone.example/", "The database costs nothing for anybody"]));
+  await h.until("writing");
+  const writer = h.runs[3]!.prompt;
+  assert.match(writer, /no result for these parts[^\n]*\n- What syncs later\?\n- What does it cost\?/); assert.doesNotMatch(writer, /- What is fast on one device/);
+  h.runs[3]!.finish(JSON.stringify({ answer: [{ text: "Use SQLite on the device.", sources: [1] }] }));
+  const done = await h.until("completed"), text = researchText(done);
+  assert.match(text, /\*\*No result\*\*\n- What syncs later\?: Nothing was found\.\n- What does it cost\?: What was found could not be checked\./);
+  assert.doesNotMatch(text, /- What is fast on one device/);
+});

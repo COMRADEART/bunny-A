@@ -1812,6 +1812,7 @@ extension Test {
     precondition(prep["acceptanceCriteria"] as? [String] == ["Original criterion"])
     precondition(s.composerAttachments == ["@file:next"] && s.composerVerifyCommand == "next")
     precondition(host.count("mission.create") == 1 && host.count("mission.approve") == 0)
+    precondition(jsonStr(host.sent.first { $0.action == "mission.create" }!.data, "check") == "npm test", "Bunny itself runs the check")
     precondition(s.chatMessages.filter { $0.isUser }.count == 1)
     s.snapshot["missions"] = ["missions":[["id":"m1","state":"running"]]]
     wait { await s.correct(s.chatMessages.last!, to: .answer) }

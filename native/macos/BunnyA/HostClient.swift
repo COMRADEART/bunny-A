@@ -2040,6 +2040,8 @@ final class AppStore: ObservableObject {
                 "approvals": config.approvalMode.rawValue,
             ]
             if !projectId.isEmpty { missionPayload["projectId"] = projectId }
+            // Bunny runs it itself; the work is not finished before it passes.
+            if !currentVerify.isEmpty { missionPayload["check"] = currentVerify }
             if !category.isEmpty { missionPayload["categoryId"] = jsonStr(category, "id") }
 
             let res = await sendCommand("mission.create", data: missionPayload)

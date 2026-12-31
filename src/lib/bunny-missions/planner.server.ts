@@ -76,6 +76,38 @@ function hasScript(root: string, name: string) {
 const testsVerification = (root: string, mode: Mode, objective: string): VerificationCriterion[] =>
   hasScript(root, "test") && (mode === "deep" || /\btests?\b/i.test(objective)) ? [{ kind: "command", command: "npm", args: ["test"], expectExit: 0, timeoutMs: 15 * 60_000 }] : [];
 
+/** The owner's check as commands. There is no shell: what one would do with the line is refused, not guessed. */
+export function ownerCheck(text: string): { command: string; args: string[] }[] {
+  const line = text.trim();
+  if (!line || line.length > 1000 || /[\r\n]/.test(line)) throw new Error("The check must be one line of at most 1,000 characters.");
+  const commands: string[][] = [[]];
+  let word: string | null = null, quote = "";
+  const end = () => { if (word !== null) commands.at(-1)!.push(word); word = null; };
+  for (let i = 0; i < line.length; i++) {
+    const sign = line[i]!;
+    if (quote) { if (sign === quote) quote = ""; else if (quote === '"' && /[$`\\]/.test(sign)) throw new Error(NO_SHELL); else word += sign; }
+    else if (sign === "'" || sign === '"') { quote = sign; word ??= ""; }
+    else if (/\s/.test(sign)) end();
+    else if (sign === "&" && line[i + 1] === "&") { end(); commands.push([]); i++; }
+    else if (/[|&;<>`$()*?\\~{}#]/.test(sign)) throw new Error(NO_SHELL);
+    else word = (word ?? "") + sign;
+  }
+  end();
+  if (quote) throw new Error("The check has a quote that is not closed.");
+  if (commands.some((words) => !words.length) || commands.length > 4 || commands.some((words) => words.length > 33 || /^\w+=/.test(words[0]!))) throw new Error(NO_SHELL);
+  return commands.map(([command, ...args]) => ({ command: command!, args }));
+}
+const NO_SHELL = "Bunny runs the check itself, without a shell. Use one to four plain commands joined with &&, such as npm run lint && npm test. For anything else, put it in a script and name the script.";
+/** The step that changes the files last is the one the owner's check decides about; without one, the last step. */
+export function withOwnerCheck(plan: Plan, check: { command: string; args: string[] }[] | undefined): Plan {
+  if (!check?.length || !plan.steps.length) return plan;
+  const at = plan.steps.map((step) => step.access).lastIndexOf("write"), place = at < 0 ? plan.steps.length - 1 : at;
+  const same = (one: VerificationCriterion) => one.kind === "command" && check.some((mine) => mine.command === one.command && mine.args.join("\0") === one.args.join("\0"));
+  const mine = check.map((one): VerificationCriterion => ({ kind: "command", ...one, expectExit: 0, timeoutMs: 15 * 60_000 }));
+  return { ...plan, rationale: [...plan.rationale, `Bunny runs your check itself: ${check.map((one) => [one.command, ...one.args].join(" ")).join(" && ")}.`],
+    steps: plan.steps.map((step, i) => i === place ? { ...step, verification: [...step.verification.filter((one) => !same(one)), ...mine] } : step) };
+}
+
 /**
  * Chooses the smallest competent graph: deterministic intents become capability/skill steps with no
  * model; simple requests get one agent; medium requests a planner + implementer (+ deterministic test);
