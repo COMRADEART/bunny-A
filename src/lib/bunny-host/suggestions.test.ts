@@ -12,7 +12,7 @@ import { SuggestionStore, findLesson, findStatement, MOST_SUGGESTIONS } from "./
 type Body = Record<string, any>;
 async function model(reply: (asked: Body) => unknown) {
   const asked: Body[] = [];
-  const server = createServer((req, res) => { let text = ""; req.on("data", (c) => (text += c)); req.on("end", () => { asked.push(JSON.parse(text)); res.end(JSON.stringify({ message: { content: JSON.stringify(reply(asked.at(-1)!)) } })); }); });
+  const server = createServer((req, res) => { if (req.url === "/api/tags" || req.url === "/api/ps") return void res.end("{}"); let text = ""; req.on("data", (c) => (text += c)); req.on("end", () => { asked.push(JSON.parse(text)); res.end(JSON.stringify({ message: { content: JSON.stringify(reply(asked.at(-1)!)) } })); }); });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   return { asked, at: { base: `http://127.0.0.1:${(server.address() as { port: number }).port}`, model: "m", context: 4096, signal: new AbortController().signal }, close: () => { server.closeAllConnections(); server.close(); } };
 }

@@ -66,7 +66,7 @@ test("notes are sorted once, and again when the categories change", () => {
 test("the local model may only answer with a category or none", async () => {
   const asked: Record<string, any>[] = [];
   let said = '{"field":"3D"}';
-  const server = createServer((req, res) => { let text = ""; req.on("data", (c) => (text += c)); req.on("end", () => { asked.push(JSON.parse(text)); res.end(JSON.stringify({ message: { content: said } })); }); });
+  const server = createServer((req, res) => { if (req.url === "/api/tags" || req.url === "/api/ps") return void res.end("{}"); let text = ""; req.on("data", (c) => (text += c)); req.on("end", () => { asked.push(JSON.parse(text)); res.end(JSON.stringify({ message: { content: said } })); }); });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const categories = [{ id: "1", name: "3D", about: "models", slot: null }, { id: "2", name: "Shop", about: "", slot: null }];
   const ask = (more: object = {}) => chooseCategory({ text: "model a lighthouse", before: null, categories, base: `http://127.0.0.1:${(server.address() as { port: number }).port}`, model: "m", context: 4096, signal: new AbortController().signal, ...more });

@@ -151,7 +151,7 @@ test("the owner can leave out parts before the start, but not all of them", () =
 test("the question is split by the model on this computer; without a usable reply it stays whole", async () => {
   const said: unknown[] = [];
   const asked: string[] = [];
-  const server = createServer((req, res) => { let text = ""; req.on("data", (part) => (text += part)); req.on("end", () => { asked.push(JSON.parse(text).messages.at(-1).content); res.end(JSON.stringify({ message: { content: JSON.stringify(said.shift()) } })); }); });
+  const server = createServer((req, res) => { if (req.url === "/api/tags" || req.url === "/api/ps") return void res.end("{}"); let text = ""; req.on("data", (part) => (text += part)); req.on("end", () => { asked.push(JSON.parse(text).messages.at(-1).content); res.end(JSON.stringify({ message: { content: JSON.stringify(said.shift()) } })); }); });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const at = { base: `http://127.0.0.1:${(server.address() as { port: number }).port}`, model: "small:7b", context: null, signal: AbortSignal.timeout(10_000) };
   const split = (reply: unknown, before: { owner: string; bunny: string } | null = null) => { said.push(reply); return splitQuestion({ ...at, question: "Compare A and B", before }); };

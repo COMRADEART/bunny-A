@@ -61,7 +61,8 @@ export async function selectOllamaModel(input: {
 
 /**
  * The context window to ask for, in tokens: the one a loaded model already has (another size would reload it), otherwise
- * what this computer can hold, never more than the model supports. Null when Ollama cannot say.
+ * what this computer can hold, never more than the model supports. Ollama's engine for Apple computers ("mlx") reads longer
+ * conversations than it was opened for, without loading again. Null when Ollama cannot say.
  */
 export async function localContextTokens(base: string, model: string, signal: AbortSignal): Promise<number | null> {
   const get = async (asked: (signal: AbortSignal) => Promise<Response>) => {
@@ -69,11 +70,11 @@ export async function localContextTokens(base: string, model: string, signal: Ab
     return response.ok ? ((await response.json()) as Record<string, unknown>) : {};
   };
   try {
-    const loaded = (((await get((limit) => ollamaInfo(base, "/api/ps", limit))).models ?? []) as { name?: string; context_length?: number }[]).find((entry) => entry.name === model || entry.name === `${model}:latest`);
-    if (loaded?.context_length) return loaded.context_length;
+    const loaded = (((await get((limit) => ollamaInfo(base, "/api/ps", limit))).models ?? []) as { name?: string; context_length?: number; runner?: string }[]).find((entry) => entry.name === model || entry.name === `${model}:latest`);
+    if (loaded?.context_length && loaded.runner !== "mlx") return loaded.context_length;
     const info = ((await get((limit) => ollamaShow(base, model, limit))).model_info ?? {}) as Record<string, unknown>;
     const most = Object.entries(info).find(([key]) => key.endsWith(".context_length"))?.[1];
-    return typeof most === "number" && most > 0 ? Math.min(most, totalmem() < 24 * 2 ** 30 ? 8_192 : 32_768) : null;
+    return typeof most === "number" && most > 0 ? Math.min(most, Math.max(loaded?.context_length ?? 0, totalmem() < 24 * 2 ** 30 ? 8_192 : 32_768)) : loaded?.context_length ?? null;
   } catch { signal.throwIfAborted(); return null; }
 }
 
