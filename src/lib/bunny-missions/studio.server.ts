@@ -1,3 +1,4 @@
+import { classifyRequirements } from "../orch/router-requirements.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { MissionManager } from "./manager.server.ts";
@@ -87,12 +88,17 @@ function papers(root: string, goal: string, taken: string[]): string {
   for (let n = 1; ; n++) { const path = `docs/studio/${name}${n > 1 ? `-${n}` : ""}`; if (!taken.includes(path) && !existsSync(join(root, path))) return path; }
 }
 
+/** Bunny keeps work on this computer when its words ask for that. The AIs on this computer only answer; they cannot build. So the owner hears it before a plan is made. */
+const staysHere = (text: string) => classifyRequirements({ prompt: text }).privacy_requirement === "local_only";
+
 /** The steps of a Mission for this goal, as `mission.create` takes them. */
 export function studioSteps(data: string, goal: string, kind: StudioKind, root: string, check: string, taken: string[] = []): { folder: string; steps: { [key: string]: JsonValue }[] } {
   if (!goal.trim() || goal.length > GOAL_CHARS) throw new Error(`Say what to make, in at most ${GOAL_CHARS.toLocaleString("en-US")} characters.`);
+  if (staysHere(goal)) throw new Error("Bunny reads this goal as: nothing may leave this computer. The studio works with Claude or Codex, which do send it out. When you only describe what you want made, say it in other words, for example \"works offline\" for \"without internet\", and leave out words such as password.");
   const folder = papers(root, goal, taken), commands = ownerCheck(check);
   return { folder, steps: RECIPES[kind].map((part) => {
     const skill = studioSkill(data, part.skill);
+    if (staysHere(`${skill.name}\n${skill.text}`)) throw new Error(`Bunny reads the skill "${skill.name}" as: nothing may leave this computer. Then no agent of the studio could work by it. Say it in other words, without for example "password" or "no internet".`);
     return {
       role: skill.agent, access: skill.access, dependsOn: part.after, timeoutMs: part.minutes * 60_000, ...(part.unlike ? { independentOf: part.unlike } : {}),
       objective: `${skill.name} for: ${goal.trim()}\n\nBRIEF.md and DESIGN.md of this work are in the folder ${folder}. The check that Bunny runs after building and repairing: ${check}\n\nWork by this skill:\n${skill.text}`,

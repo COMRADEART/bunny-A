@@ -210,6 +210,8 @@ wrote, and opens the private copy in Finder while the work lies there.
   same AI did both. With Claude, Quality only reads the files and does not start the game or program itself.
 - **When it is cut off,** for example by a restart, **Try again** goes on from the files in the private copy. An approval lasts two hours at
   most; work that takes longer asks you before each further step.
+- **Privacy.** The studio works with Claude or Codex. When a goal or a changed skill sounds as if nothing may leave this computer, for example
+  "without internet" or "password", no plan is made, and Bunny says why. For a game that needs no connection, write "works offline".
 - **Papers.** Brief and design go into a new folder below `docs/studio` for each plan, so your own documents stay as they are.
 - **Skills** are the texts the agents work by. Read or change them on the same page; **Back to Bunny's text** undoes your change. Which
   agent uses a skill, and whether it may change files, stays fixed. A change counts from the next plan on.

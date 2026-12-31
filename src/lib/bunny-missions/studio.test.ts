@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { classifyRequirements } from "../orch/router-requirements.ts";
 import { explicitPlan } from "./planner.server.ts";
 import { DEFAULT_CONFIG } from "./store.server.ts";
 import { GOAL_CHARS, kindOf, readSkill, resetSkill, saveSkill, SKILL_CHARS, SKILL_IDS, studioCheck, studioSkill, studioSkills, studioSteps, verdictOf } from "./studio.server.ts";
@@ -65,4 +66,14 @@ test("the check is npm test only where that can be, and each plan has papers of 
 
 test("only a last line that is nothing but the result decides", () => {
   for (const [report, verdict] of [["fine\nRESULT: PASS", "PASS"], ["**RESULT: FAIL**\n\n", "FAIL"], ["`result: pass`.", "PASS"], ["RESULT: PASS\nbut one thing blocks", "NONE"], ["RESULT: PASS or RESULT: FAIL", "NONE"], ["", "NONE"], ["RESULT: FAIL\nRESULT: PASS", "NONE"], ["RESULT: FAIL\nThe line must be:\n**RESULT: PASS**", "NONE"], ["> RESULT: PASS", "NONE"], ["RESULT: PASS\nRESULT: PASS", "PASS"]] as const) assert.equal(verdictOf(report), verdict, report);
+});
+
+test("no step of a plan sounds private by Bunny's own words, and a goal that does is said at once", () => {
+  const dir = mkdtempSync(join(tmpdir(), "bunny-studio-private-"));
+  try {
+    for (const [kind, goal] of [["game", "A small browser game that works offline"], ["software", "A page that lists my books"]] as const)
+      for (const step of studioSteps(dir, goal, kind, dir, "npm test").steps) assert.notEqual(classifyRequirements({ prompt: String(step.objective) }).privacy_requirement, "local_only", `${kind}: ${String(step.objective).slice(0, 60)}`);
+    for (const goal of ["A game, playable without internet", "A tool for my notes. Do not upload them"]) assert.throws(() => studioSteps(dir, goal, "game", dir, "npm test"), /nothing may leave this computer/);
+    const own = studioSkills(dir).find((one) => one.id === "test")!; saveSkill(dir, "test", `${own.file}\n- No password is in a file.\n`); assert.throws(() => studioSteps(dir, "A game", "game", dir, "npm test"), /the skill .* nothing may leave/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

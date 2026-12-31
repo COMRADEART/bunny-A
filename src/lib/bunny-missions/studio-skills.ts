@@ -105,7 +105,7 @@ does: Builds the design, with tests.
 
 ## Check before you finish
 - Run all tests; they pass.
-- No password, key or private address is in a file.
+- No login data and no personal address is in a file.
 `,
   "test": `---
 name: Test it
