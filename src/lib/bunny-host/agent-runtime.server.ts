@@ -117,7 +117,7 @@ export class AgentRuntime {
   }
 
   // ── commands (§7/§11/§12) ─────────────────────────────────────────────────
-  create(input: { objective?: unknown; name?: unknown; title?: unknown; mode?: unknown; projectId?: unknown; steps?: unknown; localOnly?: unknown; providers?: unknown ;
+  create(input: { objective?: unknown; name?: unknown; title?: unknown; mode?: unknown; projectId?: unknown; steps?: unknown; check?: unknown; localOnly?: unknown; providers?: unknown ;
       modelSelection?: import("./ma4/selection.ts").ModelSelection;
     }, actor: string,
   ): AgentSnapshot {
@@ -138,6 +138,7 @@ export class AgentRuntime {
       mode: input.mode === "fast" ? "fast" : "balanced",
       projectId: input.projectId == null ? null : String(input.projectId),
       steps: input.steps,
+      ...(input.check === undefined ? {} : { check: input.check as string }),
       modelSelection: input.modelSelection,
       localOnly: input.localOnly === true,
       providers: Array.isArray(input.providers)
@@ -399,6 +400,7 @@ export class AgentRuntime {
   createTeam(input: { objective: string; name?: unknown; title?: unknown; projectId?: unknown; team: unknown }, actor: string): AgentSnapshot {
     const team = input.team;
     if (!team || typeof team !== "object" || Array.isArray(team)) throw new CommandRefusedError("A team needs its requirements object.");
+    if ((input as { check?: unknown }).check !== undefined) throw new CommandRefusedError("A team checks its work against its requirements; a check command does not apply to it.");
     const spec = team as { requirements?: unknown; outputDir?: unknown; limits?: unknown };
     if (this.store.countActive() + 2 > AGENT_LIMITS.maxActiveAgents) throw new CommandRefusedError(`Only ${AGENT_LIMITS.maxActiveAgents} agents may be active at once; a team needs at least 2.`);
     const now = Date.now();

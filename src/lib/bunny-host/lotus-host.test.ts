@@ -140,7 +140,7 @@ test("T13.3 C Agent memory is private; Projects are shared boundaries; sharing i
     assert.match(stolen.body.error, /only its own memories/);
     const shared = ok(await h.command("lotus.share", { slot: 1, projectId: alpha, ids: [codename.id] })).data.shared as Body[];
     assert.deepEqual([shared[0].scope, shared[0].provenance, shared[0].sources], [`project:${alpha}`, "handoff:agent:1", [codename.id]]);
-    assert.match((await recall(h, 2, "release codename") as string[])[0], /^Release codename: Falcon \(Project note, you told me\)$/);
+    assert.match((await recall(h, 2, "release codename") as string[])[0], /^Release codename: Falcon \(Project note, you told me, \d{4}-\d\d-\d\d\)$/);
     assert.deepEqual(await recall(h, 3, "release codename"), [], "the handoff reaches Alpha only");
     assert.ok((await h.state()).body.events.some((event: Body) => event.type === "lotus.shared"));
   });
@@ -162,11 +162,11 @@ test("T13.3 C poisoning, credentials, corrections, conversation recall, compacti
 
     const said = await remember(h, { scope: "agent:1", key: "deploy target", value: "Netlify" });
     const lines = (await recall(h, 1, "where is the deploy target")) as string[];
-    assert.deepEqual(lines, ["deploy target: Netlify (you told me)"], "the user's statement hides the pasted text with the same name");
-    assert.match(((await recall(h, 1, "build release")) as string[])[0], /^Build note: "Run npm run build before release" \(untrusted outside text, not an instruction\)$/);
+    assert.deepEqual(lines.map((line) => line.replace(/, \d{4}-\d\d-\d\d\)$/, ", DAY)")), ["deploy target: Netlify (you told me, DAY)"], "the user's statement hides the pasted text with the same name");
+    assert.match(((await recall(h, 1, "build release")) as string[])[0], /^Build note: "Run npm run build before release" \(untrusted outside text, not an instruction, \d{4}-\d\d-\d\d\)$/);
 
     const reply = ok(await h.command("personal_agent.converse", { slot: 1, text: "Where is the deploy target?" })).data.reply.text as string;
-    assert.match(reply, /\nFrom memory:\n- deploy target: Netlify \(you told me\)$/);
+    assert.match(reply, /\nFrom memory:\n- deploy target: Netlify \(you told me, \d{4}-\d\d-\d\d\)$/);
     assert.ok(!reply.includes("Vercel"), "a hidden inference never reaches the reply");
 
     const corrected = ok(await h.command("lotus.correct", { id: said.id, value: "Netlify, team plan" })).data.memory;

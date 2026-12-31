@@ -76,7 +76,7 @@ import type { JsonValue } from "../bunny-missions/types.ts";
 import { PersonalAgentContextStore } from "./personal-agent-context.server.ts";
 import { PERSONAL_AGENT_CONTEXT_SCHEMA, answerFromOwnFacts, cleanTurn, parseIdentity, parseSlot, personalAgentName, validateProfile, type ConversationTurn } from "./personal-agent-context.ts";
 import { LotusStore } from "./lotus.server.ts";
-import { noteFrom, parseLayer, parseScope, rank, render, withoutOverruled, type LotusMemory, type LotusScope } from "./lotus.ts";
+import { KEPT_REPORT, noteFrom, parseLayer, parseScope, rank, render, withoutOverruled, type LotusMemory, type LotusScope } from "./lotus.ts";
 import { localEmbed, memoryBlock, SharedMemory, withMemory } from "./shared-memory.server.ts";
 import { driveForDevice, type DeviceDrive } from "./device-skydrive.ts";
 import { SkyDriveError, SKYDRIVE_MAX_FILE_BYTES, SkyDriveVault, skyDriveRootFor } from "./skydrive.server.ts";
@@ -3047,7 +3047,7 @@ async function openHost(
             const now = Date.now();
             const shared = refused(() =>
               lotus.writeAll(
-                chosen.map((memory) => ({ scope: `project:${projectId}`, layer: memory.layer, key: memory.key, value: memory.value, trust: memory.trust, provenance: `handoff:agent:${slot}`, sources: [memory.id] })),
+                chosen.map((memory) => ({ scope: `project:${projectId}`, layer: memory.layer, key: memory.key, value: memory.value, trust: memory.trust, provenance: `handoff:agent:${slot}`, saidAt: memory.saidAt ?? memory.updatedAt, sources: [memory.id] })),
                 now,
               ),
             ).map((row) => row.memory);
@@ -3489,7 +3489,7 @@ async function openHost(
             const one = refused(() => suggestions.require(String(data.id ?? "").slice(0, 100)));
             if (input.action === "suggestion.keep") {
               const { key, value } = one.about ? { key: one.about, value: one.text } : noteFrom(one.text);
-              const { memory } = refused(() => lotus.write({ scope: "shared", layer: "central", key: key.slice(0, 120), value, trust: "user", provenance: "user:kept-suggestion", ...(one.localOnly ? { localOnly: true } : {}) }, Date.now()));
+              const { memory } = refused(() => lotus.write({ scope: "shared", layer: "central", key: key.slice(0, 120), value, trust: "user", provenance: one.missionId ? `${KEPT_REPORT}${one.missionId}` : "user:kept-suggestion", ...(one.localOnly ? { localOnly: true } : {}) }, Date.now()));
               const category = one.missionId ? categories.ofMission(one.missionId) : null;
               if (category) categories.file(memory.id, category.id, true);
               sharedMemory.later(); sortNotes();

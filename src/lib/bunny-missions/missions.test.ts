@@ -15,7 +15,7 @@ import { MissionManager } from "./manager.server.ts";
 import { MissionStore } from "./store.server.ts";
 import { blockedBy, canMissionTransition, canStepTransition, assertMissionTransition, holdsPlace, missionProgress, readySteps, retryVerdict, validateGraph, classifyTaskFailure } from "./machine.ts";
 import { decide, envelopeFrom, scopeFor, scopeViolation, taskViolation } from "./authorization.server.ts";
-import { deterministicPlan, explicitPlan, planMission } from "./planner.server.ts";
+import { deterministicPlan, explicitPlan, ownerCheck, planMission, withOwnerCheck } from "./planner.server.ts";
 import { DEFAULT_CONFIG, redact } from "./store.server.ts";
 import { WorkspaceCoordinator } from "./workspace.server.ts";
 import { agentPrompt } from "./context.ts";
@@ -1350,4 +1350,66 @@ test("local-only work that must open files is refused before a mission is saved,
     assert.equal(env.missions.create({ ...build, localOnly: false }).state, "waiting_for_approval");
     assert.equal(env.missions.create({ objective: "Summarize", mode: "fast", origin: "workstation", localOnly: true, steps: [model("Writer", "Summarize hello")] }).state, "waiting_for_approval", "text-only local work is still fine");
   } finally { await env.cleanup(); }
+});
+
+test("the owner's check is read as plain commands; what needs a shell is refused, not guessed", () => {
+  assert.deepEqual(ownerCheck(`npm run lint && node -e "a b" 'c d'`), [{ command: "npm", args: ["run", "lint"] }, { command: "node", args: ["-e", "a b", "c d"] }]);
+  for (const line of ["", "npm test | tail", "npm test; rm x", "echo $HOME", "npm test &", "a && ", "FOO=1 npm test", "ls *.ts", "echo `id`", 'echo "$(id)"', "a\nb", "a && b && c && d && e", "cd app && npm test", "/usr/bin/cd app", "ulimit -n 9 && npm test"]) assert.throws(() => ownerCheck(line), Error, line);
+  assert.throws(() => ownerCheck('echo "open'), /not closed/);
+  assert.equal(ownerCheck("scripts/hash && ./tools/wait").length, 2, "a script of the project may have such a name");
+});
+
+test("Bunny runs the owner's check itself, and work that fails it is not completed", async () => {
+  for (const passes of [true, false]) {
+    const env = await setup({ providers: ["claude"] });
+    try {
+      const check = `node -e "process.exit(${passes ? 0 : 3})"`, made = env.missions.create({ objective: "Fix the spelling in hello.txt", mode: "fast", origin: "workstation", check });
+      const step = env.missions.store.steps(made.id).filter((one) => one.verification.some((check) => check.kind === "command")).at(-1)!;
+      assert.deepEqual(step.verification.filter((one) => one.kind === "command"), [{ kind: "command", command: "node", args: ["-e", `process.exit(${passes ? 0 : 3})`], expectExit: 0, timeoutMs: 900_000 }]);
+      assert.match(env.missions.mission(made.id).planning.rationale.join(" "), /runs your check itself: node -e/);
+      env.missions.approve(made.id, "workstation");
+      for (let i = 0; i < 400 && !["completed", "failed", "waiting_for_user"].includes(env.missions.mission(made.id).state); i++) { env.launched.splice(0).forEach((run) => run.finish({ ok: true, output: "All done, the check passes." })); await new Promise((done) => setTimeout(done, 25)); }
+      const end = env.missions.mission(made.id), last = env.missions.store.step(step.id);
+      if (passes) assert.deepEqual([end.state, last.result?.verified], ["completed", true]);
+      else { assert.notEqual(end.state, "completed"); assert.match(JSON.stringify([end.failure, last]), /exit 3/); }
+    } finally { await env.cleanup(); }
+  }
+});
+
+test("a check that cannot run stops the Mission before it is made; a phone cannot set one; a new plan keeps it", async () => {
+  const env = await setup({ providers: ["claude"] });
+  try {
+    const work = { objective: "Fix the spelling in hello.txt", mode: "fast" };
+    assert.throws(() => env.missions.create({ ...work, mode: "fast", origin: "workstation", check: "no-such-program-here" }), /finds no program called "no-such-program-here"/);
+    await assert.rejects(missionCommand(env.missions, "mission.create", { ...work, check: "node -v" }, { local: false, actor: "device:x" }), /requires workstation access/);
+    const { mission } = await missionCommand(env.missions, "mission.create", { ...work, check: "node -v" }, { local: true, actor: "workstation" }) as { mission: { id: string } };
+    await env.missions.replan(mission.id, "workstation");
+    assert.ok(env.missions.store.steps(mission.id).some((step) => step.verification.some((one) => one.kind === "command" && one.args[0] === "-v")));
+  } finally { await env.cleanup(); }
+});
+
+test("the owner's && stops at the first failure, and a check that can never run is refused before the work", async () => {
+  const env = await setup({ providers: ["claude"] });
+  try {
+    const mark = join(env.root, "mark.txt"), work = { objective: "Fix the spelling in hello.txt", mode: "fast" as const, origin: "workstation" };
+    writeFileSync(join(env.root, "check.mjs"), "");
+    writeFileSync(join(env.root, "present.sh"), "exit 4\n");
+    for (const check of ["./check.mjs", "tools/check.cmd", "./present.sh"]) assert.throws(() => env.missions.create({ ...work, check }), process.platform === "win32" && check.endsWith(".sh") ? /finds no program/ : /cannot start/);
+    assert.throws(() => env.missions.create({ ...work, check: 5 as never }), /must be text/);
+    const made = env.missions.create({ ...work, check: `sh present.sh && node -e "require('fs').writeFileSync('mark.txt','x')"` });
+    env.missions.approve(made.id, "workstation");
+    for (let i = 0; i < 400 && !["completed", "failed", "waiting_for_user"].includes(env.missions.mission(made.id).state); i++) { env.launched.splice(0).forEach((run) => run.finish({ ok: true, output: "Done." })); await new Promise((done) => setTimeout(done, 25)); }
+    assert.notEqual(env.missions.mission(made.id).state, "completed");
+    assert.equal(existsSync(mark), false, "the second command did not run");
+    assert.match(JSON.stringify(env.missions.store.steps(made.id)), /not run, because the check before it failed/);
+    assert.match(env.missions.store.steps(made.id).map((step) => step.attempts.map((one) => JSON.stringify(one)).join()).join() + JSON.stringify(env.missions.mission(made.id).failure), /sh present\.sh: exit 4/, "the failure names the command that failed");
+  } finally { await env.cleanup(); }
+});
+
+test("in a plan of the owner's own the check comes after every change, whatever the order of the list", () => {
+  const step = (key: string, access: "read" | "write", dependsOn: string[] = []) => ({ key, access, dependsOn, verification: [], executor: { kind: "model" } });
+  const file = { ...step("file", "read"), executor: { kind: "capability", action: "filesystem.write", params: {} } };
+  const plan = { complexity: "medium", rationale: [], steps: [step("late", "write", ["early"]), step("early", "write"), file, step("look", "read", ["late"])] } as unknown as Parameters<typeof withOwnerCheck>[0];
+  const checked = withOwnerCheck(plan, [{ command: "npm", args: ["test"] }]).steps.filter((one) => one.verification.length);
+  assert.deepEqual(checked.map((one) => [one.key, one.dependsOn]), [["file", ["late", "early"]]]);
 });

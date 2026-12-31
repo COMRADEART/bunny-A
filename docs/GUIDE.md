@@ -65,7 +65,7 @@ In every mode Bunny still asks when a website moved on to another one by itself,
 - **`Auto`** (default) — Just type. Bunny answers a question, offers to look it up on the web when it needs sources (see [Research](#research-answers-with-checked-sources)), or prepares work as a **Mission**, which starts as [How work is approved](#how-work-is-approved-menu-next-to-local-only) says. Simple requests use local rules. A model on this Mac handles ambiguous requests when available. Use **Research**, **Make it a Mission** or **Just answer** under the latest reply or pending proposal. A correction keeps your original project and attachments. Research uses the question without attaching your files. If Local only was on for the original request or is on now, the correction stays local. To allow web research for a previously local question, start a fresh request with Local only off. A follow-up such as "make it blue" takes your last question and its answer along, and the card says so.
 - **`Ask`** — Fast multi-turn local streaming answers with rich Markdown, headings, lists, and syntax code blocks (each code block has **Copy** and **Save to SkyDrive** buttons).
 - **`Plan`** — Generates a structured architecture & step-by-step plan (`Goal`, `Architecture & Files`, `Step-by-Step Plan`, `Verification & Risks`) without touching files. When finished, click **Turn Plan into Mission** or **Save Plan to SkyDrive**.
-- **`Build`** — Drafts a structured autonomous **Mission** targeting a registered project. Expand **Task Spec** to add **Acceptance Criteria** and a **Verify Command** (e.g., `npm test`). An inline live Mission card appears directly in Chat.
+- **`Build`** — Drafts a structured autonomous **Mission** targeting a registered project. Expand **Task Spec** to add **Acceptance Criteria** and a **Verify Command** (e.g., `npm test`). On the Mac, Bunny runs that command itself after the last change to the files, and the Mission is not completed before it passes. It takes one to four plain commands joined with `&&` and stops at the first that fails. It runs in the project's folder and without a shell, so `cd` does not work: write `npm --prefix app test`, or name a script. In the Windows app the command is only a line in the text for the agent so far. An inline live Mission card appears directly in Chat.
 - **`SkyDive`** — Launches a 4-altitude research swarm directly from Chat and embeds a live altitude card.
 
 ### Commands
@@ -200,7 +200,7 @@ Ask in **Auto** for something that needs sources ("Compare SQLite and PouchDB fo
 1. **A card shows the parts.** A model on this Mac splits the question, up to four parts. Untick a part you do not need: each one uses some of your Claude allowance. Nothing is looked up yet.
 2. **Search the web** starts it. One Claude run for each part, all at the same time. These runs can search and read web pages and do nothing else: no files, no commands, no memory, none of your projects.
 3. **Bunny checks every quote itself.** It opens each page in its own browser and looks for the quoted words. No model decides that. You see the whole sentence from the page, not only the part that was quoted. On a Mac it reads PDFs too. Some websites do not let programs read them (many newspapers, for example): Bunny does not get around that, and lists those quotes as not checked.
-4. **The answer.** One more Claude run, without web access, writes it from the checked quotes only. Every statement has the number of its source, or says that it has none. What could not be checked is listed at the end with the reason.
+4. **The answer.** One more Claude run, without web access, writes it from the checked quotes only. Every statement has the number of its source, or says that it has none. What could not be checked is listed at the end with the reason, and so is every part of your question for which nothing was found.
 
 **Just answer** skips the search: the answer then comes from the model's memory. **Stop** ends everything at once. One research runs at a time, for at most ten minutes.
 
@@ -321,7 +321,7 @@ Measured on an Apple M6 with 32 GB. Test your own with `/models`.
 | Chat and looking at the screen | `qwen3.5:9b` | about 0.5–2 s for an answer, 3.8 s for a picture |
 | Writing code and reviewing, in Goals | `inkling-2-mini` | 88 of 100 for code, 100 for review |
 | Planning, in Goals | `nemotron-3.5-bolt:e4b` | best at planning in the same test |
-| Long texts | `qwen3:30b-a3b` | about 4.4 tokens a second |
+| Long texts | `qwen3:30b-a3b` | about 46 tokens a second |
 | Search in your memory | `nomic-embed-text` | never offered for chat |
 
 A local model may take its time: an answer stops only after 2 minutes in which the model sends nothing, or after 15 minutes in all. Bunny runs one local answer at a time, and waiting for the one before counts as well: a second question may stop after 2 minutes and has to be sent again.
@@ -329,7 +329,7 @@ A local model may take its time: an answer stops only after 2 minutes in which t
 --- | :--- | :--- |
 | **Daily Chat, Code & Live Skydive Vision** | **`qwen3.5:9b`** (default) | ~0.5–2 s chat · ~3.8 s vision |
 | **Deeper Visual Analysis & Reasoning** | **`inkling-2-mini:latest`** | ~8.5 s vision · ~6.9 tok/s |
-| **Heavy Text / Code MoE** | **`qwen3:30b-a3b`** | ~7.6 s cold · ~4.4 tok/s |
+| **Heavy Text / Code MoE** | **`qwen3:30b-a3b`** | ~7.6 s cold · ~46 tok/s |
 | **Local Embeddings** | **`nomic-embed-text:latest`** | 768d in ~326 ms (auto-guarded from Chat) |
 
 ---

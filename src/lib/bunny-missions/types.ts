@@ -423,6 +423,8 @@ export type Mission = {
   modelSelection?: import("../bunny-host/ma4/selection.ts").ModelSelection;
   /** M-A-3 T9R-F01: the paired device that started or resumed this Mission (its changes are reviewed as such). */
   deviceDriven?: string;
+  /** The commands the owner gave as the check of this work. Bunny runs them itself; the work is not finished before they pass. */
+  ownerCheck?: { command: string; args: string[] }[];
   /** M-A-3 T11: present on a multi-Agent Team Mission. */
   team?: MissionTeam;
   id: string;
