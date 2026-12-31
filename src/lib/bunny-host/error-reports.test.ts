@@ -597,7 +597,7 @@ test("a Host tells a failed command once, lets the owner mark it as fixed, and t
     const pause = reports.find((one) => one.where === "pause")!;
     assert.deepEqual([pause.kind, pause.what, pause.count, pause.status], ["command_failed", "Pausing a task", 2, "open"]);
     assert.match(pause.why, /Pause and resume are not supported/);
-    assert.match(pause.stack!, /^at .*src\/lib\/bunny-host\/http\.server\.ts:\d+:\d+/);
+    assert.match(pause.stack!, /^at .*src\/lib\/bunny-host\/features\/tasks\.server\.ts:\d+:\d+/);
     assert.deepEqual([reports.find((one) => one !== pause)!.where, reports.find((one) => one !== pause)!.what], ["http-command", "A command"]);
     assert.deepEqual((await news()).sort(), ["A command", "Pausing a task"]);
 

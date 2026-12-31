@@ -72,3 +72,6 @@ npm run build            # web build (CI runs this)
    count. The same test fails when another file talks to Ollama itself.
 9. **Programs start behind the fence:** on a Mac, a program that runs project code or an agent goes through `sandboxed()` in
    `src/lib/bunny-host/mac-sandbox.server.ts`. Its tests try the forbidden things for real; add one for each rule you change.
+10. **The Host by feature:** `src/lib/bunny-host/http.server.ts` starts and stops the Host and checks each request. What a feature
+   does, and the commands it answers, is one file in `src/lib/bunny-host/features/`. A feature reaches another only through
+   the `Host` type in `host.server.ts`; two features that answer the same command stop the start.

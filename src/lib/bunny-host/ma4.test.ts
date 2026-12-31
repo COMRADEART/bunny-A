@@ -25,7 +25,8 @@ import { applySelection, ownerDirective } from "./ma4/selection.ts";
 import { analyzeModelTask } from "./ma4/analyzer.ts";
 import { MissionManager } from "../bunny-missions/manager.server.ts";
 import { planMission } from "../bunny-missions/planner.server.ts";
-import { startHost, validateConstraints } from "./http.server.ts";
+import { startHost } from "./http.server.ts";
+import { validateConstraints } from "./http-io.server.ts";
 
 const MODEL = "fixture/code:free", KEY = "sk-or-v1-MA4_FIXTURE_ONLY_0123456789";
 const CONFIG = { ...DEFAULT_CONFIGURATION, enabled: true, models: [MODEL], upstreams: ["fixture"], evaluationsAllowed: true };

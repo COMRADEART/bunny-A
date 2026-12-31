@@ -6,7 +6,7 @@ import { analyzeModelTask } from "./ma4/analyzer.ts";
 import { applyRoutingMode, approvalExclusion, importApproval, reliabilityPoints, wilsonLower, type IssuedApproval } from "./ma4/hybrid.ts";
 import { IntelligenceStore } from "./ma4/store.server.ts";
 import { HostDatabase } from "./persistence.server.ts";
-import { validateConstraints } from "./http.server.ts";
+import { validateConstraints } from "./http-io.server.ts";
 import type { ModelCapabilityRecord } from "./model-capability.server.ts";
 import type { ProviderId, ProviderLive, TaskConstraints } from "../orch/types.ts";
 

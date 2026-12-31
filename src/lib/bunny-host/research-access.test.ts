@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import test from "node:test";
 import { type ClaudeAdapter, claudeLaunchArgs, defaultAdapters } from "./adapters.server.ts";
-import { validateSubmit } from "./http.server.ts";
+import { validateSubmit } from "./http-io.server.ts";
 import { hostWithModels } from "./host-with-models.fixture.ts";
 import type { OrchTask } from "../orch/types.ts";
 

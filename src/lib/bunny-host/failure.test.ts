@@ -17,7 +17,8 @@ import {
 import { HostDatabase } from "./persistence.server.ts";
 import { TaskManager } from "./manager.server.ts";
 import { providerBase, spawnSession } from "./adapters.server.ts";
-import { streamSse, startHost } from "./http.server.ts";
+import { startHost } from "./http.server.ts";
+import { streamSse } from "./http-io.server.ts";
 import type { AdapterResult, ProviderAdapter } from "./contracts.ts";
 import { MissionManager } from "../bunny-missions/manager.server.ts";
 import { BrowserCapability } from "../bunny-missions/capabilities/browser.server.ts";
