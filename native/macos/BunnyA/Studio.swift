@@ -7,7 +7,7 @@ struct StudioScreen: View {
 
     private static let agents: [(name: String, icon: String, does: String)] = [
         ("Lead", "flag.fill", "Writes the brief"), ("Game", "gamecontroller.fill", "Designs and builds games"),
-        ("Software", "hammer.fill", "Designs, builds and repairs"), ("Quality", "checkmark.seal.fill", "Tests, and changes nothing"),
+        ("Software", "hammer.fill", "Designs, builds and repairs"), ("Quality", "checkmark.seal.fill", "Checks, and changes nothing"),
     ]
     private var goal: String { store.studioGoal.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -51,6 +51,13 @@ struct StudioScreen: View {
                         .buttonStyle(GlassPrimaryButtonStyle())
                         .disabled(!ready)
                 }
+                HStack(spacing: 8) {
+                    Text("Check").font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted)
+                    TextField("How the tests are started. Empty: npm test", text: $store.studioCheck)
+                        .glassInputWell(verticalPadding: 5.5).frame(maxWidth: 420)
+                        .accessibilityLabel("Check that Bunny runs after building and repairing")
+                    Spacer()
+                }
                 Text(store.projects.isEmpty ? "There is no project yet. Add a folder under Projects first." : "Nothing runs before you approve the plan.")
                     .font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted)
                 if let problem = store.studioProblem { warning(problem) }
@@ -79,20 +86,47 @@ struct StudioScreen: View {
 
     // MARK: Its work
 
-    private func work(_ mission: [String: Any]) -> some View {
+    @ViewBuilder private func work(_ mission: [String: Any]) -> some View {
+        let id = jsonStr(mission, "id"), studio = jsonDict(mission, "studio") ?? [:], verdict = jsonStr(studio, "verdict"), report = store.studioReport
         VStack(alignment: .leading, spacing: 6) {
-            InlineMissionCard(missionId: jsonStr(mission, "id"), store: store)
+            InlineMissionCard(missionId: id, store: store)
             HStack(spacing: 6) {
-                ForEach(Array(jsonArray(mission, "steps").enumerated()), id: \.offset) { _, step in
-                    let state = jsonStr(step, "state")
-                    Text(jsonStr(step, "role")).font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(state == "completed" ? BunnyPalette.positive : state == "failed" ? BunnyPalette.negative : state == "running" ? BunnyPalette.glow : BunnyPalette.muted)
-                        .padding(.horizontal, 8).padding(.vertical, 3).background(BunnyPalette.elevated.opacity(0.6)).clipShape(Capsule())
-                        .accessibilityValue(state.replacingOccurrences(of: "_", with: " "))
-                        .help(state.replacingOccurrences(of: "_", with: " "))
+                ForEach(Array(jsonArray(mission, "steps").enumerated()), id: \.offset) { _, step in chip(step) }
+                Spacer()
+                if !verdict.isEmpty {
+                    let (words, color) = Self.verdict(verdict)
+                    Text(words).font(.system(size: 12, weight: .bold)).foregroundColor(color)
+                    Button(report?.id == id ? "Close report" : "Read the report") { Task { await store.openStudioReport(report?.id == id ? nil : id) } }
+                        .buttonStyle(GlassSecondaryButtonStyle()).controlSize(.small)
+                }
+            }
+            if jsonBool(studio, "sameAi") { Text("The same AI built and checked this, because no other one was free.").font(.system(size: 11.5)).foregroundColor(BunnyPalette.warning) }
+            if let report, report.id == id {
+                if let problem = report.problem { warning(problem) }
+                ForEach(Array(report.texts.enumerated()), id: \.offset) { index, text in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(index == report.texts.count - 1 && index > 0 ? "Final check" : "Test report").font(.system(size: 12, weight: .semibold)).foregroundColor(BunnyPalette.text)
+                        Text(text).font(.system(size: 12)).foregroundColor(BunnyPalette.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(10).frame(maxWidth: .infinity, alignment: .leading).background(BunnyPalette.field.opacity(0.9)).cornerRadius(8)
                 }
             }
         }
+    }
+    static func verdict(_ verdict: String) -> (String, Color) {
+        switch verdict {
+        case "PASS": return ("Quality: PASS", BunnyPalette.positive)
+        case "FAIL": return ("Quality: FAIL", BunnyPalette.negative)
+        default: return ("Quality: no clear result", BunnyPalette.warning)
+        }
+    }
+    private func chip(_ step: [String: Any]) -> some View {
+        let state = jsonStr(step, "state"), waits = state.hasPrefix("waiting") || state == "blocked"
+        let color = state == "completed" ? BunnyPalette.positive : state == "failed" ? BunnyPalette.negative : waits ? BunnyPalette.warning : ["running", "verifying"].contains(state) ? BunnyPalette.glow : BunnyPalette.muted
+        let words = state.replacingOccurrences(of: "_", with: " ")
+        return Text(jsonStr(step, "role") + (["completed", "pending"].contains(state) ? "" : " · " + words)).font(.system(size: 11, weight: .semibold)).foregroundColor(color)
+            .padding(.horizontal, 8).padding(.vertical, 3).background(BunnyPalette.elevated.opacity(0.6)).clipShape(Capsule())
+            .accessibilityValue(words).help(words)
     }
 
     // MARK: Skills
@@ -103,34 +137,36 @@ struct StudioScreen: View {
                 Text("Skills").font(.system(size: 14.5, weight: .bold)).foregroundColor(BunnyPalette.text)
                 Text("The texts the agents work by. A change counts from the next plan on. Which agent uses a skill, and whether it may change files, stays fixed.")
                     .font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted).fixedSize(horizontal: false, vertical: true)
+                if let problem = store.studioSkillsProblem { warning(problem) }
                 ForEach(Array(store.studioSkills.enumerated()), id: \.offset) { _, skill in row(skill) }
             }
         }
     }
 
     @ViewBuilder private func row(_ skill: [String: Any]) -> some View {
-        let id = jsonStr(skill, "id"), name = jsonStr(skill, "name"), open = store.studioOpenSkill == id, own = jsonBool(skill, "own")
+        let id = jsonStr(skill, "id"), name = jsonStr(skill, "name"), open = store.studioOpenSkill == id, own = jsonBool(skill, "own"), file = jsonStr(skill, "file"), draft = store.studioDrafts[id]
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(name + (own ? " · changed by you" : "")).font(.system(size: 12.5, weight: .semibold)).foregroundColor(BunnyPalette.text)
+                Text(name + (own ? " · changed by you" : "") + (draft != nil ? " · not saved yet" : "")).font(.system(size: 12.5, weight: .semibold)).foregroundColor(BunnyPalette.text)
                 Text("\(jsonStr(skill, "agent")) · \(jsonStr(skill, "access") == "read" ? "only reads" : "may change files") · \(jsonStr(skill, "does"))")
                     .font(.system(size: 11)).foregroundColor(BunnyPalette.muted).lineLimit(2)
             }
             Spacer()
-            Button(open ? "Close" : "Read or change") { store.openStudioSkill(open ? nil : skill) }
+            Button(open ? "Close" : "Read or change") { store.openStudioSkill(open ? nil : id) }
                 .buttonStyle(GlassSecondaryButtonStyle()).controlSize(.small)
                 .accessibilityLabel("\(open ? "Close" : "Read or change") \(name)")
         }
         if !jsonStr(skill, "problem").isEmpty { warning("No plan can be made with this skill: \(jsonStr(skill, "problem"))") }
         if open {
-            TextEditor(text: $store.studioSkillText)
+            TextEditor(text: Binding(get: { store.studioDrafts[id] ?? file }, set: { store.studioDrafts[id] = $0 == file ? nil : $0 }))
                 .font(.system(size: 12, design: .monospaced)).scrollContentBackground(.hidden)
                 .padding(8).frame(minHeight: 260)
                 .background(BunnyPalette.field.opacity(0.9)).cornerRadius(8)
                 .accessibilityLabel("Text of \(name)")
             HStack(spacing: 8) {
                 Button("Save") { Task { await store.saveStudioSkill(id) } }.buttonStyle(GlassPrimaryButtonStyle())
-                    .disabled(store.studioBusy || store.studioSkillText == jsonStr(skill, "file"))
+                    .disabled(store.studioBusy || draft == nil)
+                if draft != nil { Button("Discard my typing") { store.studioDrafts[id] = nil }.buttonStyle(GlassSecondaryButtonStyle()).disabled(store.studioBusy) }
                 if own { Button("Back to Bunny's text") { Task { await store.resetStudioSkill(id) } }.buttonStyle(GlassSecondaryButtonStyle()).disabled(store.studioBusy) }
             }
             .controlSize(.small)
@@ -140,14 +176,14 @@ struct StudioScreen: View {
 }
 
 extension AppStore {
-    var studioMissions: [[String: Any]] { missions.filter { jsonStr($0, "title").hasPrefix("Studio: ") } }
+    var studioMissions: [[String: Any]] { missions.filter { jsonDict($0, "studio") != nil } }
 
     func planStudio() async {
         let goal = studioGoal.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !goal.isEmpty, !studioProjectId.isEmpty, !studioBusy else { return }
         studioBusy = true
         defer { studioBusy = false }
-        let res = await sendCommand("studio.plan", data: ["goal": goal, "kind": studioKind, "projectId": studioProjectId])
+        let res = await sendCommand("studio.plan", data: ["goal": goal, "kind": studioKind, "projectId": studioProjectId, "check": studioCheck])
         studioProblem = res.ok ? nil : "No plan was made: \(res.error ?? "Bunny did not answer.")"
         guard res.ok else { return }
         // Somebody may have typed the next goal meanwhile.
@@ -155,26 +191,37 @@ extension AppStore {
         await refreshState()
     }
 
-    func openStudioSkill(_ skill: [String: Any]?) {
-        studioOpenSkill = skill.map { jsonStr($0, "id") }
-        studioSkillText = skill.map { jsonStr($0, "file") } ?? ""
+    func openStudioSkill(_ id: String?) {
+        studioOpenSkill = id
         studioSkillProblem = nil
+    }
+    func openStudioReport(_ id: String?) async {
+        guard let id else { studioReport = nil; return }
+        studioReport = (id, [], nil)
+        let res = await sendCommand("studio.report", data: ["id": id])
+        guard studioReport?.id == id else { return }
+        let texts = (jsonDict(res.data, "data") ?? res.data)["reports"] as? [String] ?? []
+        studioReport = (id, texts, res.ok ? nil : "The report could not be read: \(res.error ?? "Bunny did not answer.")")
     }
     func loadStudioSkills() async {
         guard connected else { return }
-        _ = takeStudioSkills(await sendCommand("studio.skills", data: [:]))
+        let res = await sendCommand("studio.skills", data: [:])
+        studioSkillsProblem = takeStudioSkills(res) ? nil : "The skills could not be read: \(res.error ?? "Bunny did not answer.")"
     }
-    func saveStudioSkill(_ id: String) async { await changeStudioSkill("studio.skill.save", id, ["id": id, "text": studioSkillText], "Not saved") }
-    func resetStudioSkill(_ id: String) async { await changeStudioSkill("studio.skill.reset", id, ["id": id], "Not changed") }
+    func saveStudioSkill(_ id: String) async {
+        guard let text = studioDrafts[id] else { return }
+        // Typed on while it was saving: that part is still a draft.
+        if await changeStudioSkill("studio.skill.save", id, ["id": id, "text": text], "Not saved"), studioDrafts[id] == text { studioDrafts[id] = nil }
+    }
+    func resetStudioSkill(_ id: String) async { _ = await changeStudioSkill("studio.skill.reset", id, ["id": id], "Not changed") }
 
-    private func changeStudioSkill(_ action: String, _ id: String, _ data: [String: Any], _ problem: String) async {
-        guard !studioBusy else { return }
+    private func changeStudioSkill(_ action: String, _ id: String, _ data: [String: Any], _ problem: String) async -> Bool {
+        guard !studioBusy else { return false }
         studioBusy = true
         defer { studioBusy = false }
-        let sent = studioSkillText, res = await sendCommand(action, data: data), done = takeStudioSkills(res)
-        guard studioOpenSkill == id else { return }
-        studioSkillProblem = done ? nil : "\(problem): \(res.error ?? "Bunny did not answer.")"
-        if done, studioSkillText == sent, let skill = studioSkills.first(where: { jsonStr($0, "id") == id }) { studioSkillText = jsonStr(skill, "file") }
+        let res = await sendCommand(action, data: data), done = takeStudioSkills(res)
+        if studioOpenSkill == id { studioSkillProblem = done ? nil : "\(problem): \(res.error ?? "Bunny did not answer.")" }
+        return done
     }
     private func takeStudioSkills(_ res: CommandResult) -> Bool {
         guard res.ok else { return false }

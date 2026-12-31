@@ -427,6 +427,8 @@ export type Mission = {
   ownerCheck?: { command: string; args: string[] }[];
   /** M-A-3 T11: present on a multi-Agent Team Mission. */
   team?: MissionTeam;
+  /** From the studio: its steps, for a new plan of the same work; `decided` once the owner brought in what Quality did not pass. */
+  studio?: { kind: string; steps: JsonValue[]; decided?: boolean };
   id: string;
   title: string;
   objective: string;

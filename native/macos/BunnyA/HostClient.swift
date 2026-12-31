@@ -869,8 +869,13 @@ final class AppStore: ObservableObject {
     @Published var studioProblem: String?
     @Published var studioSkills: [[String: Any]] = []
     @Published var studioOpenSkill: String?
-    @Published var studioSkillText = ""
+    /// What the owner typed into a skill and did not save yet, by skill.
+    @Published var studioDrafts: [String: String] = [:]
     @Published var studioSkillProblem: String?
+    @Published var studioSkillsProblem: String?
+    @Published var studioCheck = ""
+    /// Quality's reports of the Mission whose report is open.
+    @Published var studioReport: (id: String, texts: [String], problem: String?)?
     /// What each finished round would change, once the owner asked to see it.
     /// Whole researches by their id, and the parts the owner left out before the start.
     @Published var researchRuns: [String: [String: Any]] = [:]

@@ -391,6 +391,11 @@ enum MissionWords {
         if unsure(step) { return "\(role) may already have done something, so Bunny does not repeat it. Look at the result; for what is missing, start a new mission." }
         return "\(role) could not finish" + (reasons[jsonStr(jsonDict(step, "failure") ?? [:], "category")].map { ": " + $0 } ?? "") + "."
     }
+    /// Quality did not pass the studio's work, which waits in the private copy for the owner.
+    static func bringsInAnyway(_ mission: [String: Any]) -> Bool {
+        guard let studio = jsonDict(mission, "studio"), held(mission) != nil else { return false }
+        return jsonStr(studio, "verdict") != "PASS" && !jsonBool(studio, "decided")
+    }
     /// A team is planned again through its coordinator, not here.
     static func canTryAgain(_ mission: [String: Any]) -> Bool {
         let steps = jsonArray(mission, "steps")

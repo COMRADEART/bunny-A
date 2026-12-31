@@ -347,7 +347,7 @@ struct MissionButtons: View {
         let id = jsonStr(mission, "id")
         HStack(spacing: 8) {
             if MissionWords.canTryAgain(mission) {
-                Button("Try again") { Task { await store.tryAgain(mission: id) } }.buttonStyle(GlassPrimaryButtonStyle())
+                Button(MissionWords.bringsInAnyway(mission) ? "Bring it in anyway" : "Try again") { Task { await store.tryAgain(mission: id) } }.buttonStyle(GlassPrimaryButtonStyle())
             }
             if MissionWords.canStop(mission) {
                 Button(store.stopStatus("mission.stop:" + id) ?? "Stop") { Task { await store.stopMission(id) } }.disabled(store.stopStatus("mission.stop:" + id) == "Stopping…").tint(BunnyPalette.negative)

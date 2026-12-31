@@ -50,6 +50,7 @@ import { eligibility, runsLocally } from "../bunny-host/router.ts";
 import { ADAPTER_TOOL_CONTRACTS } from "../bunny-host/routing.server.ts";
 /** Child task states in which its provider session may be alive (T13.3 N-C). */
 const CHILD_LAUNCHED: string[] = ["launching", "running", "verifying", "waiting_for_input", "waiting_for_agent_approval", "paused"];
+import { judged, studioResult, studioWords, wholeAnswer } from "./studio.server.ts";
 import { ownerCheck, planMission, sameCommand, withOwnerCheck, PLANNER_ID } from "./planner.server.ts";
 import { SkillLibrary, fill } from "./skills.server.ts";
 import { MissionStore, redact } from "./store.server.ts";
@@ -90,6 +91,7 @@ export type CreateMission = { objective: string; /** The owner's check, one line
   modelSelection?: ModelSelection;
   /** M-A-3 T11: a multi-Agent Team Mission; identities come from AgentRuntime, requirements from the user. */
   team?: { coordinatorAgentId: string; plannerAgentId: string; requirements?: unknown; outputDir?: unknown; limits?: unknown };
+  studio?: Mission["studio"];
 };
 
 /**
@@ -669,6 +671,7 @@ export class MissionManager {
     const active = this.store.batches(mission.id).find((batch) => batch.status === "active");
     return {
       ...mission,
+      ...(mission.studio ? { studio: { ...studioResult(this, mission, this.store.steps(mission.id))!, steps: [] } } : {}),
       ...(isTeam(mission) ? { teamView: teamView(this, mission, this.store.steps(mission.id)) } : {}),
       steps,
       progress: missionProgress(mission.team ? liveTeamSteps(steps) : steps),
@@ -782,6 +785,7 @@ export class MissionManager {
     }
     const mission: Mission = {
       ...(check ? { ownerCheck: check } : {}),
+      ...(input.studio ? { studio: input.studio } : {}),
       ...((input.modelSelection ?? ownerDirective(objective)) ? { modelSelection: SelectionSchema.parse(input.modelSelection ?? ownerDirective(objective)) } : {}),
       ...(team ? { team } : {}),
       id: crypto.randomUUID(),
@@ -868,7 +872,7 @@ export class MissionManager {
         localOnly: !!current.providerConstraints.localOnly,
         available: (action) => ["available", "degraded"].includes(this.bus.availability(action)),
         limits: this.cached.limits,
-        explicit,
+        explicit: explicit ?? current.studio?.steps,
       }), current.ownerCheck), current.modelSelection);
       const ids = new Map(plan.steps.map((step) => [step.key, crypto.randomUUID()]));
       const kept = this.store.steps(current.id).filter((step) => step.state === "completed");
@@ -1322,7 +1326,7 @@ export class MissionManager {
     if (mission.team) { this.evaluateTeam(mission); return; }
     const steps = this.store.steps(mission.id);
     if (steps.every((step) => STEP_DONE.includes(step.state))) {
-      if (!this.holdForWorkers(mission) && returned(this, mission)) this.completeMission(this.store.mission(mission.id), steps);
+      if (!this.holdForWorkers(mission) && judged(this, mission, steps) && returned(this, mission)) this.completeMission(this.store.mission(mission.id), steps);
       return;
     }
     // Pending steps can only be waiting on something; if nothing is running or ready, the mission cannot move by itself.
@@ -1414,7 +1418,7 @@ export class MissionManager {
     const artifactIds = this.store.artifacts(mission.id).map((artifact) => artifact.id);
     const workers = this.missionDelegated?.(mission.id) ?? { verified: 0, unverified: 0 };
     const delegated = workers.verified + workers.unverified ? ` Workers: ${workers.verified} verified by Bunny${workers.unverified ? `, ${workers.unverified} not verified` : ""}.` : "";
-    const summary = `${steps.length}/${steps.length} steps completed. ${verified} independently verified by Bunny${unverified ? `; ${unverified} completed without independent verification (provider or capability output only)` : ""}.${delegated}${mission.copy?.note ? ` ${mission.copy.note}` : ""}`;
+    const summary = `${studioWords(this, current, steps)}${steps.length}/${steps.length} steps completed. ${verified} independently verified by Bunny${unverified ? `; ${unverified} completed without independent verification (provider or capability output only)` : ""}.${delegated}${mission.copy?.note ? ` ${mission.copy.note}` : ""}`;
     current = this.setMission(current, { state: "completed", finishedAt: Date.now(), result: { summary, verifiedSteps: verified, unverifiedSteps: unverified, artifactIds }, accounting: this.accounting(current.id) ,
       }, "mission.completed", `Mission "${current.title}": ${summary}`,
     );
@@ -1697,10 +1701,11 @@ export class MissionManager {
     return step.requiredCapabilities.some((one) => one.startsWith("browser.")) || (step.executor.kind === "capability" && step.executor.action.startsWith("browser.")) || step.dependsOn.some((id) => this.fromWeb(this.store.step(id), seen));
   }
   dependencyResults(step: MissionStep): DependencyResult[] {
+    const studio = !!this.store.mission(step.missionId).studio;
     return step.dependsOn.map((dep) => this.store.step(dep)).map((dep) => {
       const artifactIds = dep.result?.artifactIds ?? [];
       for (const artifactId of artifactIds) { try { this.artifacts.consume(artifactId, step.id); } catch { /* artifact pruned */ } }
-      return { role: dep.role, objective: dep.objective, ...(this.fromWeb(dep) ? { outside: true } : {}), summary: dep.result?.summary ?? "(no summary)", verified: dep.result?.verified ?? null, artifacts: artifactIds.slice(0, 4).map((artifactId) => { try { return this.artifacts.excerpt(artifactId, 900); } catch { return `[artifact ${artifactId} unavailable]`;
+      return { role: dep.role, objective: dep.objective, ...(this.fromWeb(dep) ? { outside: true } : {}), ...(studio ? { whole: wholeAnswer(this, dep) } : {}), summary: dep.result?.summary ?? "(no summary)", verified: dep.result?.verified ?? null, artifacts: artifactIds.slice(0, 4).map((artifactId) => { try { return this.artifacts.excerpt(artifactId, 900); } catch { return `[artifact ${artifactId} unavailable]`;
             }
           }),
         };
@@ -4039,7 +4044,7 @@ export class MissionManager {
     }
     const checks: string[] = [];
     const verificationRunIds: string[] = [];
-    let passed = true;
+    let passed = true, said = "";
     const executionRun = step.capabilityRunId ? this.store.run(step.capabilityRunId) : null;
     const cwd = step.workspace ?? mission.root;
     if (step.verification.length)
@@ -4173,6 +4178,10 @@ export class MissionManager {
               (outcome.result?.output as { empty?: boolean } | null)?.empty === false;
         passed &&= ok;
         result.artifactIds.push(...outcome.artifactIds);
+        if (!ok && mission.studio && check.kind === "command") {
+          const { stdout = "", stderr = "" } = (outcome.result?.output ?? {}) as { stdout?: string; stderr?: string };
+          said = `\nThe end of what it said:\n${`${stdout}\n${stderr}`.trim().slice(-1100)}`;
+        }
         checks.push(
           check.kind === "command"
             ? `${check.command} ${check.args.join(" ")}: exit ${(outcome.result?.output as { exitCode?: number } | null)?.exitCode ?? outcome.run?.status ?? "none"} (expected ${check.expectExit})`
@@ -4218,8 +4227,9 @@ export class MissionManager {
             const ended = /: exit (\S+) \(expected (\d+)\)$/.exec(line);
             return ended ? ended[1] !== ended[2] : !/passed|present|changes present/.test(line) || /failed|missing/.test(line);
           })
-          .join("; ") || checks.join("; "),
-        this.writeCapable(step) ? "VERIFY_PAUSE: the step finished but did not pass Bunny's own check; re-running it could repeat the changes it already made." : null,
+          .join("; ").concat(said) || checks.join("; "),
+        // A studio agent repairs its own work on the same files; that is what the next attempt is told to do.
+        this.writeCapable(step) && !mission.studio ? "VERIFY_PAUSE: the step finished but did not pass Bunny's own check; re-running it could repeat the changes it already made." : null,
       );
       return;
     }
@@ -5196,7 +5206,7 @@ export class MissionManager {
     // Nothing runs again, so this needs no approval that is still valid.
     if (onlyReturnIsLeft(mission, this.store.steps(id))) {
       if (mission.state === "failed") mission = this.setMission(mission, { state: "ready", finishedAt: null });
-      mission = this.setMission(mission, { state: "running", failure: null, copy: { ...mission.copy!, state: "working", note: null } }, "mission.retry", `${by} let the finished work be brought back again.`);
+      mission = this.setMission(mission, { state: "running", failure: null, copy: { ...mission.copy!, state: "working", note: null }, ...(mission.studio ? { studio: { ...mission.studio, decided: true } } : {}) }, "mission.retry", `${by} let the finished work be brought back again.`);
       returned(this, mission);
       return this.view(this.store.mission(id));
     }
@@ -5336,6 +5346,7 @@ export class MissionManager {
       mission,
       {
         objective: objective?.trim() || mission.objective,
+        ...(mission.studio && (explicit !== undefined || objective?.trim()) ? { studio: undefined } : {}),
         authorizationId: null,
         failure: null,
         finishedAt: null,
