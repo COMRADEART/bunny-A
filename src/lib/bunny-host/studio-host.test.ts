@@ -31,7 +31,7 @@ test("the studio plans a goal at the Host; the plan waits for the owner, and a p
 
 type Step = { ok?: boolean; output: string };
 /** A whole studio Mission on a throwaway Host. `act` plays the agents: the task, and how many of its role came before. */
-async function studio(port: number, act: (task: OrchTask, role: string, nth: number) => Step, body: (at: { command: (action: string, data?: unknown) => Promise<Body>; path: string; tasks: OrchTask[]; mission: (id: string) => Body; ended: (id: string) => Promise<Body>; projectId: string }) => Promise<void>, prepare: (path: string) => void = () => undefined) {
+async function studio(port: number, act: (task: OrchTask, role: string, nth: number) => Step, body: (at: { command: (action: string, data?: unknown) => Promise<Body>; path: string; tasks: OrchTask[]; mission: (id: string) => Body; ended: (id: string) => Promise<Body>; projectId: string; alive: (yes: boolean) => void }) => Promise<void>, prepare: (path: string) => void = () => undefined) {
   const directory = realpathSync(mkdtempSync(join(homedir(), ".tmp-fence-"))), before = process.env.BUNNY_HOST_DATA_DIRECTORY; process.env.BUNNY_HOST_DATA_DIRECTORY = directory;
   const root = join(directory, "home"), path = join(directory, "game"), tasks: OrchTask[] = [], counts: Record<string, number> = {}; mkdirSync(root); mkdirSync(path); prepare(path);
   const host = await startHost({ dataDirectory: directory, root, port, missions: { adapters: [new FilesystemCapability(), new TerminalCapability(), new GitCapability(directory)] },
@@ -42,7 +42,7 @@ async function studio(port: number, act: (task: OrchTask, role: string, nth: num
   const ended = async (id: string) => { const start = Date.now(); while (!["completed", "failed", "waiting_for_user", "stopped"].includes(mission(id).state)) { if (Date.now() - start > 40_000) throw new Error(`Timed out: ${JSON.stringify(mission(id)).slice(0, 1500)}`); await new Promise((next) => setTimeout(next, 10)); } return mission(id); };
   try {
     await command("mission.configure", { enabled: true });
-    await body({ command, path, tasks, mission, ended, projectId: (await command("project.add", { name: "Game", path })).data.id });
+    await body({ command, path, tasks, mission, ended, alive: (yes) => { if (yes) host.manager.lingering.set("unreadable:test", "checking"); else host.manager.lingering.delete("unreadable:test"); }, projectId: (await command("project.add", { name: "Game", path })).data.id });
   } finally { await host.close(); if (before === undefined) delete process.env.BUNNY_HOST_DATA_DIRECTORY; else process.env.BUNNY_HOST_DATA_DIRECTORY = before; rmSync(directory, { recursive: true, force: true }); }
 }
 const mac = { skip: process.platform !== "darwin" };
@@ -111,7 +111,11 @@ test("a new plan brings new calls, and a builder that was cut off can be tried a
   });
   await studio(43941, (task, role, nth) => { if (role === "Game" && nth === 2) { writeFileSync(join(task.cwd!, "half.txt"), "half"); return { ok: false, output: "the program ended" }; } if (role === "Game" && nth > 2) works(task.cwd!); return { output: role === "Quality" ? "RESULT: PASS" : "done" }; }, async (at) => {
     const id = await start(at); let mission = await at.ended(id);
-    if (mission.state !== "completed") { assert.equal((await at.command("studio.report", { id })).data.work.endsWith("/project"), true); await at.command("mission.retry", { id, orPlan: true }); mission = await at.ended(id); }
+    assert.equal(mission.state, "waiting_for_user"); assert.ok(mission.steps.some((step: Body) => step.reconciliation?.required)); assert.equal((await at.command("studio.report", { id })).data.work.endsWith("/project"), true);
+    const before = at.tasks.length; at.alive(true);
+    for (const action of ["mission.retry", "mission.replan"]) await assert.rejects(at.command(action, { id, orPlan: true }), /may still be running/, `${action} starts nothing beside a process that may be alive`);
+    assert.equal(at.tasks.length, before); at.alive(false);
+    await at.command("mission.retry", { id, orPlan: true }); mission = await at.ended(id);
     assert.equal(mission.state, "completed", JSON.stringify(mission.failure)); assert.ok(existsSync(join(at.path, "half.txt")), "it went on from the files that were there");
   });
 });

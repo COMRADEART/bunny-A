@@ -205,6 +205,7 @@ wrote, and opens the private copy in Finder while the work lies there.
 - **Tests.** Bunny itself starts the tests after building and after repairing: with `npm test`, or with what you write into **Check**. A
   project of another kind needs that. When they fail, the agent gets their output and repairs its work, twice at most by itself; after that you choose **Try
   again** or **Stop**. When a step has used up its tries, Bunny makes a new plan for you to approve, at most two for one Mission.
+  After that, stop it and start a new one; the work so far stays in the private copy for 7 days.
 - **Who checks.** Quality cannot change files. It uses another AI than the builder when one is available; otherwise the page says that the
   same AI did both. With Claude, Quality only reads the files and does not start the game or program itself.
 - **When it is cut off,** for example by a restart, **Try again** goes on from the files in the private copy. An approval lasts two hours at

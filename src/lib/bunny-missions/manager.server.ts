@@ -5165,6 +5165,16 @@ export class MissionManager {
     const browser = this.bus.adapters.get("browser") as BrowserCapability | undefined;
     void browser?.release?.(missionId).catch(() => undefined);
   }
+  private noneAlive(id: string, step: MissionStep): void {
+    // A retry never runs beside a process of an earlier attempt that may still be alive: this Host's watch of any child
+    // task of the step, a restart survivor of this Mission, or an unreadable record, which names no owner (fail closed).
+    const children = [step.taskId, ...step.attempts.map((attempt) => attempt.taskId)].filter((child): child is string => !!child);
+    // Only a child that was launched can hold a process; one that never launched (waiting_for_approval) cannot block.
+    const unfinished = children.some((child) => this.tasks.sessions.has(child) || (() => { try { return CHILD_LAUNCHED.includes(this.tasks.db.get(child).state); } catch { return false; } })());
+    if (unfinished || [...this.tasks.lingering.keys()].some((key) => key.startsWith("unreadable:") || children.some((child) => key.startsWith(`${child}#`)) || this.tasks.restartSurvivorMission.get(key)?.missionId === id))
+      throw new CommandRefusedError("A provider process from an earlier attempt may still be running, or its record cannot be read yet; Bunny starts no retry until none is alive. Try again shortly.");
+  }
+
   /**
    * M-A-3 T13.3 N-C: the owner's decision about a step whose outcome is uncertain. "retry" records the review and runs
    * the normal bounded Retry (same Mission and step, a fresh child task, fresh approvals); "stop" stops the Mission. The
@@ -5184,13 +5194,7 @@ export class MissionManager {
       try { return await this.stop(id, by); }
       catch (error) { throw error instanceof CommandRefusedError ? new Error(error.message) : error; }
     }
-    // A retry never runs beside a process of an earlier attempt that may still be alive: this Host's watch of any child
-    // task of the step, a restart survivor of this Mission, or an unreadable record, which names no owner (fail closed).
-    const children = [step.taskId, ...step.attempts.map((attempt) => attempt.taskId)].filter((child): child is string => !!child);
-    // Only a child that was launched can hold a process; one that never launched (waiting_for_approval) cannot block.
-    const unfinished = children.some((child) => this.tasks.sessions.has(child) || (() => { try { return CHILD_LAUNCHED.includes(this.tasks.db.get(child).state); } catch { return false; } })());
-    if (unfinished || [...this.tasks.lingering.keys()].some((key) => key.startsWith("unreadable:") || children.some((child) => key.startsWith(`${child}#`)) || this.tasks.restartSurvivorMission.get(key)?.missionId === id))
-      throw new CommandRefusedError("A provider process from an earlier attempt may still be running, or its record cannot be read yet; Bunny starts no retry until none is alive. Try again shortly.");
+    this.noneAlive(id, step);
     // The decision is recorded (and announced) only once the Retry it authorizes is accepted.
     this.setStep(step, { reconciliation: resolved });
     try {
@@ -5307,6 +5311,7 @@ export class MissionManager {
     // In the studio's private copy nothing of the owner's was touched, and the next agent goes on from the files there.
     if (uncertain.length && !inStudioCopy(mission))
       throw new CommandRefusedError(`OUTCOME_UNCERTAIN: ${uncertain.map((step) => step.role).join(", ")} may already have taken effect. Reconcile it (mission.reconcile) before replanning.`);
+    for (const step of uncertain) this.noneAlive(id, step);
     if (mission.planning.replans >= this.cached.limits.maxReplans)
       throw new CommandRefusedError(`This mission already got as many new plans as allowed (${this.cached.limits.maxReplans}). Start it anew as a new mission.`);
     // M-A-3 T11: a team Mission is replanned only by its Planner Agent, and only before any execution step completed.
