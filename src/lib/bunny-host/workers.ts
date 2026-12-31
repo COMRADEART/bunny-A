@@ -113,7 +113,7 @@ export type EligibilityInput = {
   abilityTools: readonly string[];
   /** Tools the proposal asks for; null means "what the ability needs". */
   requestedTools: readonly string[] | null;
-  parent: { missionId: string; state: string; projectId: string | null; ownedBySlot: boolean; isWorkerMission: boolean } | null;
+  parent: { missionId: string; state: string; projectId: string | null; ownedBySlot: boolean; isWorkerMission: boolean; /** Its files are arriving in the owner's folder, or have arrived. */ workOnItsWay: boolean } | null;
   projectId: string | null;
   openForParent: number;
   totalForParent: number;
@@ -133,6 +133,7 @@ export function eligibility(input: EligibilityInput): string[] {
     if (parent.isWorkerMission) problems.push("A worker cannot create workers; only a Personal Agent's own Mission can.");
     else if (!parent.ownedBySlot) problems.push("A Personal Agent can add workers only to a Mission it owns.");
     if (!PARENT_LIVE.includes(parent.state)) problems.push("The parent Mission has ended, so it cannot take new workers.");
+    else if (parent.workOnItsWay) problems.push("This work is already on its way into your folder, so it cannot take new workers. Start a new Mission for more.");
     if (input.projectId !== parent.projectId) problems.push("A worker's Project must be its parent Mission's Project.");
   }
   if (input.requestedTools) {

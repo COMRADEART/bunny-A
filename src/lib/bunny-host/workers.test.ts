@@ -8,7 +8,7 @@ const base: EligibilityInput = {
   ability,
   abilityTools: ["terminal.exec"],
   requestedTools: null,
-  parent: { missionId: "m1", state: "running", projectId: "alpha", ownedBySlot: true, isWorkerMission: false },
+  parent: { missionId: "m1", state: "running", projectId: "alpha", ownedBySlot: true, isWorkerMission: false, workOnItsWay: false },
   projectId: "alpha",
   openForParent: 0,
   totalForParent: 0,
@@ -42,6 +42,7 @@ test("T13.3 D eligibility: ownership, no recursion, Project scope, tools, review
   assert.deepEqual(eligibility(base), []);
   assert.match(eligibility({ ...base, parent: { ...base.parent!, ownedBySlot: false } }).join(" "), /only to a Mission it owns/);
   assert.match(eligibility({ ...base, parent: { ...base.parent!, isWorkerMission: true } }).join(" "), /cannot create workers/);
+  assert.match(eligibility({ ...base, parent: { ...base.parent!, workOnItsWay: true } }).join(" "), /already on its way into your folder/);
   assert.match(eligibility({ ...base, parent: null }).join(" "), /needs a parent Mission/);
   assert.match(eligibility({ ...base, parent: { ...base.parent!, state: "completed" } }).join(" "), /has ended/);
   assert.match(eligibility({ ...base, projectId: "beta" }).join(" "), /parent Mission's Project/);

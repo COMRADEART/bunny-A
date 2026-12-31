@@ -1,3 +1,4 @@
+import { workOnItsWay } from "../../bunny-missions/mission-copy.server.ts";
 import { totalmem } from "node:os";
 import { isRemoteEnvelope } from "../../bunny-missions/authorization.server.ts";
 import type { JsonValue } from "../../bunny-missions/types.ts";
@@ -261,7 +262,7 @@ export function workersFeature(host: Host) {
         abilityTools: tools ?? [],
         requestedTools,
         parent: parentMission
-          ? { missionId: parentMission.id, state: parentMission.state, projectId: parentMission.projectId, ownedBySlot: host.ownFacts(slot).missions.some((mission) => mission.id === parentMission!.id), isWorkerMission: workerStore.isWorkerMission(parentMission.id) }
+          ? { missionId: parentMission.id, state: parentMission.state, projectId: parentMission.projectId, ownedBySlot: host.ownFacts(slot).missions.some((mission) => mission.id === parentMission!.id), isWorkerMission: workerStore.isWorkerMission(parentMission.id), workOnItsWay: workOnItsWay(host.missions, parentMission) }
           : null,
         projectId,
         ...workerStore.counts(slot, parentMissionId),

@@ -28,11 +28,8 @@ function needsOwnFolder(step: MissionStep, root: string): boolean {
 export function copyRoots(m: MissionManager, mission: Mission, steps: MissionStep[], remote: boolean): string[] {
   const parent = m.missionParent?.(mission.id), above = parent ? m.store.mission(parent) : null;
   const theirs = above?.authorizationId ? m.store.authorization(above.authorizationId) : null, shared = parent ? copyProject(m.dataDirectory, parent) : "";
-  // A worker shares the copy of the Mission it works for, so that both see the same files. When that work comes back before the worker begins, it gets its own.
-  if (!mission.copy && above && above.root === mission.root && theirs?.projectRoots.includes(shared) && !SPENT.includes(above.copy?.state)) return [shared, ...ownRoots(m, mission, steps, remote)];
-  return ownRoots(m, mission, steps, remote);
-}
-function ownRoots(m: MissionManager, mission: Mission, steps: MissionStep[], remote: boolean): string[] {
+  // A worker shares the copy of the Mission it works for, so that both see the same files. It joins before that work is on its way back, or not at all.
+  if (above && above.root === mission.root && theirs?.projectRoots.includes(shared) && !SPENT.includes(above.copy?.state)) return [shared];
   if (mission.copy) return SPENT.includes(mission.copy.state) ? [] : [copyProject(m.dataDirectory, mission.id)];
   if (process.platform !== "darwin" || remote || mission.team || m.agentic.forMission(mission.id)) return [];
   if (!steps.some((step) => step.executor.kind === "model" && step.scope.access === "write") || steps.some((step) => needsOwnFolder(step, mission.root))) return [];
@@ -42,14 +39,19 @@ function ownRoots(m: MissionManager, mission: Mission, steps: MissionStep[], rem
 
 const ownerOf = (m: MissionManager, mission: Mission, envelope: AuthorizationEnvelope): Mission | null => {
   if (isRemoteEnvelope(envelope)) return null;
-  const approved = (id: string) => envelope.projectRoots.includes(copyProject(m.dataDirectory, id)), parent = mission.copy ? null : m.missionParent?.(mission.id);
-  const above = parent && approved(parent) ? m.store.mission(parent) : null;
-  return above && !SPENT.includes(above.copy?.state) ? above : approved(mission.id) ? mission : above;
+  const id = [mission.id, m.missionParent?.(mission.id)].find((one) => one && envelope.projectRoots.includes(copyProject(m.dataDirectory, one)));
+  return id ? m.store.mission(id) : null;
 };
+
+export const LATE = "This work is already on its way into your folder.";
+/** From the first file that arrives, the copy takes no more work. */
+export const workOnItsWay = (m: MissionManager, mission: Mission) => m.arriving.has(mission.id) || mission.copy?.state === "returned";
 
 /** Where the steps of this Mission work: made on first use. `wait` while other work holds the owner's folder. */
 export async function workplace(m: MissionManager, mission: Mission, envelope: AuthorizationEnvelope): Promise<{ folder: string } | { wait: true } | { gone: string }> {
   let owner = ownerOf(m, mission, envelope);
+  // Approved for the copy of the Mission it works for, so never for the owner's folder in its place.
+  if (owner && owner.id !== mission.id && workOnItsWay(m, owner)) return { gone: `${LATE} Start a new Mission for more.` };
   if (!owner || SPENT.includes(owner.copy?.state)) return { folder: mission.root };
   const id = owner.id;
   if (!owner.copy) {
@@ -105,15 +107,15 @@ async function giveBack(m: MissionManager, id: string) {
   const mission = m.store.mission(id), folder = copyProject(m.dataDirectory, id), lock = m.workspace.acquire(id, `copy:${id}`, mission.root, "exclusive");
   if (!lock.ok) { m.workspaceWaits.add(id); return; } // woken when that work ends
   const live = () => !m.closed && !m.stopping.has(id) && m.store.mission(id).state === "running" && !m.missionDelegated?.(id).open; // a worker that came meanwhile first finishes in the copy
-  let over = () => {}; const arriving = new Promise<void>((done) => (over = done));
+  let gaveWay = false, over = () => {}; const arriving = new Promise<void>((done) => (over = done));
   try {
     let back: Returned;
     try {
       if (mission.projectId && m.tasks.projects.forExecution(mission.projectId).path !== mission.root) throw new CopyHeld("the project is now in another folder");
       // From the first file on, Stop and the end of Bunny wait until all have arrived.
-      back = await bringBack(m.dataDirectory, id, mission.root, mission.copy!.base, () => { if (!live()) throw new CopyHeld("the Mission was stopped or got a new worker"); m.arriving.set(id, arriving); });
+      back = await bringBack(m.dataDirectory, id, mission.root, mission.copy!.base, () => { if (!live()) { gaveWay = true; throw new CopyHeld("the Mission was stopped or got a new worker"); } m.arriving.set(id, arriving); });
     } catch (error) {
-      if (!m.arriving.has(id) && !live()) return;
+      if (gaveWay || (!m.arriving.has(id) && !live())) return;
       const arrived = arrivedBefore(error), why = error instanceof Error ? error.message : String(error);
       const note = `The work is done but ${arrived ? "only a part of it is" : "not"} in your folder${arrived ? "" : " yet"}: ${why}. ${arrived ? `${many(arrived)} arrived; the others were left as they are.` : "Nothing in your folder was changed."} The work is in ${folder}. Make these files the same in both places, or remove them there, then choose Try again.`;
       m.setMission(m.store.mission(id), { state: "waiting_for_user", copy: { ...mission.copy!, state: "held", note } }, "mission.waiting_for_user", `Mission ${id}: ${note}`);

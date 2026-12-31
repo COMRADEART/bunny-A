@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { startHost } from "./http.server.ts";
 import { providerBase } from "./adapters.server.ts";
@@ -426,4 +426,31 @@ test("T13.3 N-C 12: an interrupted write-capable worker is uncertain after a res
     assert.equal(reconciled.mission.steps[0].reconciliation.resolution, "stop");
     assert.deepEqual(await contextOf(h), before, "reconciliation changes no Personal Agent's context");
   });
+});
+
+test("a worker runs in the private copy of its Mission, and none joins once the files are on their way", { skip: process.platform !== "darwin" }, async () => {
+  const directory = realpathSync(mkdtempSync(join(homedir(), ".tmp-fence-"))), before = process.env.BUNNY_HOST_DATA_DIRECTORY; process.env.BUNNY_HOST_DATA_DIRECTORY = directory;
+  const launched: { task: OrchTask; finish: () => void }[] = [], base = neverLaunches();
+  const app = await boot(directory, 43888, { ...base, detect: async () => ({ ...(await base.detect()), capabilities: ["text", "filesystem", "terminal"] }),
+    launch: (task) => { let end!: (result: { ok: boolean; output: string }) => void; const done = new Promise<{ ok: boolean; output: string }>((resolve) => (end = resolve)); launched.push({ task, finish: () => end({ ok: true, output: "done" }) }); return { done, stop: async () => end({ ok: false, output: "" }) }; } });
+  const until = async (check: () => boolean, label: string) => { const start = Date.now(); while (!check()) { if (Date.now() - start > 30_000) throw new Error(`Timed out waiting for ${label}`); await new Promise((next) => setTimeout(next, 10)); } };
+  try {
+    await app.command("mission.configure", { enabled: true });
+    const path = join(directory, "alpha"), ran = `node -e "require('fs').writeFileSync('ran-'+process.pid+'.txt',process.cwd())"`; mkdirSync(path);
+    writeFileSync(join(path, "package.json"), JSON.stringify({ name: "alpha", private: true, scripts: { test: ran } }));
+    const projectId = (await app.command("project.add", { name: "Alpha", path })).body.data.id;
+    const agentId = (await app.command("personal_agent.delegate", { slot: 1, objective: "Ship it", title: "Slot 1 work", projectId, steps: [{ role: "Implementer", objective: "Implement the change", access: "write", verification: [{ kind: "command", command: "npm", args: ["test"], expectExit: 0 }] }] })).body.data.agentId;
+    const missions = app.host.missions, parent = (await app.state()).body.agents.agents.find((row: Body) => row.id === agentId).missionId as string;
+    await until(() => missions.mission(parent).state === "waiting_for_approval", "the plan"); await app.command("agent.start", { id: agentId }); await until(() => launched.length === 1, "the agent");
+    const cwd = launched[0]!.task.cwd!; assert.notEqual(cwd, path);
+    const propose = () => app.command("worker.propose", { slot: 1, parentMissionId: parent, ability: "test", objective: "Run the tests", projectId });
+    const early = await propose(); assert.equal(early.status, 200); const child = early.body.data.worker.childMissionId as string;
+    const places = (folder: string) => readdirSync(folder).filter((name) => name.startsWith("ran-")).map((name) => readFileSync(join(folder, name), "utf8"));
+    for (let i = 0; i < 3000; i++) writeFileSync(join(cwd, `n${i}.txt`), `${i}`);
+    launched[0]!.finish(); await until(() => missions.arriving.has(parent), "the first file");
+    assert.equal(missions.mission(child).state, "completed", "the return waited for the first worker");
+    const late = await propose(); assert.notEqual(late.status, 200); assert.match(JSON.stringify(late.body), /already on its way into your folder/);
+    await until(() => missions.mission(parent).state === "completed", "the end");
+    assert.ok(existsSync(join(path, "n2999.txt"))); assert.deepEqual([...new Set(places(path))], [cwd], "only what the first worker wrote in the copy arrived");
+  } finally { await app.host.close(); if (before === undefined) delete process.env.BUNNY_HOST_DATA_DIRECTORY; else process.env.BUNNY_HOST_DATA_DIRECTORY = before; rmSync(directory, { recursive: true, force: true }); }
 });
