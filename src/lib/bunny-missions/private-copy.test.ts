@@ -266,3 +266,12 @@ test("a repository of its own below the project follows its own rules only", mac
     const back = await bringBack(at.data, at.id, sub, base); assert.deepEqual([back.changed, back.left], [["lib/kept.log"], ["mine.log"]]);
   } finally { at.clean(); }
 });
+
+test("a lock that a crash left behind does not hold the work back", mac, async () => {
+  const at = await place();
+  try {
+    const { project, base } = await at.make(); at.put(project, { "b.txt": "b" }); at.put(copyHome(at.data, at.id), { "base.git/index.lock": "" });
+    assert.deepEqual((await bringBack(at.data, at.id, at.root, base)).changed, ["b.txt"]);
+    assert.deepEqual(readdirSync(copyHome(at.data, at.id)).filter((name) => name.startsWith("index-")), []);
+  } finally { at.clean(); }
+});

@@ -171,3 +171,18 @@ test("a return that gives way to a worker goes on by itself when that worker has
     finish(done); await until(() => at.state(id) === "completed", "the end"); assert.ok(asked > 1, "it gave way once"); assert.equal(at.read("b.txt"), "b");
   } finally { await at.clean(); }
 });
+
+test("a worker is approved only while its Mission's copy is in use", mac, async () => {
+  const at = await setup();
+  try {
+    const create = (role: string) => at.missions.create({ objective: "change the project", mode: "fast", origin: "workstation", steps: [agent(role)] }).id;
+    const id = create("Builder"), child = create("Helper"), late = create("Helper"); at.missions.missionParent = (one) => (one === id ? null : id);
+    assert.throws(() => at.missions.approve(child, "workstation"), /Start the Mission first/); assert.equal(at.state(child), "waiting_for_approval", "it can still be approved later");
+    at.missions.approve(id, "workstation"); const first = await at.turn(1); at.missions.approve(child, "workstation");
+    writeFileSync(join(first.task.cwd!, "b.txt"), "b"); first.finish(done);
+    await until(() => at.launched.length === 2 || at.state(id) === "completed", "the next");
+    await until(() => at.state(id) === "completed", "the end");
+    assert.ok(at.launched.slice(1).every(({ task }) => task.cwd === first.task.cwd), "never in the owner's folder");
+    assert.throws(() => at.missions.approve(late, "workstation"), /already on its way/);
+  } finally { await at.clean(); }
+});

@@ -77,7 +77,7 @@ When agents of a Mission change files, they do so in a private copy of the proje
 - **Held back too:** links that lead out of the project, folders that Git would take for a repository, and more than 2 GB or 200,000 files at once.
 - **Stopped or failed:** your folder is unchanged, and the work so far stays in the copy for seven days.
 - **Without a copy, as before:** direct tasks outside a Mission, teams, plans approved on a phone, and plans that commit, use worktrees or name a full path in your folder. Also when the copy cannot be made, for example because a folder in the project cannot be read; the result then says so.
-- **Workers:** they share the copy of their Mission. Once its files are on their way into your folder, it takes no new workers; start a new Mission for more.
+- **Workers:** they share the copy of their Mission, so start the Mission before you approve its worker. Once its files are on their way into your folder, it takes no new workers; start a new Mission for more.
 - **A project inside a larger repository:** the agents see its files, but not the history of the repository.
 
 What it does not stop: a program can still send text to an approved site such as GitHub, and it can change anything in the project, also files that you start later yourself, such as build scripts or the settings of a Git repository it has just made. It can look up names on the internet, and it can use Ollama on this Mac. While you develop Bunny with `npm run dev`, that web app takes any program on this Mac for you. Tools that bring a macOS sandbox of their own, such as `swift build`, may need `{ "off": true }`. File, browser and app steps of a Mission are done by Bunny itself, not by a program in the sandbox; the approval menu decides about those.

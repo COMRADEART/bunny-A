@@ -2,6 +2,7 @@ import { lstatSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { isRemoteEnvelope } from "./authorization.server.ts";
 import type { MissionManager } from "./manager.server.ts";
+import { CommandRefusedError } from "../bunny-host/failure.server.ts";
 import { canonical, within } from "./paths.server.ts";
 import { arrivedBefore, bringBack, copyHome, copyProject, CopyHeld, dropCopy, makeCopy, sweepCopies, thaw, type Returned } from "./private-copy.server.ts";
 import { STEP_DONE } from "./machine.ts";
@@ -29,7 +30,11 @@ export function copyRoots(m: MissionManager, mission: Mission, steps: MissionSte
   const parent = m.missionParent?.(mission.id), above = parent ? m.store.mission(parent) : null;
   const theirs = above?.authorizationId ? m.store.authorization(above.authorizationId) : null, shared = parent ? copyProject(m.dataDirectory, parent) : "";
   // A worker shares the copy of the Mission it works for, so that both see the same files. It joins before that work is on its way back, or not at all.
-  if (above && above.root === mission.root && theirs?.projectRoots.includes(shared) && !SPENT.includes(above.copy?.state)) return [shared];
+  const same = above?.root === mission.root;
+  if (above && same && theirs?.projectRoots.includes(shared) && above.copy?.state === "returned") throw new CommandRefusedError(`${LATE} Start a new Mission for more.`);
+  if (above && same && theirs?.projectRoots.includes(shared) && !SPENT.includes(above.copy?.state)) return [shared];
+  // Approved now, it would check the owner's old files, and call the work of its Mission verified.
+  if (above && same && ["draft", "planning", "waiting_for_approval"].includes(above.state) && copyRoots(m, above, m.store.steps(above.id), remote).length) throw new CommandRefusedError("Start the Mission first. This worker shares its private copy, which is made then.");
   if (mission.copy) return SPENT.includes(mission.copy.state) ? [] : [copyProject(m.dataDirectory, mission.id)];
   if (process.platform !== "darwin" || remote || mission.team || m.agentic.forMission(mission.id)) return [];
   if (!steps.some((step) => step.executor.kind === "model" && step.scope.access === "write") || steps.some((step) => needsOwnFolder(step, mission.root))) return [];

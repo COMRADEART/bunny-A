@@ -47,8 +47,8 @@ const run = (file: string, args: string[], options: { cwd?: string; env?: NodeJS
 });
 /** Without the owner's and the computer's settings, so none of them can start a program or change a file on its way. */
 const bare = (): NodeJS.ProcessEnv => ({ PATH: "/usr/bin:/bin", HOME: "/var/empty", LC_ALL: "C", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ATTR_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" });
-const own = (home: string, work = join(home, "project")) => (args: string[], options: { input?: string; ok?: number[] } = {}) =>
-  run(GIT, args, { ...options, cwd: work, env: { ...bare(), GIT_DIR: join(home, "base.git"), GIT_WORK_TREE: work } });
+const own = (home: string, work = join(home, "project"), index?: string) => (args: string[], options: { input?: string; ok?: number[] } = {}) =>
+  run(GIT, args, { ...options, cwd: work, env: { ...bare(), GIT_DIR: join(home, "base.git"), GIT_WORK_TREE: work, ...(index ? { GIT_INDEX_FILE: index } : {}) } });
 const parts = (out: Buffer) => out.toString("utf8").split("\0").filter(Boolean);
 /** Names that the disk of a Mac takes for the same, in other letters or with accents written another way, become equal. */
 export const fold = (path: string) => path.normalize("NFD").split("\u0131").map((part) => part.toLowerCase().toUpperCase().toLowerCase()).join("\u0131").normalize("NFC"); // the disk keeps the i without a dot apart
@@ -106,8 +106,8 @@ async function lendHistory(root: string, project: string) {
 }
 
 /** What the project's rules leave out: build results, installed packages, local settings. A folder stands for all in it. */
-async function ignored(home: string, work = join(home, "project")): Promise<Record<string, string>> {
-  const { out } = await own(home, work)(["ls-files", "-o", "-i", "--exclude-standard", "--directory", "-z"]);
+async function ignored(home: string, git = own(home), work = join(home, "project")): Promise<Record<string, string>> {
+  const { out } = await git(["ls-files", "-o", "-i", "--exclude-standard", "--directory", "-z"]);
   return Object.fromEntries(parts(out).map((path) => { const info = path.endsWith("/") ? undefined : stat(join(work, path)); return [path, info ? `${info.size}:${info.mtimeMs}` : ""]; }));
 }
 
@@ -206,7 +206,13 @@ export async function bringBack(data: string, id: string, root: string, base: st
 }
 
 async function compareAndWrite(id: string, home: string, frozen: string, top: string, base: string, still: () => void, state: { arrived: number }): Promise<Returned> {
-  const git = own(home, frozen), part = `.bunny-${createHash("sha256").update(id).digest("hex").slice(0, 12)}.part`;
+  // A list of its own each time: a run that was cut off may have left the shared one locked, or may still be writing it.
+  const index = join(home, `index-${randomUUID()}`); await copyFile(join(home, "base.git/index"), index);
+  try { return await compare(id, home, frozen, top, base, still, state, own(home, frozen, index)); } finally { rmSync(index, { force: true }); rmSync(`${index}.lock`, { force: true }); }
+}
+
+async function compare(id: string, home: string, frozen: string, top: string, base: string, still: () => void, state: { arrived: number }, git: ReturnType<typeof own>): Promise<Returned> {
+  const part = `.bunny-${createHash("sha256").update(id).digest("hex").slice(0, 12)}.part`;
   await unlock(frozen);
   if ((await run("/usr/bin/find", [frozen, "-name", "node_modules", "-prune", "-o", "-mindepth", String(MOST_DEPTH), "-print", "-quit"])).out.length) throw new CopyHeld(`folders lie more than ${MOST_DEPTH} deep in each other there`);
   // A repository an agent made inside would hide its files. The files come back, the repository does not.
@@ -264,7 +270,7 @@ async function compareAndWrite(id: string, home: string, frozen: string, top: st
   }
   if (conflicts.length) throw new CopyHeld(`you changed ${conflicts.length === 1 ? "a file" : "files"} there meanwhile that the agent changed too: ${list(conflicts)}`);
   const before = JSON.parse(readFileSync(join(home, "ignored.json"), "utf8")) as Record<string, string>;
-  const ruled = Object.entries(await ignored(home, frozen)).filter(([path, now]) => before[path] !== now && !/(^|\/)(node_modules\/|\.DS_Store$)/.test(path)).map(([path]) => path);
+  const ruled = Object.entries(await ignored(home, git, frozen)).filter(([path, now]) => before[path] !== now && !/(^|\/)(node_modules\/|\.DS_Store$)/.test(path)).map(([path]) => path);
   for (const folder of new Set(todo.map(({ change }) => dirname(change.path)))) if (way(join(folder, "x"), false)) rmSync(join(top, folder, part), { force: true }); // of a run that was cut off
 
   still();
