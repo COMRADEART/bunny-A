@@ -122,7 +122,7 @@ export async function execute(request: ExecRequest, options: { stream?: (text: s
       // MA4-S2-FIX-D: structured output is requested with `think: false`. A reasoning model (deepseek-r1) otherwise spends
       // its token budget on a <think> preamble that the JSON grammar cannot hold; Ollama accepts `think: false` for every
       // model (non-reasoning models ignore it). A <think> block that still appears fails JSON validation: refused, never parsed.
-      body: { model, prompt: request.prompt, stream: !!options.stream, ...(request.format ? { format: request.format, think: false } : {}), ...(request.numCtx || request.numPredict || request.temperature !== undefined ? { options: { ...(request.numCtx ? { num_ctx: request.numCtx } : {}), ...(request.numPredict ? { num_predict: request.numPredict } : {}), ...(request.temperature !== undefined ? { temperature: request.temperature } : {}) } } : {}) },
+      body: { model, prompt: request.prompt, stream: !!options.stream, ...(request.format ? { format: request.format, think: false } : request.think !== undefined ? { think: request.think } : {}), ...(request.numCtx || request.numPredict || request.temperature !== undefined ? { options: { ...(request.numCtx ? { num_ctx: request.numCtx } : {}), ...(request.numPredict ? { num_predict: request.numPredict } : {}), ...(request.temperature !== undefined ? { temperature: request.temperature } : {}) } } : {}) },
       signal: controller.signal,
       started: () => { timeout = setTimeout(() => controller.abort("timeout"), timeoutMs); },
     });

@@ -1378,7 +1378,7 @@ export class TaskManager {
     const routingText = input.routingPrompt ?? input.prompt;
     const constraints = this.taskConstraints(routingText, input.constraints);
     let project = input.projectId ? this.projects.forExecution(input.projectId) : null;
-    if (input.projectId && !project) throw new Error("Project is not registered on this Host.");
+    if (input.projectId && !project) throw new CommandRefusedError("Project is not registered on this Host.");
     if (constraints.workingDirectory) {
       // A required folder must be an approved project root (or the Host's default root); it is never created or guessed.
       let folder: string;

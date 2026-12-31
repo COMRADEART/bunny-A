@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { totalmem } from "node:os";
-import { leastThinking, localContextTokens, repeats, streamLocalChat } from "./ollama-local.server.ts";
+import { leastThinking, localContextTokens, repeats, streamLocalChat, localModelProblem } from "./ollama-local.server.ts";
 
 test("local chat: a model is asked for the least thinking it really supports, and its thoughts stay out of the answer", async () => {
   const levels: Record<string, unknown> = { levels: [false, "none", "minimal", "low", "high"], onoff: [false, true], always: [true] };
@@ -119,4 +119,10 @@ test("local chat: a loaded model keeps its window, and another gets what this co
     assert.equal(await localContextTokens(base, "unknown", signal), null);
     assert.equal(await localContextTokens("http://127.0.0.1:1", "huge", signal), null);
   } finally { server.close(); }
+});
+
+test("a model that is not installed is named as the cause, without the runner's own text", () => {
+  assert.equal(localModelProblem(JSON.stringify({ error: "model 'gone:1b' not found" })), "This model is not installed in Ollama. Choose another model, or install it first.");
+  assert.equal(localModelProblem('model "gone:1b" not found, try pulling it first'), "This model is not installed in Ollama. Choose another model, or install it first.");
+  assert.equal(localModelProblem("open /Users/someone/blob: file not found"), undefined);
 });

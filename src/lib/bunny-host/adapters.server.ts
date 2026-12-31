@@ -1,3 +1,4 @@
+import { leastThinking } from "./ollama-local.server.ts";
 import { sandboxed, type Sandboxed } from "./mac-sandbox.server.ts";
 import { localOllamaUrl, ollamaInfo } from "../orch/model-gateway.server.ts";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -205,7 +206,10 @@ export class OllamaAdapter implements ProviderAdapter {
   launch(task: OrchTask, hooks: AdapterHooks): RunningSession {
     refuseResearch(task);
     const controller = new AbortController();
-    const done = Promise.resolve().then(async()=>{await hooks.beforeDispatch?.();if(controller.signal.aborted)return {ok:false,stopped:true,output:"",error:"Stopped before local inference.",log:"Stopped before local inference.",receipt:null,dispatched:false as const};hooks.event("agent.started", `Ollama generation requested · ${task.model}.`);return execute({ taskId: task.id, provider: this.id, model: task.model, prompt: task.prompt, localOnly: !!(task.constraints?.localOnly || task.constraints?.offlineOnly), ...(hooks.inferenceClass ? { priority: hooks.inferenceClass } : {}),...(task.constraints?.contextTokens ? { numCtx: task.constraints.contextTokens } : {}), ...(task.constraints?.outputTokens ? { numPredict: task.constraints.outputTokens } : {}), ...(task.constraints?.responseFormat ? { format: task.constraints.responseFormat } : {}) }, { stream: (text) => hooks.output(text), alive: hooks.alive, signal: controller.signal, timeoutMs: task.maxRuntimeMs });}).then((result) => {
+    const done = Promise.resolve().then(async()=>{await hooks.beforeDispatch?.();if(controller.signal.aborted)return {ok:false,stopped:true,output:"",error:"Stopped before local inference.",log:"Stopped before local inference.",receipt:null,dispatched:false as const};hooks.event("agent.started", `Ollama generation requested · ${task.model}.`);
+      // Fast means an answer soon: left to itself a small model thinks half a minute about one sentence, as chat no longer lets it.
+      const think = task.mode === "fast" && !task.constraints?.responseFormat && task.model ? await leastThinking(localOllamaUrl(), task.model, controller.signal).then((one) => one.think, () => undefined) : undefined; // stopped meanwhile: `execute` says so
+      return execute({ ...(think !== undefined ? { think } : {}), taskId: task.id, provider: this.id, model: task.model, prompt: task.prompt, localOnly: !!(task.constraints?.localOnly || task.constraints?.offlineOnly), ...(hooks.inferenceClass ? { priority: hooks.inferenceClass } : {}),...(task.constraints?.contextTokens ? { numCtx: task.constraints.contextTokens } : {}), ...(task.constraints?.outputTokens ? { numPredict: task.constraints.outputTokens } : {}), ...(task.constraints?.responseFormat ? { format: task.constraints.responseFormat } : {}) }, { stream: (text) => hooks.output(text), alive: hooks.alive, signal: controller.signal, timeoutMs: task.maxRuntimeMs });}).then((result) => {
       // M-A-3 T11: Ollama's own final message is the receipt: served model, token counts and durations. Counts are
       // provider-reported, never estimated; when the provider sends no final message nothing is recorded.
       if (result.receipt) hooks.event("provider.receipt", JSON.stringify({ kind: "ollama-generate", ...result.receipt }));

@@ -130,7 +130,7 @@ export class ProjectRegistry {
   get(id: string): RegisteredProject {
     const row = this.host.db.prepare("SELECT record FROM projects WHERE id=?").get(id) as
       { record: string } | undefined;
-    if (!row) throw new Error("Project is not registered on this Host.");
+    if (!row) throw new CommandRefusedError("Project is not registered on this Host.");
     let project = JSON.parse(row.record) as RegisteredProject;
     if (project.id === id && !project.schemaVersion && project.name && project.path) {
       const root = inspectRoot(project.path);

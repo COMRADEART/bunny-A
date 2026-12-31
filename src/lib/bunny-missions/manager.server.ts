@@ -750,7 +750,7 @@ export class MissionManager {
       if (!why) throw error;
       throw new CommandRefusedError(`Nothing was started: ${why}`);
     }
-    if (input.projectId && !project) throw new Error("Project is not registered on this Host.");
+    if (input.projectId && !project) throw new CommandRefusedError("Project is not registered on this Host.");
     const now = Date.now();
     // M-A-3 T11: a Team Mission's success is defined by the user's requirements; its writes land only in a fresh
     // output folder (existing project files are never targets) and its model work is tool-free local generation.
