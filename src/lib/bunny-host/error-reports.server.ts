@@ -73,7 +73,7 @@ const SERVICE = "Bunny's service", APP = "The Mac app", TASK = "A task", MISSION
 const DOING = new Map(Object.entries({
   accept: "Accepting", ack: "Closing", add: "Adding", apply: "Applying", approve: "Approving", archive: "Archiving", assign: "Assigning", cancel: "Cancelling", check: "Checking", clear: "Clearing",
   configure: "Setting up", correct: "Correcting", create: "Creating", delete: "Deleting", deny: "Refusing", disable: "Switching off", disconnect: "Disconnecting", discover: "Looking for", edit: "Changing",
-  enable: "Switching on", export: "Exporting", forget: "Forgetting", get: "Opening", import: "Importing", install: "Installing", list: "Listing", move: "Moving", open: "Opening", pause: "Pausing", plan: "Planning", polish: "Improving",
+  download: "Downloading", enable: "Switching on", export: "Exporting", forget: "Forgetting", get: "Opening", import: "Importing", install: "Installing", list: "Listing", move: "Moving", open: "Opening", pause: "Pausing", plan: "Planning", polish: "Improving",
   promote: "Promoting", propose: "Proposing", purge: "Emptying", read: "Reading", refine: "Changing", reject: "Refusing", remove: "Removing", rename: "Renaming", report: "Opening", reset: "Resetting", respond: "Answering",
   restore: "Restoring", resume: "Continuing", retry: "Repeating", revoke: "Taking back", rollback: "Going back in", run: "Running", save: "Saving", search: "Searching", start: "Starting", status: "Checking", steer: "Guiding",
   step: "Continuing", stop: "Stopping", submit: "Sending", test: "Testing", undo: "Undoing", update: "Changing", verify: "Checking", write: "Writing",
@@ -81,7 +81,7 @@ const DOING = new Map(Object.entries({
 /** What it does it to, by the words before that. */
 const THING = new Map(Object.entries({
   agent: "an agent", "agent.authorization": "the permission of an agent", box: "the box", category: "a category", connections: "a connection", device: "a device", freemesh: "the FreeMesh", goal: "a goal", goalrun: "a goal",
-  harness: "a harness", inbox: "a message", intelligence: "the models", "intelligence.credential": "a key", live_skydive: "a live Skydive", lotus: "the shared memory", mission: "a mission", modellab: "the model test", monitor: "a monitor",
+  harness: "a harness", inbox: "a message", intelligence: "the models", "intelligence.credential": "a key", live_skydive: "a live Skydive", lotus: "the shared memory", mission: "a mission", modellab: "the model test", models: "a model", monitor: "a monitor",
   noca: "the computer control", onboarding: "the first steps", pairing: "a pairing", personal_agent: "a personal agent", personal_agents: "the personal agents", policy: "a rule", project: "a project", provider: "a provider", ptask: "a lasting task",
   remote: "the remote access", research: "a research on the web", "routing.learning": "the choice of models", schedule: "a schedule", scheduler: "the order of work", securityround: "a security check", session: "a session", skill: "a skill", skydive: "a Skydive",
   skydrive: "a file in SkyDrive", "skydrive.share": "a shared file", "skydrive.trash": "the trash of SkyDrive", suggestion: "a suggestion", thermal: "the heat protection", trigger: "a trigger", "ui.design": "a design", "ui.version": "a version of a page",

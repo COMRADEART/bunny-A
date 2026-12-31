@@ -34,6 +34,10 @@ export const ollamaEmbed = (base: string, model: string, input: string[], signal
 /** Takes a model out of the memory. */
 export const ollamaUnload = async (base: string, model: string): Promise<void> => { await fetch(`${base}/api/generate`, post({ model, keep_alive: 0 }, AbortSignal.timeout(10_000))); };
 
+/** Downloads a model, or goes on with a download that broke off. Ollama reports each part, one line at a time, and stops when the request does. */
+export const ollamaPull = (base: string, model: string, signal: AbortSignal): Promise<Response> => fetch(`${base}/api/pull`, post({ model, stream: true }, signal));
+export const ollamaDelete = (base: string, model: string, signal: AbortSignal): Promise<Response> => fetch(`${base}/api/delete`, { ...post({ model }, signal), method: "DELETE" });
+
 export type TokenCount = (read: number | undefined, written: number | undefined) => void;
 export interface Generation {
   base: string;
