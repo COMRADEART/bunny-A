@@ -98,6 +98,7 @@ Type `/` in the input box to see them.
 | `/ask` | Answers a question directly |
 | `/goal` | Works for hours until the result is done (see [Goals](#goals)) |
 | `/secure` | Three agents attack a copy of your project and one defends it (see [Security rounds](#security-rounds)) |
+| `/studio <what to make>` | Four agents plan, build and test it together (see [The studio](#the-studio)) |
 | `/models` | Shows and tests which local model is best at what |
 | `/plan` | Writes a step-by-step plan and touches nothing |
 | `/build` | Drafts a Mission for a project; also `/task`, `/do`, `/mission` |
@@ -191,6 +192,19 @@ edited in the meantime stay as they are. Only use it on projects that are yours.
 
 ---
 
+## The studio
+
+Open **Tasks & Agents (`⌘3`) → Studio**, or type `/studio` and what to make. Choose a project folder and press **Make a plan**. Four agents
+share the work: **Lead** writes a brief with numbered requirements, **Game** or **Software** designs and builds it, **Quality** tests it,
+Software repairs what was found, and Quality decides at the end: PASS or FAIL, with what is still open.
+
+- **You decide first.** The whole plan waits under Approvals. Nothing runs before you approve it.
+- **Nobody judges their own work.** Quality cannot change files, and uses another AI than the builder when one is available. Bunny runs the
+  project's tests itself with `npm test`.
+- **Skills** are the texts the agents work by. Read or change them on the same page; **Back to Bunny's text** undoes your change. Which
+  agent uses a skill, and whether it may change files, stays fixed. A change counts from the next plan on.
+- A phone cannot start the studio. Publishing, sending or paying for something is not part of any plan.
+
 ## Live Skydive: help on your screen
 
 Press **`Control + Space`** anywhere on your Mac (or click **Live Skydive (⌃Space)** in the bottom-left sidebar, the **Tasks** header, or the 🐰 Menu Bar). On Windows, open **Tasks → 🪂 SkyDive** and use the **👁️ Live Skydive** bar.
@@ -257,6 +271,7 @@ Open **Tasks & Agents (`⌘3`)** to supervise autonomous work:
 
 - **Agents Sub-Tab:** View all 4 Personal Agents (**Gada**, **Spear**, **Vishnu Chakra**, **Sword**), inspect active Missions/steps, pause/resume/stop tasks, or jump to plan review. A Mission that needs you stands first and says why it stopped. **Try again** runs the failed step once more; when your approval has run out (it holds for half an hour up to two hours) Bunny makes a new plan for the whole Mission instead, which waits for your approval.
   You can start a Mission while fewer than four are running. One that failed or waits for you does not count while nothing of it runs. **Try again** needs a free place too, but a Mission whose question you answer always goes on, even when four are running.
+- **Studio Sub-Tab:** A goal becomes a plan for Lead, Game, Software and Quality (see [The studio](#the-studio)).
 - **Projects Sub-Tab:**
   - **Register Workspace Folder:** Add any local repository/folder so Bunny-A can inspect it and attach `@project:` / `@file:` context safely.
   - **Submit Multi-Agent Mission:** Draft a Planner → Worker → Tester execution plan for a project.

@@ -804,6 +804,7 @@ private let SLASH_PALETTE: [SlashCommandItem] = [
     SlashCommandItem(id: "/ask", usage: "/ask <question>", desc: "Fast direct answer with Markdown & code", fill: "/ask ", mode: .ask),
     SlashCommandItem(id: "/goal", usage: "/goal <result you want>", desc: "Work on it for hours until it is done", fill: "/goal ", mode: .goal),
     SlashCommandItem(id: "/secure", usage: "/secure", desc: "Three agents attack a copy of your project, one defends it", fill: "/secure", mode: nil),
+    SlashCommandItem(id: "/studio", usage: "/studio <what to make>", desc: "Lead, Game, Software and Quality make it together", fill: "/studio ", mode: nil),
     SlashCommandItem(id: "/models", usage: "/models", desc: "See and test which local model is best at what", fill: "/models", mode: nil),
     SlashCommandItem(id: "/plan", usage: "/plan <goal>", desc: "Step-by-step architecture & verification plan", fill: "/plan ", mode: .plan),
     SlashCommandItem(id: "/build", usage: "/build <objective>", desc: "Create structured autonomous Mission", fill: "/build ", mode: .build),

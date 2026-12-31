@@ -458,6 +458,7 @@ enum WorkstationTab: String, CaseIterable, Identifiable {
 
 enum TasksSubTab: String, CaseIterable, Identifiable {
     case agents = "Agents"
+    case studio = "Studio"
     case skydive = "SkyDive"
     case noca = "NOCA"
     case projects = "Projects"

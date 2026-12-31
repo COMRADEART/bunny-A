@@ -34,6 +34,7 @@ swiftc -O \
   "$SRC_DIR/NocaScreen.swift" \
   "$SRC_DIR/ChatComposer.swift" \
   "$SRC_DIR/SecurityRound.swift" \
+  "$SRC_DIR/Studio.swift" \
   "$SRC_DIR/Research.swift" \
   "$SRC_DIR/ModelStore.swift" \
   "$SRC_DIR/AppUpdate.swift" \
