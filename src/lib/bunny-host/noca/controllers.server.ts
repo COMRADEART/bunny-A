@@ -193,7 +193,7 @@ function runExec(
 /** One approved command as Missions run them: contained, so its descendants end with it on a timeout or Stop. */
 async function runTerminal(argv: string[], cwd: string, signal: AbortSignal): ReturnType<typeof runExec> {
   try {
-    const run = await runCommand(argv[0]!, argv.slice(1), { cwd, signal, timeoutMs: CMD_TIMEOUT_MS, maxOutput: MAX_CMD_OUTPUT_BYTES, env: buildSanitizedEnv() });
+    const run = await runCommand(argv[0]!, argv.slice(1), { cwd, signal, timeoutMs: CMD_TIMEOUT_MS, maxOutput: MAX_CMD_OUTPUT_BYTES, env: buildSanitizedEnv(), fence: cwd });
     return { ok: run.exitCode === 0 && !run.aborted, code: run.exitCode, stdout: run.stdout, stderr: run.stderr || (run.aborted ? "Stopped." : ""), timedOut: run.timedOut };
   } catch (error) {
     return { ok: false, code: null, stdout: "", stderr: error instanceof Error ? error.message : String(error), timedOut: false };

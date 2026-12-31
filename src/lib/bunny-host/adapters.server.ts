@@ -1,3 +1,4 @@
+import { sandboxed, type Sandboxed } from "./mac-sandbox.server.ts";
 import { localOllamaUrl, ollamaInfo } from "../orch/model-gateway.server.ts";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { statSync } from "node:fs";
@@ -398,18 +399,28 @@ function containedSession(id: "codex" | "claude" | "cline", launch: Launchable, 
   const done = (async (): Promise<AdapterResult> => {
     if (stopped) { settle({ state: "empty", admitted: false, activeProcesses: 0, detail: "Stopped before any provider process existed." }); markEmpty(); return { ok: false, output: "", error: "Stopped.", stopped: true }; }
     let out: Awaited<ReturnType<typeof outputPipe>> | null = null; let err: Awaited<ReturnType<typeof outputPipe>> | null = null;
-    const closePipes = async () => { await Promise.all([out?.close(), err?.close()]); };
+    let fence: Sandboxed | null = null;
+    const closePipes = async () => {
+      const refused = fence?.refused(); fence?.close(); fence = null;
+      if (refused) quiet("sandbox.refused", refused);
+      await Promise.all([out?.close(), err?.close()]);
+    };
     try {
       out = await outputPipe(onStdout); err = await outputPipe(onStderr);
       if (stopped) throw new Error("Stopped before launch.");
       const env = hooks.childEnvironment?.() ?? scrubChildEnvironment(process.env).env;
       const owner = hooks.owner;
+      const program = { file: launch.command, args: [...launch.args, ...args], env };
+      // Codex brings a sandbox of its own, and macOS allows none inside another.
+      if (id !== "codex") fence = await sandboxed(program, { project: task.cwd ?? process.cwd(), write: task.executionScope?.access !== "read", anySite: task.tools === "web" });
+      if (stopped) throw new Error("Stopped before launch.");
+      const { file: command, args: argv, env: environment } = fence ?? program;
       group = new OwnedProcessGroup(launch.command, task.cwd ?? process.cwd(), {
         action: `provider.${id}`, missionId: owner?.missionId ?? null, ...(owner?.dataDirectory ? { dataDirectory: owner.dataDirectory } : {}),
         provider: { taskId: owner?.taskId ?? task.id ?? null, agentId: owner?.agentId ?? null, sessionId: id === "claude" ? sessionId : null, provider: id, hostGeneration: owner?.hostGeneration ?? null },
       });
       group.onStop(() => { stop().catch(() => { /* terminateJob never rejects; a throw here must not escape a timer */ }); });
-      group.spawn(launch.command, [...launch.args, ...args], task.cwd ?? process.cwd(), env, out.name, err.name, Buffer.from(task.prompt, "utf8"));
+      group.spawn(command, argv, task.cwd ?? process.cwd(), environment, out.name, err.name, Buffer.from(task.prompt, "utf8"));
     } catch (error) {
       const reason = `Containment unavailable — execution refused: ${safeError(error).message}`;
       // The root ran briefly when admission verification failed after launch (review round 1, STOP-2): settle the job

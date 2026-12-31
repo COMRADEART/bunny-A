@@ -55,11 +55,20 @@ Toggle the left sidebar anytime with the sidebar button or **`⌘\`**.
 
 ### How work is approved (menu next to Local only)
 This is for work you start in the chat on the Mac. It does not change schedules, phones or work that already waits.
-- **`Bypass`** (default) — Work starts at once, and Bunny answers its own questions with yes. That includes deleting files, writing outside the project folder, running commands and sending text to websites, so a mistake or a hostile website can do more harm than in the other modes. Web research starts without a click too, and so do requests to a cloud model when **Local only** is off.
+- **`Bypass`** (default) — Work starts at once, and Bunny answers its own questions with yes. That includes deleting files, writing files outside the project folder, running commands and sending text to websites, so a mistake or a hostile website can do more harm than in the other modes. Web research starts without a click too, and so do requests to a cloud model when **Local only** is off.
 - **`Auto-approve`** — Work and web research start at once, and so do requests to a cloud model when **Local only** is off, but Bunny still asks before risky steps, such as deleting, and before anything outside the plan.
 - **`Ask me`** — Nothing runs before you approve it.
 
 In every mode Bunny still asks when a website moved on to another one by itself, before it runs code over files that a phone changed, and where you set a rule to ask every time. Changing to a stricter mode also counts for work under way; changing to a looser one counts for new work only.
+
+### The sandbox (Mac)
+Programs that work for Bunny, and everything they start, run inside a sandbox of macOS. It asks you nothing and works in every mode, **Bypass** too. It covers Claude Code, Cline, the commands of Missions and approved `/noca` commands. Codex uses the sandbox it brings itself.
+- **Writing:** only in the project, in temporary folders, in the caches of build tools and in the agent's own folder. The hooks and settings of an existing Git repository stay as they are, so commits work, but a hook cannot be added.
+- **Reading:** everything except keys (`~/.ssh`, `~/.aws` and similar), browser profiles, Mail, Messages and Bunny's own records. `git push` over SSH therefore does not work from inside.
+- **Internet:** this Mac, the agents' own services and the usual sites for code and packages, such as GitHub, npm and PyPI. When a program asks for another site, the task names it.
+- **Approve more sites:** create `sandbox.json` in Bunny's data folder (`~/.local/state/Bunny-A/development`) with `{ "sites": ["example.com"] }`. A name includes everything below it, and `"*"` allows every site. `{ "off": true }` turns the sandbox off. It counts from the next program that starts; no program inside the sandbox can change the file.
+
+What it does not stop: a program can still send text to an approved site such as GitHub, and it can change anything in the project. File, browser and app steps of a Mission are done by Bunny itself, not by a program in the sandbox; the approval menu decides about those.
 
 ### Execution Modes (Pills above the input box)
 - **`Auto`** (default) — Just type. Bunny answers a question, offers to look it up on the web when it needs sources (see [Research](#research-answers-with-checked-sources)), or prepares work as a **Mission**, which starts as [How work is approved](#how-work-is-approved-menu-next-to-local-only) says. Simple requests use local rules. A model on this Mac handles ambiguous requests when available. Use **Research**, **Make it a Mission** or **Just answer** under the latest reply or pending proposal. A correction keeps your original project and attachments. Research uses the question without attaching your files. If Local only was on for the original request or is on now, the correction stays local. To allow web research for a previously local question, start a fresh request with Local only off. A follow-up such as "make it blue" takes your last question and its answer along, and the card says so.

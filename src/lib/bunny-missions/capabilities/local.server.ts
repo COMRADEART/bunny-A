@@ -26,6 +26,8 @@ const argv = (params: Record<string, unknown>): string[] => {
   if (!Array.isArray(value) || value.some((item) => typeof item !== "string") || value.length > 64) throw new Error("args must be an array of at most 64 strings.");
   return value as string[];
 };
+/** The approved root the command works in: a command in a subfolder may still write in the whole project. */
+const projectOf = (cwd: string, roots: string[]) => roots.filter((root) => within(root, cwd)).sort((a, b) => b.length - a.length)[0] ?? cwd;
 function cwdOf(params: Record<string, unknown>, context: ExecutionContext) {
   return typeof params.cwd === "string" && params.cwd ? scopedPath(context.cwd, params.cwd, context.roots) : scopedPath(context.cwd, ".", context.roots);
 }
@@ -240,7 +242,7 @@ export class TerminalCapability implements CapabilityAdapter {
       launchCwd = snapshotBoundedTest(script, resources, cwd, join(context.dataDirectory, "agentic-terminal", context.capabilityRunId!), context.boundedScriptHash);
       launchIdentity = { ...identity, prefix: ["--permission", `--allow-fs-read=${launchCwd}`] };
     }
-    const result = await runProcess(launchIdentity, args, { cwd: launchCwd, signal: context.signal, timeoutMs, env: context.boundedEnvironment, owned:true, owner:{missionId:context.missionId,stepId:context.stepId,capabilityRunId:context.capabilityRunId,...(context.agentId ? {agentId:context.agentId} : {}),dataDirectory:context.dataDirectory,records:context.processOwnership,action:"terminal.exec"} });
+    const result = await runProcess(launchIdentity, args, { cwd: launchCwd, signal: context.signal, timeoutMs, env: context.boundedEnvironment, owned:true, fence: projectOf(launchCwd, context.roots), owner:{missionId:context.missionId,stepId:context.stepId,capabilityRunId:context.capabilityRunId,...(context.agentId ? {agentId:context.agentId} : {}),dataDirectory:context.dataDirectory,records:context.processOwnership,action:"terminal.exec"} });
     const line = `${command} ${args.join(" ")}`.trim();
     const output = { command, args, cwd, ...(context.boundedEnvironment ? { executionBoundary: "pure-read-check-v1", executionCwd: launchCwd } : {}), exitCode: result.exitCode, stdout: tail(result.stdout, 20_000), stderr: tail(result.stderr, 8_000), durationMs: result.durationMs, timedOut: result.timedOut };
     const evidence = [`${line} in ${cwd} → exit ${result.exitCode ?? "none"} after ${result.durationMs} ms`];

@@ -70,3 +70,5 @@ npm run build            # web build (CI runs this)
    product code that imports tests or `tools/`, and on files that load each other. `node scripts/import-boundaries.mjs` lists them.
 8. **One door to Ollama:** `src/lib/orch/model-gateway.server.ts`. It holds the address, the queue, the time limits and the token
    count. The same test fails when another file talks to Ollama itself.
+9. **Programs start behind the fence:** on a Mac, a program that runs project code or an agent goes through `sandboxed()` in
+   `src/lib/bunny-host/mac-sandbox.server.ts`. Its tests try the forbidden things for real; add one for each rule you change.
