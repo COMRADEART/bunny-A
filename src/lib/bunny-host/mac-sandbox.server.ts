@@ -122,8 +122,8 @@ export function sandboxProfile(fence: Fence): string {
     ...(fence.write && (git.length || addresses.length) ? [`(deny file-write* ${[...git.map((folder) => matching(`^${pattern(folder)}/(modules/.+/)?(hooks(/|$)|commondir$|config(\\.lock|\\.worktree)?$)`)), ...trees.flatMap((tree) => ["commondir", "gitdir", "config.worktree"].map((name) => only(join(tree, name)))), ...addresses.map(only)].join(" ")})`] : []),
     ...(fence.write && git.length ? [`(deny file-write-mode file-write-acl file-write-owner file-write-flags (require-all (vnode-type DIRECTORY) (require-any ${git.map(below).join(" ")})))`] : []),
     `(deny file-read-data ${[...secrets.map((path) => below(join(home, path))), ...secretFiles.map((path) => only(join(home, path)))].join(" ")})`,
-    // Ollama keeps what was said to local models: in its cache, its history and its log. Its models may be read.
-    `(deny file-read-data file-write* ${["Library/Caches/ollama", ".ollama/cache", ".ollama/logs", ".ollama/backup"].map((name) => below(join(home, name))).join(" ")} ${matching(`^${pattern(join(home, ".ollama"))}/(history|id_[^/]+)$`)})`,
+    // Ollama keeps what was said to local models: in its cache, its history and its log, and those of its app. Its models may be read.
+    `(deny file-read-data file-write* ${["Library/Caches/ollama", "Library/Caches/com.electron.ollama", "Library/Application Support/Ollama", "Library/WebKit/com.electron.ollama", ".ollama/cache", ".ollama/logs", ".ollama/backup"].map((name) => below(join(home, name))).join(" ")} ${matching(`^${pattern(join(home, ".ollama"))}/(history|id_[^/]+)$`)})`,
     // Bunny's records and keys lie directly in its folder. Projects and drives have folders of their own below it.
     `(deny file-read-data file-write* ${matching(`^${pattern(data)}/[^/]+$`)} ${["credentials", "settings", "backups", "sessions", "logs", "runtime"].map((name) => below(join(data, name))).join(" ")} ${matching(`^${pattern(join(home, ".local/state/Bunny-A"))}/backup[^/]*(/|$)`)})`,
     ...(project === data || dirname(project) === data ? [`(allow file-read-data ${only(project)})`] : []),

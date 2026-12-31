@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { HostDatabase } from "./persistence.server.ts";
 import { LotusStore } from "./lotus.server.ts";
 import { LOTUS_LIMITS, admit, canPromote, isSteering, parseScope, rank, render, summarize, type LotusMemory } from "./lotus.ts";
@@ -152,4 +155,18 @@ test("T13.3 C store: compaction folds buds into one versioned summary; retention
   store.prune(LOTUS_LIMITS.outerTtlMs + 50);
   const outer = store.list(["agent:1"], ["outer"]);
   assert.deepEqual(outer.map((m) => m.key), ["Earlier conversation"], "stale outer context is dropped; the summary stays");
+});
+
+test("the day of a note is the day it was said: moving it keeps the day, and the owner saying it makes it the owner's", () => {
+  const directory = mkdtempSync(join(tmpdir(), "bunny-lotus-said-")), db = new HostDatabase(join(directory, "host.sqlite"));
+  try {
+    let store = new LotusStore(db);
+    const october = new Date(2026, 9, 5, 12).getTime(), december = new Date(2026, 11, 20, 12).getTime(), note = { scope: "shared", layer: "inner", key: "Host", value: "It runs on Netlify", trust: "user" } as const;
+    const { memory } = store.write({ ...note, provenance: "user:kept-report:m1" }, october);
+    assert.match(render(store.promote(memory.id, "central", "user", december)), /kept by you, 2026-10-05\)$/);
+    db.db.exec("ALTER TABLE lotus_memories DROP COLUMN said_at"); store = new LotusStore(db);
+    assert.match(render(store.get(memory.id)!), /2026-10-05\)$/, "notes from before the column");
+    assert.match(render(store.write({ ...note, layer: "central", provenance: "user:studio" }, december).memory), /\(you told me, 2026-12-20\)$/);
+    assert.match(render(store.write({ ...note, layer: "central", provenance: "user:kept-report:m2" }, december).memory), /you told me/);
+  } finally { db.close(); rmSync(directory, { recursive: true, force: true }); }
 });

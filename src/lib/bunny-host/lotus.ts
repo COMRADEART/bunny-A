@@ -38,6 +38,8 @@ export type LotusMemory = {
   revision: number;
   createdAt: number;
   updatedAt: number;
+  /** When it was last said. Moving a note to another layer changes `updatedAt`, not this. */
+  saidAt?: number;
 };
 
 export const LOTUS_LIMITS = {
@@ -170,8 +172,9 @@ export function render(memory: LotusMemory): string {
   const value = memory.value.length > LOTUS_LIMITS.rendered ? `${memory.value.slice(0, LOTUS_LIMITS.rendered - 1)}…` : memory.value;
   const body = memory.trust === "untrusted" ? `"${value.replaceAll('"', "'")}"` : value;
   const where = memory.scope.startsWith("project:") ? "Project note, " : "";
+  const said = memory.saidAt ?? memory.updatedAt;
   const basis = memory.trust === "user" && memory.provenance.startsWith(KEPT_REPORT) ? "from an agent's report, kept by you" : BASIS[memory.trust];
-  return `${memory.key}: ${body} (${where}${basis}${memory.updatedAt > 0 ? `, ${day(memory.updatedAt)}` : ""})`;
+  return `${memory.key}: ${body} (${where}${basis}${said > 0 ? `, ${day(said)}` : ""})`;
 }
 
 /**

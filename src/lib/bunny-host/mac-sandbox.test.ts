@@ -328,7 +328,7 @@ test("nothing of a repository can be hidden from the rules of the next run", mac
 test("what was said to local models stays closed: the cache, history, log and key of Ollama", mac, () => {
   const at = place();
   try {
-    for (const name of ["Library/Caches/ollama/kv-v1/a", ".ollama/history", ".ollama/logs/server.log", ".ollama/id_ed25519", ".ollama/cache/a"]) {
+    for (const name of ["Library/Caches/ollama/kv-v1/a", "Library/Application Support/Ollama/db.sqlite", "Library/Application Support/Ollama/db.sqlite-wal", "Library/WebKit/com.electron.ollama/a", "Library/Caches/com.electron.ollama/a", ".ollama/history", ".ollama/logs/server.log", ".ollama/id_ed25519", ".ollama/cache/a"]) {
       const file = join(at.home, name); mkdirSync(join(file, ".."), { recursive: true }); writeFileSync(file, "secret");
       const { text } = inside(at, `cat ${file}; echo x >> ${file}`);
       assert.doesNotMatch(text, /secret/, name); assert.equal(readFileSync(file, "utf8"), "secret", name);

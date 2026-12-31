@@ -95,17 +95,30 @@ export function ownerCheck(text: string): { command: string; args: string[] }[] 
   end();
   if (quote) throw new Error("The check has a quote that is not closed.");
   if (commands.some((words) => !words.length) || commands.length > 4 || commands.some((words) => words.length > 33 || /^\w+=/.test(words[0]!))) throw new Error(NO_SHELL);
+  const inside = commands.find(([command]) => SHELL_WORDS.has(command!.split("/").at(-1)!));
+  if (inside) throw new Error(`"${inside[0]}" only works inside a shell, and Bunny runs the check without one, in the project's folder. Name the folder in the command, such as npm --prefix app test, or put the check in a script and name the script.`);
   return commands.map(([command, ...args]) => ({ command: command!, args }));
 }
+/** macOS has programs with some of these names. They change nothing for the command after them. */
+const SHELL_WORDS = new Set("cd pushd popd export unset set source . eval exec exit return alias unalias ulimit umask hash type command builtin wait jobs fg bg trap read getopts fc if then else fi for while until do done case esac function time !".split(" "));
+export const sameCommand = (a: { command: string; args: string[] }, b: { command: string; args: string[] }) => a.command === b.command && a.args.length === b.args.length && a.args.every((arg, i) => arg === b.args[i]);
 const NO_SHELL = "Bunny runs the check itself, without a shell. Use one to four plain commands joined with &&, such as npm run lint && npm test. For anything else, put it in a script and name the script.";
-/** The step that changes the files last is the one the owner's check decides about; without one, the last step. */
+/** Whether a step can change files. What is not known to only read counts as a change. */
+const changes = (step: StepDraft) => step.access === "write" || (step.executor.kind === "capability" && step.executor.action !== "browser.search" && operationContract(step.executor.action)?.sideEffect !== "READ") || (step.executor.kind === "skill" && step.executor.skillId !== "project.test");
+/**
+ * The owner's check decides about the step that changes the files last; without one, about the last step. In a plan of the
+ * owner's own the order in the list says nothing: a step that no other change waits for is taken, and it waits for the rest.
+ */
 export function withOwnerCheck(plan: Plan, check: { command: string; args: string[] }[] | undefined): Plan {
   if (!check?.length || !plan.steps.length) return plan;
-  const at = plan.steps.map((step) => step.access).lastIndexOf("write"), place = at < 0 ? plan.steps.length - 1 : at;
-  const same = (one: VerificationCriterion) => one.kind === "command" && check.some((mine) => mine.command === one.command && mine.args.join("\0") === one.args.join("\0"));
+  const waitsFor = (step: StepDraft, key: string, seen = new Set<string>()): boolean => step.dependsOn.some((one) => one === key || (!seen.has(one) && !!seen.add(one) && plan.steps.some((other) => other.key === one && waitsFor(other, key, seen))));
+  const writers = plan.steps.filter(changes), pool = writers.length ? writers : plan.steps;
+  const last = pool.filter((step) => !pool.some((other) => other !== step && waitsFor(other, step.key))).at(-1)!;
+  const others = writers.filter((step) => step !== last && !waitsFor(last, step.key)).map((step) => step.key);
+  const same = (one: VerificationCriterion) => one.kind === "command" && check.some((mine) => sameCommand(mine, one));
   const mine = check.map((one): VerificationCriterion => ({ kind: "command", ...one, expectExit: 0, timeoutMs: 15 * 60_000 }));
   return { ...plan, rationale: [...plan.rationale, `Bunny runs your check itself: ${check.map((one) => [one.command, ...one.args].join(" ")).join(" && ")}.`],
-    steps: plan.steps.map((step, i) => i === place ? { ...step, verification: [...step.verification.filter((one) => !same(one)), ...mine] } : step) };
+    steps: plan.steps.map((step) => step === last ? { ...step, dependsOn: [...step.dependsOn, ...others], verification: [...step.verification.filter((one) => !same(one)), ...mine] } : step) };
 }
 
 /**

@@ -1,5 +1,6 @@
 import type { HostDatabase } from "./persistence.server.ts";
 import {
+  KEPT_REPORT,
   LOTUS_LAYERS,
   LOTUS_LIMITS,
   LOTUS_SCHEMA,
@@ -30,6 +31,7 @@ type Row = {
   created_at: number;
   updated_at: number;
   local_only?: number;
+  said_at?: number;
 };
 
 const toMemory = (row: Row): LotusMemory => ({
@@ -52,6 +54,7 @@ const toMemory = (row: Row): LotusMemory => ({
   revision: row.revision,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
+  ...(row.said_at ? { saidAt: row.said_at } : {}),
 });
 
 const SUMMARY = "host:summary";
@@ -75,6 +78,11 @@ export class LotusStore {
       INSERT OR IGNORE INTO migrations(key) VALUES('${LOTUS_SCHEMA}');`);
     if (!(host.db.prepare("PRAGMA table_info(lotus_memories)").all() as { name: string }[]).some((column) => column.name === "local_only"))
       host.db.exec("ALTER TABLE lotus_memories ADD COLUMN local_only INTEGER NOT NULL DEFAULT 0");
+    if (!(host.db.prepare("PRAGMA table_info(lotus_memories)").all() as { name: string }[]).some((column) => column.name === "said_at")) host.transaction(() => {
+      host.db.exec("ALTER TABLE lotus_memories ADD COLUMN said_at INTEGER NOT NULL DEFAULT 0");
+      // A changed or moved note: the day its present words first stood there.
+      host.db.exec("UPDATE lotus_memories SET said_at=coalesce(CASE WHEN revision>1 THEN (SELECT min(at) FROM lotus_revisions r WHERE r.memory_id=lotus_memories.id AND r.value=lotus_memories.value) END, updated_at)");
+    });
     // Once: notes about a password from before the mark existed get it too. The owner can still take it away.
     if (!host.db.prepare("SELECT 1 FROM migrations WHERE key=?").get(LOCAL_NOTES)) host.transaction(() => {
       for (const row of host.db.prepare("SELECT id, key, value FROM lotus_memories WHERE scope='shared' AND local_only=0").all() as { id: string; key: string; value: string }[])
@@ -96,11 +104,14 @@ export class LotusStore {
     const existing = this.db.prepare("SELECT * FROM lotus_memories WHERE scope=? AND layer=? AND hash=?").get(input.scope, input.layer, hash) as Row | undefined;
     if (existing) {
       // Saying it again can add the mark, never take it away.
-      this.db.prepare("UPDATE lotus_memories SET updated_at=?, local_only=max(local_only,?) WHERE id=?").run(now, input.localOnly ? 1 : 0, existing.id);
+      this.db.prepare("UPDATE lotus_memories SET updated_at=?, said_at=?, local_only=max(local_only,?) WHERE id=?").run(now, now, input.localOnly ? 1 : 0, existing.id);
+      // Now the owner says it too: from here on it is the owner's.
+      if (input.trust === "user" && !input.provenance.startsWith(KEPT_REPORT) && (existing.trust !== "user" || existing.provenance.startsWith(KEPT_REPORT)))
+        return { memory: this.revise(this.require(existing.id), { trust: "user", provenance: input.provenance }, now), duplicate: true };
       return { memory: this.require(existing.id), duplicate: true };
     }
     if (input.scope === "shared" && this.count("shared") >= LOTUS_LIMITS.shared) throw new Error("The shared memory is full. Forget something first.");
-    const memory: LotusMemory = { id: crypto.randomUUID(), ...input, sources: input.sources ?? [], revision: 1, createdAt: now, updatedAt: now };
+    const memory: LotusMemory = { id: crypto.randomUUID(), ...input, sources: input.sources ?? [], revision: 1, createdAt: now, updatedAt: now, saidAt: now };
     this.insert(memory, hash);
     this.trim(memory.scope, memory.layer);
     return { memory, duplicate: false };
@@ -216,7 +227,7 @@ export class LotusStore {
     let memory: LotusMemory;
     if (previous) memory = this.revise(previous, { value: safe.value, trust: safe.trust, sources: safe.sources, provenance: SUMMARY }, now);
     else {
-      memory = { id: crypto.randomUUID(), ...safe, revision: 1, createdAt: now, updatedAt: now };
+      memory = { id: crypto.randomUUID(), ...safe, revision: 1, createdAt: now, updatedAt: now, saidAt: now };
       this.insert(memory, memoryHash(memory.key, memory.value));
     }
     for (const source of sources) if (source.layer === "bud" && source.id !== memory.id) this.forget(source.id);
@@ -243,18 +254,18 @@ export class LotusStore {
 
   private insert(memory: LotusMemory, hash: string) {
     this.db
-      .prepare("INSERT INTO lotus_memories(id,scope,layer,key,value,trust,provenance,sources,hash,revision,created_at,updated_at,local_only) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
-      .run(memory.id, memory.scope, memory.layer, memory.key, memory.value, memory.trust, memory.provenance, JSON.stringify(memory.sources), hash, memory.revision, memory.createdAt, memory.updatedAt, memory.localOnly ? 1 : 0);
+      .prepare("INSERT INTO lotus_memories(id,scope,layer,key,value,trust,provenance,sources,hash,revision,created_at,updated_at,local_only,said_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run(memory.id, memory.scope, memory.layer, memory.key, memory.value, memory.trust, memory.provenance, JSON.stringify(memory.sources), hash, memory.revision, memory.createdAt, memory.updatedAt, memory.localOnly ? 1 : 0, memory.saidAt ?? memory.updatedAt);
     this.db
       .prepare("INSERT INTO lotus_revisions(memory_id,revision,layer,value,trust,provenance,at) VALUES(?,?,?,?,?,?,?)")
       .run(memory.id, memory.revision, memory.layer, memory.value, memory.trust, memory.provenance, memory.updatedAt);
   }
 
   private revise(current: LotusMemory, patch: Partial<Pick<LotusMemory, "layer" | "value" | "trust" | "provenance" | "sources">>, now: number): LotusMemory {
-    const next: LotusMemory = { ...current, ...patch, revision: current.revision + 1, updatedAt: now };
+    const next: LotusMemory = { ...current, ...patch, revision: current.revision + 1, updatedAt: now, saidAt: patch.value === undefined ? (current.saidAt ?? current.updatedAt) : now };
     this.db
-      .prepare("UPDATE lotus_memories SET layer=?,value=?,trust=?,provenance=?,sources=?,hash=?,revision=?,updated_at=? WHERE id=?")
-      .run(next.layer, next.value, next.trust, next.provenance, JSON.stringify(next.sources), memoryHash(next.key, next.value), next.revision, now, next.id);
+      .prepare("UPDATE lotus_memories SET layer=?,value=?,trust=?,provenance=?,sources=?,hash=?,revision=?,updated_at=?,said_at=? WHERE id=?")
+      .run(next.layer, next.value, next.trust, next.provenance, JSON.stringify(next.sources), memoryHash(next.key, next.value), next.revision, now, next.saidAt!, next.id);
     this.db
       .prepare("INSERT INTO lotus_revisions(memory_id,revision,layer,value,trust,provenance,at) VALUES(?,?,?,?,?,?,?)")
       .run(next.id, next.revision, next.layer, next.value, next.trust, next.provenance, now);

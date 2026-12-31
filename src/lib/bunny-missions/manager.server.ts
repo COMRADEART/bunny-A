@@ -48,7 +48,7 @@ import { eligibility, runsLocally } from "../bunny-host/router.ts";
 import { ADAPTER_TOOL_CONTRACTS } from "../bunny-host/routing.server.ts";
 /** Child task states in which its provider session may be alive (T13.3 N-C). */
 const CHILD_LAUNCHED: string[] = ["launching", "running", "verifying", "waiting_for_input", "waiting_for_agent_approval", "paused"];
-import { ownerCheck, planMission, withOwnerCheck, PLANNER_ID } from "./planner.server.ts";
+import { ownerCheck, planMission, sameCommand, withOwnerCheck, PLANNER_ID } from "./planner.server.ts";
 import { SkillLibrary, fill } from "./skills.server.ts";
 import { MissionStore, redact } from "./store.server.ts";
 import { TriggerEngine } from "./triggers.server.ts";
@@ -760,9 +760,13 @@ export class MissionManager {
     let check: Mission["ownerCheck"];
     if (input.check !== undefined) {
       if (input.team) throw new CommandRefusedError("A team checks its work against its requirements; a check command does not apply to it.");
+      if (typeof input.check !== "string") throw new CommandRefusedError("The check must be text.");
       try { check = ownerCheck(input.check); } catch (error) { throw new CommandRefusedError(error instanceof Error ? error.message : "The check is not valid."); }
-      // A script may still be written by the work itself; a program must be there.
-      const missing = check.find((one) => !/[\\/]/.test(one.command) && !resolveCommand(one.command, project?.path ?? this.tasks.defaultRoot));
+      const root = project?.path ?? this.tasks.defaultRoot;
+      const script = check.find((one) => /\.(?:js|mjs|cmd|bat|ps1|vbs)$/i.test(one.command));
+      if (script) throw new CommandRefusedError(`Bunny cannot start "${script.command}" by itself. Name the program that runs it${/js$/i.test(script.command) ? `, such as node ${script.command}` : ""}.`);
+      // A file in the project may still be written by the work itself; a program must be there.
+      const missing = check.find((one) => !resolveCommand(one.command, root) && (!/[\\/]/.test(one.command) || existsSync(resolve(root, one.command))));
       if (missing) throw new CommandRefusedError(`Bunny cannot run your check, because it finds no program called "${missing.command}" on this computer.`);
     }
     const mission: Mission = {
@@ -4110,6 +4114,9 @@ export class MissionManager {
           }
         passed &&= ok;
         checks.push(`file ${check.path}: ${detail}`);
+      } else if (!passed && check.kind === "command" && mission.ownerCheck?.some((one) => sameCommand(one, check))) {
+        // The owner joined them with &&: nothing runs after a failure.
+        checks.push(`${check.command} ${check.args.join(" ")}: not run, because the check before it failed`);
       } else if (check.kind === "command" || check.kind === "git_diff_nonempty") {
         const action = check.kind === "command" ? "terminal.exec" : "git.diff";
         const params =
