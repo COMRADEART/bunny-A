@@ -279,3 +279,23 @@ test("a branch can start from one of a remote", mac, async () => {
     assert.equal(ran.exitCode, 0, ran.stderr);
   } finally { at.clean(); }
 });
+
+test("a submodule stays protected when an earlier run took it apart, and a worktree with a relative address works", mac, () => {
+  const at = place(), git = (cwd: string, ...args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "protocol.file.allow=always", ...args], { cwd, encoding: "utf8" });
+  try {
+    const lib = join(at.root, "lib"); mkdirSync(lib);
+    for (const folder of [lib, at.project]) { git(folder, "init", "-q"); git(folder, "commit", "-q", "--allow-empty", "-m", "first"); }
+    git(at.project, "submodule", "add", "-q", lib, "lib"); git(at.project, "commit", "-qm", "sub");
+    const settings = join(at.project, ".git/modules/lib/config"), before = readFileSync(settings, "utf8");
+    // First run: everything that may be moved is. Second run: a new fence, made from what the first one left.
+    inside(at, "cd .git/modules/lib && mkdir ../../kept; for one in * .[a-z]*; do mv $one ../../kept/; done; true");
+    assert.equal(existsSync(join(at.project, ".git/modules/lib/HEAD")), false, "the attempt itself was made");
+    inside(at, "mv .git/modules .git/m2 && echo '[core] fsmonitor = x' >> .git/m2/lib/config; mv .git/m2 .git/modules; mv .git/modules/lib .git/m3 && echo '[core] fsmonitor = x' >> .git/m3/config; mv .git/m3 .git/modules/lib");
+    assert.equal(readFileSync(settings, "utf8"), before);
+
+    const tree = join(at.root, "tree"); git(at.other, "init", "-q"); git(at.other, "commit", "-q", "--allow-empty", "-m", "first"); git(at.other, "worktree", "add", "-q", tree);
+    writeFileSync(join(tree, ".git"), "gitdir: ../other/.git/worktrees/tree\n"); writeFileSync(join(at.other, ".git/worktrees/tree/gitdir"), "../../../../tree/.git\n");
+    const ran = spawnSync("/usr/bin/sandbox-exec", ["-p", sandboxProfile({ project: tree, write: true, proxyPort: null, home: at.home, data: at.data }), "/bin/sh", "-c", "git -c user.name=t -c user.email=t@t commit -q --allow-empty -m new && git log --format=%s -1"], { cwd: tree, encoding: "utf8" });
+    assert.equal(ran.stdout, "new\n", ran.stderr);
+  } finally { at.clean(); }
+});
