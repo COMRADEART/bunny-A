@@ -105,6 +105,7 @@ export function stateFeature(host: Host) {
       goals: host.goals.snapshot(),
       security: host.securityRounds.snapshot(),
       modelLab: host.modelLab.snapshot(),
+      modelStore: host.modelStore.snapshot(),
       tokenUse: host.tokenUse.snapshot(),
       research: host.research.snapshot(),
       sharedMemory: { total: host.lotus.count("shared"), byMeaning: host.sharedMemory.byMeaning, entries: (() => { const of = host.categories.notes(); return host.lotus.list(["shared"]).slice(0, 200).map((note) => (of.has(note.id) ? { ...note, category: of.get(note.id) } : note)); })(), categories: host.categories.list(), suggestions: host.suggestions.open(), work: host.categories.missions((canonical.missions?.missions ?? []).map((mission) => mission.id)) },

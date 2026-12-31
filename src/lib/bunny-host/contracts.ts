@@ -99,6 +99,7 @@ export type HostSnapshot = {
   sharedMemory?: { total: number; byMeaning: boolean; entries: (import("./lotus.ts").LotusMemory & { category?: string })[]; categories: import("./categories.server.ts").Category[]; suggestions: import("./suggestions.server.ts").Suggestion[]; /** Mission to category. */ work: Record<string, string> };
   research?: ReturnType<import("./research.server.ts").ResearchDesk["snapshot"]>;
   modelLab?: ReturnType<import("./model-lab.server.ts").ModelLab["snapshot"]>;
+  modelStore?: ReturnType<import("./model-store.server.ts").ModelStore["snapshot"]>;
   /** NVIDIA-Labs NOCA (Open Computer Agent) — Observation-bound, exact-approval, evidence-gated runs. */
   noca?: import("./noca/types.ts").NocaSnapshot;
 };

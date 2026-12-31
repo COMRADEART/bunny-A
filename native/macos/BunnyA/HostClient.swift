@@ -869,6 +869,7 @@ final class AppStore: ObservableObject {
     @Published var securityChanges: [String: [[String: Any]]] = [:]
     @Published var securityConflicts: [String: [[String: Any]]] = [:]
     var modelLab: [String: Any] { jsonDict(snapshot, "modelLab") ?? [:] }
+    var modelStore: [String: Any] { jsonDict(snapshot, "modelStore") ?? [:] }
     /// Tokens used today and over seven days; nil with a Host that does not count them yet.
     var tokenUse: [String: Any]? { jsonDict(snapshot, "tokenUse") }
     var researchList: [[String: Any]] { jsonArray(snapshot, "research") }
@@ -1605,6 +1606,14 @@ final class AppStore: ObservableObject {
         let res = await sendCommand(action, data: [:])
         if !res.ok { showToast(res.error ?? "That did not work.") }
         await refreshState()
+    }
+
+    /// The Models page. A search or the sizes of all suggestions can take a moment.
+    func modelStoreCommand(_ action: String, _ data: [String: Any] = [:]) async -> Bool {
+        let res = await sendCommand(action, data: data, longTimeout: true)
+        if !res.ok { showToast(res.error ?? "That did not work.") }
+        await refreshState()
+        return res.ok
     }
 
     func goalCommand(_ action: String, _ id: String, text: String? = nil) async -> Bool {

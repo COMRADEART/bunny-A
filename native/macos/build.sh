@@ -35,6 +35,7 @@ swiftc -O \
   "$SRC_DIR/ChatComposer.swift" \
   "$SRC_DIR/SecurityRound.swift" \
   "$SRC_DIR/Research.swift" \
+  "$SRC_DIR/ModelStore.swift" \
   "$SRC_DIR/AppUpdate.swift" \
   "$SRC_DIR/MacNotices.swift" \
   "$SRC_DIR/ErrorReports.swift" \

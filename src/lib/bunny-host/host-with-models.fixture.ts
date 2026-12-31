@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,7 +26,7 @@ export class Words {
 }
 
 /** `decide` is what the local model answers to a question with a fixed form; a chat message is answered with "Fine.". */
-export async function hostWithModels(decide: (asked: string, body: Body) => unknown, more: { /** What Bunny reads instead of the web. */ pages?: () => PageReader; /** The raw lines of Ollama for a chat message. */ streamed?: () => string; claude?: "authentication_required" } = {}) {
+export async function hostWithModels(decide: (asked: string, body: Body) => unknown, more: { /** What Bunny reads instead of the web. */ pages?: () => PageReader; modelRegistry?: (url: string) => Promise<Response>; /** Answers in place of the stand-in for Ollama, or says no. */ ollama?: (path: string, body: string, res: ServerResponse) => boolean; /** The raw lines of Ollama for a chat message. */ streamed?: () => string; claude?: "authentication_required" } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "bunny-host-models-")), root = join(directory, "project");
   mkdirSync(root, { recursive: true });
   const asked: string[] = [];
@@ -34,6 +34,7 @@ export async function hostWithModels(decide: (asked: string, body: Body) => unkn
     let text = "";
     req.on("data", (chunk) => (text += chunk));
     req.on("end", () => {
+      if (more.ollama?.(req.url!, text, res)) return;
       if (req.url === "/api/tags") return res.end(JSON.stringify({ models: [{ name: LOCAL }] }));
       if (req.url !== "/api/chat") return res.end("{}");
       const body = JSON.parse(text) as Body, said = body.messages.at(-1).content as string;
@@ -61,7 +62,7 @@ export async function hostWithModels(decide: (asked: string, body: Body) => unkn
   await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
   const port = (probe.address() as { port: number }).port;
   await new Promise<void>((done) => probe.close(() => done()));
-  const host = await startHost({ dataDirectory: directory, root, port, adapters, modelProbes, pages: more.pages });
+  const host = await startHost({ dataDirectory: directory, root, port, adapters, modelProbes, pages: more.pages, modelRegistry: more.modelRegistry });
   const post = (path: string, body: unknown, token = host.token) => fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
   const command = async (action: string, data: unknown = {}, token = host.token) => { const r = await post("/command", { action, data }, token); return { status: r.status, body: (await r.json()) as Body }; };
   const ok = async (action: string, data: unknown = {}) => { const r = await command(action, data); assert.equal(r.status, 200, `${action}: ${JSON.stringify(r.body)}`); return r.body; };

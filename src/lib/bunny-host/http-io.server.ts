@@ -299,6 +299,8 @@ export type HostOptions = {
     proactive?: Partial<Pick<ProactiveDeps, "sources" | "now" | "maxSleepMs">>;
     /** Test-only: what a research reads instead of the web. Never reachable from HTTP. */
     pages?: () => PageReader;
+    /** Test-only: what answers for the registries of models. Never reachable from HTTP. */
+    modelRegistry?: (url: string, signal: AbortSignal) => Promise<Response>;
     /** Sandbox phase 1 test-only agent box seams (a fake wsl.exe spawner and probe). Never reachable from HTTP. */
     boxes?: Partial<Pick<BoxDeps, "spawner" | "launcher" | "availability">>;
 };

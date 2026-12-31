@@ -510,6 +510,7 @@ export function deviceSnapshot(snapshot: HostSnapshot, principal: DevicePrincipa
     // Goals belong to the workstation: devices neither see nor steer them.
     goals: undefined,
     modelLab: undefined,
+    modelStore: undefined,
     // Nor are they told where the owner's projects are weak.
     security: undefined,
     tokenUse: undefined,

@@ -484,6 +484,7 @@ import SwiftUI
     checkPreviewLogic(wait: wait)
     for trial in 1...3 { checkRecovery(wait: wait, trial: trial) }
     checkCorrections(s, wait: wait)
+    checkModelStore(s, wait: wait, capture: capture)
     checkRedTeam(s, wait: wait)
     checkNotices(s, wait: wait, capture: { capture(w.contentView!, $0) })
     checkAutomations(s, wait: wait, resize: { w.setContentSize($0) }, capture: { capture(w.contentView!, $0) })
@@ -616,6 +617,40 @@ typealias Waiting = (@escaping @MainActor () async -> Void) -> Void
 
 extension Test {
   /// Found by attacking Bunny on purpose: each of these could go wrong before.
+  /// The Models page: the size and what fits stand there before a download, and every state of a download has words.
+  @MainActor static func checkModelStore(_ s: AppStore, wait: @escaping Waiting, capture: (NSView, String) -> Void) {
+    let host = FakeHost(), kept = (s.snapshot, s.connected)
+    s.standIn = host.standIn
+    defer { s.standIn = nil; s.snapshot = kept.0; s.connected = kept.1 }
+    precondition(ModelWords.size(6.6e9) == "6.6 GB" && ModelWords.size(274e6) == "274 MB" && ModelWords.size(0) == "size unknown")
+    precondition(["well", "tight", "big", "disk", ""].map(ModelWords.fit) == ["Runs well", "Tight", "Too big", "Not enough disk", ""])
+    precondition(ModelWords.computer(["memory": 34_359_738_368.0, "diskFree": 623e9, "graphics": NSNull()]) == "32 GB memory · 623 GB free on the disk")
+    precondition(ModelWords.computer(["memory": 34_359_738_368.0, "diskFree": 623e9, "graphics": 6_442_450_944.0]) == "32 GB memory · 6 GB on the graphics card · 623 GB free on the disk")
+    precondition(ModelWords.title("hf.co/Qwen/Qwen3-8B-GGUF:Q4_K_M") == "Qwen3-8B-GGUF:Q4_K_M" && ModelWords.title("nomic-embed-text:latest") == "nomic-embed-text")
+    let row: (String, Double, String) -> [String: Any] = { ["name": "qwen3.5:9b", "status": $0, "got": $1, "size": 6.6e9, "reason": $2] }
+    precondition(ModelWords.progress(row("running", 0, "")) == "Starting" && ModelWords.progress(row("running", 3.3e9, "")) == "50 % · 3.3 GB of 6.6 GB" && ModelWords.progress(row("running", 6.6e9, "")) == "Checking the files")
+    precondition(ModelWords.progress(row("stopped", 1.65e9, "")) == "Stopped at 25 %" && ModelWords.progress(row("failed", 0, "The disk is full.")) == "The disk is full.")
+    let offer: (String, Double, String, Bool) -> [String: Any] = { ["name": $0, "kind": "chat", "about": "Good for daily questions.", "size": $1, "fit": $2, "installed": $3] }
+    s.connected = true
+    s.snapshot["modelStore"] = [
+      "computer": ["memory": 34_359_738_368.0, "diskFree": 623e9, "graphics": NSNull()], "problem": NSNull(),
+      "installed": [["name": "qwen3.5:9b", "size": 6.6e9, "fit": "well"], ["name": "qwen3:30b-a3b", "size": 18.6e9, "fit": "tight"]],
+      "suggested": [offer("qwen3.5:9b", 6.6e9, "well", true), offer("gemma4:26b", 18.7e9, "tight", false), offer("gpt-oss:120b", 65.4e9, "big", false)],
+      "found": ["words": "qwen", "problem": NSNull(), "models": [["name": "hf.co/Qwen/Qwen3-8B-GGUF:Q4_K_M", "publisher": "Qwen", "licence": "apache-2.0", "size": 5e9, "fit": "well", "locked": false], ["name": "hf.co/x/Locked-GGUF:Q4_K_M", "publisher": "x", "locked": true]]],
+      "downloads": [["name": "gpt-oss:20b", "status": "running", "got": 4e9, "size": 13.8e9], ["name": "qwen3.5:4b", "status": "stopped", "got": 1e9, "size": 3.3e9]],
+    ] as [String: Any]
+    host.state = s.snapshot
+    for tab in ["installed", "chat", "more"] {
+      let card = NSHostingView(rootView: ModelStoreCard(store: s, tab: tab).frame(width: 860).background(BunnyPalette.field))
+      card.setFrameSize(card.fittingSize)
+      precondition(card.fittingSize.height > 150)
+      capture(card, "models-" + tab)
+    }
+    host.answer = { _, _ in FakeHost.no("This model is already being downloaded.") }
+    wait { let went = await s.modelStoreCommand("models.download", ["name": "qwen3.5:9b"]); precondition(!went) }
+    precondition(host.sent.last?.action == "models.download" && s.toastMessage == "This model is already being downloaded.")
+  }
+
   @MainActor static func checkRedTeam(_ s: AppStore, wait: @escaping Waiting) {
     let host = FakeHost(), kept = (s.snapshot, s.connected, s.chatMessages, s.selectedApprovalKey)
     s.standIn = host.standIn

@@ -1963,6 +1963,8 @@ struct ModelsScreen: View {
                     }.buttonStyle(GlassSecondaryButtonStyle())
                 }
 
+                ModelStoreCard(store: store)
+
                 if let use = store.tokenUse {
                     GlassCard {
                         VStack(alignment: .leading, spacing: 8) {

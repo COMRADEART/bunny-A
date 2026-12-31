@@ -19,6 +19,7 @@ import { devicesFeature } from "./features/devices.server.ts";
 import { goalsFeature } from "./features/goals.server.ts";
 import { type Call, hostParts, run } from "./features/host.server.ts";
 import { modelsFeature } from "./features/local-models.server.ts";
+import { modelStoreFeature } from "./features/model-store.server.ts";
 import { lookFeature } from "./features/look.server.ts";
 import { memoryFeature } from "./features/memory.server.ts";
 import { nocaFeature } from "./features/noca.server.ts";
@@ -281,7 +282,7 @@ async function openHost(
   manager.setExecutionRuntime({ ptasks, connected, proactive });
   const projects = new ProjectService(missions, agents);
   const { host, add, commands } = hostParts({ db, manager, agents, missions, projects, dataDirectory, paths, options, heldMissions, undo, containment, ptasks, proactive, connected, reports, unsaved, betaFeedback, saveStop, runs: new RunStore(db.db) });
-  for (const feature of [boxesFeature, personalAgentsFeature, memoryFeature, skydriveFeature, nocaFeature, modelsFeature, researchFeature, goalsFeature, securityFeature]) add(feature(host));
+  for (const feature of [boxesFeature, personalAgentsFeature, memoryFeature, skydriveFeature, nocaFeature, modelsFeature, researchFeature, goalsFeature, securityFeature, modelStoreFeature]) add(feature(host));
   // Listens from here on: what the recovery above found was ended by the restart, not by an error of its own.
   reports.attach((what) => manager.emit(db.event("error.reported", null, what)), {
     committed: (event) => !!db.db.prepare("SELECT 1 FROM events WHERE sequence=? AND at=? AND type=?").get(event.sequence, event.at, event.type),
@@ -455,6 +456,7 @@ async function openHost(
         "securityround.stop",
         "research.stop",
         "modellab.stop",
+        "models.stop",
         "live_skydive.stop",
         "live_skydive.status",
         "noca.stop",
@@ -641,6 +643,7 @@ async function openHost(
         await host.voice.close().catch(() => undefined);
         // MA4-S2-T1: running task steps stop and are handed to recovery with their durable state intact.
         await host.modelLab.stop().catch(() => undefined);
+        await host.modelStore.close();
         await host.research.close().catch(() => undefined);
         manager.bus.off("event", host.learnFromWork);
         await Promise.all([host.sorting(), host.looking()]);
