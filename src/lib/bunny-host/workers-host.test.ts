@@ -454,3 +454,27 @@ test("a worker runs in the private copy of its Mission, and none joins once the 
     assert.ok(existsSync(join(path, "n2999.txt"))); assert.deepEqual([...new Set(places(path))], [cwd], "only what the first worker wrote in the copy arrived");
   } finally { await app.host.close(); if (before === undefined) delete process.env.BUNNY_HOST_DATA_DIRECTORY; else process.env.BUNNY_HOST_DATA_DIRECTORY = before; rmSync(directory, { recursive: true, force: true }); }
 });
+
+test("a worker approved for a reading Mission does not count once a new plan works in a private copy", { skip: process.platform !== "darwin" }, async () => {
+  const directory = realpathSync(mkdtempSync(join(homedir(), ".tmp-fence-"))), before = process.env.BUNNY_HOST_DATA_DIRECTORY; process.env.BUNNY_HOST_DATA_DIRECTORY = directory;
+  const base = neverLaunches(), launched: OrchTask[] = [];
+  const app = await boot(directory, 43889, { ...base, detect: async () => ({ ...(await base.detect()), capabilities: ["text", "filesystem", "terminal"] }), launch: (task) => { launched.push(task); return { done: Promise.resolve({ ok: true, output: "done" }), stop: async () => undefined }; } });
+  const until = async (check: () => boolean, label: string) => { const start = Date.now(); while (!check()) { if (Date.now() - start > 30_000) throw new Error(`Timed out waiting for ${label}`); await new Promise((next) => setTimeout(next, 10)); } };
+  try {
+    await app.command("mission.configure", { enabled: true });
+    for (const [name, wait] of [["quick", 0], ["slow", 20_000]] as const) {
+      const path = join(directory, name); mkdirSync(path); launched.length = 0;
+      writeFileSync(join(path, "package.json"), JSON.stringify({ name, private: true, scripts: { test: `node -e "setTimeout(()=>{},${wait})"` } }));
+      const projectId = (await app.command("project.add", { name, path })).body.data.id, check = [{ kind: "command", command: "npm", args: ["test"], expectExit: 0 }], slot = name === "quick" ? 1 : 2;
+      const agentId = (await app.command("personal_agent.delegate", { slot, objective: "Look at it", title: name, projectId, steps: [{ role: "Reader", objective: "Explain it", verification: check }] })).body.data.agentId;
+      const missions = app.host.missions, parent = (await app.state()).body.agents.agents.find((row: Body) => row.id === agentId).missionId as string;
+      await until(() => missions.mission(parent).state === "waiting_for_approval", "the plan");
+      const proposed = await app.command("worker.propose", { slot, parentMissionId: parent, ability: "test", objective: "Run the tests", projectId }); assert.equal(proposed.status, 200, JSON.stringify(proposed.body));
+      const child = proposed.body.data.worker.childMissionId as string, approved = await app.command("mission.approve", { id: child, start: true }); assert.equal(approved.status, 200, JSON.stringify(approved.body));
+      await until(() => missions.mission(child).state === (name === "quick" ? "completed" : "running"), "the worker");
+      const replanned = await app.command("mission.replan", { id: parent, steps: [{ role: "Implementer", objective: "Change it", access: "write" }] }); assert.equal(replanned.status, 200, JSON.stringify(replanned.body));
+      await app.command("agent.start", { id: agentId }); await until(() => missions.mission(parent).state === "completed", "the end");
+      assert.notEqual(launched[0]!.cwd, path); assert.notEqual(missions.mission(child).state, "running"); assert.match(missions.mission(parent).result!.summary, /Workers: 0 verified by Bunny, 1 not verified/);
+    }
+  } finally { await app.host.close(); if (before === undefined) delete process.env.BUNNY_HOST_DATA_DIRECTORY; else process.env.BUNNY_HOST_DATA_DIRECTORY = before; rmSync(directory, { recursive: true, force: true }); }
+});

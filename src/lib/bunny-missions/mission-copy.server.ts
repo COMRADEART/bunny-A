@@ -25,6 +25,13 @@ function needsOwnFolder(step: MissionStep, root: string): boolean {
     || (executor.action === "terminal.exec" && /^(git|gh)$/.test(basename(String(executor.params.command ?? ""))));
 }
 
+/** The parent works in a private copy now, and this worker was approved for the owner's folder before that. */
+export const besideTheCopy = (m: MissionManager, parentId: string, childId: string) => {
+  const roots = (id: string) => { const envelope = m.store.mission(id).authorizationId; return envelope ? m.store.authorization(envelope)?.projectRoots ?? null : null; };
+  const copy = copyProject(m.dataDirectory, parentId), theirs = roots(childId);
+  return !!theirs && !theirs.includes(copy) && !!roots(parentId)?.includes(copy) && m.store.mission(parentId).root === m.store.mission(childId).root;
+};
+
 /** The folders of the copies this Mission is approved for. None: then it works in the owner's folder, as before. */
 export function copyRoots(m: MissionManager, mission: Mission, steps: MissionStep[], remote: boolean): string[] {
   const parent = m.missionParent?.(mission.id), above = parent ? m.store.mission(parent) : null;

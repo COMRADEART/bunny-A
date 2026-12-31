@@ -1,4 +1,4 @@
-import { workOnItsWay } from "../../bunny-missions/mission-copy.server.ts";
+import { besideTheCopy, workOnItsWay } from "../../bunny-missions/mission-copy.server.ts";
 import { totalmem } from "node:os";
 import { isRemoteEnvelope } from "../../bunny-missions/authorization.server.ts";
 import type { JsonValue } from "../../bunny-missions/types.ts";
@@ -105,7 +105,7 @@ export function workersFeature(host: Host) {
       if (onlyStale) {
         const childAuth = host.missions.mission(worker.childMissionId).authorizationId;
         const derived = childAuth ? host.missions.store.authorization(childAuth)?.derivedFrom : undefined;
-        if (!derived || derived.authorizationId === current) continue;
+        if (!besideTheCopy(host.missions, parentMissionId, worker.childMissionId) && (!derived || derived.authorizationId === current)) continue;
       }
       try {
         const state = host.missions.mission(worker.childMissionId).state;
@@ -171,7 +171,9 @@ export function workersFeature(host: Host) {
   host.missions.missionDelegated = (missionId) => {
     const ran = workerStore.forParent(missionId).filter((worker) => worker.childMissionId);
     const closed = ran.filter((worker) => worker.state === "CLOSED");
-    const verified = closed.filter((worker) => worker.result?.verified === true).length;
+    // What was checked in the owner's folder says nothing about the private copy that a new plan works in.
+    const elsewhere = (childId: string) => { try { return besideTheCopy(host.missions, missionId, childId); } catch { return false; } };
+    const verified = closed.filter((worker) => worker.result?.verified === true && !elsewhere(worker.childMissionId!)).length;
     const open = ran.filter((worker) => OPEN_STATES.includes(worker.state));
     const awaitingOwner = open.filter((worker) => { try { return host.missions.mission(worker.childMissionId!).state === "waiting_for_approval"; } catch { return false; } }).length;
     return { open: open.length, awaitingOwner, verified, unverified: closed.length - verified };

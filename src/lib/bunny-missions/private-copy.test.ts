@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -284,4 +284,17 @@ test("an edit right after the copy was made, of the same length and with the old
     writeFileSync(file, "X".repeat(before.size)); utimesSync(file, before.atime, before.mtime);
     assert.deepEqual((await bringBack(at.data, at.id, at.root, base)).changed, ["a.txt"]);
   } finally { at.clean(); }
+});
+
+test("an edit through mapped memory is seen while the program that made it still runs", mac, async () => {
+  const at = await place();
+  let child: ReturnType<typeof spawn> | null = null;
+  try {
+    const { project, base } = await at.make(), before = readFileSync(join(project, "a.txt"), "utf8");
+    await new Promise((next) => setTimeout(next, 1500)); // so the dates alone say: unchanged
+    child = spawn("/usr/bin/python3", ["-c", "import mmap,time\nf=open('a.txt','r+b'); m=mmap.mmap(f.fileno(),0); m[0:1]=b'Y'; print('ready',flush=True); time.sleep(30)"], { cwd: project, stdio: ["ignore", "pipe", "ignore"] });
+    await new Promise((next) => child!.stdout!.once("data", next));
+    assert.deepEqual((await bringBack(at.data, at.id, at.root, base)).changed, ["a.txt"]);
+    assert.equal(readFileSync(join(at.root, "a.txt"), "utf8"), `Y${before.slice(1)}`);
+  } finally { child?.kill("SIGKILL"); at.clean(); }
 });

@@ -144,8 +144,6 @@ export async function makeCopy(data: string, id: string, root: string): Promise<
     await git(["add", "-A"]);
     const base = (await git(["write-tree"])).out.toString("utf8").trim();
     writeFileSync(join(home, "ignored.json"), JSON.stringify(await ignored(home)));
-    // Git tells a changed file by its length and times, in whole seconds. From the next second on no change looks like the beginning.
-    await new Promise((next) => setTimeout(next, 1010 - (Date.now() % 1000)));
     return { project: realpathSync(project), base };
   } catch (error) { await dropCopy(data, id).catch(() => undefined); throw error; }
 }
@@ -209,8 +207,10 @@ export async function bringBack(data: string, id: string, root: string, base: st
 
 async function compareAndWrite(id: string, home: string, frozen: string, top: string, base: string, still: () => void, state: { arrived: number }): Promise<Returned> {
   // A list of its own each time: a run that was cut off may have left the shared one locked, or may still be writing it.
-  const index = join(home, `index-${randomUUID()}`); await copyFile(join(home, "base.git/index"), index);
-  try { return await compare(id, home, frozen, top, base, still, state, own(home, frozen, index)); } finally { rmSync(index, { force: true }); rmSync(`${index}.lock`, { force: true }); }
+  // Made from the first tree, it knows no lengths and times, so Git reads every file. An edit may leave both as they were:
+  // within one second, with the date put back, or through mapped memory while the program still runs.
+  const index = join(home, `index-${randomUUID()}`);
+  try { await own(home, frozen, index)(["read-tree", base]); return await compare(id, home, frozen, top, base, still, state, own(home, frozen, index)); } finally { rmSync(index, { force: true }); rmSync(`${index}.lock`, { force: true }); }
 }
 
 async function compare(id: string, home: string, frozen: string, top: string, base: string, still: () => void, state: { arrived: number }, git: ReturnType<typeof own>): Promise<Returned> {
