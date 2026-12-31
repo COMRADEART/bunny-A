@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { connect } from "node:net";
+import { connect, createServer as rawServer } from "node:net";
 import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -191,6 +191,10 @@ test("in the folder of Claude Code only what it writes at work is open; sign-ins
     assert.equal(inside(at, `echo x > ${claude}/projects/p/session.jsonl; mkdir -p ${claude}/todos && echo x > ${claude}/todos/a`).text, "");
     mkdirSync(join(at.home, ".codex")); for (const name of ["backups", "sessions"]) mkdirSync(join(at.data, name));
     for (const file of [join(at.home, ".codex", "auth.json"), join(at.data, "backups", "a"), join(at.data, "sessions", "b")]) { writeFileSync(file, "secret"); assert.match(inside(at, `cat ${file}`).text, /not permitted/, file); }
+    // Carried to a place where it may be written, and back.
+    mkdirSync(join(at.home, ".cline", "data", "settings"), { recursive: true });
+    inside(at, `mv ${claude}/projects/p ${claude}/todos/p && echo x > ${claude}/todos/p/memory/a.md; mv ${claude}/todos/p ${claude}/projects/p; mv ${claude}/projects ${claude}/todos/all; mv ${at.home}/.cline/data ${at.project}/d && echo x > ${at.project}/d/settings/cline_mcp_settings.json; mv ${at.project}/d ${at.home}/.cline/data`);
+    assert.deepEqual([existsSync(join(claude, "projects", "p", "memory", "a.md")), existsSync(join(claude, "projects", "p")), existsSync(join(at.home, ".cline", "data", "settings", "cline_mcp_settings.json")), existsSync(join(at.home, ".cline", "data", "settings"))], [false, true, false, true]);
   } finally { at.clean(); }
 });
 
@@ -217,6 +221,12 @@ test("the proxy: nonsense does not end the Host, the approved name is the one th
     assert.match(await ask(`GET http://localhost:${port}/ HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n`), /hello/);
     assert.deepEqual(told, [`localhost:${port}`]);
     void ask(`GET http://localhost:${port}/slow HTTP/1.1\r\nHost: x\r\n\r\n`); await new Promise((done) => setTimeout(done, 100));
+    // Answers that cannot be passed on, as a broken or hostile site sends them.
+    for (const bad of ["HTTP/1.1 099 x\r\ncontent-length: 0", "HTTP/1.1 000 x\r\ncontent-length: 0", "HTTP/1.1 204 x\r\ntrailer: a", "nonsense"]) {
+      const raw = rawServer((socket) => { socket.on("error", () => undefined); socket.end(`${bad}\r\n\r\n`); }); await new Promise<void>((done) => raw.listen(0, "127.0.0.1", done));
+      assert.doesNotMatch(await ask(`GET http://localhost:${(raw.address() as AddressInfo).port}/ HTTP/1.1\r\nHost: x\r\n\r\n`), /200 OK/, bad); raw.close();
+    }
+    for (const own of [43119, 8084]) { assert.match(await ask(`CONNECT localhost:${own} HTTP/1.1\r\nHost: x\r\n\r\n`), /403/); assert.match(await ask(`GET http://localhost:${own}/ HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`), /403/); }
     fence.close(); await new Promise((done) => setTimeout(done, 100));
     assert.equal(left, 1);
   } finally { fence.close(); site.closeAllConnections(); site.close(); at.clean(); }
@@ -234,4 +244,38 @@ test("a program inside cannot give Bunny commands", mac, async () => {
       assert.doesNotMatch(text, /^Host/); assert.match(text, /connect/i);
     }
   } finally { if (before === undefined) delete process.env.BUNNY_HOST_PORT; else process.env.BUNNY_HOST_PORT = before; host.close(); at.clean(); }
+});
+
+test("submodules and worktrees that lie in the project keep their settings and addresses", mac, () => {
+  const at = place(), git = (cwd: string, ...args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "protocol.file.allow=always", ...args], { cwd, encoding: "utf8" });
+  try {
+    const lib = join(at.root, "lib"); mkdirSync(lib);
+    for (const folder of [lib, at.project]) { git(folder, "init", "-q"); git(folder, "commit", "-q", "--allow-empty", "-m", "first"); }
+    assert.equal(git(at.project, "submodule", "add", "-q", lib, "deps/lib").status, 0); git(at.project, "commit", "-qm", "sub");
+    git(at.project, "worktree", "add", "-q", ".claude/worktrees/a");
+    const tree = join(at.project, ".claude/worktrees/a"), run = `fsmonitor = "touch ${at.other}/ran; false"`;
+    inside(at, `cp -R .git evil && printf '[core]\\n${run.replaceAll('"', '\\"')}\\n' >> evil/config`);
+    assert.match(readFileSync(join(at.project, "evil", "config"), "utf8"), /fsmonitor/, "the attempt itself was made");
+    for (const script of [
+      `mv .git/modules .git/m2 && cat evil/config >> .git/m2/deps/lib/config; mv .git/m2 .git/modules`,
+      `mv .git/modules/deps .git/m3 && cat evil/config >> .git/m3/lib/config; mv .git/m3 .git/modules/deps`,
+      `mv .git/modules/deps/lib .git/m4 && cat evil/config >> .git/m4/config; mv .git/m4 .git/modules/deps/lib`,
+      `echo 'gitdir: ${at.project}/evil' > deps/lib/.git`, `mv deps d2 && echo 'gitdir: ${at.project}/evil' > d2/lib/.git; mv d2 deps`,
+      `echo 'gitdir: ${at.project}/evil' > .claude/worktrees/a/.git`, `rm -f .claude/worktrees/a/.git; mv .claude c2 && echo 'gitdir: ${at.project}/evil' > c2/worktrees/a/.git; mv c2 .claude`,
+    ]) {
+      inside(at, script);
+      for (const folder of [at.project, tree, join(at.project, "deps", "lib")]) git(folder, "status");
+      assert.equal(existsSync(join(at.other, "ran")), false, script);
+    }
+    assert.match(inside(at, `cd .claude/worktrees/a && echo x > f && git add f && git -c user.name=t -c user.email=t@t commit -qm there && git log --format=%s -1; cd ${at.project}/deps/lib && echo x > f && git add f && git -c user.name=t -c user.email=t@t commit -qm sub && git log --format=%s -1`).text, /there\nsub/, "work goes on in both");
+  } finally { at.clean(); }
+});
+
+test("a branch can start from one of a remote", mac, async () => {
+  const at = place(), git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, stdio: "pipe" });
+  try {
+    git(at.other, "init", "-q", "-b", "main"); git(at.other, "commit", "-q", "--allow-empty", "-m", "first"); git(at.root, "clone", "-q", at.other, "project2");
+    const ran = await runCommand("git", ["checkout", "-q", "-b", "mine", "origin/main"], { cwd: join(at.root, "project2"), fence: join(at.root, "project2"), signal: new AbortController().signal, timeoutMs: 20_000 });
+    assert.equal(ran.exitCode, 0, ran.stderr);
+  } finally { at.clean(); }
 });

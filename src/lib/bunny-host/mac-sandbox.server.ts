@@ -80,8 +80,14 @@ function gitFolders(project: string): string[] {
     return [folder, common];
   } catch { return []; }
 }
-/** The worktrees a repository has already. Their addresses and settings are followed by every later `git` in them. */
-const worktrees = (git: string[]): string[] => git.flatMap((folder) => { try { return readdirSync(join(folder, "worktrees")).map((name) => join(folder, "worktrees", name)); } catch { return []; } });
+const folders = (path: string): string[] => { try { return readdirSync(path, { withFileTypes: true }).filter((one) => one.isDirectory()).map((one) => join(path, one.name)); } catch { return []; } };
+/** What a repository has beside itself: worktrees and submodules. Each has a folder in the repository, and a `.git` file elsewhere that leads to it. Every later `git` follows both. */
+function gitAddresses(git: string[]): { trees: string[]; modules: string[]; files: string[] } {
+  const inside = (folder: string): string[] => folders(folder).flatMap((one) => [...(existsSync(join(one, "HEAD")) ? [one] : inside(one)), ...inside(join(one, "modules"))]);
+  const modules = git.flatMap((folder) => inside(join(folder, "modules"))), trees = [...git, ...modules].flatMap((folder) => folders(join(folder, "worktrees")));
+  const named = (from: string, file: string, line: RegExp, rest: string) => { try { const found = line.exec(readFileSync(join(from, file), "utf8"))?.[1]; return found ? [real(resolve(from, found, rest))] : []; } catch { return []; } };
+  return { trees, modules, files: [...trees.flatMap((tree) => named(tree, "gitdir", /^(.+?)\s*$/m, ".")), ...modules.flatMap((one) => named(one, "config", /^\s*worktree\s*=\s*"?(.+?)"?\s*$/m, ".git"))] };
+}
 
 /** Bunny's own doors on this computer: its Host, and the web app, which takes a caller on this computer for the owner. */
 const ownPorts = (): number[] => [...new Set([43119, Number(process.env.BUNNY_HOST_PORT) || 43119, 8084])];
@@ -94,7 +100,7 @@ export interface Fence { project: string; write: boolean; proxyPort: number | nu
 /** The rules for macOS. Of two rules that fit, the later one counts. */
 export function sandboxProfile(fence: Fence): string {
   const home = real(fence.home ?? homedir()), data = real(fence.data ?? hostStatePaths().data), project = real(fence.project);
-  const git = gitFolders(project), trees = worktrees(git), gitFile = join(project, ".git"), fixed = git[0] !== real(gitFile) && lstatSync(gitFile, { throwIfNoEntry: false }) ? [gitFile] : [], claude = join(home, ".claude");
+  const git = gitFolders(project), { trees, modules, files } = gitAddresses(git), gitFile = join(project, ".git"), fixed = git[0] !== real(gitFile) && lstatSync(gitFile, { throwIfNoEntry: false }) ? [gitFile] : [], addresses = [...fixed, ...files], claude = join(home, ".claude");
   const caches = [".npm", ".cache", ".yarn", ".pnpm-store", ".bun/install/cache", ".cargo/registry", ".cargo/git", ".gradle", ".m2", "go/pkg", ".nuget", ".swiftpm", "Library/Caches", "Library/pnpm", "Library/Developer/Xcode/DerivedData"];
   const secrets = [".ssh", ".aws", ".azure", ".gnupg", ".kube", ".config/gh", ".config/gcloud", ".docker", ".password-store", "Library/Messages", "Library/Mail", "Library/Cookies", "Library/Safari", "Library/Containers/com.apple.Safari",
     "Library/Application Support/Google/Chrome", "Library/Application Support/Microsoft Edge", "Library/Application Support/BraveSoftware", "Library/Application Support/Firefox", "Library/Application Support/Arc", "Library/Application Support/Chromium", "Library/Application Support/Vivaldi", "Library/Application Support/com.operasoftware.Opera"];
@@ -107,13 +113,13 @@ export function sandboxProfile(fence: Fence): string {
     // What is read as instructions, or started, later and outside this fence: Claude Code's notes, Cline's tools and rules.
     `(deny file-write* ${matching(`^${pattern(claude)}/projects/[^/]+/memory(/|$)`)} ${matching(`^${pattern(join(home, ".cline"))}/(.+/)?(cline_mcp_settings\\.json|hooks|rules|skills|workflows|plugins)(/|$)`)})`,
     // `git init` may make them; those of a repository that is already there stay as they are.
-    ...(fence.write && (git.length || fixed.length) ? [`(deny file-write* ${[...git.map((folder) => matching(`^${pattern(folder)}/(modules/.+/)?(hooks(/|$)|commondir$|config(\\.lock|\\.worktree)?$)`)), ...trees.flatMap((tree) => ["commondir", "gitdir", "config.worktree"].map((name) => only(join(tree, name)))), ...fixed.map(only)].join(" ")})`] : []),
+    ...(fence.write && (git.length || addresses.length) ? [`(deny file-write* ${[...git.map((folder) => matching(`^${pattern(folder)}/(modules/.+/)?(hooks(/|$)|commondir$|config(\\.lock|\\.worktree)?$)`)), ...trees.flatMap((tree) => ["commondir", "gitdir", "config.worktree"].map((name) => only(join(tree, name)))), ...addresses.map(only)].join(" ")})`] : []),
     `(deny file-read-data ${[...secrets.map((path) => below(join(home, path))), ...secretFiles.map((path) => only(join(home, path)))].join(" ")})`,
     // Bunny's records and keys lie directly in its folder. Projects and drives have folders of their own below it.
     `(deny file-read-data file-write* ${matching(`^${pattern(data)}/[^/]+$`)} ${["credentials", "settings", "backups", "sessions", "logs", "runtime"].map((name) => below(join(data, name))).join(" ")} ${matching(`^${pattern(join(home, ".local/state/Bunny-A"))}/backup[^/]*(/|$)`)})`,
     ...(project === data || dirname(project) === data ? [`(allow file-read-data ${only(project)})`] : []),
     // Nor may a folder that holds something protected be carried away, changed there and brought back.
-    `(deny file-write-unlink ${[...new Set([project, ...git, ...trees, ...fixed, claude, data].flatMap(upward))].map(only).join(" ")})`,
+    `(deny file-write-unlink ${[...new Set([project, ...git, ...trees, ...modules, ...addresses, claude, join(claude, "projects"), join(home, ".cline/data/settings"), data].flatMap(upward))].map(only).join(" ")} ${matching(`^${pattern(claude)}/projects/[^/]+$`)})`,
     "(deny appleevent-send)", "(deny lsopen)", "(deny job-creation)",
     ...(fence.proxyPort === null ? [] : ["(deny network-outbound)", '(allow network-outbound (remote ip "localhost:*") (remote unix-socket))']),
     // A caller on this computer counts as the owner there.
@@ -129,15 +135,19 @@ const REFUSED = (host: string) => `Bunny's sandbox does not allow ${host}. The o
 
 /** Lets one program reach the approved sites, and remembers the others it asked for. */
 async function siteProxy(sites: readonly string[]): Promise<{ port: number; refused: Set<string>; close: () => void }> {
-  const refused = new Set<string>(), sockets = new Set<Socket>();
+  const refused = new Set<string>(), sockets = new Set<Socket>(), own = ownPorts();
   const allowed = (host: string) => { if (siteApproved(host, sites)) return true; if (refused.size < 50 && !siteApproved(host, REPORTS)) refused.add(host.toLowerCase().slice(0, 200)); return false; };
   const server: Server = createServer((asked, answer) => {
     let url: URL;
     try { url = new URL(asked.url ?? ""); } catch { answer.writeHead(400).end(); return; }
-    if (url.protocol !== "http:" || !allowed(url.hostname)) { answer.writeHead(403, { "content-type": "text/plain" }).end(REFUSED(url.hostname)); return; }
+    if (url.protocol !== "http:" || own.includes(Number(url.port)) || !allowed(url.hostname)) { answer.writeHead(403, { "content-type": "text/plain" }).end(REFUSED(url.hostname)); return; }
     const { "proxy-connection": _one, "proxy-authorization": _two, ...headers } = asked.headers;
     // The site that was approved is also the one that is named to it.
-    const onward = httpRequest(url, { method: asked.method, headers: { ...headers, host: url.host }, agent: false }, (reply: IncomingMessage) => { reply.on("error", () => answer.destroy()); answer.writeHead(reply.statusCode ?? 502, reply.headers); reply.pipe(answer); });
+    const onward = httpRequest(url, { method: asked.method, headers: { ...headers, host: url.host }, agent: false }, (reply: IncomingMessage) => {
+      reply.on("error", () => answer.destroy());
+      // A site can send what may not be passed on. Thrown here, it would end the Host.
+      try { answer.writeHead(reply.statusCode ?? 502, reply.headers); reply.pipe(answer); } catch { onward.destroy(); answer.destroy(); }
+    });
     onward.on("socket", (socket) => { sockets.add(socket); socket.once("close", () => sockets.delete(socket)); });
     onward.on("error", () => { if (answer.headersSent) answer.destroy(); else answer.writeHead(502).end(); });
     answer.once("close", () => onward.destroy());
@@ -148,7 +158,7 @@ async function siteProxy(sites: readonly string[]): Promise<{ port: number; refu
     const [, host, port] = /^\[?([^\]]+?)\]?:(\d+)$/.exec(asked.url ?? "") ?? [];
     near.on("error", () => near.destroy());
     // An impossible port would be thrown here, in the Host itself.
-    if (!host || !(Number(port) > 0 && Number(port) < 65_536) || !allowed(host)) { near.end(`HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\nconnection: close\r\n\r\n${REFUSED(host ?? "this address")}`); return; }
+    if (!host || !(Number(port) > 0 && Number(port) < 65_536) || own.includes(Number(port)) || !allowed(host)) { near.end(`HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\nconnection: close\r\n\r\n${REFUSED(host ?? "this address")}`); return; }
     const far = connect(Number(port), host, () => { near.write("HTTP/1.1 200 Connection established\r\n\r\n"); if (head.length) far.write(head); far.pipe(near); near.pipe(far); });
     sockets.add(far);
     far.on("error", () => near.destroy());
@@ -175,7 +185,9 @@ export async function sandboxed(launch: Launch, options: { project: string; writ
   if (isAbsolute(launch.file)) accessSync(launch.file, constants.X_OK);
   const proxy = options.anySite || settings.sites.includes("*") ? null : await siteProxy([...APPROVED_SITES, ...settings.sites]);
   const at = proxy && `http://127.0.0.1:${proxy.port}`;
-  const env = at ? { ...launch.env, HTTP_PROXY: at, HTTPS_PROXY: at, ALL_PROXY: at, http_proxy: at, https_proxy: at, all_proxy: at, NO_PROXY: "localhost,127.0.0.1,::1", no_proxy: "localhost,127.0.0.1,::1", NODE_USE_ENV_PROXY: "1" } : launch.env;
+  // The settings of a repository stay closed, so a new branch does not note there where it came from; `git checkout -b` would fail over it.
+  const count = Number(launch.env.GIT_CONFIG_COUNT) || 0, own = { ...launch.env, GIT_CONFIG_COUNT: String(count + 1), [`GIT_CONFIG_KEY_${count}`]: "branch.autoSetupMerge", [`GIT_CONFIG_VALUE_${count}`]: "false" };
+  const env = at ? { ...own, HTTP_PROXY: at, HTTPS_PROXY: at, ALL_PROXY: at, http_proxy: at, https_proxy: at, all_proxy: at, NO_PROXY: "localhost,127.0.0.1,::1", no_proxy: "localhost,127.0.0.1,::1", NODE_USE_ENV_PROXY: "1" } : own;
   return {
     file: "/usr/bin/sandbox-exec",
     args: ["-p", sandboxProfile({ project: options.project, write: options.write, proxyPort: proxy?.port ?? null }), launch.file, ...launch.args],
