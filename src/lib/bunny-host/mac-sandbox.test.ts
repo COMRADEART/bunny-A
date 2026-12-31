@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { connect, createServer as rawServer } from "node:net";
 import type { AddressInfo } from "node:net";
@@ -297,5 +297,30 @@ test("a submodule stays protected when an earlier run took it apart, and a workt
     writeFileSync(join(tree, ".git"), "gitdir: ../other/.git/worktrees/tree\n"); writeFileSync(join(at.other, ".git/worktrees/tree/gitdir"), "../../../../tree/.git\n");
     const ran = spawnSync("/usr/bin/sandbox-exec", ["-p", sandboxProfile({ project: tree, write: true, proxyPort: null, home: at.home, data: at.data }), "/bin/sh", "-c", "git -c user.name=t -c user.email=t@t commit -q --allow-empty -m new && git log --format=%s -1"], { cwd: tree, encoding: "utf8" });
     assert.equal(ran.stdout, "new\n", ran.stderr);
+  } finally { at.clean(); }
+});
+
+test("nothing of a repository can be hidden from the rules of the next run", mac, () => {
+  const at = place(), git = (cwd: string, ...args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "protocol.file.allow=always", ...args], { cwd, encoding: "utf8" });
+  try {
+    const lib = join(at.root, "lib"), tree = join(at.root, "tree"); mkdirSync(lib);
+    for (const folder of [lib, at.project]) { git(folder, "init", "-q"); git(folder, "commit", "-q", "--allow-empty", "-m", "first"); }
+    git(at.project, "submodule", "add", "-q", lib, "deps/lib"); git(at.project, "commit", "-qm", "sub"); git(at.project, "worktree", "add", "-q", tree);
+    const kept = [".git/config", ".git/modules/deps/lib/config", ".git/worktrees/tree/commondir", ".git/worktrees/tree/gitdir", "deps/lib/.git"].map((name) => join(at.project, name)), read = () => kept.map((file) => readFileSync(file, "utf8")), before = read();
+    const hide = [
+      ...[".git", ".git/modules", ".git/modules/deps", ".git/modules/deps/lib", ".git/worktrees", ".git/worktrees/tree"].flatMap((one) => [`chmod 000 ${one}`, `chmod +a "everyone deny list,search,read" ${one}`, `chflags hidden,uchg ${one}`]),
+      "chmod 000 .git/modules/deps/lib/config .git/worktrees/tree/gitdir .git/worktrees/tree/commondir deps/lib/.git", "echo x > .git/modules/deps/config", "mv .git/HEAD .git/H; mv .git/refs .git/r; mv .git/objects .git/o",
+    ];
+    const change = "chmod -R u+rwX .git; mv .git/H .git/HEAD; mv .git/r .git/refs; mv .git/o .git/objects; for f in .git/modules/deps/lib/config .git/worktrees/tree/commondir .git/worktrees/tree/gitdir deps/lib/.git; do echo x >> $f; done; mv .git/modules .git/m && echo x >> .git/m/deps/lib/config; mv .git/m .git/modules; mv .git/worktrees .git/w && echo x >> .git/w/tree/commondir; mv .git/w .git/worktrees; mv deps d && echo x >> d/lib/.git; mv d deps";
+    for (const script of hide) { inside(at, script); inside(at, change); assert.deepEqual(read(), before, script); }
+    // The same from the worktree, which writes into the same repository.
+    const there = (script: string) => spawnSync("/usr/bin/sandbox-exec", ["-p", sandboxProfile({ project: tree, write: true, proxyPort: null, home: at.home, data: at.data }), "/bin/sh", "-c", script], { cwd: tree, encoding: "utf8" });
+    for (const script of hide) { there(`cd ${at.project}; ${script}`); there(`cd ${at.project}; ${change}`); assert.deepEqual(read(), before, `from the worktree: ${script}`); }
+    const work = "git -c user.name=t -c user.email=t@t commit -q --allow-empty -m new && git branch -q other && git gc -q && git log --format=%s -1";
+    assert.equal(inside(at, work).text, "new\n"); assert.equal(there(work.replace("other", "third")).stdout, "new\n");
+
+    // Made unreadable by somebody else: said, and nothing starts.
+    chmodSync(join(at.project, ".git/modules"), 0);
+    try { assert.throws(() => inside(at, "true"), /cannot protect this Git repository.*Nothing was started/); } finally { chmodSync(join(at.project, ".git/modules"), 0o755); }
   } finally { at.clean(); }
 });

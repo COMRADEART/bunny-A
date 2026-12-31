@@ -20,7 +20,7 @@ export const RUN_STATES = ["planned", "queued", "running", "paused", "completed"
 export type RunState = (typeof RUN_STATES)[number];
 const NEXT: Record<RunState, readonly RunState[]> = {
   planned: ["queued", "running", "stopped"],
-  queued: ["running", "paused", "stopped", "interrupted"],
+  queued: ["running", "paused", "failed", "stopped", "interrupted"], // failed: its turn came, and that could not be saved
   running: ["queued", "paused", "completed", "failed", "stopped", "interrupted"],
   paused: ["queued", "stopped"],
   // The owner may continue finished work.

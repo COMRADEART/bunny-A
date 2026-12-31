@@ -75,18 +75,23 @@ function gitFolders(project: string): string[] {
     const folder = real(isAbsolute(own) ? own : resolve(project, own)), common = dirname(dirname(folder));
     // Only a real worktree is followed: it lies in the `worktrees` of a repository outside the project, and names the project itself.
     if (dirname(folder) !== join(common, "worktrees") || folder === project || folder.startsWith(`${project}/`)) return [];
-    if (!["objects", "refs"].every((name) => lstatSync(join(common, name)).isDirectory()) || !lstatSync(join(common, "HEAD")).isFile()) return [];
+    if (!lstatSync(join(common, "config")).isFile()) return []; // the one file of a repository that no program inside may touch
     if (real(resolve(folder, readFileSync(join(folder, "gitdir"), "utf8").trim())) !== real(at) || real(resolve(folder, readFileSync(join(folder, "commondir"), "utf8").trim())) !== common) return [];
     return [folder, common];
   } catch { return []; }
 }
-const folders = (path: string): string[] => { try { return readdirSync(path, { withFileTypes: true }).filter((one) => one.isDirectory()).map((one) => join(path, one.name)); } catch { return []; } };
+/** What cannot be listed cannot be protected, so then nothing starts. A program inside may not change who can read these folders. */
+const folders = (path: string): string[] => {
+  try { return readdirSync(path, { withFileTypes: true }).filter((one) => one.isDirectory()).map((one) => join(path, one.name)); }
+  catch (error) { if ((error as { code?: string }).code === "ENOENT") return []; throw new Error(`Bunny's sandbox cannot protect this Git repository, because ${path} cannot be read. Nothing was started. Check the permissions of that folder.`); }
+};
 /** What a repository has beside itself: worktrees and submodules. Each has a folder in the repository, and a `.git` file elsewhere that leads to it. Every later `git` follows both. */
 function gitAddresses(git: string[]): { trees: string[]; modules: string[]; files: string[] } {
   // Known by its settings, the one file in it that no program inside may move or change.
   const inside = (folder: string): string[] => folders(folder).flatMap((one) => [...(existsSync(join(one, "config")) ? [one] : inside(one)), ...inside(join(one, "modules"))]);
   const modules = git.flatMap((folder) => inside(join(folder, "modules"))), trees = [...git, ...modules].flatMap((folder) => folders(join(folder, "worktrees")));
-  const named = (from: string, file: string, line: RegExp, rest: string) => { try { const found = line.exec(readFileSync(join(from, file), "utf8"))?.[1]; return found ? [real(resolve(from, found, rest))] : []; } catch { return []; } };
+  const named = (from: string, file: string, line: RegExp, rest: string) => { try { const found = line.exec(readFileSync(join(from, file), "utf8"))?.[1]; return found ? [real(resolve(from, found, rest))] : []; }
+    catch (error) { if ((error as { code?: string }).code === "ENOENT") return []; throw new Error(`Bunny's sandbox cannot protect this Git repository, because ${join(from, file)} cannot be read. Nothing was started.`); } };
   return { trees, modules, files: [...trees.flatMap((tree) => named(tree, "gitdir", /^(.+?)\s*$/m, ".")), ...modules.flatMap((one) => named(one, "config", /^\s*worktree\s*=\s*"?(.+?)"?\s*$/m, ".git"))] };
 }
 
@@ -115,6 +120,7 @@ export function sandboxProfile(fence: Fence): string {
     `(deny file-write* ${matching(`^${pattern(claude)}/projects/[^/]+/memory(/|$)`)} ${matching(`^${pattern(join(home, ".cline"))}/(.+/)?(cline_mcp_settings\\.json|hooks|rules|skills|workflows|plugins)(/|$)`)})`,
     // `git init` may make them; those of a repository that is already there stay as they are.
     ...(fence.write && (git.length || addresses.length) ? [`(deny file-write* ${[...git.map((folder) => matching(`^${pattern(folder)}/(modules/.+/)?(hooks(/|$)|commondir$|config(\\.lock|\\.worktree)?$)`)), ...trees.flatMap((tree) => ["commondir", "gitdir", "config.worktree"].map((name) => only(join(tree, name)))), ...addresses.map(only)].join(" ")})`] : []),
+    ...(fence.write && git.length ? [`(deny file-write-mode file-write-acl file-write-owner file-write-flags (require-all (vnode-type DIRECTORY) (require-any ${git.map(below).join(" ")})))`] : []),
     `(deny file-read-data ${[...secrets.map((path) => below(join(home, path))), ...secretFiles.map((path) => only(join(home, path)))].join(" ")})`,
     // Bunny's records and keys lie directly in its folder. Projects and drives have folders of their own below it.
     `(deny file-read-data file-write* ${matching(`^${pattern(data)}/[^/]+$`)} ${["credentials", "settings", "backups", "sessions", "logs", "runtime"].map((name) => below(join(data, name))).join(" ")} ${matching(`^${pattern(join(home, ".local/state/Bunny-A"))}/backup[^/]*(/|$)`)})`,
