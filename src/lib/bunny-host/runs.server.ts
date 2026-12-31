@@ -121,7 +121,8 @@ export class Runs<T extends RunRecord> {
     this.later.unref();
   }
   private flush(): void {
-    for (const [record, told] of [...this.unsaved]) try { this.save(record); told?.(); } catch { if (this.unsaved.has(record)) this.keep(record, told); }
+    for (const [record, told] of [...this.unsaved]) try { this.save(record); told?.(); } catch (error) { if (this.unsaved.has(record) || passingFault(error)) this.keep(record, told); }
+    this.next();
   }
 
   private load(): void {
@@ -200,6 +201,7 @@ export class Runs<T extends RunRecord> {
     for (const old of this.records.slice(this.recipe.kept)) if (FINISHED.includes(this.state(old))) {
       this.records.splice(this.records.indexOf(old), 1);
       this.saved.delete(old.id);
+      this.unsaved.delete(old);
       this.store.remove(old.id);
       this.recipe.removed?.(old);
     }
@@ -221,7 +223,7 @@ export class Runs<T extends RunRecord> {
   /** Puts the next runs to work, first those a restart interrupted. The Host calls it once it is ready. */
   next(): void {
     if (this.closing) return;
-    const oldest = [...this.records].reverse().filter((record) => !this.working.has(record.id));
+    const oldest = [...this.records].reverse().filter((record) => !this.working.has(record.id) && !this.unsaved.has(record)); // work begins only when its state is kept
     const waiting = [...oldest.filter((record) => this.state(record) === "running"), ...oldest.filter((record) => this.state(record) === "queued")];
     for (const record of waiting) {
       const taken = this.recipe.stoppedFreesPlace ? [...this.working.values()].filter(({ abort }) => !abort.signal.aborted).length : this.working.size;

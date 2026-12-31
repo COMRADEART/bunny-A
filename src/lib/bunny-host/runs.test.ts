@@ -154,3 +154,15 @@ test("where a recipe says so, work that ignores Stop does not hold up the next r
     assert.deepEqual(began, stoppedFreesPlace ? ["deaf", "next"] : ["deaf"]);
   }
 });
+
+test("a run the owner lets go on while the disk is full begins once that can be saved", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const settled = () => new Promise((done) => setImmediate(() => setImmediate(done))), store = memory(), disk = full(store), began: string[] = [];
+  const runs = new Runs(store, kind({ work: async (row) => { began.push(row.id); row.status = "completed"; } }));
+  const row = runs.add(job("a", "paused"));
+  disk.full = true; row.status = "queued"; assert.throws(() => runs.save(row), /full/);
+  runs.next(); await settled(); assert.deepEqual([began, row.status], [[], "queued"]);
+  disk.full = false; t.mock.timers.tick(6_000); await settled();
+  assert.deepEqual([began, row.status], [["a"], "completed"]);
+  t.mock.timers.reset(); await runs.close();
+});

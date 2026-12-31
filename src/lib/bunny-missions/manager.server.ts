@@ -2001,7 +2001,9 @@ export class MissionManager {
   delegatedLaunchFailed(mission: Mission, step: MissionStep, task: OrchTask, workspace: string, error: unknown) {
     const child = this.tasks.db.get(task.id);
     const started = this.tasks.sessions.has(task.id) || CHILD_LAUNCHED.includes(child.state);
-    const running = this.markRunning(step, task.id, task.provider, workspace);
+    let running: MissionStep;
+    try { running = this.markRunning(step, task.id, task.provider, workspace); }
+    catch (refused) { void Promise.resolve(this.tasks.stop(task.id)).catch(() => undefined); throw refused; } // no step holds this child, so nothing else would end it
     this.stepFailed(mission, running, "provider_unavailable", error instanceof Error ? error.message : String(error),
       started && this.writeCapable(running) ? `OUTCOME_UNCERTAIN: the ${task.provider} session for ${step.role} may have started before the Host failed to record it, so it may already be changing files.` : null);
   }
