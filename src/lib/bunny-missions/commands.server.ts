@@ -61,7 +61,7 @@ export async function missionCommand(missions: MissionManager, action: string, d
       if (data.localOnly !== undefined && typeof data.localOnly !== "boolean") throw new CommandRefusedError("localOnly must be true or false.");
       const approvals = approvalMode(data.approvals);
       if (approvals && !access.local) throw new WorkstationRequiredError("Only the computer decides how work is approved.");
-      const made = missions.create({ objective: text(data.objective), title: data.title === undefined ? undefined : text(data.title, 200), mode: mode as Mode, projectId: data.projectId == null ? null : id(data.projectId), steps: data.steps, localOnly: data.localOnly === true, providers, origin: access.actor, ...(data.modelSelection === undefined ? {} : { modelSelection: SelectionSchema.parse(data.modelSelection) }) });
+      const made = missions.create({ objective: text(data.objective), title: data.title === undefined ? undefined : text(data.title, 200), mode: mode as Mode, projectId: data.projectId == null ? null : id(data.projectId), steps: data.steps, ...(data.check === undefined ? {} : { check: text(data.check, 1000) }), localOnly: data.localOnly === true, providers, origin: access.actor, ...(data.modelSelection === undefined ? {} : { modelSelection: SelectionSchema.parse(data.modelSelection) }) });
       return { mission: approvals ? missions.startByMode(made.id, approvals, access.actor) : made };
     }
     // Chosen in the chat on this computer. Only a stricter choice changes work under way.

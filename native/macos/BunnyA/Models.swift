@@ -584,6 +584,7 @@ struct NoteReference: Identifiable, Codable {
         case "user:kept-suggestion": return "Suggestion you saved"
         case "host:summary": return "Bunny summary"
         case "": return "Source unavailable"
+        case let one where one.hasPrefix("user:kept-report:"): return "From an agent's report, kept by you"
         default: return source
         }
     }

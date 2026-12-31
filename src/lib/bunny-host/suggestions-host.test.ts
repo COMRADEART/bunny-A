@@ -93,5 +93,6 @@ test("a finished Mission suggests one sentence of its report, for its own catego
     await h.ok("suggestion.keep", { id: one.id });
     const [entry] = (await h.state()).sharedMemory.entries;
     assert.deepEqual([entry.key, entry.value, entry.category], ["Repair the printer script", "The printer listens on port 9100, not 631.", category.id]);
+    assert.equal(entry.provenance, `user:kept-report:${mission.id}`, "the owner kept it, but an agent said it");
   } finally { await h.close(); }
 });

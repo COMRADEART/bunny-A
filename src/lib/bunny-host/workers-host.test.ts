@@ -148,7 +148,7 @@ test("T13.3 D a worker runs as a real child Mission and is VERIFIED only by the 
     const worker = proposed.data.worker as Body;
     assert.equal(worker.state, "ADMITTED");
     assert.deepEqual([worker.tools, worker.harness, worker.provenance, worker.projectId], [["terminal.exec"], ["skill:project.test"], "agent:1", alpha]);
-    assert.deepEqual(worker.context, ["Test command: Alpha tests run with npm test (Project note, you told me)"], "the worker gets the Project slice only");
+    assert.deepEqual(worker.context.map((line: string) => line.replace(/, \d{4}-\d\d-\d\d\)$/, ", DAY)")), ["Test command: Alpha tests run with npm test (Project note, you told me, DAY)"], "the worker gets the Project slice only");
     assert.ok(worker.childMissionId && worker.childMissionId !== parent);
     assert.equal(proposed.mission.projectId, alpha);
 
@@ -283,7 +283,7 @@ test("T13.3 D a model worker's Project memory reaches only its model prompt; a d
     const phone = await h.pair("Phone");
 
     const worker = ok(await h.command("worker.propose", { slot: 1, parentMissionId: parent, ability: "research", objective: "Summarize the Alpha release", projectId: alpha })).data.worker as Body;
-    assert.deepEqual(worker.context, ["Release codename: Kestrel (Project note, you told me)"]);
+    assert.deepEqual(worker.context.map((line: string) => line.replace(/, \d{4}-\d\d-\d\d\)$/, ", DAY)")), ["Release codename: Kestrel (Project note, you told me, DAY)"]);
     const child = worker.childMissionId as string;
     await until(async () => (await h.state()).body.missions.missions.find((m: Body) => m.id === child)?.state === "waiting_for_approval", "child Mission approval");
     const view = ok(await h.command("mission.get", { id: child })).data as Body;
