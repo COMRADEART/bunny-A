@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { arrivedBefore, bringBack, copyHome, CopyHeld, dropCopy, makeCopy, sweepCopies, thaw } from "./private-copy.server.ts";
+import { arrivedBefore, bringBack, copyHome, CopyHeld, dropCopy, fold, makeCopy, sweepCopies, thaw } from "./private-copy.server.ts";
 
 const mac = { skip: process.platform === "darwin" ? false : "private copies are made on a Mac" };
 const git = (cwd: string, ...args: string[]) => execFileSync("/usr/bin/git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8", stdio: "pipe" }).trim();
@@ -241,5 +241,28 @@ test("a folder makes way although empty folders and Finder's file are in it; acc
     await bringBack(at.data, at.id, at.root, base); assert.equal(at.read("d"), "file");
     mkdirSync(join(project, "p/q/r"), { recursive: true }); symlinkSync("../../..", join(project, "p/q/r", "\u00e9")); symlinkSync("p/q/r/e\u0301/../outside", join(project, "out"));
     await assert.rejects(bringBack(at.data, at.id, at.root, base), /out is a link that leads out/);
+  } finally { at.clean(); }
+});
+
+test("names count as the same exactly when the disk takes them for the same", mac, async () => {
+  const at = await place();
+  try {
+    for (const [n, [a, b]] of [["i", "\u0131"], ["I", "\u0131"], ["\u1e9e", "\u00df"], ["\u1e9e", "ss"], ["\u00e9", "E\u0301"], ["\u017f", "s"], ["\u03c2", "\u03a3"], ["\u0130", "i"], ["\ufb01", "fi"]].entries()) {
+      at.put(at.root, { [`n${n}/${a}`]: "" }); assert.equal(fold(a!) === fold(b!), existsSync(join(at.root, `n${n}`, b!)), `${a} ${b}`);
+    }
+    const { project, base } = await at.make();
+    mkdirSync(join(project, "p/q/r"), { recursive: true }); symlinkSync("../../..", join(project, "p/q/r/i")); symlinkSync(".", join(project, "p/q/r/\u0131")); symlinkSync("p/q/r/i/../outside", join(project, "out"));
+    await assert.rejects(bringBack(at.data, at.id, at.root, base), /out is a link that leads out/); rmSync(join(project, "out"));
+    at.put(at.root, { "t/commondir": "../z", "t/\u0131": "" }); at.put(project, { "t/HEAD": "ref: refs/heads/x", "t/commond\u0131r": "" }); rmSync(join(project, "t/commond\u0131r"));
+    await assert.rejects(bringBack(at.data, at.id, at.root, base), /t\/ would be a Git repository/);
+  } finally { at.clean(); }
+});
+
+test("a repository of its own below the project follows its own rules only", mac, async () => {
+  const at = await place();
+  try {
+    const sub = join(at.root, "sub"), lib = join(sub, "lib"); at.put(at.root, { ".gitignore": "*.log\n", "sub/a": "a", "sub/lib/kept.log": "k" }); execFileSync("git", ["init", "-q"], { cwd: lib });
+    const { project, base } = await makeCopy(at.data, at.id, sub); at.put(project, { "lib/kept.log": "changed", "mine.log": "m" });
+    const back = await bringBack(at.data, at.id, sub, base); assert.deepEqual([back.changed, back.left], [["lib/kept.log"], ["mine.log"]]);
   } finally { at.clean(); }
 });

@@ -24,12 +24,15 @@ function needsOwnFolder(step: MissionStep, root: string): boolean {
     || (executor.action === "terminal.exec" && /^(git|gh)$/.test(basename(String(executor.params.command ?? ""))));
 }
 
-/** The folder of the copy this Mission is approved for, or null: then it works in the owner's folder, as before. */
+/** The folders of the copies this Mission is approved for. None: then it works in the owner's folder, as before. */
 export function copyRoots(m: MissionManager, mission: Mission, steps: MissionStep[], remote: boolean): string[] {
   const parent = m.missionParent?.(mission.id), above = parent ? m.store.mission(parent) : null;
   const theirs = above?.authorizationId ? m.store.authorization(above.authorizationId) : null, shared = parent ? copyProject(m.dataDirectory, parent) : "";
-  // A worker shares the copy of the Mission it works for, so that both see the same files.
-  if (above && above.root === mission.root && theirs?.projectRoots.includes(shared) && !SPENT.includes(above.copy?.state)) return [shared];
+  // A worker shares the copy of the Mission it works for, so that both see the same files. When that work comes back before the worker begins, it gets its own.
+  if (!mission.copy && above && above.root === mission.root && theirs?.projectRoots.includes(shared) && !SPENT.includes(above.copy?.state)) return [shared, ...ownRoots(m, mission, steps, remote)];
+  return ownRoots(m, mission, steps, remote);
+}
+function ownRoots(m: MissionManager, mission: Mission, steps: MissionStep[], remote: boolean): string[] {
   if (mission.copy) return SPENT.includes(mission.copy.state) ? [] : [copyProject(m.dataDirectory, mission.id)];
   if (process.platform !== "darwin" || remote || mission.team || m.agentic.forMission(mission.id)) return [];
   if (!steps.some((step) => step.executor.kind === "model" && step.scope.access === "write") || steps.some((step) => needsOwnFolder(step, mission.root))) return [];
@@ -39,8 +42,9 @@ export function copyRoots(m: MissionManager, mission: Mission, steps: MissionSte
 
 const ownerOf = (m: MissionManager, mission: Mission, envelope: AuthorizationEnvelope): Mission | null => {
   if (isRemoteEnvelope(envelope)) return null;
-  const id = [mission.id, m.missionParent?.(mission.id)].find((one) => one && envelope.projectRoots.includes(copyProject(m.dataDirectory, one)));
-  return id ? m.store.mission(id) : null;
+  const approved = (id: string) => envelope.projectRoots.includes(copyProject(m.dataDirectory, id)), parent = mission.copy ? null : m.missionParent?.(mission.id);
+  const above = parent && approved(parent) ? m.store.mission(parent) : null;
+  return above && !SPENT.includes(above.copy?.state) ? above : approved(mission.id) ? mission : above;
 };
 
 /** Where the steps of this Mission work: made on first use. `wait` while other work holds the owner's folder. */
@@ -86,7 +90,14 @@ export function returned(m: MissionManager, mission: Mission): boolean {
   if (mission.copy?.state !== "working" && mission.copy?.state !== "held") return true;
   if (m.returning.has(mission.id)) return false;
   m.returning.add(mission.id);
-  m.tasks.containment.background({ subsystem: "missions", missionId: mission.id }, () => giveBack(m, mission.id).finally(() => { m.returning.delete(mission.id); for (const one of [...m.workspaceWaits]) if (one !== mission.id) m.schedule(one); }), (error) => m.containMission(mission.id, error));
+  m.tasks.containment.background({ subsystem: "missions", missionId: mission.id }, () => giveBack(m, mission.id).finally(() => {
+    m.returning.delete(mission.id);
+    for (const one of [...m.workspaceWaits]) if (one !== mission.id) m.schedule(one);
+    if (m.closed || m.stopping.has(mission.id) || m.workspaceWaits.has(mission.id)) return;
+    // It gave way to a worker: say so, or go on when that has ended already.
+    const now = m.store.mission(mission.id);
+    if (now.state === "running" && now.copy?.state !== "returned" && !m.holdForWorkers(now)) m.schedule(now.id);
+  }), (error) => m.containMission(mission.id, error));
   return false;
 }
 

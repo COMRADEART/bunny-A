@@ -51,7 +51,7 @@ const own = (home: string, work = join(home, "project")) => (args: string[], opt
   run(GIT, args, { ...options, cwd: work, env: { ...bare(), GIT_DIR: join(home, "base.git"), GIT_WORK_TREE: work } });
 const parts = (out: Buffer) => out.toString("utf8").split("\0").filter(Boolean);
 /** Names that the disk of a Mac takes for the same, in other letters or with accents written another way, become equal. */
-const fold = (path: string) => path.normalize("NFD").toUpperCase().toLowerCase().normalize("NFC");
+export const fold = (path: string) => path.normalize("NFD").split("\u0131").map((part) => part.toLowerCase().toUpperCase().toLowerCase()).join("\u0131").normalize("NFC"); // the disk keeps the i without a dot apart
 const missing = (error: unknown) => ["ENOENT", "ENOTDIR"].includes((error as { code?: string }).code ?? "");
 const stat = (path: string): Stats | undefined => { try { return lstatSync(path); } catch (error) { if (missing(error)) return undefined; throw error; } };
 
@@ -310,6 +310,8 @@ function clear(folder: string) {
 /** What the owner's repository leaves out by rules the copy does not know, such as those in a folder above the project. */
 async function leftOut(home: string, frozen: string, top: string, paths: string[], tree: { path: string; link: boolean }[]): Promise<Set<string>> {
   const ask = (cwd: string, args: string[], input?: string) => run(GIT, ["-c", "core.fsmonitor=false", ...args], { cwd, input, ok: [1, 128], env: { ...bare(), HOME: homedir(), GIT_CONFIG_GLOBAL: undefined, GIT_CONFIG_NOSYSTEM: undefined } });
+  // A repository of its own below the project follows its own rules only.
+  const apart = new Map<string, boolean>(), other = (folder: string): boolean => { if (folder === ".") return false; if (!apart.has(folder)) apart.set(folder, other(dirname(folder)) || !!stat(join(top, folder, ".git"))); return apart.get(folder)!; };
   const { code, out } = await ask(top, ["rev-parse", "--show-toplevel"]), told = code === 0 ? out.toString("utf8").trim() : "", repository = told && realpathSync(told);
   // The rules of the project itself were followed already, as the agents left them.
   if (!repository || repository === top || !paths.length) return new Set();
@@ -326,7 +328,7 @@ async function leftOut(home: string, frozen: string, top: string, paths: string[
   const [ruled, tracked] = await Promise.all([ask(rules, ["check-ignore", "-z", "--no-index", "--stdin"], paths.map((path) => `${join(inside, path)}\0`).join("")), ask(top, ["ls-files", "-z"])]);
   if (ruled.code === 128 || tracked.code) throw new CopyHeld("Git could not say which of the files it leaves out");
   const kept = new Set(parts(tracked.out));
-  return new Set(parts(ruled.out).map((path) => path.slice(inside.length + 1)).filter((path) => !kept.has(path)));
+  return new Set(parts(ruled.out).map((path) => path.slice(inside.length + 1)).filter((path) => !kept.has(path) && !other(dirname(path))));
 }
 
 /** Git takes any folder with these names for a repository and reads its settings, which can start programs. Counted is what will be there: from the agents, and already in the owner's folder. */

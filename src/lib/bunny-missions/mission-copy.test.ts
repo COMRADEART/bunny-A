@@ -148,3 +148,22 @@ test("a worker that comes during the return waits, and works in the copy before 
     open = 0; at.missions.schedule(id); await until(() => at.state(id) === "completed", "the end"); assert.equal(at.read("n1499.txt"), "1499");
   } finally { await at.clean(); }
 });
+
+test("a worker that comes while the files arrive gets a copy of its own, never the owner's folder", mac, async () => {
+  const at = await setup();
+  try {
+    const id = await at.start([agent("Builder")]), first = await at.turn(1); let child = "";
+    for (let i = 0; i < 2500; i++) writeFileSync(join(first.task.cwd!, `n${i}.txt`), `${i}`);
+    const ended = () => !child || ["completed", "failed", "stopped"].includes(at.state(child));
+    at.missions.missionParent = (one) => (one === id ? null : id); at.missions.missionDelegated = ((one: string) => ({ open: one === id && !ended() ? 1 : 0 })) as never;
+    first.finish(done); await until(() => at.missions.arriving.has(id), "the first file");
+    child = await at.start([agent("Helper")]);
+    const { task, finish } = await at.turn(2);
+    assert.equal(task.cwd, join(realpathSync(copyHome(at.dir, child)), "project")); assert.match(task.prompt, /private copy/);
+    assert.equal(readFileSync(join(task.cwd!, "n2499.txt"), "utf8"), "2499", "it begins with the work that came back");
+    writeFileSync(join(task.cwd!, "helped.txt"), "h"); assert.equal(existsSync(join(at.root, "helped.txt")), false, "nothing unchecked in the owner's folder"); finish(done);
+    await until(() => at.state(child) === "completed", "the worker"); assert.equal(at.read("helped.txt"), "h");
+    at.missions.schedule(id); await until(() => at.state(id) === "completed", "the parent");
+  } finally { await at.clean(); }
+});
+
