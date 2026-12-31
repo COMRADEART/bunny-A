@@ -112,10 +112,10 @@ export async function execute(request: ExecRequest, options: { stream?: (text: s
   options.signal?.addEventListener("abort", externalAbort, { once: true });
   inflight.set(request.taskId, controller);
   const timeoutMs = options.timeoutMs ?? 120_000;
-  const timeout = setTimeout(() => controller.abort("timeout"), timeoutMs);
+  let timeout: ReturnType<typeof setTimeout> | undefined;
   const requestedAt = Date.now();
   try {
-    // MA5-S2 P4-2: admission by class (voice first, never pre-empting). Queue time counts toward the timeout, as it did inside Ollama.
+    // MA5-S2 P4-2: admission by class (voice first, never pre-empting). The time limit counts from its turn: other work of Bunny in front of it is not a slow model.
     const response = await ollamaGenerate({
       base: localOllamaUrl(), path: "/api/generate", id: request.taskId, cls: request.priority ?? "background",
       count: null, // the receipt below holds the counts, and the task reports them
@@ -124,6 +124,7 @@ export async function execute(request: ExecRequest, options: { stream?: (text: s
       // model (non-reasoning models ignore it). A <think> block that still appears fails JSON validation: refused, never parsed.
       body: { model, prompt: request.prompt, stream: !!options.stream, ...(request.format ? { format: request.format, think: false } : {}), ...(request.numCtx || request.numPredict || request.temperature !== undefined ? { options: { ...(request.numCtx ? { num_ctx: request.numCtx } : {}), ...(request.numPredict ? { num_predict: request.numPredict } : {}), ...(request.temperature !== undefined ? { temperature: request.temperature } : {}) } } : {}) },
       signal: controller.signal,
+      started: () => { timeout = setTimeout(() => controller.abort("timeout"), timeoutMs); },
     });
     if (!response.ok) {
       return { ok: false, error: `Ollama returned HTTP ${response.status}.`, log: `POST /api/generate ${response.status}` };

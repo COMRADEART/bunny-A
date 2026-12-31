@@ -125,6 +125,7 @@ test("local work stays on this computer when OLLAMA_HOST names another one", () 
     process.env.OLLAMA_HOST = "10.0.0.9:11434";
     assert.equal(ollamaBaseUrl(), "http://10.0.0.9:11434");
     assert.equal(localOllamaUrl(), "http://127.0.0.1:11434");
+    for (const [given, meant] of [["127.0.0.1", "http://127.0.0.1:11434"], ["0.0.0.0", "http://127.0.0.1:11434"], ["localhost", "http://localhost:11434"], ["[::1]", "http://[::1]:11434"], ["https://models.example", "https://models.example"]]) assert.equal(ollamaBaseUrl(given), meant);
     process.env.OLLAMA_HOST = "0.0.0.0:12000";
     assert.equal(localOllamaUrl(), "http://127.0.0.1:12000");
   } finally { if (before === undefined) delete process.env.OLLAMA_HOST; else process.env.OLLAMA_HOST = before; }

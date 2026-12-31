@@ -83,8 +83,10 @@ export class LocalInferenceQueue {
     while (this.waiters.length > 0) {
       const interactive = this.waiters.find((w) => w.cls === "interactive");
       const background = this.waiters.find((w) => w.cls === "background");
-      const overrode = !!interactive && !!background && this.streak >= this.maxInteractiveStreak;
-      if (this.running >= this.slots && (!interactive || overrode || this.running >= this.slots + this.reserve)) return;
+      const full = this.running >= this.slots;
+      if (full && (!interactive || this.running >= this.slots + this.reserve)) return;
+      // Background work has its turn in the ordinary places. The reserved one is never held back for it.
+      const overrode = !full && !!interactive && !!background && this.streak >= this.maxInteractiveStreak;
       const next = (interactive && !overrode ? interactive : background)!;
       this.waiters.splice(this.waiters.indexOf(next), 1);
       if (next.onAbort) next.signal!.removeEventListener("abort", next.onAbort);

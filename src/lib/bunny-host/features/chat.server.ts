@@ -208,6 +208,7 @@ export function chatFeature(host: Host) {
         host.learnFromChat(rawText, input.localOnly === true);
         return;
       }
+      idle.clear(); // waiting in the queue is not the model being silent; it starts again with this request's turn
       const chatRes = await ollamaGenerate({
         base: ollamaBase, path: "/api/chat", cls: "interactive", started: idle.touch, count: (read, written) => host.tokenUse.add("chat", read, written),
         body: {

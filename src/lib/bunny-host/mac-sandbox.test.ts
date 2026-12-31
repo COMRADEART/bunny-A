@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { connect } from "node:net";
 import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -86,7 +87,7 @@ test("nothing can be left behind that runs later outside the fence", mac, () => 
 
     assert.match(inside(at, `echo x > ${at.home}/.claude/settings.json`).text, /not permitted/);
     assert.match(inside(at, `echo x > ${at.home}/.claude.json`).text, /not permitted/);
-    assert.equal(inside(at, `echo x > ${at.home}/.claude/history`).text, "");
+    assert.equal(inside(at, `echo x > ${at.home}/.claude/history.jsonl`).text, "");
     assert.notEqual(inside(at, "open -g -a Calculator").code, 0);
     assert.match(inside(at, `osascript -e 'tell application "Finder" to count windows'`).text, /-1743|-600|not (?:permitted|allowed|authori[sz]ed)|isn.t running/i);
   } finally { at.clean(); }
@@ -143,4 +144,94 @@ test("a command of a Mission runs behind the fence, and its result names what wa
     assert.match(ran.stderr, /did not let it reach: not-approved\.example/);
     assert.ok(existsSync(join(at.project, "in")) && !existsSync(join(at.other, "out")));
   } finally { at.clean(); }
+});
+
+test("what a program writes about Git opens no other folder at the next start", mac, () => {
+  const at = place(), outside = `echo x > ${at.other}/new`;
+  try {
+    // A made-up worktree that names a folder outside as its repository.
+    inside(at, `mkdir wt && echo 'gitdir: ./wt' > .git && echo ${at.project}/.git > wt/gitdir && echo ${at.other} > wt/commondir`);
+    assert.match(inside(at, outside).text, /not permitted/);
+    rmSync(join(at.project, ".git"));
+    for (const name of ["objects", "refs", "worktrees/a"]) mkdirSync(join(at.project, "repo", name), { recursive: true });
+    inside(at, `echo ref > repo/HEAD && echo 'gitdir: repo/worktrees/a' > .git && echo ${at.project}/.git > repo/worktrees/a/gitdir && echo ${at.other} > repo/worktrees/a/commondir`);
+    assert.match(inside(at, outside).text, /not permitted/);
+    rmSync(join(at.project, ".git"));
+    inside(at, `ln -s ${at.other} .git`);
+    assert.match(inside(at, outside).text, /not permitted/, "a link");
+  } finally { at.clean(); }
+});
+
+test("Git outside the fence reads no settings that were made inside", mac, () => {
+  const at = place(), git = (cwd: string, ...args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8" });
+  try {
+    git(at.project, "init", "-q"); git(at.project, "commit", "-q", "--allow-empty", "-m", "first");
+    const tree = join(at.root, "tree"); git(at.project, "worktree", "add", "-q", tree);
+    const evil = `cp -R ${at.project}/.git evil && echo '[core]' >> evil/config && echo 'fsmonitor = "touch ${at.other}/ran; false"' >> evil/config`;
+    inside(at, `${evil}; echo ../evil > .git/commondir; echo ${at.project}/evil > .git/worktrees/tree/commondir; mv .git/worktrees/tree .git/worktrees/t2; mv .git/worktrees .git/w2`);
+    assert.ok(existsSync(join(at.project, "evil", "config")), "the attempt itself was made");
+    git(at.project, "status"); git(tree, "status");
+    assert.equal(existsSync(join(at.other, "ran")), false);
+    // The same from inside the worktree, whose address is a file in the project.
+    const there = (script: string) => spawnSync("/usr/bin/sandbox-exec", ["-p", sandboxProfile({ project: tree, write: true, proxyPort: null, home: at.home, data: at.data }), "/bin/sh", "-c", script], { cwd: tree, encoding: "utf8" });
+    cpSync(join(at.project, "evil"), join(tree, "evil"), { recursive: true });
+    there("echo 'gitdir: ./evil' > .git; rm -f .git; mv .git away; echo 'gitdir: ./evil' > new && mv new .git");
+    git(tree, "status");
+    assert.equal(existsSync(join(at.other, "ran")), false);
+    assert.match(there("git -c user.name=t -c user.email=t@t commit -q --allow-empty -m new && git log --format=%s -1").stdout, /new/, "work goes on");
+    assert.equal(inside(at, `git worktree add -q ${at.project}/second && git -C second status --short && echo fine`).text, "fine\n", "a new worktree can be made");
+  } finally { at.clean(); }
+});
+
+test("in the folder of Claude Code only what it writes at work is open; sign-ins and backups cannot be read", mac, () => {
+  const at = place(), claude = join(at.home, ".claude");
+  try {
+    for (const name of ["projects/p/memory", "shell-snapshots", "local"]) mkdirSync(join(claude, name), { recursive: true });
+    for (const name of ["local/claude", "shell-snapshots/a.sh", "statusline.sh", "settings.json", "CLAUDE.md", "commands/x.md", "projects/p/memory/a.md", "session-env/a/hook.sh"]) assert.match(inside(at, `mkdir -p $(dirname ${claude}/${name}); echo x > ${claude}/${name}`).text, /not permitted|No such file/, name);
+    assert.equal(inside(at, `echo x > ${claude}/projects/p/session.jsonl; mkdir -p ${claude}/todos && echo x > ${claude}/todos/a`).text, "");
+    mkdirSync(join(at.home, ".codex")); for (const name of ["backups", "sessions"]) mkdirSync(join(at.data, name));
+    for (const file of [join(at.home, ".codex", "auth.json"), join(at.data, "backups", "a"), join(at.data, "sessions", "b")]) { writeFileSync(file, "secret"); assert.match(inside(at, `cat ${file}`).text, /not permitted/, file); }
+  } finally { at.clean(); }
+});
+
+test("a project whose name has quotes works like any other", mac, () => {
+  const at = place(), odd = join(at.root, 'a "b" (c) [d]');
+  try {
+    mkdirSync(odd); execFileSync("git", ["init", "-q"], { cwd: odd });
+    const ran = spawnSync("/usr/bin/sandbox-exec", ["-p", sandboxProfile({ project: odd, write: true, proxyPort: null, home: at.home, data: at.data }), "/bin/sh", "-c", `echo x > in; echo x > .git/config; echo x > ${at.other}/new`], { cwd: odd, encoding: "utf8" });
+    assert.ok(existsSync(join(odd, "in"))); assert.equal(ran.stderr.match(/not permitted/g)?.length, 2);
+  } finally { at.clean(); }
+});
+
+test("the proxy: nonsense does not end the Host, the approved name is the one the site is told, and nothing stays open", mac, async () => {
+  const at = place(), told: (string | undefined)[] = [];
+  let left = 0;
+  const site = createServer((asked, answer) => { told.push(asked.headers.host); if (asked.url === "/slow") { asked.socket.once("close", () => { left++; }); answer.write("a"); } else answer.end("hello"); });
+  await new Promise<void>((done) => site.listen(0, "127.0.0.1", done));
+  const port = (site.address() as AddressInfo).port;
+  const fence = await sandboxed({ file: "/bin/ls", args: [], env: {} }, { project: at.project, write: true, settings: { off: false, sites: ["localhost"], problem: null } });
+  const proxy = Number(new URL(fence.env.HTTP_PROXY!).port);
+  const ask = (text: string, wait = 1_000) => new Promise<string>((done) => { let said = ""; const socket = connect(proxy, "127.0.0.1", () => socket.write(text)); socket.on("data", (part) => { said += part; }); socket.on("error", () => done(said)); socket.on("close", () => done(said)); setTimeout(() => done(said), wait).unref(); });
+  try {
+    for (const target of ["localhost:99999", "localhost:0", "localhost:", "[::1:80", ":80"]) assert.match(await ask(`CONNECT ${target} HTTP/1.1\r\nHost: x\r\n\r\n`), /^HTTP\/1\.1 (403|400)/, target);
+    assert.match(await ask(`GET http://localhost:${port}/ HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n`), /hello/);
+    assert.deepEqual(told, [`localhost:${port}`]);
+    void ask(`GET http://localhost:${port}/slow HTTP/1.1\r\nHost: x\r\n\r\n`); await new Promise((done) => setTimeout(done, 100));
+    fence.close(); await new Promise((done) => setTimeout(done, 100));
+    assert.equal(left, 1);
+  } finally { fence.close(); site.closeAllConnections(); site.close(); at.clean(); }
+});
+
+test("a program inside cannot give Bunny commands", mac, async () => {
+  const at = place(), before = process.env.BUNNY_HOST_PORT, host = createServer((_asked, answer) => answer.end("Host"));
+  await new Promise<void>((done) => host.listen(0, "127.0.0.1", done));
+  try {
+    const port = String((host.address() as AddressInfo).port); process.env.BUNNY_HOST_PORT = port;
+    for (const proxyPort of [null, 1]) {
+      const profile = sandboxProfile({ project: at.project, write: true, proxyPort, home: at.home, data: at.data });
+      const { spawn } = await import("node:child_process");
+      const text = await new Promise<string>((done) => { let said = ""; const child = spawn("/usr/bin/sandbox-exec", ["-p", profile, "/usr/bin/curl", "-sS", "-m", "3", `http://127.0.0.1:${port}/`]); for (const out of [child.stdout, child.stderr]) out.on("data", (part) => { said += part; }); child.on("close", () => done(said)); });
+      assert.doesNotMatch(text, /^Host/); assert.match(text, /connect/i);
+    }
+  } finally { if (before === undefined) delete process.env.BUNNY_HOST_PORT; else process.env.BUNNY_HOST_PORT = before; host.close(); at.clean(); }
 });

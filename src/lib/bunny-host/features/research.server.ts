@@ -58,7 +58,7 @@ export function researchFeature(host: Host) {
       const stopped = new AbortController();
       call.res.once("close", () => stopped.abort());
       // Split on this computer. An exchange written with a private entry is left out, because the parts go to the web.
-      const parts = await splitQuestion({ question, before: leansOnChat(question) ? host.currentExchange(call.data.before, false) : null, ...(await host.sorter(null, stopped.signal)) });
+      const parts = await splitQuestion({ question, before: leansOnChat(question) ? host.currentExchange(call.data.before, false) : null, ...(await host.sorter(null, stopped.signal, "interactive")) });
       call.extra = { data: { research: research.plan(question, parts), unavailable: null } };
     },
     ...same(["research.start", "research.stop", "research.get"], (call) => {

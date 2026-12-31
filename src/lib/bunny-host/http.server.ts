@@ -301,6 +301,7 @@ async function openHost(
   });
   db.onEvent = (event) => reports.saw(event);
   for (const feature of [skydiveFeature, workersFeature, chatFeature, devicesFeature, lookFeature, uiStudioFeature, voiceFeature, stateFeature, providersFeature, tasksFeature, learningFeature, workFeature, supportFeature]) add(feature(host));
+  manager.bus.on("event", host.learnFromWork); // it needs all of them
   const handler = async (req: IncomingMessage, res: ServerResponse) => {
     const authority = req.headers.host ?? "";
     if (![`127.0.0.1:${port}`, `localhost:${port}`].includes(authority))

@@ -11,7 +11,8 @@ const DEFAULT = "http://127.0.0.1:11434";
 /** OLLAMA_HOST as Ollama itself accepts it: the scheme is optional, and a listen-on-all address is dialed on loopback. */
 export function ollamaBaseUrl(raw: string | undefined = process.env.OLLAMA_HOST): string {
   const value = raw?.trim() || DEFAULT;
-  const url = (/^https?:\/\//i.test(value) ? value : `http://${value}`).replace(/\/+$/, "");
+  // Without a scheme the port of Ollama is meant, not the one of the web.
+  const url = (/^https?:\/\//i.test(value) ? value : `http://${value.replace(/^(\[[^\]]*\]|[^:/]+)(?=\/|$)/, "$1:11434")}`).replace(/\/+$/, "");
   return url.replace(/^(https?:\/\/)(?:0\.0\.0\.0|\[::\])(?=[:/]|$)/i, "$1127.0.0.1");
 }
 export const onThisMachine = (base: string) => {

@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from "node:http";
 import { connect, type Socket } from "node:net";
 import { homedir } from "node:os";
@@ -13,7 +13,7 @@ import { hostStatePaths } from "./state-paths.server.ts";
  * - Reading: everything except keys, sign-ins, mail, messages, browser profiles and Bunny's own records.
  * - Network: this computer directly; other machines only through a small proxy that knows the approved sites.
  * - No way around it: no Apple events, no opening of apps, no background jobs, no Docker, no Git hooks or Git settings of
- *   an existing project, no settings of Claude Code, which would run later outside the fence.
+ *   an existing project, nothing of Claude Code that would run later outside the fence, no commands to Bunny itself.
  *
  * Codex brings a sandbox of its own, and macOS does not allow one inside another, so Codex keeps its own.
  *
@@ -58,52 +58,66 @@ const below = (path: string) => `(subpath ${quoted(path)})`;
 const only = (path: string) => `(literal ${quoted(path)})`;
 const pattern = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+const matching = (expression: string) => `(regex ${quoted(expression)})`;
+
 /** A folder and all that hold it. */
 const upward = (path: string): string[] => { const up = dirname(path); return up === path ? [] : [path, ...upward(up)]; };
 
-/** The Git folders of a project: its own, and for a worktree the one it belongs to. */
+/** The Git folders of a project: its own, and for a worktree the one it belongs to. What the project itself says is not believed: a program may have written it. */
 function gitFolders(project: string): string[] {
   const at = join(project, ".git");
   try {
-    if (statSync(at).isDirectory()) return [real(at)];
+    const kind = lstatSync(at);
+    if (kind.isDirectory()) return [real(at)];
+    if (!kind.isFile()) return []; // a link could lead anywhere
     const own = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(at, "utf8"))?.[1];
     if (!own) return [];
-    const folder = real(isAbsolute(own) ? own : resolve(project, own));
-    const common = join(folder, "commondir");
-    // Only a real worktree is followed: Git writes its address in the folder itself. A `.git` file that merely names another place opens nothing.
-    if (!existsSync(join(folder, "gitdir")) || real(readFileSync(join(folder, "gitdir"), "utf8").trim()) !== real(at)) return [];
-    return existsSync(common) ? [folder, real(resolve(folder, readFileSync(common, "utf8").trim()))] : [folder];
+    const folder = real(isAbsolute(own) ? own : resolve(project, own)), common = dirname(dirname(folder));
+    // Only a real worktree is followed: it lies in the `worktrees` of a repository outside the project, and names the project itself.
+    if (dirname(folder) !== join(common, "worktrees") || folder === project || folder.startsWith(`${project}/`)) return [];
+    if (!["objects", "refs"].every((name) => lstatSync(join(common, name)).isDirectory()) || !lstatSync(join(common, "HEAD")).isFile()) return [];
+    if (real(readFileSync(join(folder, "gitdir"), "utf8").trim()) !== real(at) || real(resolve(folder, readFileSync(join(folder, "commondir"), "utf8").trim())) !== common) return [];
+    return [folder, common];
   } catch { return []; }
 }
+/** The worktrees a repository has already. Their addresses and settings are followed by every later `git` in them. */
+const worktrees = (git: string[]): string[] => git.flatMap((folder) => { try { return readdirSync(join(folder, "worktrees")).map((name) => join(folder, "worktrees", name)); } catch { return []; } });
+
+/** Bunny's own doors on this computer: its Host, and the web app, which takes a caller on this computer for the owner. */
+const ownPorts = (): number[] => [...new Set([43119, Number(process.env.BUNNY_HOST_PORT) || 43119, 8084])];
+
+/** What Claude Code writes while it works. The rest of its folder holds settings, commands, skills and scripts, which run or are read later outside the fence. */
+const CLAUDE_FOLDERS = ["projects", "sessions", "todos", "tasks", "plans", "file-history", "paste-cache", "image-cache", "cache", "debug", "logs", "statsig", "telemetry", "uploads", "downloads"];
+const CLAUDE_FILES = ["history.jsonl", "history.jsonl.lock", "stats-cache.json", "mcp-needs-auth-cache.json", ".credentials.json", ".credentials.lock", ".last-cleanup"];
 
 export interface Fence { project: string; write: boolean; proxyPort: number | null; home?: string; data?: string }
 /** The rules for macOS. Of two rules that fit, the later one counts. */
 export function sandboxProfile(fence: Fence): string {
   const home = real(fence.home ?? homedir()), data = real(fence.data ?? hostStatePaths().data), project = real(fence.project);
-  const git = gitFolders(project);
+  const git = gitFolders(project), trees = worktrees(git), gitFile = join(project, ".git"), fixed = git[0] !== real(gitFile) && lstatSync(gitFile, { throwIfNoEntry: false }) ? [gitFile] : [], claude = join(home, ".claude");
   const caches = [".npm", ".cache", ".yarn", ".pnpm-store", ".bun/install/cache", ".cargo/registry", ".cargo/git", ".gradle", ".m2", "go/pkg", ".nuget", ".swiftpm", "Library/Caches", "Library/pnpm", "Library/Developer/Xcode/DerivedData"];
   const secrets = [".ssh", ".aws", ".azure", ".gnupg", ".kube", ".config/gh", ".config/gcloud", ".docker", ".password-store", "Library/Messages", "Library/Mail", "Library/Cookies", "Library/Safari", "Library/Containers/com.apple.Safari",
-    "Library/Application Support/Google/Chrome", "Library/Application Support/Microsoft Edge", "Library/Application Support/BraveSoftware", "Library/Application Support/Firefox", "Library/Application Support/Arc"];
-  const secretFiles = [".netrc", ".npmrc", ".pypirc", ".git-credentials"];
-  // Claude Code signs in and works without writing ~/.claude.json, where its MCP servers are listed.
-  const later = [".claude/settings.json", ".claude/settings.local.json", ".claude/CLAUDE.md"], laterFolders = [".claude/commands", ".claude/agents", ".claude/skills", ".claude/plugins", ".claude/hooks"];
+    "Library/Application Support/Google/Chrome", "Library/Application Support/Microsoft Edge", "Library/Application Support/BraveSoftware", "Library/Application Support/Firefox", "Library/Application Support/Arc", "Library/Application Support/Chromium", "Library/Application Support/Vivaldi", "Library/Application Support/com.operasoftware.Opera"];
+  const secretFiles = [".netrc", ".npmrc", ".pypirc", ".git-credentials", ".codex/auth.json", ".cargo/credentials", ".cargo/credentials.toml"];
   return [
     "(version 1)", "(allow default)",
     "(deny file-write*)",
-    `(allow file-write* ${["/private/tmp", "/private/var/folders", ...caches.map((path) => join(home, path)), join(home, ".claude"), join(home, ".cline"), ...(fence.write ? [project, ...git] : [])].map(below).join(" ")})`,
+    `(allow file-write* ${["/private/tmp", "/private/var/folders", ...caches.map((path) => join(home, path)), ...CLAUDE_FOLDERS.map((name) => join(claude, name)), join(home, ".cline"), ...(fence.write ? [project, ...git] : [])].map(below).join(" ")} ${[claude, ...CLAUDE_FILES.map((name) => join(claude, name))].map(only).join(" ")})`,
     `(allow file-write* ${["/dev/null", "/dev/zero", "/dev/dtracehelper", "/dev/ptmx"].map(only).join(" ")} (regex #"^/dev/(tty|fd/)"))`,
-    // What runs later, outside this fence.
-    `(deny file-write* ${[...later.map((path) => only(join(home, path))), ...laterFolders.map((path) => below(join(home, path)))].join(" ")})`,
+    // What is read as instructions, or started, later and outside this fence: Claude Code's notes, Cline's tools and rules.
+    `(deny file-write* ${matching(`^${pattern(claude)}/projects/[^/]+/memory(/|$)`)} ${matching(`^${pattern(join(home, ".cline"))}/(.+/)?(cline_mcp_settings\\.json|hooks|rules|skills|workflows|plugins)(/|$)`)})`,
     // `git init` may make them; those of a repository that is already there stay as they are.
-    ...(fence.write && git.length ? [`(deny file-write* ${git.map((folder) => `(regex #"^${pattern(folder)}/(modules/.+/)?(hooks(/|$)|config(\\.lock|\\.worktree)?$)")`).join(" ")})`] : []),
+    ...(fence.write && (git.length || fixed.length) ? [`(deny file-write* ${[...git.map((folder) => matching(`^${pattern(folder)}/(modules/.+/)?(hooks(/|$)|commondir$|config(\\.lock|\\.worktree)?$)`)), ...trees.flatMap((tree) => ["commondir", "gitdir", "config.worktree"].map((name) => only(join(tree, name)))), ...fixed.map(only)].join(" ")})`] : []),
     `(deny file-read-data ${[...secrets.map((path) => below(join(home, path))), ...secretFiles.map((path) => only(join(home, path)))].join(" ")})`,
     // Bunny's records and keys lie directly in its folder. Projects and drives have folders of their own below it.
-    `(deny file-read-data file-write* (regex #"^${pattern(data)}/[^/]+$") ${below(join(data, "credentials"))} ${below(join(data, "settings"))})`,
+    `(deny file-read-data file-write* ${matching(`^${pattern(data)}/[^/]+$`)} ${["credentials", "settings", "backups", "sessions", "logs", "runtime"].map((name) => below(join(data, name))).join(" ")} ${matching(`^${pattern(join(home, ".local/state/Bunny-A"))}/backup[^/]*(/|$)`)})`,
     ...(project === data || dirname(project) === data ? [`(allow file-read-data ${only(project)})`] : []),
     // Nor may a folder that holds something protected be carried away, changed there and brought back.
-    `(deny file-write-unlink ${[...new Set([project, ...git, join(home, ".claude"), data].flatMap(upward))].map(only).join(" ")})`,
+    `(deny file-write-unlink ${[...new Set([project, ...git, ...trees, ...fixed, claude, data].flatMap(upward))].map(only).join(" ")})`,
     "(deny appleevent-send)", "(deny lsopen)", "(deny job-creation)",
     ...(fence.proxyPort === null ? [] : ["(deny network-outbound)", '(allow network-outbound (remote ip "localhost:*") (remote unix-socket))']),
+    // A caller on this computer counts as the owner there.
+    `(deny network-outbound ${ownPorts().map((port) => `(remote ip "localhost:${port}")`).join(" ")})`,
     '(deny network-outbound (regex #"/docker\\.sock$") (regex #"/(ssh-agent|agent)\\.[0-9]+$") (regex #"/com\\.apple\\.launchd\\.[^/]+/Listeners$"))',
   ].join("\n");
 }
@@ -122,15 +136,19 @@ async function siteProxy(sites: readonly string[]): Promise<{ port: number; refu
     try { url = new URL(asked.url ?? ""); } catch { answer.writeHead(400).end(); return; }
     if (url.protocol !== "http:" || !allowed(url.hostname)) { answer.writeHead(403, { "content-type": "text/plain" }).end(REFUSED(url.hostname)); return; }
     const { "proxy-connection": _one, "proxy-authorization": _two, ...headers } = asked.headers;
-    const onward = httpRequest(url, { method: asked.method, headers }, (reply: IncomingMessage) => { answer.writeHead(reply.statusCode ?? 502, reply.headers); reply.pipe(answer); });
-    onward.on("error", () => { if (!answer.headersSent) answer.writeHead(502); answer.end(); });
+    // The site that was approved is also the one that is named to it.
+    const onward = httpRequest(url, { method: asked.method, headers: { ...headers, host: url.host }, agent: false }, (reply: IncomingMessage) => { reply.on("error", () => answer.destroy()); answer.writeHead(reply.statusCode ?? 502, reply.headers); reply.pipe(answer); });
+    onward.on("socket", (socket) => { sockets.add(socket); socket.once("close", () => sockets.delete(socket)); });
+    onward.on("error", () => { if (answer.headersSent) answer.destroy(); else answer.writeHead(502).end(); });
+    answer.once("close", () => onward.destroy());
     asked.pipe(onward);
   });
   server.on("connection", (socket) => { sockets.add(socket); socket.once("close", () => sockets.delete(socket)); });
   server.on("connect", (asked: IncomingMessage, near: Socket, head: Buffer) => {
     const [, host, port] = /^\[?([^\]]+?)\]?:(\d+)$/.exec(asked.url ?? "") ?? [];
     near.on("error", () => near.destroy());
-    if (!host || !allowed(host)) { near.end(`HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\nconnection: close\r\n\r\n${REFUSED(host ?? "this address")}`); return; }
+    // An impossible port would be thrown here, in the Host itself.
+    if (!host || !(Number(port) > 0 && Number(port) < 65_536) || !allowed(host)) { near.end(`HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\nconnection: close\r\n\r\n${REFUSED(host ?? "this address")}`); return; }
     const far = connect(Number(port), host, () => { near.write("HTTP/1.1 200 Connection established\r\n\r\n"); if (head.length) far.write(head); far.pipe(near); near.pipe(far); });
     sockets.add(far);
     far.on("error", () => near.destroy());

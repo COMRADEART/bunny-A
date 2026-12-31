@@ -136,7 +136,6 @@ export function memoryFeature(host: Host) {
       return findLesson(question.text, report, model);
     });
   };
-  host.manager.bus.on("event", learnFromWork);
   /** What the owner told this agent alone. Its conversation and its own guesses never go along: the work may run in the cloud. */
   const ownNotes = (slot: SlotId | null, text: string): LotusMemory[] => {
     const notes = slot === null ? [] : lotus.list([`agent:${slot}`]).filter((note) => note.trust === "user" && note.provenance.startsWith("user:"));
