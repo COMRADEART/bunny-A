@@ -1394,7 +1394,7 @@ test("the owner's && stops at the first failure, and a check that can never run 
     const mark = join(env.root, "mark.txt"), work = { objective: "Fix the spelling in hello.txt", mode: "fast" as const, origin: "workstation" };
     writeFileSync(join(env.root, "check.mjs"), "");
     writeFileSync(join(env.root, "present.sh"), "exit 4\n");
-    for (const check of ["./check.mjs", "tools/check.cmd", "./present.sh"]) assert.throws(() => env.missions.create({ ...work, check }), process.platform === "win32" ? /finds no program/ : /cannot start/);
+    for (const check of ["./check.mjs", "tools/check.cmd", "./present.sh"]) assert.throws(() => env.missions.create({ ...work, check }), process.platform === "win32" && check.endsWith(".sh") ? /finds no program/ : /cannot start/);
     assert.throws(() => env.missions.create({ ...work, check: 5 as never }), /must be text/);
     const made = env.missions.create({ ...work, check: `sh present.sh && node -e "require('fs').writeFileSync('mark.txt','x')"` });
     env.missions.approve(made.id, "workstation");
