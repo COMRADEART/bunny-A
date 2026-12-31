@@ -1,12 +1,12 @@
 import { RunStore } from "./runs.server.ts";
-import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SkyDiveEngine, renderSkyDiveMarkdown, wholeSentences } from "./skydive.server.ts";
 import { SkyDriveVault } from "./skydrive.server.ts";
+import { openDb, removeFolder } from "./test-db.fixture.ts";
 
 async function waitFor(pred: () => boolean, ms = 3000) {
   const start = Date.now();
@@ -24,7 +24,7 @@ test("SkyDive runs 30,000 ft -> 15,000 ft -> 5,000 ft -> 0 ft Touchdown and arch
     let callCount = 0;
 
     const engine = new SkyDiveEngine({
-      runs: new RunStore(new DatabaseSync(join(dir, "runs.sqlite"))),
+      runs: new RunStore(openDb(join(dir, "runs.sqlite"))),
       stateFile: join(dir, "skydive.json"),
       runModel: async ({ prompt }) => {
         callCount++;
@@ -66,7 +66,7 @@ test("SkyDive runs 30,000 ft -> 15,000 ft -> 5,000 ft -> 0 ft Touchdown and arch
     assert.ok(events.includes("skydive.started"));
     assert.ok(events.includes("skydive.completed"));
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeFolder(dir);
   }
 });
 
@@ -75,7 +75,7 @@ test("SkyDive cancellation stops cleanly and Host restart recovers running dives
   try {
     const stateFile = join(dir, "skydive.json");
     const engine = new SkyDiveEngine({
-      runs: new RunStore(new DatabaseSync(join(dir, "runs.sqlite"))),
+      runs: new RunStore(openDb(join(dir, "runs.sqlite"))),
       stateFile,
       runModel: async ({ signal }) => {
         await new Promise((resolve) => {
@@ -104,7 +104,7 @@ test("SkyDive cancellation stops cleanly and Host restart recovers running dives
       "utf8",
     );
     const restarted = new SkyDiveEngine({
-      runs: new RunStore(new DatabaseSync(join(dir, "runs.sqlite"))),
+      runs: new RunStore(openDb(join(dir, "runs.sqlite"))),
       stateFile,
       runModel: async () => ({ ok: true, output: "", model: null, provider: null }),
     });
@@ -112,7 +112,7 @@ test("SkyDive cancellation stops cleanly and Host restart recovers running dives
     assert.equal(recovered?.status, "interrupted");
     assert.match(recovered?.error ?? "", /Host restarted/);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeFolder(dir);
   }
 });
 
@@ -121,7 +121,7 @@ test("SkyDive has no sources, so every step is told so and the briefing says so"
   try {
     const prompts: string[] = [];
     const engine = new SkyDiveEngine({
-      runs: new RunStore(new DatabaseSync(join(dir, "runs.sqlite"))),
+      runs: new RunStore(openDb(join(dir, "runs.sqlite"))),
       stateFile: join(dir, "skydive.json"),
       runModel: async ({ prompt }) => {
         prompts.push(prompt);
@@ -141,7 +141,7 @@ test("SkyDive has no sources, so every step is told so and the briefing says so"
     const text = renderSkyDiveMarkdown(engine.get(dive.id)!);
     assert.match(text, /\*\*Sources:\*\* None\. Written from the model's memory/);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeFolder(dir);
   }
 });
 
@@ -154,7 +154,7 @@ test("a step that ran into the length limit ends with its last whole sentence", 
   const dir = mkdtempSync(join(tmpdir(), "bunny-skydive-cut-"));
   try {
     const engine = new SkyDiveEngine({
-      runs: new RunStore(new DatabaseSync(join(dir, "runs.sqlite"))),
+      runs: new RunStore(openDb(join(dir, "runs.sqlite"))),
       stateFile: join(dir, "skydive.json"),
       runModel: async ({ prompt }) => ({ ok: true, output: "It is done. It was cut", cut: prompt.includes("0 ft (Touchdown"), model: "qwen3.5:9b", provider: "ollama" }),
     });
@@ -163,17 +163,17 @@ test("a step that ran into the length limit ends with its last whole sentence", 
     assert.equal(engine.get(dive.id)!.touchdown.output, "It is done.");
     assert.equal(engine.get(dive.id)!.horizon.output, "It is done. It was cut", "only a step that was cut is shortened");
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeFolder(dir);
   }
 });
 
 test("an empty briefing is a failure everywhere: it is not archived, and stays one after a restart", async () => {
   const dir = mkdtempSync(join(tmpdir(), "bunny-skydive-empty-"));
   try {
-    const events: string[] = [], archived: string[] = [], deps = { runs: new RunStore(new DatabaseSync(join(dir, "runs.sqlite"))), stateFile: join(dir, "skydive.json"),
+    const events: string[] = [], archived: string[] = [], deps = { runs: new RunStore(openDb(join(dir, "runs.sqlite"))), stateFile: join(dir, "skydive.json"),
       runModel: async ({ prompt }: { prompt: string }) => ({ ok: true, output: /Executive Answer/.test(prompt) ? "" : "text", model: "m", provider: "ollama" }), archiveToSkyDrive: (path: string) => { archived.push(path); }, onUpdate: (type: string) => { events.push(type); } } as unknown as ConstructorParameters<typeof SkyDiveEngine>[0];
     const engine = new SkyDiveEngine(deps), { id } = engine.start({ topic: "Nothing" });
     await new Promise((done) => setTimeout(done, 50));
     assert.deepEqual([engine.get(id)!.status, new SkyDiveEngine(deps).get(id)!.status, archived, events.at(-1)], ["failed", "failed", [], "skydive.failed"]);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeFolder(dir); }
 });

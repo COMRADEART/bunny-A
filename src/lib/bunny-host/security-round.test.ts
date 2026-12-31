@@ -3,13 +3,14 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { GoalEngine, oneAtATime, type GoalChat } from "./goal-run.server.ts";
 import { tryPage } from "./page-check.server.ts";
 import { attackPages, proveAttack } from "./security-probe.server.ts";
 import { SecurityRoundEngine, type SecurityRoundDeps } from "./security-round.server.ts";
+import { openDb, removeFolder } from "./test-db.fixture.ts";
 /** Everything the engine wrote down. */
 const savedRuns = (dir: string) => { const db = new DatabaseSync(join(dir, "runs.sqlite")); try { return JSON.stringify([db.prepare("SELECT * FROM runs").all(), db.prepare("SELECT * FROM run_steps").all()]); } finally { db.close(); } };
 
@@ -36,7 +37,7 @@ function rig(files: Record<string, string>, answer: (ask: Ask, index: number, si
     return { text: await answer(ask, asks.length - 1, signal), truncated: false, promptTokens: 50, outputTokens: 1, model: "fake" };
   };
   const engine = new SecurityRoundEngine({
-    runs: new RunStore(new DatabaseSync(join(dir, "runs.sqlite"))), stateFile: join(dir, "security-rounds.json"), folder: join(dir, "security"), project: (id) => { if (id !== "p1") throw new Error("Project not found."); return { name: "My project", path: root }; },
+    runs: new RunStore(openDb(join(dir, "runs.sqlite"))), stateFile: join(dir, "security-rounds.json"), folder: join(dir, "security"), project: (id) => { if (id !== "p1") throw new Error("Project not found."); return { name: "My project", path: root }; },
     chat, contextTokens: async () => 32_768, retryDelaysMs: [1, 1], tryPage: async () => null, attackPages: async () => ({ tried: 0, shown: [] }), proveAttack: async () => null,
     onUpdate: (type, detail) => events.push(`${type} ${detail}`), ...more,
   });
@@ -45,7 +46,7 @@ function rig(files: Record<string, string>, answer: (ask: Ask, index: number, si
     return assert.fail(`still ${engine.get(id).status}: ${engine.get(id).activity}`);
   };
   const read = (name: string) => readFileSync(join(root, name), "utf8");
-  return { engine, dir, root, asks, events, put, read, until, clean: async () => { await engine.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); } };
+  return { engine, dir, root, asks, events, put, read, until, clean: async () => { await engine.close(); removeFolder(dir); } };
 }
 const states = (round: { findings: { file: string; state: string }[] }) => round.findings.map((item) => `${item.file}:${item.state}`).sort();
 
@@ -265,7 +266,7 @@ test("round and goal: never at work at the same time", async () => {
   const r = rig({ "server.js": SERVER }, (ask) => busy(ask.who === "gada" ? goodFix(ask.prompt) : nothing), { turn });
   const files = new Map<string, string>();
   const goals = new GoalEngine({
-    runs: new RunStore(new DatabaseSync(join(r.dir, "goals.sqlite"))), stateFile: join(r.dir, "goals.json"), turn, contextTokens: async () => 32_768, retryDelaysMs: [1],
+    runs: new RunStore(openDb(join(r.dir, "goals.sqlite"))), stateFile: join(r.dir, "goals.json"), turn, contextTokens: async () => 32_768, retryDelaysMs: [1],
     files: { list: (folder) => [...files].filter(([path]) => path.startsWith(`${folder}/`)).map(([path, text]) => ({ path, size: text.length, updatedAt: 0 })), read: (path) => files.get(path)!, write: (path, text) => { files.set(path, text); } },
     chat: async ({ schema }) => busy({ text: !schema ? "=== FILE: a.js ===\nlet a = 1;\n=== END FILE ===" : "complete" in (schema as { properties: object }).properties ? '{"complete":true,"summary":"s","steps":[]}' : '{"steps":[{"title":"a","detail":"a","files":["a.js"]}]}', truncated: false, outputTokens: 1, model: "fake" }),
   });

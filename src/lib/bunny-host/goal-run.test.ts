@@ -2,10 +2,11 @@ import { RunStore } from "./runs.server.ts";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addedTwice, checkFile, copiedEntry, entriesWanted, fitCode, fitText, lostEntries, onlyLooks, withoutRepeats, codeClues, fitHistory, fitMemory, GoalEngine, GOAL_FORMAT, GOAL_SCHEMA, joinReply, looseFind, mergeOutput, missingReferences, parseOutput, stitch, type GoalChat, type GoalDeps } from "./goal-run.server.ts";
+import { openDb, removeFolder } from "./test-db.fixture.ts";
 /** Everything the engine wrote down. */
 const savedRuns = (dir: string) => { const db = new DatabaseSync(join(dir, "runs.sqlite")); try { return JSON.stringify([db.prepare("SELECT * FROM runs").all(), db.prepare("SELECT * FROM run_steps").all()]); } finally { db.close(); } };
 
@@ -25,7 +26,7 @@ function rig(answer: (ask: Ask, index: number, signal: AbortSignal) => ReturnTyp
   const times = new Map<string, number>();
   const deps: GoalDeps = {
     tryPage: options.tryPage,
-    runs: new RunStore(new DatabaseSync(join(dir, "runs.sqlite"))), stateFile: join(dir, "goals.json"),
+    runs: new RunStore(openDb(join(dir, "runs.sqlite"))), stateFile: join(dir, "goals.json"),
     contextTokens: async () => options.context ?? 32_768,
     retryDelaysMs: [1, 1, 1],
     outageDelaysMs: options.outageDelaysMs ?? [],
@@ -53,7 +54,7 @@ function rig(answer: (ask: Ask, index: number, signal: AbortSignal) => ReturnTyp
     for (let i = 0; i < 600; i++) { if (engine.get(id).status === status) return engine.get(id); await new Promise((done) => setTimeout(done, 10)); }
     assert.fail(`still ${engine.get(id).status}: ${engine.get(id).reason}`);
   };
-  return { engine, files, asks, events, freed, awake, dir, until, clean: async () => { await engine.close(); rmSync(dir, { recursive: true, force: true }); } };
+  return { engine, files, asks, events, freed, awake, dir, until, clean: async () => { await engine.close(); removeFolder(dir); } };
 }
 const inFolder = (files: Map<string, string>, folder: string, name: string) => files.get(`${folder}/${name}`);
 

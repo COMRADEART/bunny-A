@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Runs, RunStore, UncertainStep, type Recipe, type RunRecord } from "./runs.server.ts";
+import { openDb, removeFolder } from "./test-db.fixture.ts";
 
 type Job = RunRecord & { note: string; result?: string };
 const tick = () => new Promise((done) => setTimeout(done, 5));
@@ -51,7 +52,7 @@ test("a result is checked before it counts as completed", async () => {
 });
 
 test("after a restart a run goes on without repeating finished steps, or says that it was interrupted", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "bunny-runs-")), open = () => new RunStore(new DatabaseSync(join(dir, "runs.sqlite")));
+  const dir = mkdtempSync(join(tmpdir(), "bunny-runs-")), open = () => new RunStore(openDb(join(dir, "runs.sqlite")));
   try {
     const did: string[] = []; let hang = true;
     const work: Recipe<Job>["work"] = async (row, { step, signal }) => {
@@ -71,7 +72,7 @@ test("after a restart a run goes on without repeating finished steps, or says th
     const other = new Runs(open(), kind({ kind: "other", work: () => new Promise(() => undefined) })); other.add(job("b")); await tick();
     const told = new Runs(open(), kind({ kind: "other", restart: (row) => { row.status = "interrupted"; } }));
     assert.equal(told.get("b")!.status, "interrupted");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeFolder(dir); }
 });
 
 test("a step that cannot be taken back is never done twice when nobody knows whether it happened", async () => {
@@ -110,7 +111,7 @@ test("the file of an older Bunny is taken over once; damaged entries and files a
     assert.deepEqual(new Runs(store, kind()).list().map((row) => row.id), ["new", "cut"]);
     writeFileSync(file, "{broken"); runs.importFile(file, read);
     assert.equal(runs.list().length, 2); assert.equal(readdirSync(dir).filter((name) => name.includes(".damaged-")).length, 2);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeFolder(dir); }
 });
 
 const full = (store: RunStore) => { const save = store.save.bind(store), disk = { full: false }; store.save = (...given) => { if (disk.full) throw Object.assign(new Error("database or disk is full"), { code: "ERR_SQLITE_ERROR", errcode: 13 }); save(...given); }; return disk; };
@@ -144,7 +145,7 @@ test("a full disk at the first start keeps the old file and shows its runs; rows
     assert.deepEqual([second.list().map((row) => row.id), existsSync(file)], [["a"], false]);
     store.save("job", { ...job("later"), status: "flying" }, null, "queued");
     assert.deepEqual(new Runs(store, kind()).list().map((row) => row.id), ["a"]);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeFolder(dir); }
 });
 
 test("where a recipe says so, work that ignores Stop does not hold up the next run", async () => {
