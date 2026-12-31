@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { startHost } from "./http.server.ts";
@@ -457,8 +457,8 @@ test("a worker runs in the private copy of its Mission, and none joins once the 
 
 test("a worker approved for a reading Mission does not count once a new plan works in a private copy", { skip: process.platform !== "darwin" }, async () => {
   const directory = realpathSync(mkdtempSync(join(homedir(), ".tmp-fence-"))), before = process.env.BUNNY_HOST_DATA_DIRECTORY; process.env.BUNNY_HOST_DATA_DIRECTORY = directory;
-  const base = neverLaunches(), launched: OrchTask[] = [];
-  const app = await boot(directory, 43889, { ...base, detect: async () => ({ ...(await base.detect()), capabilities: ["text", "filesystem", "terminal"] }), launch: (task) => { launched.push(task); return { done: Promise.resolve({ ok: true, output: "done" }), stop: async () => undefined }; } });
+  const base = neverLaunches(), launched: OrchTask[] = []; let hold: Promise<void> = Promise.resolve();
+  const app = await boot(directory, 43889, { ...base, detect: async () => ({ ...(await base.detect()), capabilities: ["text", "filesystem", "terminal"] }), launch: (task) => { launched.push(task); return { done: hold.then(() => ({ ok: true, output: "done" })), stop: async () => undefined }; } });
   const until = async (check: () => boolean, label: string) => { const start = Date.now(); while (!check()) { if (Date.now() - start > 30_000) throw new Error(`Timed out waiting for ${label}`); await new Promise((next) => setTimeout(next, 10)); } };
   try {
     await app.command("mission.configure", { enabled: true });
@@ -476,5 +476,19 @@ test("a worker approved for a reading Mission does not count once a new plan wor
       await app.command("agent.start", { id: agentId }); await until(() => missions.mission(parent).state === "completed", "the end");
       assert.notEqual(launched[0]!.cwd, path); assert.notEqual(missions.mission(child).state, "running"); assert.match(missions.mission(parent).result!.summary, /Workers: 0 verified by Bunny, 1 not verified/);
     }
+    // Where no copy can be made, the Mission works in the owner's folder, and so does its worker.
+    const path = join(directory, "locked"), closed = join(path, "closed"); mkdirSync(closed, { recursive: true }); writeFileSync(join(closed, "x"), "x"); chmodSync(closed, 0o000);
+    try {
+      writeFileSync(join(path, "package.json"), JSON.stringify({ name: "locked", private: true, scripts: { test: "node -e 0" } })); launched.length = 0;
+      let end = () => {}; const held = new Promise<void>((next) => (end = next)); hold = held;
+      const projectId = (await app.command("project.add", { name: "locked", path })).body.data.id, missions = app.host.missions;
+      const agentId = (await app.command("personal_agent.delegate", { slot: 3, objective: "Change it", title: "locked", projectId, steps: [{ role: "Implementer", objective: "Change it", access: "write" }] })).body.data.agentId;
+      const parent = (await app.state()).body.agents.agents.find((row: Body) => row.id === agentId).missionId as string; await until(() => missions.mission(parent).state === "waiting_for_approval", "the plan");
+      await app.command("agent.start", { id: agentId }); await until(() => launched.length === 1, "the agent"); assert.equal(missions.mission(parent).copy?.state, "none"); assert.equal(launched[0]!.cwd, path);
+      const child = (await app.command("worker.propose", { slot: 3, parentMissionId: parent, ability: "test", objective: "Run the tests", projectId })).body.data.worker.childMissionId as string;
+      if (missions.mission(child).state === "waiting_for_approval") await app.command("mission.approve", { id: child, start: true });
+      end(); await until(() => ["completed", "failed", "stopped"].includes(missions.mission(child).state), "the worker"); await until(() => missions.mission(parent).state === "completed", "the end");
+      assert.equal(missions.mission(child).state, "completed"); assert.match(missions.mission(parent).result!.summary, /Workers: 1 verified by Bunny\./);
+    } finally { chmodSync(closed, 0o700); }
   } finally { await app.host.close(); if (before === undefined) delete process.env.BUNNY_HOST_DATA_DIRECTORY; else process.env.BUNNY_HOST_DATA_DIRECTORY = before; rmSync(directory, { recursive: true, force: true }); }
 });
