@@ -39,6 +39,8 @@ export interface Recipe<T extends RunRecord> {
   /** The state behind each status this kind of work has. */
   states: Readonly<Record<string, RunState>>;
   atOnce: number;
+  /** Work that was told to stop and has not ended yet leaves its place free: it holds nothing the next one needs. */
+  stoppedFreesPlace?: boolean;
   /** So many runs are kept; older ones go when they are finished. Infinity keeps them all. */
   kept: number;
   /** The Host was restarted while this run worked or waited. Left as it is, it goes on; or it gets an ended status here. */
@@ -104,10 +106,28 @@ export class Runs<T extends RunRecord> {
     this.load();
   }
 
+  /** Runs whose latest state is only in memory, because it could not be saved; and what is told once it is. */
+  private readonly unsaved = new Map<T, (() => void) | null>();
+  private later: ReturnType<typeof setTimeout> | null = null;
+
+  private good(record: T): boolean {
+    try { return !!record && typeof record.id === "string" && Number.isFinite(record.createdAt) && !!this.recipe.states[record.status] && this.recipe.valid(record); } catch { return false; }
+  }
+  /** A full disk passes. Until then what could not be saved is tried again, and whenever the Host closes. */
+  private keep(record: T, told: (() => void) | null): void {
+    this.unsaved.set(record, told);
+    if (this.closing || this.later) return;
+    this.later = setTimeout(() => { this.later = null; this.flush(); }, 5_000);
+    this.later.unref();
+  }
+  private flush(): void {
+    for (const [record, told] of [...this.unsaved]) try { this.save(record); told?.(); } catch { if (this.unsaved.has(record)) this.keep(record, told); }
+  }
+
   private load(): void {
     for (const row of this.store.rows(this.recipe.kind)) {
       let record: T | null = null;
-      try { record = JSON.parse(row.record) as T; if (!this.recipe.valid(record)) record = null; } catch { /* left out, and kept in its row */ }
+      try { record = JSON.parse(row.record) as T; if (!this.good(record)) record = null; } catch { /* left out, and kept in its row */ }
       if (!record) { console.error(`A saved ${this.recipe.kind} (${row.id}) could not be read and is left out.`); continue; }
       this.records.push(record);
       this.saved.set(record.id, row.state);
@@ -132,12 +152,18 @@ export class Runs<T extends RunRecord> {
       renameSync(file, damaged()); // kept for recovery, never overwritten
       return;
     }
-    const good = found.records.filter((record) => { try { return !!record && typeof record.id === "string" && !!this.recipe.states[record.status] && this.recipe.valid(record); } catch { return false; } });
-    atomically(this.store.db, () => {
+    const good = found.records.filter((record) => this.good(record));
+    try { atomically(this.store.db, () => {
       for (const record of [...good].reverse()) if (!this.saved.has(record.id)) this.store.save(this.recipe.kind, record, null, this.state(record));
       found.more?.();
-    });
-    if (good.length < given) copyFileSync(file, damaged());
+    }); } catch (error) {
+      if (!passingFault(error)) throw error;
+      // The Host starts all the same. The file stays and is taken over at a later start; until then its runs are only in memory.
+      console.error(`${file} could not be taken over yet:`, (error as Error).message);
+      for (const record of good) if (!this.get(record.id)) { if (["running", "queued"].includes(this.state(record))) this.recipe.restart(record); this.records.push(record); this.keep(record, null); }
+      return;
+    }
+    if (good.length < given) try { copyFileSync(file, damaged()); } catch { /* the whole file stays as .imported */ }
     renameSync(file, `${file}.imported`);
     this.records = []; this.saved.clear();
     this.load();
@@ -156,8 +182,10 @@ export class Runs<T extends RunRecord> {
   save(record: T): void {
     const from = this.saved.get(record.id) ?? null, to = this.state(record);
     if (from && from !== to && !NEXT[from].includes(to)) throw new Error(`A ${this.recipe.kind} that is ${from} cannot become ${to}.`);
-    this.store.save(this.recipe.kind, record, from, to);
+    try { this.store.save(this.recipe.kind, record, from, to); }
+    catch (error) { if (passingFault(error)) this.keep(record, null); throw error; }
     this.saved.set(record.id, to);
+    this.unsaved.delete(record);
   }
   /** Changes a record and saves it, or leaves it as it was. */
   change(record: T, to: Partial<T>): T {
@@ -167,7 +195,7 @@ export class Runs<T extends RunRecord> {
     return record;
   }
   add(record: T): T {
-    this.save(record);
+    try { this.save(record); } catch (error) { this.unsaved.delete(record); throw error; } // it never began
     this.records.unshift(record);
     for (const old of this.records.slice(this.recipe.kept)) if (FINISHED.includes(this.state(old))) {
       this.records.splice(this.records.indexOf(old), 1);
@@ -186,6 +214,8 @@ export class Runs<T extends RunRecord> {
     let late: ReturnType<typeof setTimeout> | undefined;
     await (patience === Infinity ? all : Promise.race([all, new Promise((done) => { late = setTimeout(done, patience); })]));
     clearTimeout(late);
+    if (this.later) clearTimeout(this.later);
+    this.flush();
   }
 
   /** Puts the next runs to work, first those a restart interrupted. The Host calls it once it is ready. */
@@ -193,7 +223,11 @@ export class Runs<T extends RunRecord> {
     if (this.closing) return;
     const oldest = [...this.records].reverse().filter((record) => !this.working.has(record.id));
     const waiting = [...oldest.filter((record) => this.state(record) === "running"), ...oldest.filter((record) => this.state(record) === "queued")];
-    for (const record of waiting) { if (this.working.size >= this.recipe.atOnce) return; this.begin(record); }
+    for (const record of waiting) {
+      const taken = this.recipe.stoppedFreesPlace ? [...this.working.values()].filter(({ abort }) => !abort.signal.aborted).length : this.working.size;
+      if (taken >= this.recipe.atOnce) return;
+      this.begin(record);
+    }
   }
   private begin(record: T): void {
     const running = Object.keys(this.recipe.states).find((status) => this.recipe.states[status] === "running")!;
@@ -214,14 +248,12 @@ export class Runs<T extends RunRecord> {
     });
   }
   private settle(record: T, signal: AbortSignal): void {
-    const tell = () => { this.save(record); if (!signal.aborted && !this.closing) this.recipe.ended?.(record); };
-    try { tell(); }
+    const told = () => { if (!signal.aborted && !this.closing) this.recipe.ended?.(record); };
+    try { this.save(record); told(); }
     catch (error) {
       console.error(`The state of a ${this.recipe.kind} could not be saved:`, error instanceof Error ? error.message : String(error));
-      // A full disk is often why it failed. It passes, and must not end the Host as well.
-      if (!passingFault(error)) return;
-      const again = () => { if (!this.closing) try { tell(); } catch { setTimeout(again, 5_000).unref(); } };
-      setTimeout(again, 5_000).unref();
+      // A full disk is often why it failed. It must not end the Host as well; when the run goes on before that, this is no news any more.
+      if (passingFault(error)) this.keep(record, told);
     }
   }
   private async step<R>(id: string, stepId: string, category: StepEffect, act: () => Promise<R> | R, signal: AbortSignal): Promise<R> {

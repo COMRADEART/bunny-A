@@ -112,3 +112,45 @@ test("the file of an older Bunny is taken over once; damaged entries and files a
     assert.equal(runs.list().length, 2); assert.equal(readdirSync(dir).filter((name) => name.includes(".damaged-")).length, 2);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+const full = (store: RunStore) => { const save = store.save.bind(store), disk = { full: false }; store.save = (...given) => { if (disk.full) throw Object.assign(new Error("database or disk is full"), { code: "ERR_SQLITE_ERROR", errcode: 13 }); save(...given); }; return disk; };
+
+test("a Stop that could not be saved is saved later, at the latest when the Host closes", async () => {
+  const store = memory(), disk = full(store), runs = new Runs(store, kind({ work: () => new Promise(() => undefined) }));
+  runs.add(job("busy")); const row = runs.add(job("waits", "queued", 2));
+  disk.full = true; row.status = "stopped"; assert.throws(() => runs.save(row), /full/);
+  disk.full = false; await runs.close(1);
+  assert.equal(store.rows("job").find((one) => one.id === "waits")!.state, "stopped");
+});
+
+test("news that could not be saved is dropped when the owner lets the run go on before that", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const settled = () => new Promise((done) => setImmediate(() => setImmediate(done))), store = memory(), disk = full(store), told: string[] = []; let fail = true;
+  const runs = new Runs(store, kind({ ended: (row) => { told.push(row.status); }, failed: (row) => { row.status = "paused"; }, work: async (_row, { signal }) => { if (fail) { disk.full = true; throw new Error("no room"); } await new Promise((_, stop) => signal.addEventListener("abort", () => stop(signal.reason))); } }));
+  const row = runs.add(job("a")); await settled(); assert.equal(row.status, "paused");
+  disk.full = fail = false; row.status = "queued"; runs.save(row); runs.next(); await settled();
+  t.mock.timers.tick(6_000); await settled();
+  assert.deepEqual([told, row.status], [[], "running"]); t.mock.timers.reset(); await runs.close();
+});
+
+test("a full disk at the first start keeps the old file and shows its runs; rows this version does not know are left out", () => {
+  const dir = mkdtempSync(join(tmpdir(), "bunny-runs-")), file = join(dir, "jobs.json"), read = (parsed: Record<string, unknown>) => ({ records: parsed.jobs as Job[] });
+  try {
+    const { createdAt: _none, ...undated } = job("undated", "completed");
+    writeFileSync(file, JSON.stringify({ jobs: [job("a", "paused"), undated] }));
+    const store = memory(), disk = full(store), first = new Runs(store, kind()); disk.full = true; first.importFile(file, read);
+    assert.deepEqual([first.list().map((row) => row.id), existsSync(file)], [["a"], true]);
+    disk.full = false; const second = new Runs(store, kind()); second.importFile(file, read);
+    assert.deepEqual([second.list().map((row) => row.id), existsSync(file)], [["a"], false]);
+    store.save("job", { ...job("later"), status: "flying" }, null, "queued");
+    assert.deepEqual(new Runs(store, kind()).list().map((row) => row.id), ["a"]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("where a recipe says so, work that ignores Stop does not hold up the next run", async () => {
+  for (const stoppedFreesPlace of [true, false]) {
+    const began: string[] = [], runs = new Runs(memory(), kind({ stoppedFreesPlace, work: (row) => { began.push(row.id); return new Promise(() => undefined); } }));
+    const row = runs.add(job("deaf")); row.status = "stopped"; void runs.halt("deaf"); runs.add(job("next", "queued", 2)); await tick();
+    assert.deepEqual(began, stoppedFreesPlace ? ["deaf", "next"] : ["deaf"]);
+  }
+});

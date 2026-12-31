@@ -246,6 +246,7 @@ export class SkyDiveEngine {
       kind: "skydive",
       states: { running: "running", completed: "completed", failed: "failed", cancelled: "stopped", interrupted: "interrupted" },
       atOnce: MAX_RUNNING_DIVES,
+      stoppedFreesPlace: true,
       kept: 50,
       // A dive that was mid-air when the Host stopped says so; it is not flown again by itself.
       restart: (dive) => { end(dive, "interrupted"); dive.error = "Host restarted while SkyDive was in progress."; },
@@ -532,6 +533,7 @@ export class SkyDiveEngine {
       throw new Error(dive.touchdown.error ?? "Touchdown briefing failed.");
     }
 
+    if (!dive.touchdown.output) throw new Error("The briefing is empty.");
     dive.status = "completed";
     dive.updatedAt = dive.finishedAt = Date.now();
     if (dive.archive !== false && this.deps.archiveToSkyDrive) {

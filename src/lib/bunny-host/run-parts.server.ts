@@ -44,10 +44,14 @@ export class Receipts {
   private select(where: string) { return this.db.prepare(`SELECT key,${this.owner} AS owner,step_id AS stepId,category,state,attempts,fence,receipt FROM ${this.table} WHERE ${where}`); }
   get(key: string): Receipt | null { return (this.select("key=?").get(key) as Receipt | undefined) ?? null; }
   of(owner: string): Receipt[] { return this.select(`${this.owner}=? ORDER BY key`).all(owner) as Receipt[]; }
+  /** Throws when this step may not start. For work that is launched before its receipt can be written. */
+  check(key: string): void {
+    const before = this.get(key);
+    if (before && !["failed", "interrupted", "needs_verify"].includes(before.state)) throw this.refuse(`Operation ${key} is already ${before.state}; it will not be started again.`);
+    if (before?.state === "interrupted" && before.category === "irreversible") throw this.refuse(`Operation ${key} is irreversible and was interrupted; only the owner may resolve it.`);
+  }
   start(step: { key: string; owner: string; stepId: string; category: StepEffect }, now: number, fence = 0): void {
-    const before = this.get(step.key);
-    if (before && !["failed", "interrupted", "needs_verify"].includes(before.state)) throw this.refuse(`Operation ${step.key} is already ${before.state}; it will not be started again.`);
-    if (before?.state === "interrupted" && before.category === "irreversible") throw this.refuse(`Operation ${step.key} is irreversible and was interrupted; only the owner may resolve it.`);
+    this.check(step.key);
     this.db.prepare(`INSERT INTO ${this.table}(key,${this.owner},step_id,category,state,attempts,fence,started_at,finished_at,receipt) VALUES(?,?,?,?,'started',1,?,?,NULL,NULL) ON CONFLICT(key) DO UPDATE SET category=excluded.category,state='started',attempts=attempts+1,fence=excluded.fence,started_at=excluded.started_at,finished_at=NULL,receipt=NULL`)
       .run(step.key, step.owner, step.stepId, step.category, fence, now);
   }

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { safeUrl } from "../bunny-missions/capabilities/browser-network.server.ts";
 import { compareQuotes, type PageReader } from "./quote-check.server.ts";
 import { evidenceFor, publicationDay, quotedAnswer, type ClaimEvidence } from "./research-evidence.ts";
+import { passingFault } from "./faults.ts";
 import { Runs, type RunState, type RunStore, type Work } from "./runs.server.ts";
 import { visible } from "./quote-compare.ts";
 import { askLocal, type Exchange, type LocalModel } from "./request-need.server.ts";
@@ -172,17 +173,18 @@ export class ResearchDesk {
   constructor(store: RunStore, tools: ResearchTools) {
     this.tools = tools;
     // An older Bunny kept them in a table of its own, which stays as it was.
-    if (store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='research'").get()) store.importOnce("research", () => {
+    try { if (store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='research'").get()) store.importOnce("research", () => {
       for (const { record } of store.db.prepare("SELECT record FROM research ORDER BY created_at, rowid").all() as { record: string }[]) {
         let row: Research | null = null;
         try { row = JSON.parse(record) as Research; } catch { /* left out; it stays in the old table */ }
-        if (row?.id && STATES[row.status]) store.save("research", row, null, STATES[row.status]);
+        if (row?.id && STATES[row.status] && Number.isFinite(row.createdAt)) store.save("research", row, null, STATES[row.status]);
       }
-    });
+    }); } catch (error) { if (!passingFault(error)) throw error; console.error("Earlier research could not be taken over yet:", (error as Error).message); }
     this.runs = new Runs(store, {
       kind: "research",
       states: STATES,
       atOnce: 1,
+      stoppedFreesPlace: true,
       kept: Infinity,
       // Its searches ended with the Host that started them, and the owner's allowance is not used again unasked.
       restart: (row) => { stopped(row, "interrupted"); row.error = "Bunny was restarted in the middle of this research."; },

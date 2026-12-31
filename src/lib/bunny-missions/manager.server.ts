@@ -1870,6 +1870,7 @@ export class MissionManager {
       return false;
     }
     try {
+      this.runs.receipts.check(step.id);
       this.tasks.approveDelegated(task.id, {
         missionId: mission.id,
         stepId: step.id,
@@ -1968,6 +1969,7 @@ export class MissionManager {
       return false;
     }
     try {
+      this.runs.receipts.check(step.id);
       this.tasks.approveDelegated(task.id, {
         missionId: mission.id, stepId: step.id, authorizationId: envelope.id,
         check: (child) => teamProviderViolation(this, child) ?? taskViolation(child, envelope, runsLocally(this.tasks.live().find((provider) => provider.id === child.provider), child.model), usedExternal, Date.now(), this.store.step(step.id), sessionsUsed),
@@ -4256,8 +4258,9 @@ export class MissionManager {
     return step.team?.kind === "write_file" || (step.executor.kind === "capability" && enforcedIdempotent(step.executor.action, step.executor.params)) ? "idempotent" : "read_only";
   }
   /**
-   * The receipt of a step, written with its change of state: before its work begins, and when it is over. A step whose
-   * outcome nobody knows is refused here too, below every rule about retries, until the owner has decided.
+   * The receipt of a step, written with its change of state: when it begins and when it is over. A capability runs only
+   * after that. A model is launched in the same turn just before it, so there the receipt is checked before the launch.
+   * A step whose outcome nobody knows is refused here too, below every rule about retries, until the owner has decided.
    */
   private receipt(from: MissionStep, to: MissionStep) {
     const { receipts } = this.runs, live = (step: MissionStep) => ["running", "verifying"].includes(step.state), now = Date.now();

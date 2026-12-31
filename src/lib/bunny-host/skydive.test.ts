@@ -166,3 +166,14 @@ test("a step that ran into the length limit ends with its last whole sentence", 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("an empty briefing is a failure everywhere: it is not archived, and stays one after a restart", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bunny-skydive-empty-"));
+  try {
+    const events: string[] = [], archived: string[] = [], deps = { runs: new RunStore(new DatabaseSync(join(dir, "runs.sqlite"))), stateFile: join(dir, "skydive.json"),
+      runModel: async ({ prompt }: { prompt: string }) => ({ ok: true, output: /Executive Answer/.test(prompt) ? "" : "text", model: "m", provider: "ollama" }), archiveToSkyDrive: (path: string) => { archived.push(path); }, onUpdate: (type: string) => { events.push(type); } } as unknown as ConstructorParameters<typeof SkyDiveEngine>[0];
+    const engine = new SkyDiveEngine(deps), { id } = engine.start({ topic: "Nothing" });
+    await new Promise((done) => setTimeout(done, 50));
+    assert.deepEqual([engine.get(id)!.status, new SkyDiveEngine(deps).get(id)!.status, archived, events.at(-1)], ["failed", "failed", [], "skydive.failed"]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
