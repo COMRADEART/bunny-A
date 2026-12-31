@@ -230,7 +230,7 @@ export function memoryFeature(host: Host) {
       const now = Date.now();
       const shared = refused(() =>
         lotus.writeAll(
-          chosen.map((memory) => ({ scope: `project:${projectId}`, layer: memory.layer, key: memory.key, value: memory.value, trust: memory.trust, provenance: `handoff:agent:${slot}`, sources: [memory.id] })),
+          chosen.map((memory) => ({ scope: `project:${projectId}`, layer: memory.layer, key: memory.key, value: memory.value, trust: memory.trust, provenance: `handoff:agent:${slot}`, saidAt: memory.saidAt ?? memory.updatedAt, sources: [memory.id] })),
           now,
         ),
       ).map((row) => row.memory);

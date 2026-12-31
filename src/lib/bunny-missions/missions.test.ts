@@ -1356,6 +1356,7 @@ test("the owner's check is read as plain commands; what needs a shell is refused
   assert.deepEqual(ownerCheck(`npm run lint && node -e "a b" 'c d'`), [{ command: "npm", args: ["run", "lint"] }, { command: "node", args: ["-e", "a b", "c d"] }]);
   for (const line of ["", "npm test | tail", "npm test; rm x", "echo $HOME", "npm test &", "a && ", "FOO=1 npm test", "ls *.ts", "echo `id`", 'echo "$(id)"', "a\nb", "a && b && c && d && e", "cd app && npm test", "/usr/bin/cd app", "ulimit -n 9 && npm test"]) assert.throws(() => ownerCheck(line), Error, line);
   assert.throws(() => ownerCheck('echo "open'), /not closed/);
+  assert.equal(ownerCheck("scripts/hash && ./tools/wait").length, 2, "a script of the project may have such a name");
 });
 
 test("Bunny runs the owner's check itself, and work that fails it is not completed", async () => {
@@ -1392,14 +1393,16 @@ test("the owner's && stops at the first failure, and a check that can never run 
   try {
     const mark = join(env.root, "mark.txt"), work = { objective: "Fix the spelling in hello.txt", mode: "fast" as const, origin: "workstation" };
     writeFileSync(join(env.root, "check.mjs"), "");
-    for (const check of ["./check.mjs", "tools/check.cmd"]) assert.throws(() => env.missions.create({ ...work, check }), /cannot start/);
+    writeFileSync(join(env.root, "present.sh"), "exit 4\n");
+    for (const check of ["./check.mjs", "tools/check.cmd", "./present.sh"]) assert.throws(() => env.missions.create({ ...work, check }), /cannot start/);
     assert.throws(() => env.missions.create({ ...work, check: 5 as never }), /must be text/);
-    const made = env.missions.create({ ...work, check: `node -e "process.exit(1)" && node -e "require('fs').writeFileSync('mark.txt','x')"` });
+    const made = env.missions.create({ ...work, check: `sh present.sh && node -e "require('fs').writeFileSync('mark.txt','x')"` });
     env.missions.approve(made.id, "workstation");
     for (let i = 0; i < 400 && !["completed", "failed", "waiting_for_user"].includes(env.missions.mission(made.id).state); i++) { env.launched.splice(0).forEach((run) => run.finish({ ok: true, output: "Done." })); await new Promise((done) => setTimeout(done, 25)); }
     assert.notEqual(env.missions.mission(made.id).state, "completed");
     assert.equal(existsSync(mark), false, "the second command did not run");
     assert.match(JSON.stringify(env.missions.store.steps(made.id)), /not run, because the check before it failed/);
+    assert.match(env.missions.store.steps(made.id).map((step) => step.attempts.map((one) => JSON.stringify(one)).join()).join() + JSON.stringify(env.missions.mission(made.id).failure), /sh present\.sh: exit 4/, "the failure names the command that failed");
   } finally { await env.cleanup(); }
 });
 

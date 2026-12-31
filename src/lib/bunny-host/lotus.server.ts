@@ -1,12 +1,12 @@
 import type { HostDatabase } from "./persistence.server.ts";
 import {
-  KEPT_REPORT,
   LOTUS_LAYERS,
   LOTUS_LIMITS,
   LOTUS_SCHEMA,
   admit,
   canPromote,
   memoryHash,
+  ownersWords,
   rank,
   summarize,
   type LotusExport,
@@ -81,7 +81,7 @@ export class LotusStore {
     if (!(host.db.prepare("PRAGMA table_info(lotus_memories)").all() as { name: string }[]).some((column) => column.name === "said_at")) host.transaction(() => {
       host.db.exec("ALTER TABLE lotus_memories ADD COLUMN said_at INTEGER NOT NULL DEFAULT 0");
       // A changed or moved note: the day its present words first stood there.
-      host.db.exec("UPDATE lotus_memories SET said_at=coalesce(CASE WHEN revision>1 THEN (SELECT min(at) FROM lotus_revisions r WHERE r.memory_id=lotus_memories.id AND r.value=lotus_memories.value) END, updated_at)");
+      host.db.exec("UPDATE lotus_memories SET said_at=coalesce(CASE WHEN revision>1 THEN (SELECT min(at) FROM lotus_revisions r WHERE r.memory_id=lotus_memories.id AND r.revision>coalesce((SELECT max(revision) FROM lotus_revisions o WHERE o.memory_id=lotus_memories.id AND o.value<>lotus_memories.value),0)) END, updated_at)");
     });
     // Once: notes about a password from before the mark existed get it too. The owner can still take it away.
     if (!host.db.prepare("SELECT 1 FROM migrations WHERE key=?").get(LOCAL_NOTES)) host.transaction(() => {
@@ -104,14 +104,16 @@ export class LotusStore {
     const existing = this.db.prepare("SELECT * FROM lotus_memories WHERE scope=? AND layer=? AND hash=?").get(input.scope, input.layer, hash) as Row | undefined;
     if (existing) {
       // Saying it again can add the mark, never take it away.
-      this.db.prepare("UPDATE lotus_memories SET updated_at=?, said_at=?, local_only=max(local_only,?) WHERE id=?").run(now, now, input.localOnly ? 1 : 0, existing.id);
+      // The day of the owner's words moves only when the owner says them again.
+      const said = ownersWords(existing) && !ownersWords(input) ? 0 : (input.saidAt ?? now);
+      this.db.prepare("UPDATE lotus_memories SET updated_at=?, said_at=max(said_at,?), local_only=max(local_only,?) WHERE id=?").run(now, said, input.localOnly ? 1 : 0, existing.id);
       // Now the owner says it too: from here on it is the owner's.
-      if (input.trust === "user" && !input.provenance.startsWith(KEPT_REPORT) && (existing.trust !== "user" || existing.provenance.startsWith(KEPT_REPORT)))
+      if (ownersWords(input) && !ownersWords(existing))
         return { memory: this.revise(this.require(existing.id), { trust: "user", provenance: input.provenance }, now), duplicate: true };
       return { memory: this.require(existing.id), duplicate: true };
     }
     if (input.scope === "shared" && this.count("shared") >= LOTUS_LIMITS.shared) throw new Error("The shared memory is full. Forget something first.");
-    const memory: LotusMemory = { id: crypto.randomUUID(), ...input, sources: input.sources ?? [], revision: 1, createdAt: now, updatedAt: now, saidAt: now };
+    const memory: LotusMemory = { id: crypto.randomUUID(), ...input, sources: input.sources ?? [], revision: 1, createdAt: now, updatedAt: now, saidAt: input.saidAt ?? now };
     this.insert(memory, hash);
     this.trim(memory.scope, memory.layer);
     return { memory, duplicate: false };

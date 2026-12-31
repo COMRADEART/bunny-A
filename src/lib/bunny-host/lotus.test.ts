@@ -167,6 +167,12 @@ test("the day of a note is the day it was said: moving it keeps the day, and the
     db.db.exec("ALTER TABLE lotus_memories DROP COLUMN said_at"); store = new LotusStore(db);
     assert.match(render(store.get(memory.id)!), /2026-10-05\)$/, "notes from before the column");
     assert.match(render(store.write({ ...note, layer: "central", provenance: "user:studio" }, december).memory), /\(you told me, 2026-12-20\)$/);
-    assert.match(render(store.write({ ...note, layer: "central", provenance: "user:kept-report:m2" }, december).memory), /you told me/);
+    assert.match(render(store.write({ ...note, layer: "central", provenance: "user:kept-report:m2" }, december + 5 * DAY).memory), /\(you told me, 2026-12-20\)$/, "somebody else saying it does not make the owner's words newer");
+    const copy = store.write({ ...note, scope: "project:p", provenance: "handoff:agent:1", saidAt: october }, december).memory;
+    assert.match(render(copy), /2026-10-05\)$/, "a copy keeps the day of the original");
+    // Corrected there and back before the column existed: the day of the last correction counts.
+    store.correct(copy.id, "It runs on Vercel", december); store.correct(copy.id, "It runs on Netlify", december + DAY);
+    db.db.exec("ALTER TABLE lotus_memories DROP COLUMN said_at"); store = new LotusStore(db);
+    assert.match(render(store.get(copy.id)!), /2026-12-21\)$/);
   } finally { db.close(); rmSync(directory, { recursive: true, force: true }); }
 });

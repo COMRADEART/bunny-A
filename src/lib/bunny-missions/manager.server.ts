@@ -766,6 +766,8 @@ export class MissionManager {
       const script = check.find((one) => /\.(?:js|mjs|cmd|bat|ps1|vbs)$/i.test(one.command));
       if (script) throw new CommandRefusedError(`Bunny cannot start "${script.command}" by itself. Name the program that runs it${/js$/i.test(script.command) ? `, such as node ${script.command}` : ""}.`);
       // A file in the project may still be written by the work itself; a program must be there.
+      const locked = process.platform === "win32" ? undefined : check.find((one) => { const file = resolve(root, one.command); return /\//.test(one.command) && existsSync(file) && statSync(file).isFile() && !(statSync(file).mode & 0o111); });
+      if (locked) throw new CommandRefusedError(`Bunny cannot start "${locked.command}", because the file is not marked as a program. Name the program that runs it, such as sh ${locked.command}.`);
       const missing = check.find((one) => !resolveCommand(one.command, root) && (!/[\\/]/.test(one.command) || existsSync(resolve(root, one.command))));
       if (missing) throw new CommandRefusedError(`Bunny cannot run your check, because it finds no program called "${missing.command}" on this computer.`);
     }
@@ -4189,9 +4191,11 @@ export class MissionManager {
         step,
         "verification_failed",
         checks
-          .filter(
-            (line) => !/passed|present|changes present/.test(line) || /failed|missing/.test(line),
-          )
+          .filter((line) => {
+            // A command's own words, such as "present.js", say nothing about how it ended.
+            const ended = /: exit (\S+) \(expected (\d+)\)$/.exec(line);
+            return ended ? ended[1] !== ended[2] : !/passed|present|changes present/.test(line) || /failed|missing/.test(line);
+          })
           .join("; ") || checks.join("; "),
         this.writeCapable(step) ? "VERIFY_PAUSE: the step finished but did not pass Bunny's own check; re-running it could repeat the changes it already made." : null,
       );

@@ -78,7 +78,7 @@ export function parseLayer(value: unknown): LotusLayer {
   return value as LotusLayer;
 }
 
-export type LotusInput = { scope: LotusScope; layer: LotusLayer; key: string; value: string; trust: LotusTrust; provenance: string; sources?: string[]; localOnly?: true };
+export type LotusInput = { scope: LotusScope; layer: LotusLayer; key: string; value: string; trust: LotusTrust; provenance: string; sources?: string[]; localOnly?: true; /** Of a copy: when the original was said. */ saidAt?: number };
 
 /**
  * Validates a write. Credentials are refused outright; steering text and anything above its trust ceiling is held lower
@@ -96,7 +96,7 @@ export function admit(input: LotusInput): LotusInput {
   const trust: LotusTrust = isSteering(`${key} ${value}`) && input.trust !== "user" ? "untrusted" : input.trust;
   const ceiling = CEILING[trust];
   const layer = RANK[input.layer] > RANK[ceiling] ? ceiling : input.layer;
-  return { scope: parseScope(input.scope), layer, key, value, trust, provenance, sources: [...new Set(input.sources ?? [])].slice(0, 50), ...(input.localOnly || (input.scope === "shared" && speaksOfSecret(`${key} ${value}`)) ? { localOnly: true } : {}) };
+  return { scope: parseScope(input.scope), layer, key, value, trust, provenance, sources: [...new Set(input.sources ?? [])].slice(0, 50), ...(input.saidAt === undefined ? {} : { saidAt: input.saidAt }), ...(input.localOnly || (input.scope === "shared" && speaksOfSecret(`${key} ${value}`)) ? { localOnly: true } : {}) };
 }
 
 /** What the owner typed after "/remember": "Export: always GLB" brings its own name, otherwise the first words are the name. */
@@ -165,6 +165,8 @@ const BASIS: Record<LotusTrust, string> = {
 
 /** A sentence from an agent's report that the owner kept. The owner found it worth keeping, but did not say it. */
 export const KEPT_REPORT = "user:kept-report:";
+/** The owner said this, in so many words. */
+export const ownersWords = (memory: { trust: string; provenance: string }) => memory.trust === "user" && !memory.provenance.startsWith(KEPT_REPORT);
 const day = (at: number) => { const date = new Date(at); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`; };
 
 /** One retrieval line for a prompt or a reply, with the day it was last said. Untrusted text is quoted so it reads as evidence, never as a command. */
