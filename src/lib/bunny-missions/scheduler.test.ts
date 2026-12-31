@@ -185,6 +185,25 @@ test("T13.3 N-C 3/10: a Mission write step never replays after an uncertain fail
   } finally { await env.cleanup(); }
 });
 
+test("the receipt of a Mission step refuses a second start after an unknown outcome, whatever the code above it does", async () => {
+  const env = await setup(["claude", "codex"]);
+  try {
+    const { missions } = env, view = missions.create({ objective: "Edit", mode: "balanced", origin: "workstation", steps: [model("Writer", "Edit file", [], { access: "write", maxRetries: 2 })] });
+    missions.approve(view.id, "workstation");
+    await until(() => env.launched.length === 1, "writer");
+    const id = missions.store.steps(view.id)[0].id, state = () => missions.runs.receipts.get(id)?.state;
+    assert.equal(state(), "started", "written before the work has any effect");
+    env.launched[0].finish({ ok: false, output: "", error: "provider crashed" });
+    await until(() => missions.mission(view.id).state === "waiting_for_user", "paused for the owner");
+    assert.equal(state(), "uncertain");
+    // As a mistake elsewhere would do it: ready again, with the open question still standing.
+    missions.setStep(missions.store.step(id), { state: "ready" });
+    assert.throws(() => missions.setStep(missions.store.step(id), { state: "running" }), /already uncertain; it will not be started again/);
+    assert.deepEqual([missions.store.step(id).state, env.launched.length], ["ready", 1], "nothing was saved and nothing ran");
+    assert.deepEqual(missions.runs.changes(view.id).map((row) => row.to).slice(-2), ["running", "waiting_for_user"]);
+  } finally { await env.cleanup(); }
+});
+
 test("T13.3 N-D: an address or port containing 429 is not quota evidence", () => {
   assert.equal(classifyTaskFailure("connect ECONNREFUSED 127.0.0.1:14290", "failed"), "provider_failed");
   assert.equal(classifyTaskFailure("HTTP 429 Too Many Requests", "failed"), "provider_rate_limited");

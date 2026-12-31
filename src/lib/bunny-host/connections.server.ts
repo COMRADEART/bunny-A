@@ -1,6 +1,7 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { passingFault, type HostDatabase } from "./persistence.server.ts";
+import { type HostDatabase } from "./persistence.server.ts";
+import { passingFault } from "./faults.ts";
 import type { ProviderId, ProviderLive } from "../orch/types.ts";
 import {
   CONNECTION_CATALOG,

@@ -1,6 +1,6 @@
 import { closeSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
-import { passingFault } from "./persistence.server.ts";
+import { passingFault } from "./faults.ts";
 
 export type StopKind = "agent.stop" | "agent.pause" | "mission.stop" | "ptask.cancel" | "ptask.revoke" | "ptask.pause";
 export type UnsavedStop = { kind: StopKind; id: string; actor: string };

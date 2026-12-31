@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { HostDatabase } from "../persistence.server.ts";
 import { scanCheckpointJson } from "../agent-checkpoint.server.ts";
+import { atomically, Receipts, type Receipt, type ReceiptState } from "../run-parts.server.ts";
 import { canonical, EnvelopeSchema, sha256, TASK_SCHEMA_VERSION, TASK_STATES, taskCanTransition, TaskSpecSchema, TERMINAL_TASK_STATES, type OperationCategory, type TaskRecord, type TaskState } from "./task-runtime.ts";
 import { ExecutionOutcomeRecordSchema, type ExecutionOutcomeRecord, isVerifiedSuccess } from "./outcome-measurement.ts";
 
@@ -22,8 +23,9 @@ export class TaskCorruptError extends Error { readonly code = "TASK_RECORD_CORRU
 export class StaleLeaseError extends Error { readonly code = "STALE_LEASE"; }
 export class TaskConflictError extends Error { readonly code = "TASK_CONFLICT"; }
 
-export type OperationState = "started" | "succeeded" | "failed" | "interrupted" | "needs_verify" | "uncertain";
+export type OperationState = ReceiptState;
 export type OperationRow = { key: string; taskId: string; stepId: string; category: OperationCategory; state: OperationState; attempts: number; fence: number; receipt: string | null };
+const operationRow = ({ owner, ...row }: Receipt): OperationRow => ({ ...row, taskId: owner });
 export type Lease = { holder: string; fence: number };
 export type ProcessIdentity = { pid: number; createdAt: number; name: string };
 export type NotificationKind = "completed" | "failed" | "approval_required" | "recovery_blocked" | "deadline_missed";
@@ -75,13 +77,12 @@ export class TaskStore {
   readonly host: HostDatabase;
   constructor(host: HostDatabase) {
     this.host = host;
+    this.receipts = new Receipts(host.db, "ma4_task_operations", "task_id", (why) => new TaskConflictError(why));
     host.db.exec(`CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS ma4_tasks(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,state TEXT NOT NULL,version INTEGER NOT NULL,fence INTEGER NOT NULL DEFAULT 0,lease_holder TEXT,lease_expires INTEGER,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,record TEXT NOT NULL,record_sha256 TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS ma4_tasks_state ON ma4_tasks(state,created_at);
       CREATE TABLE IF NOT EXISTS ma4_task_transitions(seq INTEGER PRIMARY KEY AUTOINCREMENT,task_id TEXT NOT NULL,from_state TEXT,to_state TEXT NOT NULL,version INTEGER NOT NULL,fence INTEGER NOT NULL,actor TEXT NOT NULL,reason TEXT NOT NULL,at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS ma4_task_transitions_task ON ma4_task_transitions(task_id,seq);
-      CREATE TABLE IF NOT EXISTS ma4_task_operations(key TEXT PRIMARY KEY,task_id TEXT NOT NULL,step_id TEXT NOT NULL,category TEXT NOT NULL,state TEXT NOT NULL,attempts INTEGER NOT NULL,fence INTEGER NOT NULL,started_at INTEGER,finished_at INTEGER,receipt TEXT);
-      CREATE INDEX IF NOT EXISTS ma4_task_operations_task ON ma4_task_operations(task_id);
       CREATE TABLE IF NOT EXISTS ma4_task_checkpoints(seq INTEGER PRIMARY KEY AUTOINCREMENT,task_id TEXT NOT NULL,at INTEGER NOT NULL,record TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS ma4_task_checkpoints_task ON ma4_task_checkpoints(task_id,seq);
       CREATE TABLE IF NOT EXISTS ma4_task_outputs(task_id TEXT NOT NULL,step_id TEXT NOT NULL,sha256 TEXT NOT NULL,content TEXT NOT NULL,PRIMARY KEY(task_id,step_id));
@@ -98,13 +99,9 @@ export class TaskStore {
   }
   get db() { return this.host.db; }
 
+  readonly receipts: Receipts;
   /** Own transaction (not HostDatabase.transaction): an expected refusal such as a stale lease must not degrade the Host. */
-  private tx<T>(work: () => T): T {
-    this.db.exec("BEGIN IMMEDIATE");
-    try { const result = work(); this.db.exec("COMMIT"); return result; }
-    catch (error) { // A full disk makes SQLite take everything back by itself.
-      if (this.db.isTransaction) try { this.db.exec("ROLLBACK"); } catch (rollback) { throw new AggregateError([error, rollback], "Task store transaction and rollback failed."); } throw error; }
-  }
+  private tx<T>(work: () => T): T { return atomically(this.db, work); }
   private row(id: string): Row | undefined { return this.db.prepare("SELECT id,state,version,fence,lease_holder,lease_expires,record,record_sha256 FROM ma4_tasks WHERE id=?").get(id) as Row | undefined; }
 
   insert(record: TaskRecord, actor: string, now: number): Updated {
@@ -189,29 +186,13 @@ export class TaskStore {
     });
   }
 
-  /**
-   * The exactly-once guard lives here, below the runtime: an operation that started, succeeded or is uncertain can never be
-   * started again. Only a proven non-dispatch ("failed"), a read-only interruption or a verified-absent idempotent key may.
-   */
+  /** The exactly-once guard lives below the runtime, in the receipts all kinds of long work share. */
   private writeOperation(taskId: string, op: NonNullable<Update["operation"]>, fence: number, now: number) {
-    const existing = this.operation(op.key);
-    if (op.start) {
-      if (existing && !["failed", "interrupted", "needs_verify"].includes(existing.state)) throw new TaskConflictError(`Operation ${op.key} is already ${existing.state}; it will not be started again.`);
-      if (existing?.state === "interrupted" && existing.category === "irreversible") throw new TaskConflictError(`Operation ${op.key} is irreversible and was interrupted; only the owner may resolve it.`);
-      this.db.prepare("INSERT INTO ma4_task_operations(key,task_id,step_id,category,state,attempts,fence,started_at,finished_at,receipt) VALUES(?,?,?,?, 'started',1,?,?,NULL,NULL) ON CONFLICT(key) DO UPDATE SET state='started',attempts=attempts+1,fence=excluded.fence,started_at=excluded.started_at,finished_at=NULL,receipt=NULL")
-        .run(op.key, taskId, op.stepId, op.category, fence, now);
-      return;
-    }
-    if (!existing) throw new TaskConflictError(`Operation ${op.key} was never started.`);
-    this.db.prepare("UPDATE ma4_task_operations SET state=?,finished_at=?,receipt=COALESCE(?,receipt) WHERE key=?").run(op.state, now, op.receipt ?? null, op.key);
+    if (op.start) this.receipts.start({ key: op.key, owner: taskId, stepId: op.stepId, category: op.category }, now, fence);
+    else this.receipts.end(op.key, op.state, now, op.receipt ?? null);
   }
-  operation(key: string): OperationRow | null {
-    const row = this.db.prepare("SELECT key,task_id AS taskId,step_id AS stepId,category,state,attempts,fence,receipt FROM ma4_task_operations WHERE key=?").get(key) as OperationRow | undefined;
-    return row ?? null;
-  }
-  operations(taskId: string): OperationRow[] {
-    return this.db.prepare("SELECT key,task_id AS taskId,step_id AS stepId,category,state,attempts,fence,receipt FROM ma4_task_operations WHERE task_id=? ORDER BY key").all(taskId) as OperationRow[];
-  }
+  operation(key: string): OperationRow | null { const row = this.receipts.get(key); return row && operationRow(row); }
+  operations(taskId: string): OperationRow[] { return this.receipts.of(taskId).map(operationRow); }
 
   /** Extends the caller's own lease. Same holder and fence only, so a reclaimed task cannot be renewed by its old worker. */
   renew(id: string, lease: Lease, ttlMs: number, now: number): boolean {

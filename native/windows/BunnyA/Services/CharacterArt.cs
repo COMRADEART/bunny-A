@@ -28,7 +28,7 @@ public sealed record SlotAppearance(string? Style, string Intensity, bool HighCo
 /// </summary>
 public static class CharacterArt
 {
-    /// <summary>The pose tiles' names as the web engine defines them (POSE_SLOTS in notch-state-map.ts, same order).</summary>
+    /// <summary>The pose tiles' names, in a fixed order.</summary>
     public static readonly string[] PoseSlots = ["idle", "research", "coding", "testing", "complete"];
 
     /// <summary>Signed styles; a resolved style equal to the weapon's means the Host sent no override (or an unknown one).</summary>

@@ -56,7 +56,7 @@ GitHub has no milestones defined. Creating them, and one issue per capability, i
 | Existing regression suites | PASS | typecheck, lint, test:ui 480/480, `npm test` exit 0 on 2026-11-30 |
 | Performance evidence reproducible | PARTIAL / **FAIL on memory** | `apex-perf.mjs` + `apex-live-notch.ps1`: routing core p95 ≈ 0.03 ms, Lotus p95 ≈ 10 ms, desktop cold start ≈ 0.4–0.6 s, idle CPU ≤ 0.03 %, but Host + desktop ≈ 347 MB against the 250 MB target; UI, frame time, voice, TTFT and battery are not instrumented |
 | No critical/high release blocker | FAIL | Signing + attended gates open (E6R-R4) |
-| Mandatory capabilities reachable in production paths | FAIL | 15 MISSING, 21 PARTIAL, 3 BLOCKED |
+| Mandatory capabilities reachable in production paths | FAIL | 17 MISSING, 20 PARTIAL, 3 BLOCKED |
 
 ## Progress log
 

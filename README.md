@@ -49,6 +49,7 @@ menu; `page-shape.test.ts` holds that.
 | `src/lib/bunny-host/` | Host core: routing, agents, approvals, devices, voice, and co-located tests |
 | `src/lib/bunny-missions/` | Mission engine, staging, and remote-authority rules |
 | `src/components/island/`, `src/routes/` | Web UI (TanStack Start + React 19) |
+| `tools/bench/` | Measuring code only; the product never imports it |
 | `scripts/` | Development Host launcher, packaging, verification, and CI helpers |
 | `native/macos/` | `BunnyA.app` SwiftUI client and glass notch |
 | `native/windows/` | `BunnyA.exe` WPF client and glass notch |

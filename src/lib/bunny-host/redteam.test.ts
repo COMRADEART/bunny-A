@@ -1,3 +1,4 @@
+import { RunStore } from "./runs.server.ts";
 import { runBunnyCliPlan } from "./macos-local-bridge.server.ts";
 import { SkyDiveEngine, MAX_RUNNING_DIVES } from "./skydive.server.ts";
 import { NocaRuntime } from "./noca/runtime.server.ts";
@@ -14,11 +15,13 @@ import { createServer, type ServerResponse } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { HostContainment } from "./failure.server.ts";
-import { startHost, streamSse } from "./http.server.ts";
+import { startHost } from "./http.server.ts";
+import { streamSse } from "./http-io.server.ts";
 import { prepareComposerPrompt } from "./composer.server.ts";
 import { LiveSkydiveEngine } from "./live-skydive.server.ts";
 import { buildSanitizedEnv, createLocalNocaControllers, visibleWindows } from "./noca/controllers.server.ts";
-import { ollamaBaseUrl, selectOllamaModel } from "./ollama-local.server.ts";
+import { ollamaBaseUrl } from "../orch/model-gateway.server.ts";
+import { selectOllamaModel } from "./ollama-local.server.ts";
 import { SkyDriveError, SkyDriveVault, normalizeVirtualPath, skyDriveRootFor } from "./skydrive.server.ts";
 import type { NocaObservation } from "./noca/types.ts";
 
@@ -365,6 +368,7 @@ test("SkyDive: only a few run at once", async () => {
   const root = temp("dives");
   try {
     const engine = new SkyDiveEngine({
+      runs: new RunStore(new DatabaseSync(":memory:")),
       stateFile: join(root, "skydive.json"),
       runModel: ({ signal }: { signal: AbortSignal }) => new Promise((done) => signal.addEventListener("abort", () => done({ ok: false, output: "", model: null, provider: null, error: "Cancelled" }), { once: true })),
     } as unknown as ConstructorParameters<typeof SkyDiveEngine>[0]);

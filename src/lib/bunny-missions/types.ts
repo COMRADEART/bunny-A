@@ -452,6 +452,8 @@ export type Mission = {
   failure: { category: FailureCategory; detail: string; stepId: string | null } | null;
   recovery: { at: number; detail: string; interruptedSteps: string[] } | null;
   accounting: MissionAccounting;
+  /** Agents worked in a private copy of `root`: whether its files are back, and in `note` what the owner should know. */
+  copy?: { state: "none" | "working" | "held" | "returned"; base: string; note: string | null };
 };
 
 export type MissionView = Mission & { steps: MissionStep[]; progress: MissionProgress; requests: PermissionRequest[]; artifacts: ArtifactSummary[]; batch: BatchView | null;

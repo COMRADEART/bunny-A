@@ -175,4 +175,3 @@ jobs:
         shell: bash
         run: |
           grep -q 'enabled: false, models: \[\]' src/lib/bunny-host/ma4/registry.ts
-          ! grep -nE 'enabled: true' src/lib/bunny-host/ma4/cloud-candidates.ts

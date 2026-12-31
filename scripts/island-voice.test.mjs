@@ -199,7 +199,7 @@ test('-HotkeyTest is the only way the alternate test chord is selected, and blur
 // Round-1 review fixes (M-A-3 T10). Each check pins a Host contract key or a truthful-state ordering.
 const storePath = join(root, 'src', 'store', 'use-island.ts');
 const modelPath = join(root, 'src', 'components', 'island', 'voice-model.ts');
-const hostHttpPath = join(root, 'src', 'lib', 'bunny-host', 'http.server.ts');
+const hostHttpPath = join(root, 'src', 'lib', 'bunny-host', 'features', 'voice.server.ts');
 
 test('R1-races#1 R1-truth#0 the on-screen Confirm and Mute send the keys the Host reads (proposalId, on)', () => {
   const host = read(hostHttpPath);

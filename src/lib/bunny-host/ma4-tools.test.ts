@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { z } from "zod";
 import { decide, type GrantRow } from "../bunny-missions/authorization.server.ts";
 import type { ActionManifest } from "../bunny-missions/types.ts";
-import { demonstratedToolCalling, ollamaToolCapability, runToolLoop, sanitizeToolOutput, type Chat, type ToolDefinition } from "./ma4/ollama-tools.server.ts";
+import { demonstratedToolCalling, ollamaToolCapability, runToolLoop, sanitizeToolOutput, type Chat, type ToolDefinition } from "../../../tools/bench/ollama-tools.server.ts";
 
 const manifest = (id: string, risk: ActionManifest["risk"] = "READ", timeoutMs = 2000): ActionManifest => ({ id, description: `${id} tool`, risk, inputs: [], outputs: "json", evidence: "receipt", timeoutMs, implemented: true });
 const add: ToolDefinition<{ a: number; b: number }> = { manifest: manifest("math.add"), schema: z.object({ a: z.number(), b: z.number() }).strict(), run: async ({ a, b }) => ({ sum: a + b }) };

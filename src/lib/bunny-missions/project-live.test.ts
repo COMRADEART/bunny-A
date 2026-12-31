@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import { evidenceDir } from "../bunny-host/test-evidence.ts";
+import { evidenceDir } from "../bunny-host/test-evidence.fixture.ts";
 import { tmpdir } from "node:os";
 import type { AgentSnapshot } from "../bunny-host/agent-types.ts";
 import type { ProjectDetail, RegisteredProject, ProjectPage } from "../bunny-host/project-types.ts";

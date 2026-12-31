@@ -186,7 +186,7 @@ test("A02/A03/A04: two Tasks route to different providers under one agent, same 
     assert.notEqual(session1, session2, "A26: two distinct provider sessions across one agent");
     // The fake provider performs no I/O; the fixture materializes the step's artifact so the
     // mission's independent verification can pass (the effect happened here, not in the child).
-    writeFileSync(join(env.root, "plan.md"), "Plan\nwritten by the fixture\n");
+    writeFileSync(join(env.launched[1]!.task.cwd!, "plan.md"), "Plan\nwritten by the fixture\n");
     env.launched[1]!.finish({ ok: true, output: "Plan\nThe plan is written here.", exitCode: 0 });
     const done = await until(() => env.missions.get(missionId).mission.state === "completed" ? env.missions.get(missionId) : undefined, "mission completes", 30_000);
     assert.equal(done.mission.steps.filter((s) => s.state === "completed").length, 2, "A02: one agent completed two Tasks");

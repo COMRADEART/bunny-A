@@ -1,3 +1,5 @@
+import { sandboxed, type Sandboxed } from "./mac-sandbox.server.ts";
+import { localOllamaUrl, ollamaInfo } from "../orch/model-gateway.server.ts";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { statSync } from "node:fs";
 import { promisify } from "node:util";
@@ -180,15 +182,15 @@ export class OllamaAdapter implements ProviderAdapter {
     live.availability = found.up && found.models.length ? "ready" : found.up ? "unavailable" : live.installed ? "offline" : "not_installed";
     live.models = found.models; live.remoteModels = found.remote ?? [];
     live.current_model = defaultLocalChatModel(found.models.filter((model) => !live.remoteModels!.includes(model))) ?? defaultLocalChatModel(found.models);
-    live.evidence = [`GET http://127.0.0.1:11434/api/tags → ${found.up ? `${found.models.length} models${live.remoteModels.length ? `, cloud-hosted: ${live.remoteModels.join(", ")}` : ""}` : "unreachable"}`];
-    live.detail = found.up ? found.models.join(", ") || "Service reachable; no models installed." : live.installed ? "Installed, but the service is unreachable at 127.0.0.1:11434." : "Not detected on this workstation.";
+    live.evidence = [`GET ${localOllamaUrl()}/api/tags → ${found.up ? `${found.models.length} models${live.remoteModels.length ? `, cloud-hosted: ${live.remoteModels.join(", ")}` : ""}` : "unreachable"}`];
+    live.detail = found.up ? found.models.join(", ") || "Service reachable; no models installed." : live.installed ? `Installed, but the service is unreachable at ${new URL(localOllamaUrl()).host}.` : "Not detected on this workstation.";
     if (found.up) {
       try {
-        const version = await fetch("http://127.0.0.1:11434/api/version", { signal: AbortSignal.timeout(2000) });
+        const version = await ollamaInfo(localOllamaUrl(), "/api/version", AbortSignal.timeout(2000));
         if (version.ok) live.version = ((await version.json()) as { version?: string }).version ?? null;
       } catch { /* Version is informational. */ }
       try {
-        const response = await fetch("http://127.0.0.1:11434/api/ps", { signal: AbortSignal.timeout(2000) });
+        const response = await ollamaInfo(localOllamaUrl(), "/api/ps", AbortSignal.timeout(2000));
         if (response.ok) {
           const loaded = await response.json() as { models?: { name?: string; size_vram?: number; context_length?: number }[] };
           const current = loaded.models?.find((model) => model.name && !isEmbeddingModel(model.name) && found.models.includes(model.name));
@@ -397,18 +399,28 @@ function containedSession(id: "codex" | "claude" | "cline", launch: Launchable, 
   const done = (async (): Promise<AdapterResult> => {
     if (stopped) { settle({ state: "empty", admitted: false, activeProcesses: 0, detail: "Stopped before any provider process existed." }); markEmpty(); return { ok: false, output: "", error: "Stopped.", stopped: true }; }
     let out: Awaited<ReturnType<typeof outputPipe>> | null = null; let err: Awaited<ReturnType<typeof outputPipe>> | null = null;
-    const closePipes = async () => { await Promise.all([out?.close(), err?.close()]); };
+    let fence: Sandboxed | null = null;
+    const closePipes = async () => {
+      const refused = fence?.refused(); fence?.close(); fence = null;
+      if (refused) quiet("sandbox.refused", refused);
+      await Promise.all([out?.close(), err?.close()]);
+    };
     try {
       out = await outputPipe(onStdout); err = await outputPipe(onStderr);
       if (stopped) throw new Error("Stopped before launch.");
       const env = hooks.childEnvironment?.() ?? scrubChildEnvironment(process.env).env;
       const owner = hooks.owner;
+      const program = { file: launch.command, args: [...launch.args, ...args], env };
+      // Codex brings a sandbox of its own, and macOS allows none inside another.
+      if (id !== "codex") fence = await sandboxed(program, { project: task.cwd ?? process.cwd(), write: task.executionScope?.access !== "read", anySite: task.tools === "web" });
+      if (stopped) throw new Error("Stopped before launch.");
+      const { file: command, args: argv, env: environment } = fence ?? program;
       group = new OwnedProcessGroup(launch.command, task.cwd ?? process.cwd(), {
         action: `provider.${id}`, missionId: owner?.missionId ?? null, ...(owner?.dataDirectory ? { dataDirectory: owner.dataDirectory } : {}),
         provider: { taskId: owner?.taskId ?? task.id ?? null, agentId: owner?.agentId ?? null, sessionId: id === "claude" ? sessionId : null, provider: id, hostGeneration: owner?.hostGeneration ?? null },
       });
       group.onStop(() => { stop().catch(() => { /* terminateJob never rejects; a throw here must not escape a timer */ }); });
-      group.spawn(launch.command, [...launch.args, ...args], task.cwd ?? process.cwd(), env, out.name, err.name, Buffer.from(task.prompt, "utf8"));
+      group.spawn(command, argv, task.cwd ?? process.cwd(), environment, out.name, err.name, Buffer.from(task.prompt, "utf8"));
     } catch (error) {
       const reason = `Containment unavailable — execution refused: ${safeError(error).message}`;
       // The root ran briefly when admission verification failed after launch (review round 1, STOP-2): settle the job

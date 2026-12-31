@@ -3,6 +3,7 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { delimiter, dirname, extname, join, resolve } from "node:path";
 import { killOwnedTree, OWN_GROUP, trackOwnedChild } from "../../bunny-host/owned-processes.server.ts";
 import { runWindowsOwnedProcess, type ProcessOwner, type OwnedProcessRecord } from "../../bunny-host/owned-process-group.server.ts";
+import { sandboxed } from "../../bunny-host/mac-sandbox.server.ts";
 import { networkPath } from "../paths.server.ts";
 
 /** How a command is actually launched: always a real executable plus argv, never a shell string. */
@@ -67,10 +68,20 @@ export function realGit(found: string, platform = process.platform): string {
 }
 
 export type RunResult = { exitCode: number | null; stdout: string; stderr: string; durationMs: number; timedOut: boolean; aborted: boolean; ownership?: OwnedProcessRecord };
-export type RunOptions = { cwd: string; signal: AbortSignal; timeoutMs: number; maxOutput?: number; env?: NodeJS.ProcessEnv; owned?: boolean; owner?: ProcessOwner };
+export type RunOptions = { cwd: string; signal: AbortSignal; timeoutMs: number; maxOutput?: number; env?: NodeJS.ProcessEnv; owned?: boolean; owner?: ProcessOwner; /** The project whose code runs: on a Mac behind the fence of `mac-sandbox.server.ts`, which lets it write only there. */ fence?: string };
+
+async function runFenced(resolved: Resolved, args: string[], options: RunOptions): Promise<RunResult> {
+  const fence = await sandboxed({ file: resolved.file, args: [...resolved.prefix, ...args], env: options.env ?? process.env }, { project: options.fence!, write: true });
+  try {
+    const result = await runProcess({ file: fence.file, prefix: [], display: resolved.display, owned: resolved.owned }, fence.args, { ...options, env: fence.env, fence: undefined });
+    const refused = fence.refused();
+    return refused ? { ...result, stderr: `${result.stderr}${result.stderr ? "\n" : ""}${refused}` } : result;
+  } finally { fence.close(); }
+}
 
 /** Runs one owned process (argv, no shell) with bounded output; abort ends exactly that process tree. */
 export function runProcess(resolved: Resolved, args: string[], options: RunOptions): Promise<RunResult> {
+  if (options.fence && process.platform === "darwin") return runFenced(resolved, args, options);
   if(options.owned || resolved.owned) options={...options,env:{...(options.env??process.env),GIT_TERMINAL_PROMPT:"0",GCM_INTERACTIVE:"never",GIT_EDITOR:"false",GIT_SEQUENCE_EDITOR:"false",GIT_PAGER:"cat"}};
   // M-A-3 T9R-F04 (review round 1, LOW-2): on Windows and macOS every Mission process runs in a Bunny-owned process group; there is no unowned branch.
   if (process.platform === "win32" || process.platform === "darwin") return runWindowsOwnedProcess(resolved.file, [...resolved.prefix, ...args], options);

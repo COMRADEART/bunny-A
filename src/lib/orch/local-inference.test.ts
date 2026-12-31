@@ -72,3 +72,14 @@ test("P4-2 a request stopped while queued leaves the queue and never runs; relea
   await assert.rejects(q.acquire("e", "background", AbortSignal.abort()), /Stopped/);
   assert.equal(q.stats().waiting.background, 0);
 });
+
+test("the reserved place is never held back for background work, however many questions came before", async () => {
+  const queue = new LocalInferenceQueue(1, 3, undefined, 1);
+  const running = await queue.acquire("goal", "background"), waits = queue.acquire("suggestion", "background");
+  for (let n = 0; n < 8; n++) {
+    const got = await Promise.race([queue.acquire(`question ${n}`, "interactive"), new Promise<null>((done) => setTimeout(done, 200, null))]);
+    assert.ok(got, `question ${n} waited behind background work`); got();
+  }
+  running(); (await waits)();
+  assert.equal(queue.stats().running, 0);
+});

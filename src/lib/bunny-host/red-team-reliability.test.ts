@@ -1,3 +1,4 @@
+import { RunStore } from "./runs.server.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -75,7 +76,7 @@ test("a database of a newer Bunny is refused and left as it is", () => {
 test("a damaged SkyDive or SkyDrive list is kept for recovery", () => {
   const dir = folder(), kept = (where: string, name: string) => readdirSync(where).some((file) => file.startsWith(`${name}.damaged-`));
   for (const text of ["", "null", '{"dives":[{"id":"x"']) {
-    writeFileSync(join(dir, "skydive.json"), text); new SkyDiveEngine({ stateFile: join(dir, "skydive.json") } as never); assert.ok(kept(dir, "skydive.json"), JSON.stringify(text)); clean(dir); mkdirSync(dir);
+    writeFileSync(join(dir, "skydive.json"), text); new SkyDiveEngine({ runs: new RunStore(new DatabaseSync(":memory:")), stateFile: join(dir, "skydive.json") } as never); assert.ok(kept(dir, "skydive.json"), JSON.stringify(text)); clean(dir); mkdirSync(dir);
   }
   const vault = new SkyDriveVault(join(dir, "vault")), meta = join(vault.root, ".skydrive"); writeFileSync(join(meta, "trash.json"), "null"); assert.deepEqual(vault.listTrash(), []); assert.ok(kept(meta, "trash.json")); assert.ok(existsSync(meta)); clean(dir);
 });

@@ -1,4 +1,4 @@
-import { ollamaBaseUrl, onThisMachine } from "./ollama-local.server.ts";
+import { ollamaBaseUrl, ollamaEmbed, onThisMachine } from "../orch/model-gateway.server.ts";
 import { ownerWords } from "../orch/work-title.ts";
 import type { LotusStore } from "./lotus.server.ts";
 import { rank, render, withoutOverruled, words, type LotusMemory } from "./lotus.ts";
@@ -21,7 +21,7 @@ export const localEmbed: Embed = async (texts, timeoutMs) => {
   const base = ollamaBaseUrl();
   if (!onThisMachine(base)) return null;
   try {
-    const response = await fetch(`${base}/api/embed`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: MODEL, input: texts }), signal: AbortSignal.timeout(timeoutMs) });
+    const response = await ollamaEmbed(base, MODEL, texts, AbortSignal.timeout(timeoutMs));
     const vectors = response.ok ? ((await response.json()) as { embeddings?: number[][] }).embeddings : null;
     return vectors?.length === texts.length ? vectors : null;
   } catch { return null; }

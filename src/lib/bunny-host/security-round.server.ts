@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, posix } from "node:path";
+import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, posix } from "node:path";
 import { CHANGES_SCHEMA, checkFile, defined, fromChanges, mergeOutput, readJson, type GoalChat, type GoalDeps, type GoalMessage } from "./goal-run.server.ts";
+import { Runs, type RunStore } from "./runs.server.ts";
 import { SECURITY_TEAM, type WeaponId } from "./personal-agents.ts";
 import { applyFixes, copyProject, diffLines, readCopy, undoFixes, writeCopy, type DiffLine, type Refused } from "./security-copy.server.ts";
 import type { attackPages, PageAttack, proveAttack } from "./security-probe.server.ts";
@@ -36,6 +37,8 @@ export type SecurityRound = {
   hashes: Record<string, string>; activeMs: number; limitMs: number; createdAt: number; updatedAt: number; finishedAt: number | null;
 };
 export type SecurityRoundDeps = {
+  runs: RunStore;
+  /** Where an older Bunny kept its rounds; they are taken over once. */
   stateFile: string; /** Where copies and saved versions live. */ folder: string;
   /** One of the owner's registered projects. Throws for anything else. */
   project: (id: string) => { name: string; path: string };
@@ -70,32 +73,48 @@ const HOW: Partial<Record<RuleId, string>> = {
 
 export class SecurityRoundEngine {
   private readonly deps: SecurityRoundDeps;
-  private runs: SecurityRound[] = [];
-  private active: { id: string; controller: AbortController; done: Promise<void> } | null = null;
-  private closing = false;
+  private readonly runs: Runs<SecurityRound>;
   private readonly loaded = new Set<string>();
   /** Problems a page already had, so that a repair is not blamed for them. */
   private pages: { key: string; problems: string[] }[] = [];
 
   constructor(deps: SecurityRoundDeps) {
     this.deps = deps;
-    if (!existsSync(deps.stateFile)) return;
-    try {
-      const parsed = JSON.parse(readFileSync(deps.stateFile, "utf8")) as { runs?: SecurityRound[] };
-      if (!Array.isArray(parsed.runs)) throw new Error("no runs");
-      this.runs = parsed.runs;
-    } catch { renameSync(deps.stateFile, `${deps.stateFile}.damaged-${Date.now()}`); }
+    this.runs = new Runs(deps.runs, {
+      kind: "security",
+      states: { queued: "queued", running: "running", paused: "paused", completed: "completed", stopped: "stopped" },
+      atOnce: 1,
+      kept: SECURITY_LIMITS.kept,
+      restart: () => undefined, // it goes on with the attacker whose turn it was
+      valid: (run) => typeof run.projectId === "string" && Array.isArray(run.findings) && Array.isArray(run.changed),
+      work: async (run, { signal }) => {
+        run.activity = "Waiting until Bunny's other work is done";
+        const next = await deps.turn?.(signal), release = deps.keepAwake?.();
+        try { await this.work(run, signal); } finally {
+          release?.();
+          for (const model of this.loaded) void deps.unload?.(model).catch(() => undefined);
+          this.loaded.clear();
+          this.pages = [];
+          next?.();
+        }
+      },
+      failed: (run, error) => Object.assign(run, { status: "paused", reason: maskSecrets(problemLine(error)), activity: "Paused", finishedAt: null }),
+      check: (run) => (existsSync(join(this.home(run), "report.json")) ? null : "The report is missing."),
+      ended: (run) => this.update(run, run.status),
+      removed: (run) => rmSync(this.home(run), { recursive: true, force: true }),
+    });
+    this.runs.importFile(deps.stateFile, (parsed) => { if (!Array.isArray(parsed.runs)) throw new Error("no runs"); return { records: parsed.runs as SecurityRound[] }; });
   }
-  resumeAll() { this.pump(); }
-  async close() { this.closing = true; const active = this.active; active?.controller.abort(new Error("Bunny is closing.")); await active?.done; }
+  resumeAll() { this.runs.next(); }
+  close() { return this.runs.close(); }
 
   get(id: string): SecurityRound {
-    const run = this.runs.find((item) => item.id === id);
+    const run = this.runs.get(id);
     if (!run) throw new Error("This security round does not exist.");
     return run;
   }
   snapshot() {
-    return { schema: SECURITY_SCHEMA, runs: this.runs.slice(0, 10).map(({ hashes: _hashes, left, findings, ...run }) => ({
+    return { schema: SECURITY_SCHEMA, runs: this.runs.list().slice(0, 10).map(({ hashes: _hashes, left, findings, ...run }) => ({
       ...run, left: left.slice(0, SECURITY_LIMITS.leftShown), leftCount: left.length, findings: findings.map(({ guard: _guard, ...finding }) => finding),
     })) };
   }
@@ -107,26 +126,24 @@ export class SecurityRoundEngine {
 
   start(projectId: string): SecurityRound {
     const project = this.deps.project(projectId);
-    if (this.runs.some((run) => run.projectId === projectId && ["queued", "running", "paused"].includes(run.status))) throw new Error("A security round for this project is already there. Continue or stop it first.");
+    if (this.runs.list().some((run) => run.projectId === projectId && ["queued", "running", "paused"].includes(run.status))) throw new Error("A security round for this project is already there. Continue or stop it first.");
     const now = Date.now();
     const run: SecurityRound = {
       id: randomUUID(), projectId, projectName: project.name, status: "queued", phase: "copy", by: null, turn: 0, findings: [], left: [], changed: [], notes: [], summary: "",
       decision: null, refused: [], activity: "Waiting to start", reason: null, hashes: {}, inputTokens: 0, outputTokens: 0, activeMs: 0, limitMs: this.deps.limitMs ?? SECURITY_LIMITS.limitMs, createdAt: now, updatedAt: now, finishedAt: null,
     };
-    this.runs.unshift(run);
-    for (const old of this.runs.slice(SECURITY_LIMITS.kept)) if (["completed", "stopped"].includes(old.status)) { rmSync(this.home(old), { recursive: true, force: true }); this.runs.splice(this.runs.indexOf(old), 1); }
+    this.runs.add(run);
     this.update(run, "started");
-    this.pump();
     return run;
   }
   async stop(id: string): Promise<SecurityRound> {
     const run = this.get(id);
     if (["completed", "stopped"].includes(run.status)) return run;
     Object.assign(run, { status: "stopped", activity: "Stopped", reason: null, by: null, finishedAt: Date.now() });
-    if (this.active?.id === id) { this.active.controller.abort(new Error("stopped")); await this.active?.done; }
+    await this.runs.halt(id, new Error("stopped"));
     rmSync(this.home(run), { recursive: true, force: true });
     this.update(run, "stopped");
-    this.pump();
+    this.runs.next();
     return run;
   }
   /** Continues a paused round. One that used up its time gets the same amount again. */
@@ -136,7 +153,7 @@ export class SecurityRoundEngine {
     if (run.activeMs >= run.limitMs) run.limitMs = run.activeMs + (this.deps.limitMs ?? SECURITY_LIMITS.limitMs);
     Object.assign(run, { status: "queued", reason: null, activity: "Waiting to continue" });
     this.update(run, "continued");
-    this.pump();
+    this.runs.next();
     return run;
   }
 
@@ -178,42 +195,10 @@ export class SecurityRoundEngine {
   }
 
   private home(run: SecurityRound) { return join(this.deps.folder, run.id); }
-  private save() {
-    mkdirSync(dirname(this.deps.stateFile), { recursive: true });
-    const tmp = `${this.deps.stateFile}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ schema: SECURITY_SCHEMA, runs: this.runs }), { mode: 0o600 });
-    renameSync(tmp, this.deps.stateFile);
-  }
   private update(run: SecurityRound, what: string, detail = run.projectName) {
     run.updatedAt = Date.now();
-    this.save();
+    this.runs.save(run);
     this.deps.onUpdate?.(`securityround.${what}`, `Security round ${what}: ${clip(detail, 160)}`);
-  }
-  private pump() {
-    if (this.closing || this.active) return;
-    const waiting = [...this.runs].reverse(), run = waiting.find((item) => item.status === "running") ?? waiting.find((item) => item.status === "queued");
-    if (!run) return;
-    const controller = new AbortController(), { signal } = controller;
-    run.status = "running";
-    const work = async () => {
-      run.activity = "Waiting until Bunny's other work is done";
-      const next = await this.deps.turn?.(signal), release = this.deps.keepAwake?.();
-      try { await this.work(run, signal); } finally {
-        release?.();
-        for (const model of this.loaded) void this.deps.unload?.(model).catch(() => undefined);
-        this.loaded.clear();
-        next?.();
-      }
-    };
-    const done = work().catch((error: unknown) => {
-      if (!signal.aborted) Object.assign(run, { status: "paused", reason: maskSecrets(problemLine(error)), activity: "Paused" });
-    }).finally(() => {
-      this.active = null; this.pages = [];
-      if (this.closing) { this.save(); return; }
-      if (!signal.aborted) this.update(run, run.status);
-      this.pump();
-    }).catch((error: unknown) => console.error("Security round state could not be saved:", problemLine(error)));
-    this.active = { id: run.id, controller, done };
   }
 
   private async work(run: SecurityRound, signal: AbortSignal) {
@@ -331,7 +316,7 @@ export class SecurityRoundEngine {
       if (failed) { failed = clip(maskSecrets(failed), 300); continue; }
       for (const [name, text] of pending) if (text !== files.get(name)) { writeCopy(copy, name, text); if (!run.changed.includes(name)) run.changed.push(name); }
       Object.assign(finding, { state: "fixed", note: null });
-      this.save();
+      this.runs.save(run);
       return;
     }
     finding.note = failed?.split("\nThe closest lines")[0] ?? null;

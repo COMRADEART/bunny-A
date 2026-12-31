@@ -167,7 +167,10 @@ test("F04 J05/J21/J44: an admission failure refuses execution and starts nothing
     assert.ok(contained.length > 1000);
     // group.spawn is the native job launch itself; any bare child_process call would be an unowned fallback.
     for (const forbidden of [/(^|[^.\w])spawn\(/, /execFile\(/, /(^|[^.\w])exec\(/, /taskkill/, /spawnChild/, /trackOwnedChild/]) assert.ok(!forbidden.test(contained), `contained launcher must not use ${forbidden}`);
-    assert.match(contained, /group\.spawn\(launch\.command/);
+    // What is launched is the provider's own program; only the macOS sandbox may put itself in front of it.
+    assert.match(contained, /const program = \{ file: launch\.command, args: \[\.\.\.launch\.args, \.\.\.args\], env \};/);
+    assert.match(contained, /const \{ file: command, args: argv, env: environment \} = fence \?\? program;/);
+    assert.match(contained, /group\.spawn\(command, argv, /);
     // Production adapters never pass the legacy test-only spawn seam.
     for (const call of source.match(/spawnSession\([^)]*\)/g) ?? []) assert.ok(call.split(",").length <= 7, `production spawnSession call passes a launcher: ${call}`);
   } finally { ws.cleanup(); }

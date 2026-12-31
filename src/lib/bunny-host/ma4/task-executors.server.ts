@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { availableMemoryBytes } from "../system-memory.server.ts";
 import { execute, probeOllama } from "../../orch/exec.server.ts";
-import { ollamaBaseUrl } from "../ollama-local.server.ts";
+import { ollamaBaseUrl, ollamaInfo } from "../../orch/model-gateway.server.ts";
 import { killProcess, processTable, sameProcessIdentity } from "../process-tree.server.ts";
 import type { ModelCall } from "./coding-workflow.server.ts";
 import type { ExecRequest } from "../../orch/types.ts";
@@ -286,7 +286,7 @@ export async function localModelAvailable(model: string): Promise<boolean> {
   return probe.up && probe.models.includes(model) && !(probe.remote ?? []).includes(model);
 }
 async function loadedModels(): Promise<string[]> {
-  const response = await fetch(`${ollamaBaseUrl()}/api/ps`, { signal: AbortSignal.timeout(2_000) });
+  const response = await ollamaInfo(ollamaBaseUrl(), "/api/ps", AbortSignal.timeout(2_000));
   return ((await response.json()) as { models?: { name?: string }[] }).models?.flatMap(({ name }) => name ?? []) ?? [];
 }
 /** A model that is already in memory needs no more of it; without this, a task's first step would block its second. */

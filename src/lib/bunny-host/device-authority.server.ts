@@ -1,5 +1,5 @@
 import type { AgenticProjection } from "../bunny-missions/agentic-types.ts";
-import { passingFault } from "./persistence.server.ts";
+import { passingFault } from "./faults.ts";
 import { workTitle } from "../orch/work-title.ts";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";

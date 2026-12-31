@@ -1,5 +1,5 @@
 import type { ExecRequest, ExecResult, OllamaReceipt } from "./types";
-import { localInference } from "./local-inference.ts";
+import { localOllamaUrl, ollamaGenerate, ollamaInfo } from "./model-gateway.server.ts";
 
 const inflight = new Map<string, AbortController>();
 
@@ -23,7 +23,7 @@ export const isRemoteOllamaTag = (model: { name?: string; remote_host?: unknown;
 /** `remote` lists installed tags whose generation runs on a hosted service, not on this machine. */
 export async function probeOllama(): Promise<{ up: boolean; models: string[]; remote?: string[] }> {
   try {
-    const response = await fetch("http://127.0.0.1:11434/api/tags", { signal: AbortSignal.timeout(800) });
+    const response = await ollamaInfo(localOllamaUrl(), "/api/tags", AbortSignal.timeout(800));
     if (!response.ok) return { up: false, models: [] };
     const body = (await response.json()) as { models?: { name?: string; remote_host?: unknown; remote_model?: unknown }[] };
     const tags = (body.models ?? []).filter((model): model is { name: string } => !!model.name);
@@ -62,7 +62,7 @@ export function digestFromTags(models: readonly { name?: unknown; digest?: unkno
 
 async function observedDigest(name: string): Promise<string | null> {
   try {
-    const response = await fetch("http://127.0.0.1:11434/api/tags", { signal: AbortSignal.timeout(3000) });
+    const response = await ollamaInfo(localOllamaUrl(), "/api/tags", AbortSignal.timeout(3000));
     if (!response.ok) return null;
     const body = (await response.json()) as { models?: { name?: unknown; digest?: unknown }[] };
     return digestFromTags(body.models ?? [], name);
@@ -97,7 +97,7 @@ export async function execute(request: ExecRequest, options: { stream?: (text: s
   const probe = await probeOllama();
   if (options.signal?.aborted) return { ok: false, stopped: true, error: "Stopped before launch.", log: "Launch cancelled." };
   if (!probe.up) {
-    return { ok: false, error: "Ollama is offline at 127.0.0.1:11434.", log: "Probe failed." };
+    return { ok: false, error: `Ollama is offline at ${new URL(localOllamaUrl()).host}.`, log: "Probe failed." };
   }
   const model = request.model || probe.models[0];
   if (!model) return { ok: false, error: "Ollama is up but has no models.", log: "No model." };
@@ -112,20 +112,19 @@ export async function execute(request: ExecRequest, options: { stream?: (text: s
   options.signal?.addEventListener("abort", externalAbort, { once: true });
   inflight.set(request.taskId, controller);
   const timeoutMs = options.timeoutMs ?? 120_000;
-  const timeout = setTimeout(() => controller.abort("timeout"), timeoutMs);
+  let timeout: ReturnType<typeof setTimeout> | undefined;
   const requestedAt = Date.now();
-  let release: (() => void) | undefined;
   try {
-    // MA5-S2 P4-2: admission by class (voice first, never pre-empting). Queue time counts toward the timeout, as it did inside Ollama.
-    release = await localInference.acquire(request.taskId, request.priority ?? "background", controller.signal);
-    const response = await fetch("http://127.0.0.1:11434/api/generate", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
+    // MA5-S2 P4-2: admission by class (voice first, never pre-empting). The time limit counts from its turn: other work of Bunny in front of it is not a slow model.
+    const response = await ollamaGenerate({
+      base: localOllamaUrl(), path: "/api/generate", id: request.taskId, cls: request.priority ?? "background",
+      count: null, // the receipt below holds the counts, and the task reports them
       // MA4-S2-FIX-D: structured output is requested with `think: false`. A reasoning model (deepseek-r1) otherwise spends
       // its token budget on a <think> preamble that the JSON grammar cannot hold; Ollama accepts `think: false` for every
       // model (non-reasoning models ignore it). A <think> block that still appears fails JSON validation: refused, never parsed.
-      body: JSON.stringify({ model, prompt: request.prompt, stream: !!options.stream, ...(request.format ? { format: request.format, think: false } : {}), ...(request.numCtx || request.numPredict || request.temperature !== undefined ? { options: { ...(request.numCtx ? { num_ctx: request.numCtx } : {}), ...(request.numPredict ? { num_predict: request.numPredict } : {}), ...(request.temperature !== undefined ? { temperature: request.temperature } : {}) } } : {}) }),
+      body: { model, prompt: request.prompt, stream: !!options.stream, ...(request.format ? { format: request.format, think: false } : {}), ...(request.numCtx || request.numPredict || request.temperature !== undefined ? { options: { ...(request.numCtx ? { num_ctx: request.numCtx } : {}), ...(request.numPredict ? { num_predict: request.numPredict } : {}), ...(request.temperature !== undefined ? { temperature: request.temperature } : {}) } } : {}) },
       signal: controller.signal,
+      started: () => { timeout = setTimeout(() => controller.abort("timeout"), timeoutMs); },
     });
     if (!response.ok) {
       return { ok: false, error: `Ollama returned HTTP ${response.status}.`, log: `POST /api/generate ${response.status}` };
@@ -153,7 +152,6 @@ export async function execute(request: ExecRequest, options: { stream?: (text: s
     const message = error instanceof Error ? error.message : "Ollama request failed.";
     return { ok: false, error: message, log: message };
   } finally {
-    release?.();
     clearTimeout(timeout);
     options.signal?.removeEventListener("abort",externalAbort);
     inflight.delete(request.taskId);

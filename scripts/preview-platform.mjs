@@ -22,8 +22,9 @@ if (process.platform !== "win32") {
     process.exitCode = code ?? 1;
   });
 } else {
-  const pidFile = join(root, ".grok/preview-windows.pid");
-  const wrapper = join(root, "scripts/with-app-env.mjs");
+  const pidFile = join(root, ".bunny-a/preview-windows.pid");
+  const viteEntry = join(root, "node_modules/vite/bin/vite.js");
+  const desktopEntry = join(root, "scripts/preview-node-middleware.mjs");
   const url = "http://127.0.0.1:8081/";
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   if (existsSync(pidFile)) {
@@ -38,7 +39,7 @@ if (process.platform !== "win32") {
         ],
         { encoding: "utf8", windowsHide: true },
       ).trim();
-      if (command.includes(wrapper) && /\bpreview\b/.test(command)) {
+      if ((command.includes(desktopEntry) || (command.includes(viteEntry) && /\bpreview\b/.test(command)))) {
         execFileSync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { windowsHide: true });
       } else if (command) {
         console.error("Saved preview PID belongs to a different process; refusing to stop it.");
@@ -56,13 +57,13 @@ if (process.platform !== "win32") {
     } catch {
       /* free port */
     }
-    mkdirSync(join(root, ".grok"), { recursive: true });
-    const log = openSync(join(root, ".grok/preview-windows.log"), "a");
+    mkdirSync(join(root, ".bunny-a"), { recursive: true });
+    const log = openSync(join(root, ".bunny-a/preview-windows.log"), "a");
     const lastBuild = JSON.parse(readFileSync(join(root, "node_modules/.nitro/last-build.json"), "utf8"));
     const desktop = lastBuild.outputDir === "../../../.output" && JSON.parse(readFileSync(join(root, ".output/nitro.json"), "utf8")).preset === "node-middleware";
     const child = spawn(
       process.execPath,
-      desktop ? [wrapper, process.execPath, join(root, "scripts/preview-node-middleware.mjs")] : [wrapper, process.execPath, join(root, "node_modules/vite/bin/vite.js"), "preview"],
+      desktop ? [desktopEntry] : [viteEntry, "preview"],
       {
         cwd: root,
         detached: true,
@@ -98,7 +99,7 @@ if (process.platform !== "win32") {
     }
     if (!ready) {
       console.error(
-        failure?.message ?? "Preview did not become healthy. See .grok/preview-windows.log.",
+        failure?.message ?? "Preview did not become healthy. See .bunny-a/preview-windows.log.",
       );
       process.exitCode = 1;
     } else console.log(`[preview] serving ${url}`);

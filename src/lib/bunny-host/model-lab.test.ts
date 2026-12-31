@@ -1,11 +1,13 @@
+import { RunStore } from "./runs.server.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GoalEngine, sameAim, sameWork, type GoalDeps } from "./goal-run.server.ts";
 import { averageScore, bestModel, BROKEN, BUILD_PROBE, FIX_PROBE, ModelLab, type LabScore } from "./model-lab.server.ts";
 import { tryPage } from "./page-check.server.ts";
+import { openDb, removeFolder } from "./test-db.fixture.ts";
 
 const live = new AbortController().signal;
 const page = (body: string) => new Map([["index.html", body]]);
@@ -250,7 +252,7 @@ test("model lab: measures each model, saves, survives one that fails, and stops"
     slow = true; lab.start("good"); await new Promise((done) => setTimeout(done, 20)); await lab.stop();
     assert.equal(lab.snapshot().running, false);
     assert.equal(lab.snapshot().scores[0]!.code, 100, "a stopped test keeps the old score");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeFolder(dir); }
 });
 
 /** A goal with one page. `works` says what the browser would find in index.html. */
@@ -258,7 +260,7 @@ const CIRCLES = "thinks and never answers", USED_UP = "thinks until its room for
 async function goal(replies: (prompt: string, model: string | null) => string, works: (html: string) => string[], until: string, used: (html: string) => string[] = () => []) {
   const dir = mkdtempSync(join(tmpdir(), "bunny-goal-page-")), files = new Map<string, string>(), models: string[] = [], rooms: number[] = [];
   const engine = new GoalEngine({
-    stateFile: join(dir, "goals.json"), contextTokens: async () => 32_768, retryDelaysMs: [1],
+    runs: new RunStore(openDb(join(dir, "runs.sqlite"))), stateFile: join(dir, "goals.json"), contextTokens: async () => 32_768, retryDelaysMs: [1],
     files: { list: (folder) => [...files].filter(([path]) => path.startsWith(`${folder}/`)).map(([path, text]) => ({ path, size: text.length, updatedAt: 0 })), read: (path) => files.get(path)!, write: (path, content) => void files.set(path, content) },
     tryPage: async (all) => ({ problems: works(all.get("index.html") ?? ""), log: used(all.get("index.html") ?? "") }),
     pickModel: (role, avoid) => (role === "code" ? ["coder", "second"].find((name) => !avoid.includes(name)) ?? null : role),
@@ -275,7 +277,7 @@ async function goal(replies: (prompt: string, model: string | null) => string, w
     for (let i = 0; i < 500 && engine.get(run.id).status !== until; i++) await new Promise((done) => setTimeout(done, 10));
     assert.equal(run.status, until, run.reason ?? run.activity);
     return { run, models, rooms, html: files.get(`${run.folder}/index.html`)! };
-  } finally { await engine.close(); rmSync(dir, { recursive: true, force: true }); }
+  } finally { await engine.close(); removeFolder(dir); }
 }
 const html = (body: string) => `=== FILE: index.html ===\n<html>${body}</html>\n=== END FILE ===`;
 const steps = (...titles: string[]) => titles.map((title) => ({ title, detail: title, files: ["index.html"] }));

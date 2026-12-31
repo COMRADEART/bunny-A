@@ -9,7 +9,8 @@ import { bunnyRoute } from "./router.ts";
 import { OllamaAdapter, providerBase, parseAgentEvent } from "./adapters.server.ts";
 import { ModelCapabilityRegistry } from "./model-capability.server.ts";
 import { taskStatus } from "./presentation.ts";
-import { validateConstraints, validateSubmit, startHost, FailureLimiter } from "./http.server.ts";
+import { startHost } from "./http.server.ts";
+import { validateConstraints, validateSubmit, FailureLimiter } from "./http-io.server.ts";
 import type { AdapterHooks, AdapterResult, ProviderAdapter } from "./contracts.ts";
 import type { OrchTask, ProviderLive } from "../orch/types.ts";
 

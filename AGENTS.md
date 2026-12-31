@@ -1,7 +1,8 @@
 # Bunny A — guide for coding agents
 
-Bunny A is a local-first AI workstation: a Node **Host** on the owner's Windows PC, a native **Windows client**
-(WPF, .NET 8) with a glass notch, and a native **Android companion** that pairs with the Host over HTTPS.
+Bunny A is a local-first AI workstation: a Node **Host** on the owner's computer (Mac or Windows), a native **Mac app**
+(SwiftUI), a native **Windows client** (WPF, .NET 8) with a glass notch, and native **Android** and **iPhone companions**
+that pair with the Host over HTTPS.
 Repository: `COMRADEART/bunny-A`; default branch `main` (protected, admins enforced).
 
 ## Layout
@@ -9,11 +10,14 @@ Repository: `COMRADEART/bunny-A`; default branch `main` (protected, admins enfor
 | Path | What it is |
 |---|---|
 | `src/lib/bunny-host/` | The Host: missions, agents, routing, approvals, devices, voice. Most tests live beside the code. |
+| `src/lib/bunny-host/features/` | The commands of the Host, one file for each feature. |
 | `src/lib/bunny-missions/` | Mission engine, staging and remote-authority rules. |
 | `src/components/island/`, `src/routes/` | Web UI (TanStack Start + React 19) served by the Host and used by the remote view. |
 | `scripts/bunny-host.mjs` | Host entry for development (`npm run host`). |
+| `native/macos/` | The Mac app; see `native/macos/README.md`. |
 | `native/windows/` | `BunnyA.exe` WPF client and notch; see `native/windows/README.md`. |
 | `android/` | Native companion (no WebView, `INTERNET` permission only); JVM tests in `android/tests/`. |
+| `tools/bench/` | Measuring code only. The product never imports it. |
 | `install/` | Release launcher, `release-pin.json` (active) and `release-pin.candidate.json`. |
 | `releases/` | Built artifacts (MSIX, APK, AAB, zips) and their hashes. |
 | `docs/ux/e6r*/` | Current release-qualification records and gate verdicts. |
@@ -63,3 +67,18 @@ npm run build            # web build (CI runs this)
    stays HTTPS-only with a single permission; no telemetry leaves the device. Changes here need tests.
 5. **Merging:** update the branch from `main`, then merge only on that updated commit's green CI run.
 6. New non-trivial logic ships with a test next to it, in the style of the surrounding tests.
+7. **No unused files and no import circles:** `scripts/import-boundaries.test.mjs` fails on a source file nothing uses, on
+   product code that imports tests or `tools/`, and on files that load each other. `node scripts/import-boundaries.mjs` lists them.
+8. **One door to Ollama:** `src/lib/orch/model-gateway.server.ts`. It holds the address, the queue, the time limits and the token
+   count. The same test fails when another file talks to Ollama itself.
+9. **Programs start behind the fence:** on a Mac, a program that runs project code or an agent goes through `sandboxed()` in
+   `src/lib/bunny-host/mac-sandbox.server.ts`. Its tests try the forbidden things for real; add one for each rule you change.
+   A Mission that writes works in a private copy (`src/lib/bunny-missions/private-copy.server.ts`). The Host never runs Git on the
+   copy's own `.git` outside the fence, and only `bringBack` writes into the owner's folder.
+10. **The Host by feature:** `src/lib/bunny-host/http.server.ts` starts and stops the Host and checks each request. What a feature
+   does, and the commands it answers, is one file in `src/lib/bunny-host/features/`. A feature reaches another only through
+   the `Host` type in `host.server.ts`; two features that answer the same command stop the start.
+11. **One engine for long work:** `src/lib/bunny-host/run-parts.server.ts` holds the rules all kinds share: a receipt before each
+   effect, what happens to a step that was cut off, Stop, and waking. Goals, security rounds, SkyDives and research are recipes for
+   `runs.server.ts`; persistent tasks (and the automations that start them) and Missions keep their own records and use the parts.
+   New long work is a recipe. Do not write another queue, retry rule or state file.

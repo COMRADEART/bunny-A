@@ -17,7 +17,8 @@ import {
 import { HostDatabase } from "./persistence.server.ts";
 import { TaskManager } from "./manager.server.ts";
 import { providerBase, spawnSession } from "./adapters.server.ts";
-import { streamSse, startHost } from "./http.server.ts";
+import { startHost } from "./http.server.ts";
+import { streamSse } from "./http-io.server.ts";
 import type { AdapterResult, ProviderAdapter } from "./contracts.ts";
 import { MissionManager } from "../bunny-missions/manager.server.ts";
 import { BrowserCapability } from "../bunny-missions/capabilities/browser.server.ts";
@@ -733,7 +734,7 @@ test("T3: disabled Missions reconcile interrupted execution without scheduling o
     assert.equal(restarted.enabled(), false);
     assert.equal(restarted.mission(mission.id).state, "waiting_for_user");
     assert.equal(restarted.store.step(step.id).failure?.category, "host_restart");
-    assert.equal(restarted.pending.size, 0);
+    assert.equal(restarted.wakes.waiting, false);
     await restarted.close();
   } finally {
     await h.cleanup();

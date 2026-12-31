@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { canonical, scopedPath, within, privateHostPath, stagingPath } from "../paths.server.ts";
+import { copyAround } from "../private-copy.server.ts";
 import { sha256 } from "../artifacts.server.ts";
 import type { ActionManifest, CapabilityResult, RiskClass } from "../types.ts";
 import type { CapabilityAdapter, ExecutionContext } from "./bus.server.ts";
@@ -26,6 +27,8 @@ const argv = (params: Record<string, unknown>): string[] => {
   if (!Array.isArray(value) || value.some((item) => typeof item !== "string") || value.length > 64) throw new Error("args must be an array of at most 64 strings.");
   return value as string[];
 };
+/** The approved root the command works in: a command in a subfolder may still write in the whole project. */
+const projectOf = (cwd: string, roots: string[]) => roots.filter((root) => within(root, cwd)).sort((a, b) => b.length - a.length)[0] ?? cwd;
 function cwdOf(params: Record<string, unknown>, context: ExecutionContext) {
   return typeof params.cwd === "string" && params.cwd ? scopedPath(context.cwd, params.cwd, context.roots) : scopedPath(context.cwd, ".", context.roots);
 }
@@ -240,7 +243,7 @@ export class TerminalCapability implements CapabilityAdapter {
       launchCwd = snapshotBoundedTest(script, resources, cwd, join(context.dataDirectory, "agentic-terminal", context.capabilityRunId!), context.boundedScriptHash);
       launchIdentity = { ...identity, prefix: ["--permission", `--allow-fs-read=${launchCwd}`] };
     }
-    const result = await runProcess(launchIdentity, args, { cwd: launchCwd, signal: context.signal, timeoutMs, env: context.boundedEnvironment, owned:true, owner:{missionId:context.missionId,stepId:context.stepId,capabilityRunId:context.capabilityRunId,...(context.agentId ? {agentId:context.agentId} : {}),dataDirectory:context.dataDirectory,records:context.processOwnership,action:"terminal.exec"} });
+    const result = await runProcess(launchIdentity, args, { cwd: launchCwd, signal: context.signal, timeoutMs, env: context.boundedEnvironment, owned:true, fence: projectOf(launchCwd, context.roots), owner:{missionId:context.missionId,stepId:context.stepId,capabilityRunId:context.capabilityRunId,...(context.agentId ? {agentId:context.agentId} : {}),dataDirectory:context.dataDirectory,records:context.processOwnership,action:"terminal.exec"} });
     const line = `${command} ${args.join(" ")}`.trim();
     const output = { command, args, cwd, ...(context.boundedEnvironment ? { executionBoundary: "pure-read-check-v1", executionCwd: launchCwd } : {}), exitCode: result.exitCode, stdout: tail(result.stdout, 20_000), stderr: tail(result.stderr, 8_000), durationMs: result.durationMs, timedOut: result.timedOut };
     const evidence = [`${line} in ${cwd} → exit ${result.exitCode ?? "none"} after ${result.durationMs} ms`];
@@ -274,6 +277,9 @@ export class GitCapability implements CapabilityAdapter {
     return git ? { availability: "available" as const, detail: `git at ${git.file}.` } : { availability: "unavailable" as const, detail: "git executable not found on PATH." };
   }
   async git(args: string[], cwd: string, context: ExecutionContext, timeoutMs = 60_000, signal: AbortSignal = context.signal) {
+    // The Git settings of a private copy are the agents' own and can start programs, so Git reads them behind the fence.
+    const copy = copyAround(context.dataDirectory, cwd);
+    if (copy) return runCommand("git", ["--no-pager", ...args], { cwd, signal, timeoutMs: Math.min(timeoutMs, context.timeoutMs), fence: copy, owned: true, owner: { missionId: context.missionId, stepId: context.stepId, capabilityRunId: context.capabilityRunId, dataDirectory: context.dataDirectory, records: context.processOwnership, action: `git.${args[0]}` } });
     if (context.boundedDelegation) {
       const env: NodeJS.ProcessEnv = Object.fromEntries(["SystemRoot", "WINDIR", "TEMP", "TMP", "PATH"].flatMap(k => process.env[k] ? [[k, process.env[k]!]] : []));
       Object.assign(env, { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", GIT_ATTR_NOSYSTEM: "1" });
@@ -290,7 +296,7 @@ export class GitCapability implements CapabilityAdapter {
    * themselves, and for a module, whose settings name its folder: `top` is then that folder.
    */
   private async foreignRepository(top: string, cwd: string, context: ExecutionContext): Promise<string | null> {
-    if (!context.repositoryValidation) return null;
+    if (!context.repositoryValidation || copyAround(context.dataDirectory, cwd)) return null;
     const place = (path: string) => canonical(path, realpathSync.native);
     const wrong = place(top) === place(cwd) ? null : context.repositoryValidation(top);
     if (wrong) return wrong;

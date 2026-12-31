@@ -1102,7 +1102,7 @@ test("verification failure triggers a bounded repair attempt with the failure in
     await env.missions.reconcile(view.id, paused.id, "retry", "workstation");
     await until(() => env.launched.length === 2, "repair attempt");
     assert.match(env.launched[1].task.prompt, /did not pass Bunny's checks/);
-    writeFileSync(join(env.root, "done.txt"), "ok");
+    writeFileSync(join(env.launched[1].task.cwd!, "done.txt"), "ok");
     env.launched[1].finish({ ok: true, output: "fixed" });
     await until(() => env.missions.mission(view.id).state === "completed", "completion");
     const s = env.missions.store.steps(view.id)[0];

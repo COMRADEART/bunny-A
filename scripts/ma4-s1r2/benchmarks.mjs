@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { z } from 'zod';
 import { CATEGORIES, RUNNER, SUITE_VERSION, TASKS, TOOL_SPECS, extractSource } from './bench-tasks.mjs';
 import { runSandboxed, sandboxAvailability } from '../../src/lib/bunny-host/ma4/sandbox.server.ts';
-import { ollamaChat, ollamaToolCapability, runToolLoop } from '../../src/lib/bunny-host/ma4/ollama-tools.server.ts';
+import { ollamaChat, ollamaToolCapability, runToolLoop } from '../../tools/bench/ollama-tools.server.ts';
 import { decide } from '../../src/lib/bunny-missions/authorization.server.ts';
 
 const arg = (name, fallback) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : fallback; };

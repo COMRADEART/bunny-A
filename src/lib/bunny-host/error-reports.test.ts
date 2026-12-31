@@ -1,3 +1,5 @@
+import { RunStore } from "./runs.server.ts";
+import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
@@ -597,7 +599,7 @@ test("a Host tells a failed command once, lets the owner mark it as fixed, and t
     const pause = reports.find((one) => one.where === "pause")!;
     assert.deepEqual([pause.kind, pause.what, pause.count, pause.status], ["command_failed", "Pausing a task", 2, "open"]);
     assert.match(pause.why, /Pause and resume are not supported/);
-    assert.match(pause.stack!, /^at .*src\/lib\/bunny-host\/http\.server\.ts:\d+:\d+/);
+    assert.match(pause.stack!, /^at .*src\/lib\/bunny-host\/features\/tasks\.server\.ts:\d+:\d+/);
     assert.deepEqual([reports.find((one) => one !== pause)!.where, reports.find((one) => one !== pause)!.what], ["http-command", "A command"]);
     assert.deepEqual((await news()).sort(), ["A command", "Pausing a task"]);
 
@@ -771,7 +773,7 @@ test("a goal that is paused says why in our words; a page, a model and the goal 
     const reported = async (more: Partial<GoalDeps>) => {
       const files = new Map<string, string>(), before = new Set(reports.list().reports.map((one) => one.id));
       engine = new GoalEngine({
-        stateFile: join(r.dir, `goals-${++made}.json`), contextTokens: async () => 32_768, retryDelaysMs: [1], outageDelaysMs: [],
+        runs: new RunStore(new DatabaseSync(":memory:")), stateFile: join(r.dir, `goals-${++made}.json`), contextTokens: async () => 32_768, retryDelaysMs: [1], outageDelaysMs: [],
         files: { list: (folder) => [...files].filter(([path]) => path.startsWith(`${folder}/`)).map(([path, text]) => ({ path, size: text.length, updatedAt: 0 })), read: (path) => files.get(path)!, write: (path, content) => { files.set(path, content); } },
         onUpdate: (type, detail) => reports.saw({ sequence: 1, at: 0, type, taskId: null, missionId: null, detail }),
         chat: async ({ schema }) => {

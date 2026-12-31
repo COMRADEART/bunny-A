@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { evidenceDir } from "../bunny-host/test-evidence.ts";
+import { evidenceDir } from "../bunny-host/test-evidence.fixture.ts";
 import { HostDatabase } from "../bunny-host/persistence.server.ts";
 import { TaskManager } from "../bunny-host/manager.server.ts";
 import { AgentRuntime, agentCommand } from "../bunny-host/agent-runtime.server.ts";

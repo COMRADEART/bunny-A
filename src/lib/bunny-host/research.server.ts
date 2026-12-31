@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
 import { safeUrl } from "../bunny-missions/capabilities/browser-network.server.ts";
 import { compareQuotes, type PageReader } from "./quote-check.server.ts";
 import { evidenceFor, publicationDay, quotedAnswer, type ClaimEvidence } from "./research-evidence.ts";
+import { passingFault } from "./faults.ts";
+import { Runs, type RunState, type RunStore, type Work } from "./runs.server.ts";
 import { visible } from "./quote-compare.ts";
 import { askLocal, type Exchange, type LocalModel } from "./request-need.server.ts";
 
@@ -158,37 +159,56 @@ export function researchText(research: Research): string {
   ].join("\n\n");
 }
 
-const RUNNING: readonly ResearchStatus[] = ["searching", "checking", "writing"];
+const STATES: Readonly<Record<ResearchStatus, RunState>> = { planned: "planned", searching: "running", checking: "running", writing: "running", completed: "completed", failed: "failed", stopped: "stopped", interrupted: "interrupted" };
+function stopped(research: Research, status: "failed" | "stopped" | "interrupted"): void {
+  research.status = status;
+  research.changedAt = Math.max((research.finishedAt = Date.now()), research.changedAt + 1);
+}
 
 /** Every research, and the one that runs. */
 export class ResearchDesk {
-  private db: DatabaseSync;
-  private tools: ResearchTools;
-  private active: { id: string; ending: AbortController; runs: Set<ResearchRun> } | null = null;
-  /** Ends when the last research has closed its browser. */
-  private last: Promise<void> = Promise.resolve();
+  private readonly tools: ResearchTools;
+  private readonly runs: Runs<Research>;
+  /** The searches and the writer that are at work for a research. */
+  private readonly busy = new Map<string, Set<ResearchRun>>();
 
-  constructor(db: DatabaseSync, tools: ResearchTools) {
-    this.db = db;
+  constructor(store: RunStore, tools: ResearchTools) {
     this.tools = tools;
-    db.exec("CREATE TABLE IF NOT EXISTS research (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, record TEXT NOT NULL)");
-    // Its runs ended with the Host that started them.
-    for (const row of this.list(1_000)) if (RUNNING.includes(row.status)) this.save({ ...row, status: "interrupted", error: "Bunny was restarted in the middle of this research.", finishedAt: Date.now() });
+    // An older Bunny kept them in a table of its own, which stays as it was.
+    try { if (store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='research'").get()) store.importOnce("research", () => {
+      for (const { record } of store.db.prepare("SELECT record FROM research ORDER BY created_at, rowid").all() as { record: string }[]) {
+        let row: Research | null = null;
+        try { row = JSON.parse(record) as Research; } catch { /* left out; it stays in the old table */ }
+        if (row?.id && STATES[row.status] && Number.isFinite(row.createdAt)) store.save("research", row, null, STATES[row.status]);
+      }
+    }); } catch (error) { if (!passingFault(error)) throw error; console.error("Earlier research could not be taken over yet:", (error as Error).message); }
+    this.runs = new Runs(store, {
+      kind: "research",
+      states: STATES,
+      atOnce: 1,
+      stoppedFreesPlace: true,
+      kept: Infinity,
+      // Its searches ended with the Host that started them, and the owner's allowance is not used again unasked.
+      restart: (row) => { stopped(row, "interrupted"); row.error = "Bunny was restarted in the middle of this research."; },
+      valid: (row) => typeof row.question === "string" && Array.isArray(row.parts) && Array.isArray(row.findings) && Array.isArray(row.answer),
+      work: (row, run) => this.course(row, run),
+      failed: (row, error) => { stopped(row, "failed"); row.error = (error instanceof Error && words(error.message, 300)) || "The research failed."; },
+      check: (row) => {
+        const checked = new Set(row.findings.filter((finding) => finding.checked).map((finding) => finding.n));
+        return row.answer.every((said) => said.sources.every((n) => checked.has(n))) ? null : "The answer names a source that was not checked.";
+      },
+      ended: (row) => this.tools.changed(row),
+    });
   }
 
-  get(id: string): Research | null {
-    const row = this.db.prepare("SELECT record FROM research WHERE id=?").get(id) as { record: string } | undefined;
-    return row ? (JSON.parse(row.record) as Research) : null;
-  }
-  list(most = 20): Research[] {
-    return (this.db.prepare("SELECT record FROM research ORDER BY created_at DESC, rowid DESC LIMIT ?").all(most) as { record: string }[]).map((row) => JSON.parse(row.record) as Research);
-  }
+  get(id: string): Research | null { return this.runs.get(id); }
+  list(most = 20): Research[] { return this.runs.list().slice(0, most); }
   /** What the app follows; the whole research is asked for with `get`. */
   snapshot() { return this.list(10).map(({ id, question, status, tokens, changedAt }) => ({ id, question, status, tokens, changedAt })); }
 
   private save(research: Research): Research {
     research.changedAt = Math.max(Date.now(), research.changedAt + 1);
-    this.db.prepare("INSERT INTO research (id, created_at, record) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record").run(research.id, research.createdAt, JSON.stringify(research));
+    this.runs.save(research);
     this.tools.changed(research);
     return research;
   }
@@ -200,55 +220,49 @@ export class ResearchDesk {
 
   plan(question: string, parts: readonly string[]): Research {
     const now = Date.now();
-    return this.save({ id: randomUUID(), question, status: "planned", parts: parts.slice(0, PARTS).map((part) => ({ question: part, state: "waiting", error: null })), findings: [], answer: [], error: null, tokens: 0, createdAt: now, startedAt: null, finishedAt: null, changedAt: 0 });
+    const research: Research = { id: randomUUID(), question, status: "planned", parts: parts.slice(0, PARTS).map((part) => ({ question: part, state: "waiting", error: null })), findings: [], answer: [], error: null, tokens: 0, createdAt: now, startedAt: null, finishedAt: null, changedAt: now };
+    this.runs.add(research);
+    this.tools.changed(research);
+    return research;
   }
 
   /** `leftOut` are the places of parts the owner does not want: every search uses up their allowance. */
   start(id: string, leftOut: readonly number[] = []): Research {
     const research = this.must(id);
     if (research.status !== "planned") throw new Error("This research is not waiting to be started.");
-    if (this.active) throw new Error("Another research is already running. Wait for it or stop it.");
+    if (this.runs.list().some((row) => STATES[row.status] === "running")) throw new Error("Another research is already running. Wait for it or stop it.");
     const parts = research.parts.filter((_, place) => !leftOut.includes(place));
     if (!parts.length) throw new Error("Keep at least one part.");
-    research.parts = parts;
-    const active = (this.active = { id, ending: new AbortController(), runs: new Set<ResearchRun>() });
-    Object.assign(research, { status: "searching", startedAt: Date.now() });
-    for (const part of research.parts) part.state = "searching";
-    this.save(research);
-    this.last = this.course(research, active).catch((error: unknown) => {
-      if (!active.ending.signal.aborted) this.end(research, { status: "failed", error: (error instanceof Error && words(error.message, 300)) || "The research failed." });
-    }).finally(() => { if (this.active === active) this.active = null; });
+    this.runs.change(research, { status: "searching", startedAt: Date.now(), changedAt: Math.max(Date.now(), research.changedAt + 1), parts: parts.map((part) => ({ ...part, state: "searching" })) });
+    this.tools.changed(research);
+    this.runs.next();
     return research;
   }
 
   stop(id: string): Research {
     const research = this.must(id);
-    if (research.status !== "planned" && !RUNNING.includes(research.status)) return research;
+    if (!["planned", "running"].includes(STATES[research.status])) return research;
     for (const part of research.parts) if (part.state === "searching" || part.state === "waiting") part.state = "stopped";
-    this.halt(id);
-    return this.end(research, { status: "stopped" });
+    stopped(research, "stopped");
+    void this.runs.halt(id);
+    for (const run of this.busy.get(id) ?? []) run.stop();
+    return this.save(research);
   }
   /** The Host is closing. What runs is ended; the next start marks it as interrupted. */
   async close(): Promise<void> {
-    if (this.active) this.halt(this.active.id);
-    let late: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([this.last, new Promise<void>((done) => { late = setTimeout(done, 5_000); })]);
-    clearTimeout(late);
+    const closed = this.runs.close(5_000);
+    for (const runs of this.busy.values()) for (const run of runs) run.stop();
+    await closed;
   }
 
-  private halt(id: string) {
-    if (this.active?.id !== id) return;
-    this.active.ending.abort();
-    for (const run of this.active.runs) run.stop();
-    this.active = null;
-  }
-  private end(research: Research, result: Partial<Research>): Research { return this.save(Object.assign(research, { finishedAt: Date.now() }, result)); }
+  private end(research: Research, result: Partial<Research>): void { Object.assign(research, { finishedAt: Date.now() }, result); research.changedAt = Math.max(Date.now(), research.changedAt + 1); }
 
-  private async run(active: NonNullable<ResearchDesk["active"]>, research: Research, tools: "web" | "none", prompt: string, ms: number) {
+  private async run(research: Research, tools: "web" | "none", prompt: string, ms: number) {
     let run: ResearchRun;
     try { run = this.tools.run(tools, prompt, ms); }
     catch (error) { return { ok: false, output: "", error: (error instanceof Error && words(error.message, 300)) || "It could not be started." }; }
-    active.runs.add(run);
+    const mine = this.busy.get(research.id) ?? new Set<ResearchRun>();
+    this.busy.set(research.id, mine.add(run));
     // The Host gives a run that it starts again after an error its whole time again; a research does not wait for that.
     let late = false;
     const end = setTimeout(() => { late = true; run.stop(); }, ms);
@@ -257,13 +271,12 @@ export class ResearchDesk {
       const result = await run.done;
       research.tokens += result.tokens;
       return { ...result, error: late && !result.ok ? `It took longer than ${ms / 60_000} minutes.` : words(result.error, 300) || null };
-    } finally { clearTimeout(end); active.runs.delete(run); }
+    } finally { clearTimeout(end); mine.delete(run); if (!mine.size) this.busy.delete(research.id); }
   }
 
-  private async course(research: Research, active: NonNullable<ResearchDesk["active"]>): Promise<void> {
-    const { signal } = active.ending;
-    const found = await Promise.all(research.parts.map(async (part) => {
-      const result = await this.run(active, research, "web", searchPrompt(part.question), SEARCH_MS);
+  private async course(research: Research, { signal, step }: Work): Promise<void> {
+    const found = await Promise.all(research.parts.map(async (part, place) => {
+      const result = await step(`search ${place + 1}`, "read_only", () => this.run(research, "web", searchPrompt(part.question), SEARCH_MS));
       if (signal.aborted) return [];
       const rows = result.ok ? readFindings(result.output) : null;
       // Searched, and nothing there: the answer has to say so.
@@ -290,7 +303,7 @@ export class ResearchDesk {
     if (!checked.length) { this.end(research, { status: "completed", error: "Nothing was found that could be checked." }); return; }
 
     this.save(Object.assign(research, { status: "writing" }));
-    const written = await this.run(active, research, "none", writePrompt(research), WRITE_MS);
+    const written = await step("write", "read_only", () => this.run(research, "none", writePrompt(research), WRITE_MS));
     if (signal.aborted) return;
     const answer = (written.ok ? readAnswer(written.output) : null)?.map((said) => ({ ...said, sources: said.sources.filter((n) => n <= checked.length) })) ?? [];
     const fallback = !answer.some(claim => claim.sources.length);

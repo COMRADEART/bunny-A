@@ -11,7 +11,7 @@ import { describeChange, materialSignature, ProviderRegistry } from "./registry.
 import { HostDatabase } from "./persistence.server.ts";
 import { TaskManager } from "./manager.server.ts";
 import { codexCompatibilityFresh } from "./routing.server.ts";
-import { validateConstraints } from "./http.server.ts";
+import { validateConstraints } from "./http-io.server.ts";
 import { hostStatePaths } from "./state-paths.server.ts";
 import type { AdapterHooks } from "./contracts.ts";
 import type { OrchTask } from "../orch/types.ts";

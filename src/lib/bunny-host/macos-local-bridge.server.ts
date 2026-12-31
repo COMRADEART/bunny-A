@@ -1,3 +1,4 @@
+import { localOllamaUrl } from "../orch/model-gateway.server.ts";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -55,7 +56,7 @@ export async function probeMacLocalEcosystem(): Promise<LocalEcosystemStatus> {
     }
   }
   const [ollama, openWebUi, mlxServer, llamaServer, comfyUi] = await Promise.all([
-    probeHttp("http://127.0.0.1:11434/api/version"),
+    probeHttp(`${localOllamaUrl()}/api/version`),
     probeHttp("http://127.0.0.1:3000/health"),
     probeHttp("http://127.0.0.1:8080/v1/models"),
     probeHttp("http://127.0.0.1:8081/health"),
@@ -65,7 +66,7 @@ export async function probeMacLocalEcosystem(): Promise<LocalEcosystemStatus> {
     platform: process.platform,
     bunnyCli: { installed: Boolean(cliPath), path: cliPath, version: cliVersion },
     services: {
-      ollama: { url: "http://127.0.0.1:11434", reachable: ollama },
+      ollama: { url: localOllamaUrl(), reachable: ollama },
       openWebUi: { url: "http://127.0.0.1:3000", reachable: openWebUi },
       mlxServer: { url: "http://127.0.0.1:8080/v1", reachable: mlxServer },
       llamaServer: { url: "http://127.0.0.1:8081/v1", reachable: llamaServer },

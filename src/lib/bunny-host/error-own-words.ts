@@ -77,7 +77,7 @@ const MISSION: readonly Rule[] = [
 /** Everything that ends a goal: its own rules, the call of the local model, and the folder it writes to. */
 const GOAL: readonly Rule[] = [
   "Paused: the report is unchanged after a correction. Check the saved files or add a note to continue.",
-  [/^Paused after (\d{1,4}) rounds of improvement\./, "Paused after $1 rounds of improvement."], "Paused: the page still does not work after several repairs.", [/^The time limit of (\d{1,4}) (minutes|hours) was reached\./, "The time limit of $1 $2 was reached."],
+  [/^Paused after (\d{1,4}) rounds of improvement\./, "Paused after $1 rounds of improvement."], "Paused: the page still does not work after several repairs.", "Planned work is not done yet.", [/^The time limit of (\d{1,4}) (minutes|hours) was reached\./, "The time limit of $1 $2 was reached."],
   "The model thought in circles and gave no answer.", "The model used up its whole answer thinking and wrote nothing.", "The model gave an empty answer twice.", "The model gave an empty answer.", "The model gave no usable answer.",
   [/^The model did not produce a readable plan after (\d{1,2}) tries\./, "The model did not produce a readable plan after $1 tries."], [/^The model sent nothing for (\d{1,4}) minute\(s\), so Bunny stopped waiting\./, "The model sent nothing for $1 minute(s), so Bunny stopped waiting."],
   "Ollama stopped in the middle of an answer.", "No local Ollama model is available.", "Local only is on, but OLLAMA_HOST points to another machine.", [/^Local only is on, but [^]* is hosted, not on this computer\.$/, "Local only is on, but the model is hosted, not on this computer."],

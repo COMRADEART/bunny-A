@@ -1,5 +1,5 @@
 import type { ArtifactStore } from "../artifacts.server.ts";
-import { passingFault } from "../../bunny-host/persistence.server.ts";
+import { passingFault } from "../../bunny-host/faults.ts";
 import { capabilityOperation, decide, DESKTOP_REQUIRED, isRemoteEnvelope, matches, remoteExecutionRefusal, runsCode } from "../authorization.server.ts";
 import { consultBatch, currentBatchEpoch, extractObservedPid, targetLabelOf } from "../batches.server.ts";
 import { redact, type MissionStore } from "../store.server.ts";

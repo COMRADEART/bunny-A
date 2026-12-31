@@ -13,7 +13,8 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { types } from "node:util";
-import { passingFault, storageFault } from "./persistence.server.ts";
+import { storageFault } from "./persistence.server.ts";
+import { passingFault } from "./faults.ts";
 import type { ErrorReports } from "./error-reports.server.ts";
 
 export type FailureClass =

@@ -7,7 +7,7 @@ export type DependencyResult = { role: string; objective: string; summary: strin
  * results of the steps it depends on (summaries and artifact references, never whole transcripts),
  * verified facts, the approved folder and access level, and an output contract.
  */
-export function agentPrompt(input: { mission: Pick<Mission, "objective" | "mode">; step: Pick<MissionStep, "role" | "objective" | "scope" | "expectedArtifacts">; cwd: string; dependencies: DependencyResult[]; facts: string[]; notes?: string[]; repair?: string | null }): string {
+export function agentPrompt(input: { mission: Pick<Mission, "objective" | "mode">; step: Pick<MissionStep, "role" | "objective" | "scope" | "expectedArtifacts">; cwd: string; /** The owner's folder, when `cwd` is a private copy of it. */ copyOf?: string; dependencies: DependencyResult[]; facts: string[]; notes?: string[]; repair?: string | null }): string {
   const { mission, step } = input;
   const lines = [
     `[Bunny mission · ${step.role}] ${step.objective}`,
@@ -16,6 +16,7 @@ export function agentPrompt(input: { mission: Pick<Mission, "objective" | "mode"
     `Mission objective: ${mission.objective}`,
     `Your objective: ${step.objective}`,
     `Approved working folder: ${input.cwd} (${step.scope.access === "write" ? "you may modify files here" : "read-only: do not modify any files"}).`,
+    ...(input.copyOf ? [`This folder is a private copy of ${input.copyOf}, which you cannot change. Work only in the copy; a path of the original stands for the same file here. After the work Bunny-A brings the changed files to the original itself. Commits and branches made here do not go along, nor do files that .gitignore leaves out; so say in your summary if the owner wanted a commit.`] : []),
   ];
   if (input.dependencies.length) {
     lines.push("", "Results from earlier steps (references; open the files if you need more):");

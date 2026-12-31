@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-const directory = readFileSync('.grok/s1r-ui-directory.txt', 'utf8').trim();
+const directory = readFileSync('.bunny-a/s1r-ui-directory.txt', 'utf8').trim();
 const { token, port } = JSON.parse(readFileSync(join(directory, 'credentials.json'), 'utf8'));
 assert.equal(port, 43149);
 const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };

@@ -307,7 +307,7 @@ test("K04 [SIMULATED] the saved secret is absent from every snapshot the Host se
 
 test("K07 [STATIC] only the Host's TypeSafe adapter and manager can reach credential storage; no Agent, Mission or voice module imports it", () => {
   const root = join(import.meta.dirname, "..", "..");
-  const allowed = new Set(["lib/bunny-host/jev-secrets.server.ts", "lib/bunny-host/connections.server.ts", "lib/bunny-host/typesafe-jev.server.ts", "lib/bunny-host/manager.server.ts", "lib/bunny-host/http.server.ts"]);
+  const allowed = new Set(["lib/bunny-host/jev-secrets.server.ts", "lib/bunny-host/connections.server.ts", "lib/bunny-host/typesafe-jev.server.ts", "lib/bunny-host/manager.server.ts", "lib/bunny-host/features/providers.server.ts"]);
   const offenders = sourceFiles(root)
     .map((file) => ({ file: relative(root, file).replaceAll("\\", "/"), text: readFileSync(file, "utf8") }))
     .filter(({ file, text }) => /jev-secrets\.server|JevSecretStore|jev_credentials/.test(text) && !allowed.has(file))
@@ -838,10 +838,12 @@ test("R15 [STATIC] voice and Mission cancellation stay separate from hosted deci
   const voice = sourceFiles(join(root, "lib/bunny-host/voice"));
   assert.ok(voice.length > 0);
   for (const file of voice) assert.ok(!/typesafe|intelligence|jev-secrets|JevService|assistDecision/i.test(readFileSync(file, "utf8")), `${relative(root, file)} never reaches TypeSafe`);
-  const http = readFileSync(join(root, "lib/bunny-host/http.server.ts"), "utf8");
-  const calls = [...http.matchAll(/assistDecision\(/g)];
+  // Every file that answers a request: the server and all its features.
+  const answering = [join(root, "lib/bunny-host/http.server.ts"), ...sourceFiles(join(root, "lib/bunny-host/features"))].map((file) => readFileSync(file, "utf8")).join("\n");
+  const calls = [...answering.matchAll(/assistDecision\(/g)];
   assert.equal(calls.length, 1, "hosted advice has exactly one entry point: the direct Task submit");
-  const submitCase = http.slice(http.indexOf('case "submit"'), http.indexOf("assistDecision("));
+  const submitCase = answering.slice(answering.indexOf('"submit": async'), answering.indexOf("assistDecision("));
+  assert.ok(submitCase.length > 0);
   assert.ok(!/voice|mission\.|agent\./.test(submitCase.split("\n").slice(1).join("\n").replace(/\/\/.*$/gm, "")));
 });
 

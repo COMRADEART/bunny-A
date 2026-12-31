@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { join, dirname, sep } from "node:path";
+import { join, dirname } from "node:path";
 import type { HostDatabase } from "./persistence.server.ts";
 import type { MissionStore } from "../bunny-missions/store.server.ts";
 import type { ProjectRegistry } from "./project-registry.server.ts";

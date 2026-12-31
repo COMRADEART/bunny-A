@@ -8,13 +8,13 @@ import { LotusStore } from "./lotus.server.ts";
 import { admitHandoff, HANDOFF_VERSION, renderContent, requirementsHash, sha256, teamEdges, type Handoff, type S2Role } from "./ma4/collaboration.ts";
 import { assignTeam, CODING_NEEDS, composeTeam, coordinatorChannel, gateCalls, planSchedule } from "./ma4/coordinator.ts";
 import { runCodingWorkflow, STRATEGY_S1R4, STRATEGY_S2, type CodingTask, type ModelCall, type Role } from "./ma4/coding-workflow.server.ts";
-import { ExperienceMemory } from "./ma4/experience.server.ts";
-import { assertTransition, BASE_TOOLS, screen, sharedRun, shouldQuarantine, taskTags, usable, type Skill, type SkillProposal } from "./ma4/skills.ts";
-import { attestApplicability, renderAdvisory, selectRelevant, taskSignature } from "./ma4/relevance.ts";
-import { SkillRegistry } from "./ma4/skills.server.ts";
-import { buildGuidance, extractSkill } from "./ma4/skill-learning.server.ts";
-import { TeamRuns } from "./ma4/team-run.server.ts";
-import { aggregate, compare, signTest, toRoleEvidence, wilsonInterval, type TrialFacts } from "./ma4/role-performance.ts";
+import { ExperienceMemory } from "../../../tools/bench/experience.server.ts";
+import { assertTransition, BASE_TOOLS, screen, sharedRun, shouldQuarantine, taskTags, usable, type Skill, type SkillProposal } from "../../../tools/bench/skills.ts";
+import { attestApplicability, renderAdvisory, selectRelevant, taskSignature } from "../../../tools/bench/relevance.ts";
+import { SkillRegistry } from "../../../tools/bench/skills.server.ts";
+import { buildGuidance, extractSkill } from "../../../tools/bench/skill-learning.server.ts";
+import { TeamRuns } from "../../../tools/bench/team-run.server.ts";
+import { aggregate, compare, signTest, toRoleEvidence, wilsonInterval, type TrialFacts } from "../../../tools/bench/role-performance.ts";
 import type { SandboxRequest, SandboxResult } from "./ma4/sandbox.server.ts";
 
 const TASK: CodingTask = {
