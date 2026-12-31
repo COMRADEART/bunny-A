@@ -23,6 +23,7 @@ import { modelStoreFeature } from "./features/model-store.server.ts";
 import { lookFeature } from "./features/look.server.ts";
 import { memoryFeature } from "./features/memory.server.ts";
 import { nocaFeature } from "./features/noca.server.ts";
+import { studioFeature } from "./features/studio.server.ts";
 import { personalAgentsFeature } from "./features/personal-agents.server.ts";
 import { providersFeature } from "./features/providers.server.ts";
 import { researchFeature } from "./features/research.server.ts";
@@ -282,7 +283,7 @@ async function openHost(
   manager.setExecutionRuntime({ ptasks, connected, proactive });
   const projects = new ProjectService(missions, agents);
   const { host, add, commands } = hostParts({ db, manager, agents, missions, projects, dataDirectory, paths, options, heldMissions, undo, containment, ptasks, proactive, connected, reports, unsaved, betaFeedback, saveStop, runs: new RunStore(db.db) });
-  for (const feature of [boxesFeature, personalAgentsFeature, memoryFeature, skydriveFeature, nocaFeature, modelsFeature, researchFeature, goalsFeature, securityFeature, modelStoreFeature]) add(feature(host));
+  for (const feature of [boxesFeature, personalAgentsFeature, memoryFeature, skydriveFeature, nocaFeature, studioFeature, modelsFeature, researchFeature, goalsFeature, securityFeature, modelStoreFeature]) add(feature(host));
   // Listens from here on: what the recovery above found was ended by the restart, not by an error of its own.
   reports.attach((what) => manager.emit(db.event("error.reported", null, what)), {
     committed: (event) => !!db.db.prepare("SELECT 1 FROM events WHERE sequence=? AND at=? AND type=?").get(event.sequence, event.at, event.type),
