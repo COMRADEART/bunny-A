@@ -1868,6 +1868,7 @@ extension Test {
     precondition(edits.count("lotus.forget") == 1 && jsonStr(edits.sent.last!.data, "id") == "test")
     precondition(NoteReference(["provenance":"user:correction"]).origin == "Edited by you")
     precondition(NoteReference(["provenance":"user:kept-suggestion"]).origin == "Suggestion you saved")
+    precondition(NoteReference(["provenance":"user:kept-report:m1"]).origin == "From an agent's report, kept by you")
     print("PASS note correction, recall clearing, provenance and deletion")
     client.toggleNote("shared-rule")
     client.chatDraft = "Make it shorter"

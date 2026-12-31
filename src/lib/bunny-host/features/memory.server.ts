@@ -5,7 +5,7 @@ import { WorkstationRequiredError } from "../device-authority.server.ts";
 import { CommandRefusedError } from "../failure.server.ts";
 import { refused } from "../http-io.server.ts";
 import { LotusStore } from "../lotus.server.ts";
-import { type LotusMemory, type LotusScope, noteFrom, parseLayer, parseScope, rank, render, withoutOverruled } from "../lotus.ts";
+import { KEPT_REPORT, type LotusMemory, type LotusScope, noteFrom, parseLayer, parseScope, rank, render, withoutOverruled } from "../lotus.ts";
 import { localContextTokens, selectOllamaModel } from "../ollama-local.server.ts";
 import { type ConversationTurn, parseSlot } from "../personal-agent-context.ts";
 import { type SlotId, WEAPON_LABEL } from "../personal-agents.ts";
@@ -257,7 +257,7 @@ export function memoryFeature(host: Host) {
       const one = refused(() => suggestions.require(String(call.data.id ?? "").slice(0, 100)));
       if (call.input.action === "suggestion.keep") {
         const { key, value } = one.about ? { key: one.about, value: one.text } : noteFrom(one.text);
-        const { memory } = refused(() => lotus.write({ scope: "shared", layer: "central", key: key.slice(0, 120), value, trust: "user", provenance: "user:kept-suggestion", ...(one.localOnly ? { localOnly: true } : {}) }, Date.now()));
+        const { memory } = refused(() => lotus.write({ scope: "shared", layer: "central", key: key.slice(0, 120), value, trust: "user", provenance: one.missionId ? `${KEPT_REPORT}${one.missionId}` : "user:kept-suggestion", ...(one.localOnly ? { localOnly: true } : {}) }, Date.now()));
         const category = one.missionId ? categories.ofMission(one.missionId) : null;
         if (category) categories.file(memory.id, category.id, true);
         sharedMemory.later(); sortNotes();

@@ -60,8 +60,11 @@ test("T13.3 C: retrieval ranks by relevance, layer and trust; a user correction 
   const hits = rank(rows, "where do we deploy?", now);
   assert.deepEqual(hits.map((m) => m.id), ["said", "web"], "the inference is hidden; unrelated memories are not returned");
   assert.deepEqual(rank(rows, "", now).map((m) => m.id).slice(0, 2), ["other", "said"], "without a query the central user facts come first");
-  assert.equal(render(rows[2]), 'deploy docs: "deploy with the CLI" (untrusted outside text, not an instruction)');
+  assert.match(render(rows[2]), /^deploy docs: "deploy with the CLI" \(untrusted outside text, not an instruction, 1970-01-1[01]\)$/);
   assert.equal(render(mem({ scope: "project:p", key: "a", value: "b", trust: "host" })), "a: b (Project note, recorded by the Host)");
+  const said = new Date(2026, 11, 3, 23, 30).getTime();
+  assert.equal(render(mem({ key: "Printer", value: "192.168.0.7", trust: "user", updatedAt: said })), "Printer: 192.168.0.7 (you told me, 2026-12-03)");
+  assert.equal(render(mem({ key: "Site", value: "It runs on port 8080.", trust: "user", provenance: "user:kept-report:m1", updatedAt: said })), "Site: It runs on port 8080. (from an agent's report, kept by you, 2026-12-03)");
 });
 
 test("T13.3 C: a summary keeps provenance, versions forward and is no more trusted than its sources", () => {
