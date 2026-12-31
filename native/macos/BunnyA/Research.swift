@@ -128,6 +128,8 @@ struct InlineResearchCard: View {
     private func partRow(_ part: [String: Any]) -> some View {
         let state = jsonStr(part, "state"), error = jsonStr(part, "error")
         let look: (icon: String, color: Color, word: String) = switch state {
+        // Searched, but nothing there that can be used.
+        case "done" where !error.isEmpty: ("exclamationmark.circle", BunnyPalette.warning, "No result")
         case "done": ("checkmark.circle.fill", BunnyPalette.positive, "Done")
         case "failed": ("exclamationmark.circle", BunnyPalette.warning, "No result")
         case "stopped": ("stop.circle", BunnyPalette.muted, "Stopped")
