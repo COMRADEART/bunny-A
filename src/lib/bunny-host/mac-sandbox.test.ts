@@ -4,6 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { runCommand } from "../bunny-missions/capabilities/process.server.ts";
 import { APPROVED_SITES, sandboxed, sandboxProfile, sandboxSettings, siteApproved } from "./mac-sandbox.server.ts";
@@ -11,7 +12,8 @@ import { APPROVED_SITES, sandboxed, sandboxProfile, sandboxSettings, siteApprove
 const mac = { skip: process.platform === "darwin" ? false : "the sandbox of macOS" };
 /** Not in a temporary folder: those may be written from inside. */
 function place() {
-  const root = realpathSync(mkdtempSync(join(process.cwd(), ".tmp-fence-")));
+  const here = realpathSync(process.cwd());
+  const root = realpathSync(mkdtempSync(join(/^\/private\/(tmp|var)\//.test(here) ? homedir() : here, ".tmp-fence-")));
   const at = { root, project: join(root, "project"), other: join(root, "other"), home: join(root, "home"), data: join(root, "data") };
   for (const folder of [at.project, at.other, at.home, at.data]) mkdirSync(folder);
   return { ...at, clean: () => rmSync(root, { recursive: true, force: true }) };

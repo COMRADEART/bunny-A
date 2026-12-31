@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from "node:http";
 import { connect, type Socket } from "node:net";
 import { homedir } from "node:os";
@@ -153,6 +153,8 @@ export interface Sandboxed extends Launch {
 export async function sandboxed(launch: Launch, options: { project: string; write: boolean; /** Reading the web is its work, and it has no commands or files. */ anySite?: boolean; settings?: SandboxSettings }): Promise<Sandboxed> {
   const settings = options.settings ?? sandboxSettings();
   if (process.platform !== "darwin" || settings.off) return { ...launch, refused: () => null, close: () => undefined };
+  // Said here: past this point the fence itself starts, and a missing program would look like one that ran.
+  if (isAbsolute(launch.file)) accessSync(launch.file, constants.X_OK);
   const proxy = options.anySite || settings.sites.includes("*") ? null : await siteProxy([...APPROVED_SITES, ...settings.sites]);
   const at = proxy && `http://127.0.0.1:${proxy.port}`;
   const env = at ? { ...launch.env, HTTP_PROXY: at, HTTPS_PROXY: at, ALL_PROXY: at, http_proxy: at, https_proxy: at, all_proxy: at, NO_PROXY: "localhost,127.0.0.1,::1", no_proxy: "localhost,127.0.0.1,::1", NODE_USE_ENV_PROXY: "1" } : launch.env;
