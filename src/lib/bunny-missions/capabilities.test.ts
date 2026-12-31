@@ -314,7 +314,9 @@ test("Host HTTP: snapshot stays backward compatible, mission commands are valida
     assert.equal(phoneEnvelope.authority.kind, "remote");
     assert.equal(desktopEnvelope.authority.kind, "workstation");
     assert.equal(desktopEnvelope.providers.sessions.writeIncludesShell, true, "workstation approval keeps its shell-capable write sessions");
-    assert.deepEqual(phoneEnvelope.projectRoots, desktopEnvelope.projectRoots);
+    assert.deepEqual(phoneEnvelope.projectRoots, phoneMission.requestedScope.projectRoots, "the phone cannot widen the folders");
+    // On a Mac, agents approved at the workstation work in a private copy of their own.
+    assert.deepEqual(desktopEnvelope.projectRoots, [...desktopMission.requestedScope.projectRoots, ...(process.platform === "darwin" ? [join(directory, "copies", desktopMission.id, "project")] : [])]);
     assert.equal(phoneEnvelope.providers.sessions.maxSessions, desktopEnvelope.providers.sessions.maxSessions);
     assert.deepEqual(phoneEnvelope.providers.sessions.steps.map((step: { scope: unknown }) => step.scope), desktopEnvelope.providers.sessions.steps.map((step: { scope: unknown }) => step.scope));
     assert.match(phoneEnvelope.grantedBy, /^device:/);
