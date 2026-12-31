@@ -3,7 +3,7 @@
 ## Unreleased
 
 - **One engine under long work:** Goals, security rounds, SkyDives and research share one engine for their states, queue, Stop, restart and storage. They are now kept in Bunny's database; earlier ones are taken over at the first start, and the old files stay beside it as `goals.json.imported`, `security-rounds.json.imported` and `skydive.json.imported`. An older Bunny does not see work from after that. Tasks, automations and Missions use the same rules for Stop, restarts and steps with an unknown outcome: a Mission step that may already have changed something cannot start again until you decide.
-- **The Verify Command is really run:** Bunny runs it itself after the last change, and a Mission that fails it is not completed. Before, it was only a line in the text for the agent.
+- **The Verify Command is really run (Mac):** Bunny runs it itself after the last change, and a Mission that fails it is not completed. Before, it was only a line in the text for the agent.
 - **Research says what it did not find:** a part of your question without a checked passage is named in the answer.
 - **Notes carry their date and their origin:** agents see the day each note was last said, and of two things you said the later one holds. A sentence you kept from an agent's report is no longer passed on as something you said.
 - **Agents of a Mission work in a private copy (Mac):** your project folder and its Git repository stay as they are while they work. When every step has passed its checks, Bunny brings the changed files in at once, merges them with what you changed meanwhile, and names those that run or steer programs. A real conflict holds everything back until you decide. Nothing is committed for you.
