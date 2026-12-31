@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { arrivedBefore, bringBack, copyHome, CopyHeld, dropCopy, fold, makeCopy, sweepCopies, thaw } from "./private-copy.server.ts";
@@ -273,5 +273,15 @@ test("a lock that a crash left behind does not hold the work back", mac, async (
     const { project, base } = await at.make(); at.put(project, { "b.txt": "b" }); at.put(copyHome(at.data, at.id), { "base.git/index.lock": "" });
     assert.deepEqual((await bringBack(at.data, at.id, at.root, base)).changed, ["b.txt"]);
     assert.deepEqual(readdirSync(copyHome(at.data, at.id)).filter((name) => name.startsWith("index-")), []);
+  } finally { at.clean(); }
+});
+
+test("an edit right after the copy was made, of the same length and with the old date, is seen", mac, async () => {
+  const at = await place();
+  try {
+    await new Promise((next) => setTimeout(next, 1010 - (Date.now() % 1000))); // the whole copy fits into one second
+    const { project, base } = await at.make(), file = join(project, "a.txt"), before = statSync(file);
+    writeFileSync(file, "X".repeat(before.size)); utimesSync(file, before.atime, before.mtime);
+    assert.deepEqual((await bringBack(at.data, at.id, at.root, base)).changed, ["a.txt"]);
   } finally { at.clean(); }
 });

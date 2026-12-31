@@ -144,6 +144,8 @@ export async function makeCopy(data: string, id: string, root: string): Promise<
     await git(["add", "-A"]);
     const base = (await git(["write-tree"])).out.toString("utf8").trim();
     writeFileSync(join(home, "ignored.json"), JSON.stringify(await ignored(home)));
+    // Git tells a changed file by its length and times, in whole seconds. From the next second on no change looks like the beginning.
+    await new Promise((next) => setTimeout(next, 1010 - (Date.now() % 1000)));
     return { project: realpathSync(project), base };
   } catch (error) { await dropCopy(data, id).catch(() => undefined); throw error; }
 }
