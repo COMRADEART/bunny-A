@@ -5,6 +5,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { MissionManager } from "../bunny-missions/manager.server.ts";
+import { closeEngine } from "../orch/model-gateway.server.ts";
 import { sampleHost } from "../orch/telemetry.server.ts";
 import { agentCommand, AgentRuntime } from "./agent-runtime.server.ts";
 import {
@@ -197,6 +198,7 @@ async function openHost(
     ...(options.ma4Fetch ? { ma4Fetch: options.ma4Fetch } : {}),
   });
   undo.push(() => manager.dispose());
+  undo.push(closeEngine);
   containment.options.persist = (type, detail, owner) =>
     manager.emit(db.event(type, owner.taskId ?? null, detail, owner.missionId ?? null));
   db.onFailure = (error, rollbackFailed) => {
@@ -671,6 +673,7 @@ async function openHost(
         // M-A-3 T9R-F04: a Stop already in flight (user, Mission, runtime limit) finishes its job accounting first.
         await manager.settleStops();
         manager.dispose();
+        await closeEngine(); // after the work that could still start it
       }
       await new Promise<void>((r) => {
         server.closeAllConnections();

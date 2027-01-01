@@ -894,6 +894,8 @@ test("error-own-words keeps only our own sentences across tasks, steps, plans, g
   assert.equal(goalWords("Paused after 12 rounds of improvement. Grandma Rosalind is missing."), "Paused after 12 rounds of improvement.");
   assert.equal(goalWords("Ollama returned HTTP 500: The local model ran out of memory. Close other apps."), "Ollama returned HTTP 500: the model requires more memory than is available.");
   assert.equal(goalWords("Ollama returned HTTP 500: model requires more system memory"), "Ollama returned HTTP 500: the model requires more memory than is available.");
+  for (const words of ["Not enough free memory for this model.", "The model stopped unexpectedly.", "Bunny's engine cannot open this model."]) assert.equal(goalWords(`${words} And more.`), words);
+  assert.equal(goalWords("The text has at least 20000 tokens, and there is room for 16384."), "The text is longer than the 16384 tokens the model has room for.");
   assert.match(goalWords("Unexpected secret sentence about Alex") ?? "", /^The goal was paused\./);
 
   // abilityWords and isAbility: only known rules survive.
