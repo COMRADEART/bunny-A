@@ -2,8 +2,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { ollamaBaseUrl, ollamaGenerate } from "../../orch/model-gateway.server.ts";
 import { COMPOSER_COMMANDS, type ComposerMode, prepareComposerPrompt } from "../composer.server.ts";
 import { CodedRefusal, WorkstationRequiredError } from "../device-authority.server.ts";
-import { fitHistory } from "../goal-run.server.ts";
 import { body, boundedJson, historyRoom, json } from "../http-io.server.ts";
+import { LongChat, SUMMARIZE, type Summarize } from "../long-chat.server.ts";
 import { CHAT_IDLE_MS, idleAbort, leastThinking, localContextTokens, localModelProblem, repeats, runsOnThisMachine, selectOllamaModel } from "../ollama-local.server.ts";
 import { personalAgentName } from "../personal-agent-context.ts";
 import { chooseCategory, decideNeed, decisionFromWords, leansOnChat } from "../request-need.server.ts";
@@ -84,18 +84,36 @@ export function chatFeature(host: Host) {
     throw new CodedRefusal("INFERENCE_FAILED", "Bunny could not produce a complete revision within the requested limits. Try a longer word limit.", 502);
   }
 
-  function chatHistory(raw: unknown, here: boolean, exclude: Set<string>, room: number, owner: boolean) {
-    const rows = (Array.isArray(raw) ? raw : []).slice(-12).flatMap(row => {
+  const longChat = new LongChat<NonNullable<ReturnType<typeof host.usableNotes>>[number]>();
+  /** The model that answers also shortens: it is loaded, and has read the beginning already. */
+  const shorten = (at: { base: string; model: string; context: number | null; system: string; signal: AbortSignal; begins?: () => void }): Summarize => async (messages) => {
+    at.begins?.();
+    const { think, thinks } = await leastThinking(at.base, at.model, at.signal);
+    try {
+      const response = await ollamaGenerate({
+        base: at.base, path: "/api/chat", cls: "interactive", signal: at.signal, timeoutMs: 120_000, count: (read, written) => host.tokenUse.add("chat", read, written),
+        body: {
+          model: at.model, stream: false, think, options: { temperature: 0.2, num_predict: thinks ? 3_000 : 1_200, ...(at.context ? { num_ctx: at.context } : {}) },
+          messages: [{ role: "system", content: at.system }, ...messages, { role: "user", content: SUMMARIZE }],
+        },
+      });
+      if (!response.ok) return null;
+      const answer = await boundedJson(response) as ChatAnswer, text = answer.message?.content ?? "";
+      return repeats(text) ? null : text;
+    } catch { at.signal.throwIfAborted(); return null; } // the oldest messages are left out instead
+  };
+  async function chatHistory(raw: unknown, here: boolean, exclude: Set<string>, room: number, owner: boolean, summarize: Summarize) {
+    const rows = (Array.isArray(raw) ? raw : []).slice(-2_000).flatMap(row => {
       if (typeof row?.content !== "string" || !row.content.trim() || (row.private && !here)) return [];
       if (!owner && row.notes != null) return [];
       const notes = host.usableNotes(row.notes, here, exclude);
       if (!notes) return [];
-      return [{ role: row.role === "assistant" ? "assistant" : "user", content: String(row.content), private: row.private === true, notes }];
+      return [{ role: row.role === "assistant" ? "assistant" as const : "user" as const, content: String(row.content), private: row.private === true, notes }];
     });
-    const kept = fitHistory(rows, room);
+    const { messages, rows: kept, summarized } = await longChat.view(rows, room, summarize);
     const inherited = new Map(kept.flatMap(row => row.notes).map(note => [note.id, host.noteRef(note)]));
     return {
-      messages: kept.map(({ role, content }) => ({ role, content })),
+      messages, summarized,
       historyMemory: [...inherited.values()],
       privateContext: kept.some(row => row.private || row.notes.some(note => note.localOnly)),
     };
@@ -151,17 +169,20 @@ export function chatFeature(host: Host) {
         ? `${prepared.systemPrompt}\n\n${speakerPersona}`
         : prepared.systemPrompt;
       const selectedAt = Date.now();
-      const [here, context, think, preparationMs] = await Promise.all([
+      const [here, context, { think, show }, preparationMs] = await Promise.all([
         runsOnThisMachine(ollamaBase, chosenModel, controller.signal),
         localContextTokens(ollamaBase, chosenModel, controller.signal),
-        thinkEnabled || leastThinking(ollamaBase, chosenModel, controller.signal).then(result => result.think),
+        host.thinking.forAnswer(ollamaBase, chosenModel, thinkEnabled, controller.signal),
         host.sharedMemory.prepare(rawText).then(() => Date.now() - selectedAt),
       ]);
       const rankingAt = Date.now();
       const remembered = host.sharedMemory.now(rawText, { here, exclude });
       const retrievalMs = preparationMs + Date.now() - rankingAt;
       const question = withMemory(remembered, prepared.enrichedPrompt);
-      const history = chatHistory(input.history, here, exclude, historyRoom(context, finalSystemPrompt.length + question.length), true);
+      const history = await chatHistory(input.history, here, exclude, historyRoom(context, finalSystemPrompt.length + question.length), true, shorten({
+        base: ollamaBase, model: chosenModel, context, system: finalSystemPrompt, signal: controller.signal,
+        begins: () => { idle.clear(); emitLine({ type: "shortening" }); },
+      }));
       emitLine({
         type: "meta",
         memory: remembered.map(host.noteRef),
@@ -171,7 +192,8 @@ export function chatFeature(host: Host) {
         slashCommand: prepared.slashCommand,
         model: chosenModel,
         provider: "ollama",
-        think: thinkEnabled,
+        think: show,
+        summarized: history.summarized,
         attachments: prepared.attachments.map((a) => ({
           ref: a.ref,
           kind: a.kind,
@@ -195,7 +217,7 @@ export function chatFeature(host: Host) {
           signal: AbortSignal.any([controller.signal, idle.signal]),
         });
         const visible = Date.now();
-        if (thinkEnabled && answer.message?.thinking) emitLine({type:"thinking", delta:answer.message.thinking});
+        if (show && answer.message?.thinking) emitLine({type:"thinking", delta:answer.message.thinking});
         emitLine({ type: "delta", delta: answer.message!.content!.trim() });
         emitLine({
           type: "done", model: answer.model ?? chosenModel, provider: "ollama",
@@ -232,7 +254,7 @@ export function chatFeature(host: Host) {
       const reader = chatRes.body.getReader();
       const decoder = new TextDecoder();
       let buf = "";
-      let inputTokens = 0;
+      let inputTokens = 0, cachedTokens = 0;
       let outputTokens = 0;
       let finalModel = chosenModel;
       // Only an answer with a real end is a finished one; a broken-off one says so instead of `done`.
@@ -247,6 +269,7 @@ export function chatFeature(host: Host) {
             done_reason?: string;
             load_duration?: number;
             prompt_eval_count?: number;
+            prompt_eval_cached_count?: number;
             eval_count?: number;
             error?: string;
           };
@@ -257,7 +280,7 @@ export function chatFeature(host: Host) {
           if (part.model) finalModel = part.model;
           if (part.message?.content) firstTokenAt ??= Date.now();
           if (typeof part.load_duration === "number") loadMs = part.load_duration / 1e6;
-          if (part.message?.thinking && thinkEnabled) emitLine({ type: "thinking", delta: part.message.thinking });
+          if (part.message?.thinking && show) emitLine({ type: "thinking", delta: part.message.thinking });
           if (part.message?.content) {
             said += part.message.content;
             emitLine({ type: "delta", delta: part.message.content });
@@ -266,6 +289,7 @@ export function chatFeature(host: Host) {
             finished = true;
             if (part.done_reason === "length") broken ??= "The answer reached the length limit of the model and breaks off here.";
             inputTokens = part.prompt_eval_count ?? 0;
+            cachedTokens = part.prompt_eval_cached_count ?? 0;
             outputTokens = part.eval_count ?? 0;
           }
         } catch {
@@ -314,6 +338,7 @@ export function chatFeature(host: Host) {
         },
         durationMs: Date.now() - startedAt,
         inputTokens,
+        cachedTokens,
         outputTokens,
       });
       call.res.end();
@@ -433,17 +458,18 @@ export function chatFeature(host: Host) {
       const here = await runsOnThisMachine(ollamaBase, chosenModel, AbortSignal.timeout(10_000));
       const remembered = call.local ? await host.sharedMemory.find(rawText, { here, exclude }) : [];
       const question = withMemory(remembered, prepared.enrichedPrompt);
-      const history = chatHistory(call.data.history, here, exclude, historyRoom(context, prepared.systemPrompt.length + question.length), call.local);
+      const signal = AbortSignal.timeout(180_000);
+      const history = await chatHistory(call.data.history, here, exclude, historyRoom(context, prepared.systemPrompt.length + question.length), call.local, shorten({ base: ollamaBase, model: chosenModel, context, system: prepared.systemPrompt, signal }));
+      const { think, show } = await host.thinking.forAnswer(ollamaBase, chosenModel, thinkEnabled, signal);
       const payload = await completeChat({
         base: ollamaBase, model: chosenModel, context, mode: prepared.mode,
-        think: thinkEnabled || (await leastThinking(ollamaBase, chosenModel, AbortSignal.timeout(10_000))).think,
-        system: prepared.systemPrompt, history: history.messages, question, here, signal: AbortSignal.timeout(180_000),
+        think, system: prepared.systemPrompt, history: history.messages, question, here, signal,
         revision: prepared.mode === "ask" && !prepared.attachments.length ? revisionLimit(rawText, history.messages) : undefined,
       });
       call.extra = {
         data: {
           content: (payload.message?.content ?? "").trim(),
-          thinking: thinkEnabled ? (payload.message?.thinking ?? "").trim() : "",
+          thinking: show ? (payload.message?.thinking ?? "").trim() : "",
           model: payload.model ?? chosenModel,
           provider: "ollama",
           mode: prepared.mode,

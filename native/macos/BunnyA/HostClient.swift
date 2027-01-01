@@ -2100,14 +2100,14 @@ final class AppStore: ObservableObject {
             ))
             chatStreamTick += 1
 
-            // Build bounded multi-turn conversation history (exclude current turn & placeholder)
-            let historySlice = projectHistory(before: originalIndex ?? (placeholderIdx - 1), project: projectId).suffix(10).compactMap { msg -> [String: Any]? in
+            // The whole chat, without this turn and its placeholder: the Host decides what the model sees.
+            let historySlice = Self.newest(projectHistory(before: originalIndex ?? (placeholderIdx - 1), project: projectId).compactMap { msg -> [String: Any]? in
                 let t = msg.forModel.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !msg.text.isEmpty, !t.isEmpty, msg.linkedMissionId == nil, msg.linkedSkyDiveId == nil, msg.linkedGoalId == nil, msg.showsModels == nil, msg.showsSecurity == nil else { return nil }
                 // Sent whole: the Host fits the history to the model and keeps how each answer ended, which "continue" needs.
                 let notes: [[String: Any]] = (msg.notesUsed ?? []).map { ["id": $0.id, "revision": $0.revision] }
                 return ["role": msg.isUser ? "user" : "assistant", "content": String(t.prefix(100_000)), "private": msg.usedPrivateNotes == true, "notes": notes]
-            }
+            })
 
             var reqBody: [String: Any] = [
                 "input": onTheWeb ? bodyText : trimmed,
@@ -2199,6 +2199,8 @@ final class AppStore: ObservableObject {
                                 if jsonBool(obj, "privateContext") || notes.contains(where: \.localOnly) { self.chatMessages[placeholderIdx].usedPrivateNotes = true }
                                 self.chatMessages[placeholderIdx].meta = "ollama · \(streamModel) · streaming…"
                             }
+                        case "shortening":
+                            if placeholderIdx < self.chatMessages.count { self.chatMessages[placeholderIdx].meta = "Shortening the earlier conversation…" }
                         case "thinking":
                             let delta = jsonStr(obj, "delta")
                             if !delta.isEmpty {
@@ -2216,10 +2218,10 @@ final class AppStore: ObservableObject {
                             let m = jsonStr(obj, "model", default: streamModel)
                             let durMs = jsonInt(obj, "durationMs", default: Int(Date().timeIntervalSince(startedAt) * 1000))
                             let iTok = jsonInt(obj, "inputTokens")
-                            let oTok = jsonInt(obj, "outputTokens")
+                            let oTok = jsonInt(obj, "outputTokens"), again = jsonInt(obj, "cachedTokens")
                             let secs = max(0.1, Double(durMs) / 1000.0)
                             let tps = oTok > 0 ? String(format: " · %.0f tok/s", Double(oTok) / secs) : ""
-                            let tokStr = (iTok > 0 || oTok > 0) ? " · \(iTok) in / \(oTok) out" : ""
+                            let tokStr = (iTok > 0 || oTok > 0) ? " · \(iTok) in\(again > 0 ? " (\(again) from cache)" : "") / \(oTok) out" : ""
                             if placeholderIdx < self.chatMessages.count {
                                 self.chatMessages[placeholderIdx].isStreaming = false
                                 self.chatMessages[placeholderIdx].meta = "ollama · \(m) · \(String(format: "%.1fs", secs))\(tokStr)\(tps)"
@@ -2340,6 +2342,11 @@ final class AppStore: ObservableObject {
     }
 
     private static let thinking = "Thinking…"
+    /// The newest messages that fit into one request to the Host. Only a chat of several hundred pages is longer.
+    static func newest(_ rows: [[String: Any]], most: Int = 1_500_000) -> [[String: Any]] {
+        var left = most
+        return Array(rows.reversed().prefix { left -= jsonStr($0, "content").utf8.count; return left >= 0 }.reversed())
+    }
     private static let waitsForApproval = "Waiting in Approval Center…"
     private static let noTextYet = [thinking, waitsForApproval]
     private static let seeTasks = "No answer arrived here yet. See **Tasks** for this request."

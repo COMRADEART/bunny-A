@@ -36,6 +36,8 @@ enum ModelWords {
         default: return reason
         }
     }
+    /// The levels of thinking, as the Host names them. Without a choice a model thinks as little as it can.
+    static func thinking(_ level: String) -> String { level.isEmpty ? "Automatic" : level.prefix(1).uppercased() + level.dropFirst() }
     static func title(_ name: String) -> String {
         guard name.hasPrefix("hf.co/") else { return name.hasSuffix(":latest") ? String(name.dropLast(7)) : name }
         return String(name.split(separator: "/").last ?? "")
@@ -101,7 +103,16 @@ struct ModelStoreCard: View {
         if rows.isEmpty { Text(jsonStr(shop, "problem").isEmpty ? "No local model yet. Choose one under Chat." : "").font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted) }
         ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
             let name = jsonStr(row, "name"), size = ModelWords.size(jsonDouble(row, "size"))
-            line(name, detail: "", size: size, fit: jsonStr(row, "fit")) {
+            let levels = (row["levels"] as? [String]) ?? [], level = jsonStr(row, "level")
+            line(name, detail: "", size: size, fit: jsonStr(row, "fit"), before: {
+                if levels.count > 1 {
+                    Menu("Thinking: \(ModelWords.thinking(level))") {
+                        ForEach([""] + levels, id: \.self) { one in Button(ModelWords.thinking(one)) { send("models.think", ["name": name, "level": one]) } }
+                    }
+                    .menuStyle(.borderlessButton).fixedSize().font(.system(size: 11.5)).accessibilityLabel("Thinking of \(ModelWords.title(name)): \(ModelWords.thinking(level))")
+                    .help("How much this model thinks before it answers in the chat and in tasks. More thinking is slower. Automatic thinks as little as the model can.")
+                }
+            }) {
                 Button("Delete") { asking = Asking(name: name, title: "Delete \(ModelWords.title(name))?", detail: "This frees \(size). You can download it again later.", button: "Delete", action: "models.delete", data: ["name": name, "confirmed": true], danger: true) }
                     .buttonStyle(GlassSecondaryButtonStyle()).controlSize(.small).accessibilityLabel("Delete \(ModelWords.title(name))")
             }
@@ -143,12 +154,16 @@ struct ModelStoreCard: View {
     }
 
     private func line<Action: View>(_ name: String, detail: String, size: String, fit: String, @ViewBuilder action: () -> Action) -> some View {
+        line(name, detail: detail, size: size, fit: fit, before: { EmptyView() }, action: action)
+    }
+    private func line<Before: View, Action: View>(_ name: String, detail: String, size: String, fit: String, @ViewBuilder before: () -> Before, @ViewBuilder action: () -> Action) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(ModelWords.title(name)).font(.system(size: 12, weight: .medium)).foregroundColor(BunnyPalette.text).lineLimit(1).truncationMode(.middle).help(name)
                 if !detail.isEmpty { Text(detail).font(.system(size: 11)).foregroundColor(BunnyPalette.muted).lineLimit(2) }
             }
             Spacer()
+            before()
             Text(size).font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted)
             Text(ModelWords.fit(fit)).font(.system(size: 11.5, weight: .medium)).foregroundColor(fit == "well" ? BunnyPalette.positive : fit == "tight" ? BunnyPalette.warning : BunnyPalette.negative)
                 .frame(width: 96, alignment: .leading).help(ModelWords.explain(fit))
