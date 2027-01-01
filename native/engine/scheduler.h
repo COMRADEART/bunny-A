@@ -29,6 +29,7 @@ class Scheduler {
   // each in the order of placing.
   std::vector<Work> next_batch() const;
   // This much work of a slot was done. A slot whose text is completely read is answering.
+  // Throws std::logic_error when a reading slot would pass the end of its text.
   void advanced(int slot, size_t count);
   // Frees the slot, also after a cancel. `kept` are the tokens really read; they stay there for reuse.
   void finished(int slot, std::vector<int32_t> kept);

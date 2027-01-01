@@ -92,8 +92,9 @@ std::vector<Work> Scheduler::next_batch() const {
 
 void Scheduler::advanced(int slot, size_t count) {
   Slot& s = occupied(slot);
-  // An answering slot stays at the end of its text.
-  s.read = std::min(s.read + count, s.length);
+  if (s.read == s.length) return;  // an answering slot stays at the end of its text
+  if (count > s.length - s.read) throw std::logic_error("more was read than the text holds");
+  s.read += count;
 }
 
 void Scheduler::finished(int slot, std::vector<int32_t> kept) {

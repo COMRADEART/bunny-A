@@ -1,28 +1,9 @@
-// Checks of the scheduler. Not assert(): the engine is built in release mode, where assert does nothing.
+// Checks of the scheduler.
 #include "../scheduler.h"
 
-#include <cstdio>
 #include <stdexcept>
 
-static int failures = 0;
-
-#define CHECK(condition) \
-  do { \
-    if (!(condition)) { \
-      std::printf("%s:%d: failed: %s\n", __FILE__, __LINE__, #condition); \
-      ++failures; \
-    } \
-  } while (0)
-
-template <typename Error = std::invalid_argument, typename Call>
-static bool refused(Call call) {
-  try {
-    call();
-  } catch (const Error&) {
-    return true;
-  }
-  return false;
-}
+#include "check.h"
 
 static std::optional<Placement> interactive(Scheduler& s, std::vector<int32_t> tokens) {
   return s.place({"i", Cls::interactive, std::move(tokens)});
@@ -83,8 +64,7 @@ static void keeps_the_last_slot_for_interactive_requests() {
 
   // Not even for a matching conversation.
   Scheduler matching = holding({5}, {6}, {1, 2, 3});
-  const auto p = background(matching, {1, 2, 3, 4});
-  CHECK(p && p->slot != 2 && p->reuse == 0);
+  CHECK(placed(background(matching, {1, 2, 3, 4}), 0, 0));
 }
 
 static void interactive_takes_the_kept_slot_on_a_tie() {
@@ -98,6 +78,17 @@ static void interactive_takes_the_kept_slot_on_a_tie() {
   // A longer match elsewhere beats the kept slot.
   Scheduler better = holding({1, 2, 3}, {8}, {1, 9});
   CHECK(placed(interactive(better, {1, 2, 3, 4}), 0, 3));
+}
+
+static void takes_the_slot_unused_longest_among_equal_matches() {
+  Scheduler s(3, 8);
+  background(s, {100});
+  background(s, {101});
+  s.finished(1, {1, 2, 8});
+  s.finished(0, {1, 2, 7});
+  CHECK(placed(background(s, {1, 2, 3}), 1, 2));
+  s.finished(1, {1, 2, 3});
+  CHECK(placed(background(s, {1, 2, 4}), 0, 2));
 }
 
 static void takes_the_slot_unused_longest_without_a_match() {
@@ -188,6 +179,19 @@ static void refuses_work_on_a_free_slot() {
   CHECK(placed(interactive(s, {1, 2, 3, 4}), 1, 3));
 }
 
+static void refuses_reading_past_the_text() {
+  Scheduler s(1, 8);
+  interactive(s, {1, 2, 3});
+  s.advanced(0, 1);
+  CHECK(refused<std::logic_error>([&] { s.advanced(0, 3); }));
+  // The refused call changed nothing.
+  CHECK(batch_is(s, {{0, 2}}));
+  s.advanced(0, 2);
+  // Now it is answering, and each new token is one more.
+  CHECK(!refused<std::logic_error>([&] { s.advanced(0, 1); }));
+  CHECK(batch_is(s, {{0, 1}}));
+}
+
 static void a_single_slot_serves_both_classes() {
   Scheduler s(1, 8);
   CHECK(placed(background(s, {1, 2}), 0, 0));
@@ -267,12 +271,14 @@ int main() {
   reuses_the_longest_common_beginning();
   keeps_the_last_slot_for_interactive_requests();
   interactive_takes_the_kept_slot_on_a_tie();
+  takes_the_slot_unused_longest_among_equal_matches();
   takes_the_slot_unused_longest_without_a_match();
   without_a_match_an_interactive_request_leaves_the_kept_conversation();
   a_match_counts_from_a_tenth_of_the_request();
   reuses_a_match_that_did_not_count();
   reads_in_the_order_of_placing_within_a_class();
   refuses_work_on_a_free_slot();
+  refuses_reading_past_the_text();
   a_single_slot_serves_both_classes();
   fills_a_batch_in_order_of_urgency();
   never_puts_more_than_the_batch_in_one_batch();
@@ -280,6 +286,5 @@ int main() {
   rereads_the_whole_text_when_asked();
   finishing_frees_the_slot_and_keeps_the_conversation();
   refuses_caller_errors();
-  if (failures) std::printf("%d checks failed\n", failures);
-  return failures ? 1 : 0;
+  return result();
 }
