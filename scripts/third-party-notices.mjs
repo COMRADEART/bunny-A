@@ -28,6 +28,7 @@ dependency lock (${sbom.components.length} components).
 
 - **Node.js runtime** — MIT, with bundled third-party licences: https://github.com/nodejs/node/blob/main/LICENSE
 - **whisper.cpp / ggml** (\`whisper.dll\`, \`ggml.dll\`, \`ggml-base.dll\`) — MIT: https://github.com/ggml-org/whisper.cpp
+- **llama.cpp / ggml** (built into \`bunny-engine\`, with its copies of nlohmann/json and cpp-httplib) — MIT: https://github.com/ggml-org/llama.cpp
 - **.NET runtime** — MIT: https://github.com/dotnet/runtime/blob/main/LICENSE.TXT
 - **cloudflared** (downloaded on request for remote access, hash-pinned) — Apache-2.0: https://github.com/cloudflare/cloudflared
 

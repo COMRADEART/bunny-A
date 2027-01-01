@@ -84,6 +84,7 @@ const GOAL: readonly Rule[] = [
   // What Ollama says itself is the output of a program too. The two reasons that an owner can do something about are known.
   [/^Ollama returned HTTP ([1-5]\d\d): (?:model requires more system memory|The local model ran out of memory)\b/, "Ollama returned HTTP $1: the model requires more memory than is available."], [/^Ollama returned HTTP ([1-5]\d\d): model ["'][^"']*["'] not found/, "Ollama returned HTTP $1: the model was not found."],
   [/^Ollama returned HTTP ([1-5]\d\d)\b/, "Ollama returned HTTP $1."], "model requires more system memory", "The local model ran out of memory.",
+  "Not enough free memory for this model.", "The model stopped unexpectedly.", "Bunny's engine cannot open this model.", [/^The text has (?:at least )?\d+ tokens, and there is room for (\d{1,8})\./, "The text is longer than the $1 tokens the model has room for."],
   "Symbolic links are not permitted inside SkyDrive", "The internal .skydrive metadata folder cannot be accessed directly.", "Resolved path escaped SkyDrive root.", "Path traversal segments", [/^Upload exceeds (\d{1,12}) byte SkyDrive limit\.$/, "A file is larger than the SkyDrive limit of $1 bytes."],
   [/^Cannot overwrite folder [^]* with a file\.$/, "A folder stands where a file has to be written."], [/^Filename segment "[^]*" contains unsupported characters\.$/, "A file name contains unsupported characters."],
 ];

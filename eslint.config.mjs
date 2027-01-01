@@ -22,6 +22,7 @@ export default tseslint.config(
       "artifacts/bunny-takeover/**",
       "artifacts/branding-before-bunny-a/**",
       "artifacts/checkpoints/**",
+      "native/engine/build/**", // CMake names some of its own files .ts
       "src/routeTree.gen.ts",
       "src/lib/bunny-missions/vendor/acorn.ts", // Licensed, unchanged upstream parser.
     ],

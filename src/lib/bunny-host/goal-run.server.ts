@@ -31,7 +31,7 @@ export type GoalRun = {
   createdAt: number; updatedAt: number; finishedAt: number | null;
 };
 /** Trouble that passes by itself, unlike a model that is not installed. */
-const isOutage = (error: unknown) => /fetch failed|ECONN|socket|terminated|HTTP 5\d\d|system memory|ran out of memory|sent nothing|stopped in the middle/i.test(error instanceof Error ? `${error.message} ${String((error as { cause?: unknown }).cause ?? "")}` : String(error));
+const isOutage = (error: unknown) => /fetch failed|ECONN|socket|terminated|HTTP 5\d\d|system memory|ran out of memory|not enough free memory|sent nothing|stopped in the middle|stopped unexpectedly/i.test(error instanceof Error ? `${error.message} ${String((error as { cause?: unknown }).cause ?? "")}` : String(error));
 /** Ollama's words when a model without tools answers as if it called one, and writes that wrongly too. Waiting changes nothing about it. */
 const isToolCall = (error: unknown) => /invalid \S+ tool call|(?:parse|parsing) tool call/i.test(error instanceof Error ? error.message : String(error));
 export type GoalMessage = { role: "system" | "user" | "assistant"; content: string };

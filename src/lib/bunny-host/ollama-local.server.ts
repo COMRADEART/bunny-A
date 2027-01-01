@@ -1,5 +1,6 @@
 import { isRemoteOllamaTag } from "../orch/exec.server.ts";
-import { ollamaGenerate, ollamaInfo, ollamaShow, onThisMachine, type TokenCount } from "../orch/model-gateway.server.ts";
+import { engineProblem } from "../orch/engine-process.server.ts";
+import { engineContextTokens, ollamaGenerate, ollamaInfo, ollamaShow, onThisMachine, type TokenCount } from "../orch/model-gateway.server.ts";
 import type { InferenceClass } from "../orch/local-inference.ts";
 import { totalmem } from "node:os";
 import { defaultLocalChatModel, isEmbeddingModel } from "./router.ts";
@@ -62,19 +63,30 @@ export async function selectOllamaModel(input: {
 /**
  * The context window to ask for, in tokens: the one a loaded model already has (another size would reload it), otherwise
  * what this computer can hold, never more than the model supports. Ollama's engine for Apple computers ("mlx") reads longer
- * conversations than it was opened for, without loading again. Null when Ollama cannot say.
+ * conversations than it was opened for, without loading again. Bunny's own engine reads what fits in one of its places. Null when
+ * Ollama cannot say.
  */
 export async function localContextTokens(base: string, model: string, signal: AbortSignal): Promise<number | null> {
   const get = async (asked: (signal: AbortSignal) => Promise<Response>) => {
     const response = await asked(AbortSignal.any([signal, AbortSignal.timeout(4_000)]));
     return response.ok ? ((await response.json()) as Record<string, unknown>) : {};
   };
+  const supported = async () => {
+    const info = ((await get((limit) => ollamaShow(base, model, limit))).model_info ?? {}) as Record<string, unknown>;
+    const most = Object.entries(info).find(([key]) => key.endsWith(".context_length"))?.[1];
+    return typeof most === "number" && most > 0 ? most : null;
+  };
+  const place = engineContextTokens(base, model);
+  if (place !== null) {
+    const most = await supported().catch(() => null);
+    signal.throwIfAborted();
+    return Math.min(place, most ?? place);
+  }
   try {
     const loaded = (((await get((limit) => ollamaInfo(base, "/api/ps", limit))).models ?? []) as { name?: string; context_length?: number; runner?: string }[]).find((entry) => entry.name === model || entry.name === `${model}:latest`);
     if (loaded?.context_length && loaded.runner !== "mlx") return loaded.context_length;
-    const info = ((await get((limit) => ollamaShow(base, model, limit))).model_info ?? {}) as Record<string, unknown>;
-    const most = Object.entries(info).find(([key]) => key.endsWith(".context_length"))?.[1];
-    return typeof most === "number" && most > 0 ? Math.min(most, Math.max(loaded?.context_length ?? 0, totalmem() < 24 * 2 ** 30 ? 8_192 : 32_768)) : loaded?.context_length ?? null;
+    const most = await supported();
+    return most ? Math.min(most, Math.max(loaded?.context_length ?? 0, totalmem() < 24 * 2 ** 30 ? 8_192 : 32_768)) : loaded?.context_length ?? null;
   } catch { signal.throwIfAborted(); return null; }
 }
 
@@ -134,6 +146,8 @@ export async function streamLocalChat(input: { base: string; model: string; mess
     if (!response.ok || !response.body) {
       // Ollama says what is wrong, such as too little memory; the number alone helps nobody.
       const said = await response.json().then((value: { error?: unknown }) => value?.error, () => null);
+      const own = typeof said === "string" ? engineProblem(said) : undefined;
+      if (own) throw new Error(own);
       const reason = typeof said === "string" ? localModelProblem(said) ?? said.slice(0, 300) : "";
       throw new Error(`Ollama returned HTTP ${response.status}${reason ? `: ${reason}` : "."}`);
     }
@@ -185,5 +199,7 @@ const OUT_OF_MEMORY = /insufficient memory|out ?of ?memory|requires more system 
 /** What the owner reads when the local model fails. The text of the runner can hold paths, so it is only compared. */
 export function localModelProblem(said: string): string | undefined {
   if (OUT_OF_MEMORY.test(said)) return "The local model ran out of memory. Close other apps that use a lot of memory or another AI model, or choose a smaller model.";
+  const own = engineProblem(said);
+  if (own) return own;
   return NOT_INSTALLED.test(said) ? "This model is not installed in Ollama. Choose another model, or install it first." : undefined;
 }

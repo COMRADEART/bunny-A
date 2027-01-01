@@ -1,9 +1,13 @@
+import { join, resolve } from "node:path";
+import { developmentStateDirectory } from "../bunny-host/state-paths.server.ts";
+import { engineBinary, engineFile, engineTakes } from "./engine-models.server.ts";
+import { EngineProcess, freeMemory, PLACE_TOKENS } from "./engine-process.server.ts";
 import { localInference, type InferenceClass, type Release } from "./local-inference.ts";
 
 /**
  * The only door to Ollama. Every request for its address, its lists and its answers goes through here, so that there is one
  * setting (OLLAMA_HOST), one queue and one count of the tokens. `scripts/import-boundaries.test.mjs` fails when another file
- * talks to Ollama itself. Hosted models have a door of their own, `ma4/transport.server.ts`, behind the cloud approvals.
+ * talks to Ollama itself. Bunny's own engine stands behind the same door, for the models that engineTakes names. Hosted models have a door of their own, `ma4/transport.server.ts`, behind the cloud approvals.
  */
 
 const DEFAULT = "http://127.0.0.1:11434";
@@ -32,7 +36,9 @@ export const ollamaShow = (base: string, model: string, signal: AbortSignal): Pr
 /** Vectors for a search. The model for it is tiny and stays beside the others, so this does not wait either. */
 export const ollamaEmbed = (base: string, model: string, input: string[], signal: AbortSignal): Promise<Response> => fetch(`${base}/api/embed`, post({ model, input }, signal));
 /** Takes a model out of the memory. */
-export const ollamaUnload = async (base: string, model: string): Promise<void> => { await fetch(`${base}/api/generate`, post({ model, keep_alive: 0 }, AbortSignal.timeout(10_000))); };
+export const ollamaUnload = (base: string, model: string): Promise<void> =>
+  onThisMachine(base) && engineTakes(model, {}) ? engine?.unload(model) ?? Promise.resolve() : unloadAtOllama(base, model);
+const unloadAtOllama = async (base: string, model: string): Promise<void> => { await fetch(`${base}/api/generate`, post({ model, keep_alive: 0 }, AbortSignal.timeout(10_000))); };
 
 /** Downloads a model, or goes on with a download that broke off. Ollama reports each part, one line at a time, and stops when the request does. */
 export const ollamaPull = (base: string, model: string, signal: AbortSignal): Promise<Response> => fetch(`${base}/api/pull`, post({ model, stream: true }, signal));
@@ -71,7 +77,7 @@ export function timeLimit(ms: number, shared: () => boolean, expire: () => void)
  */
 const OPEN_FOR = 16_384;
 const same = (name: string | undefined, model: string) => name === model || name === `${model}:latest`;
-type Listed = { models?: { name?: string; details?: { format?: string }; remote_host?: string }[] };
+type Listed = { models?: { name?: string; size?: number; expires_at?: string; details?: { format?: string }; remote_host?: string }[] };
 async function openForSeveral(base: string, model: string, signal: AbortSignal): Promise<void> {
   try {
     const list = async (path: "/api/ps" | "/api/tags") => ((await (await ollamaInfo(base, path, AbortSignal.any([signal, AbortSignal.timeout(2_000)]))).json()) as Listed).models ?? [];
@@ -80,6 +86,41 @@ async function openForSeveral(base: string, model: string, signal: AbortSignal):
     if (found?.details?.format !== "safetensors" || found.remote_host) return;
     await (await fetch(`${base}/api/generate`, post({ model, options: { num_ctx: OPEN_FOR } }, signal))).body?.cancel();
   } catch { /* the request itself opens the model, and says what is wrong */ }
+}
+
+let engine: EngineProcess | null = null;
+const engineProcess = () => engine ??= new EngineProcess({
+  binary: engineBinary(), freeMemory, makeRoom: roomFromOllama,
+  cacheDir: join(resolve(process.env.BUNNY_HOST_DATA_DIRECTORY ?? developmentStateDirectory()), "engine-cache"),
+});
+/** Ends Bunny's own engine, with the Host. */
+export const closeEngine = async (): Promise<void> => { const old = engine; engine = null; await old?.close(); };
+/** The longest conversation the engine reads for this model, in tokens, or would read when it opens it. Null when it is Ollama's. */
+export const engineContextTokens = (base: string, model: string): number | null =>
+  onThisMachine(base) && engineTakes(model, {}) ? engine?.context(model) ?? PLACE_TOKENS : null;
+
+type Use = { base: string; model: string };
+/** Bunny's own requests that Ollama is answering on this computer, and the one that ended last. */
+const atOllama = new Map<Release, Use>();
+let lastAtOllama: (Use & { ended: number }) | null = null;
+/** How long Ollama keeps a model after its last use, and a little time for what Bunny sends beside its requests. */
+const OLLAMA_KEEPS_MS = 5 * 60_000 + 5_000, UNLOAD_MS = 10_000;
+/**
+ * Takes Ollama's model out of the memory when the engine misses so many bytes, but only the one that Bunny used last, and when
+ * nothing speaks for somebody else using it: another Bunny or another app on this computer may work with Ollama too.
+ */
+export async function roomFromOllama(missing: number): Promise<void> {
+  const last = lastAtOllama;
+  if (!last) return;
+  const listed = async () => ((await (await ollamaInfo(last.base, "/api/ps", AbortSignal.timeout(2_000))).json()) as Listed).models?.find((one) => same(one.name, last.model));
+  try {
+    const loaded = await listed();
+    if (atOllama.size || !loaded || (loaded.size ?? 0) < missing) return;
+    // Kept longer than after Bunny's own use: somebody else used it since.
+    if (!(Date.parse(loaded.expires_at ?? "") <= last.ended + OLLAMA_KEEPS_MS)) return;
+    await unloadAtOllama(last.base, last.model);
+    for (const end = Date.now() + UNLOAD_MS; Date.now() < end && await listed();) await new Promise((done) => setTimeout(done, 200));
+  } catch { /* the memory is measured again, and that decides */ }
 }
 
 const PROBE_MS = 2_500, PROBE_AGAIN_MS = 60_000;
@@ -120,24 +161,46 @@ export async function ollamaGenerate(request: Generation): Promise<Response> {
   const { model, options } = request.body as { model?: string; options?: { num_ctx?: number } };
   // Another size could make Ollama load the model again, so only equal ones share it.
   const size = options?.num_ctx ? { num_ctx: options.num_ctx } : {}, here = !!model && onThisMachine(request.base);
-  const key = here ? `${request.base} ${model} ${options?.num_ctx ?? ""}` : "";
+  // The engine does not open a model again for another size.
+  const own = here && engineTakes(model, request.body) ? engineFile(model) : null;
+  const key = own ? `engine ${own.digest}` : here ? `${request.base} ${model} ${options?.num_ctx ?? ""}` : "";
   const turn = localInference.acquire(request.id ?? `model-${++calls}`, request.cls, request.signal, key);
-  if (localInference.wantsRoom(key)) void lookForRoom(key, request.base, model!, size);
+  if (!own && localInference.wantsRoom(key)) void lookForRoom(key, request.base, model!, size);
   const place: Release = await turn;
-  if (localInference.wantsRoom(key)) void lookForRoom(key, request.base, model!, size);
+  if (!own && localInference.wantsRoom(key)) void lookForRoom(key, request.base, model!, size);
   const limit = new AbortController();
   const stop = request.timeoutMs === undefined ? () => undefined : timeLimit(request.timeoutMs, place.shared, () => limit.abort(new DOMException("The model took too long.", "TimeoutError")));
-  const release = () => { stop(); sent.delete(place); place(); };
+  const release = () => {
+    stop(); sent.delete(place);
+    const use = atOllama.get(place);
+    if (use) { atOllama.delete(place); lastAtOllama = { ...use, ended: Date.now() }; }
+    place();
+  };
   try {
     request.started?.(place.shared);
     const signal = AbortSignal.any([request.signal, limit.signal]);
-    if (here) await openForSeveral(request.base, model, signal);
-    sent.set(place, Date.now());
-    const response = await fetch(`${request.base}${request.path}`, post(request.body, signal));
+    const response = own ? await fromEngine(request, model!, key, signal) : await fromOllama(request, here ? model! : null, place, signal);
     if (!response.ok || !response.body) { release(); return response; }
     signal.addEventListener("abort", release, { once: true });
     return new Response(watched(response.body, request.count, () => { signal.removeEventListener("abort", release); release(); }), { status: response.status, statusText: response.statusText, headers: response.headers });
   } catch (error) { release(); throw error; }
+}
+
+async function fromOllama(request: Generation, modelHere: string | null, place: Release, signal: AbortSignal): Promise<Response> {
+  if (modelHere) {
+    atOllama.set(place, { base: request.base, model: modelHere });
+    await openForSeveral(request.base, modelHere, signal);
+  }
+  sent.set(place, Date.now());
+  return fetch(`${request.base}${request.path}`, post(request.body, signal));
+}
+
+function fromEngine(request: Generation, model: string, key: string, signal: AbortSignal): Promise<Response> {
+  return engineProcess().generate({
+    id: request.id ?? "", model, cls: request.cls, kind: request.path === "/api/chat" ? "chat" : "generate", body: request.body, signal,
+    // The number of places is known. The last one is denied before the others are proven, which at once lets background work in.
+    loaded: (slots) => { localInference.deny(key, slots); localInference.prove(key, slots - 1); },
+  });
 }
 
 /** Passes an answer on unchanged, reads the counts in its last line, and says when it is over. */
