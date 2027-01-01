@@ -1,5 +1,8 @@
 // Checks of the lines between the Host and the engine.
+#include "../inbox.h"
 #include "../protocol.h"
+
+#include <malloc/malloc.h>
 
 #include <cstdlib>
 #include <new>
@@ -8,14 +11,19 @@
 
 // Every request for more memory than this fails.
 static size_t most_memory = SIZE_MAX;
+static size_t used_memory = 0;
 
 void* operator new(size_t size) {
   void* const memory = size > most_memory ? nullptr : std::malloc(size ? size : 1);
   if (!memory) throw std::bad_alloc();
+  used_memory += malloc_size(memory);
   return memory;
 }
-void operator delete(void* memory) noexcept { std::free(memory); }
-void operator delete(void* memory, size_t) noexcept { std::free(memory); }
+void operator delete(void* memory) noexcept {
+  used_memory -= memory ? malloc_size(memory) : 0;
+  std::free(memory);
+}
+void operator delete(void* memory, size_t) noexcept { operator delete(memory); }
 
 template <typename T>
 static const T* as(const Command& command) { return std::get_if<T>(&command); }
@@ -152,6 +160,31 @@ static void a_line_never_loses_a_piece_in_the_middle() {
   CHECK(lines == (Lines{std::nullopt, cancel}));
 }
 
+static void a_long_line_does_not_keep_its_memory() {
+  LineSplitter splitter;
+  const std::string line(8 << 20, 'x');
+  const size_t before = used_memory;
+  const auto nothing = [](const std::string&, std::optional<ErrorCode>) {};
+  splitter.add(line.data(), line.size(), nothing);
+  CHECK(used_memory - before >= line.size());
+  splitter.add("\n", 1, nothing);
+  CHECK(used_memory - before < LineSplitter::KEPT);
+}
+
+static void without_any_memory_lines_are_counted() {
+  Inbox inbox;
+  const std::string cancel = R"({"op":"cancel","id":"b"})";
+  most_memory = 0;
+  inbox.put(cancel, std::nullopt);
+  inbox.put("", ErrorCode::no_memory);
+  inbox.put("", ErrorCode::bad_request);
+  most_memory = SIZE_MAX;
+  inbox.put(cancel, std::nullopt);
+  const Inbox::Taken taken = inbox.take(/* wait */ true);
+  CHECK(taken.lost == 3 && taken.commands.size() == 1 && as<CancelCommand>(taken.commands[0]) && !taken.closed);
+  CHECK(inbox.take(/* wait */ false).lost == 0);
+}
+
 int main() {
   reads_every_command();
   names_what_is_wrong();
@@ -161,5 +194,7 @@ int main() {
   writes_valid_lines();
   cuts_input_into_lines();
   a_line_never_loses_a_piece_in_the_middle();
+  a_long_line_does_not_keep_its_memory();
+  without_any_memory_lines_are_counted();
   return result();
 }

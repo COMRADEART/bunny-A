@@ -37,14 +37,19 @@ class Answer {
   Part add(const std::string& piece, llama_token token);
   // A stop word was found; it and what follows are not part of the answer.
   bool stopped() const { return stopped_; }
-  // The rest, with all tool calls. What the model wrote and nobody can read as a call comes as text. Nothing may be added
-  // afterwards.
+  // The rest. Nothing may be added afterwards. Whatever the format of the model is:
+  //  - Every tool call that can be read is in `tool_calls`, once.
+  //  - Text that the parser put nowhere comes as content: a call that was cut, one to an unknown tool, text after the calls.
+  //    Signs of the format alone, like an opened "<think>", are no text.
+  //  - Only a format that wraps all calls in one section may make a good call come once more inside such text, where the rest cannot
+  //    be cut off without knowing the format. answer_test.cpp runs all templates of llama.cpp and lists those; there are none now.
   Part finish();
 
  private:
   Part unsent();
-  // What the model wrote and the message does not hold: these calls, which are no JSON, and what follows the last thing understood.
-  std::string unread_text(const std::vector<size_t>& broken_calls) const;
+  void feed(const common_chat_input& chunk);
+  // What the model wrote and no step of the parser put into the message. `readable`: which of its calls are.
+  std::string unread(const std::vector<bool>& readable) const;
 
   common_chat_session session_;
   std::vector<std::string> stops_;
@@ -54,6 +59,7 @@ class Answer {
   common_chat_input waiting_;  // not yet given to the session: it may begin a stop word
   common_chat_input begin_;    // what the template wrote already; the parser reads it before the answer
   common_chat_input told_;     // everything given to the session
+  std::vector<size_t> fed_;    // its size after each time
   Part held_;                  // without stream: what would have been sent
   std::string content_, thinking_;  // already sent
 };

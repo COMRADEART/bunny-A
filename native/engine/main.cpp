@@ -2,61 +2,21 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-#include <condition_variable>
 #include <csignal>
 #include <cstring>
 #include <iostream>
 #include <memory>
-#include <mutex>
 #include <thread>
 
 #include "build-info.h"
+#include "inbox.h"
 #include "journal.h"
 #include "protocol.h"
 #include "runner.h"
 
-// The commands that were read and not carried out yet.
-class Inbox {
- public:
-  void put(Command command) {
-    {
-      const std::lock_guard<std::mutex> lock(mutex_);
-      commands_.push_back(std::move(command));
-    }
-    changed_.notify_one();
-  }
-
-  void close() {
-    {
-      const std::lock_guard<std::mutex> lock(mutex_);
-      closed_ = true;
-    }
-    changed_.notify_one();
-  }
-
-  struct Taken { std::vector<Command> commands; bool closed; };  // closed: nothing more will come
-  Taken take(bool wait) {
-    std::unique_lock<std::mutex> lock(mutex_);
-    if (wait) changed_.wait(lock, [&] { return closed_ || !commands_.empty(); });
-    Taken taken{std::move(commands_), closed_};
-    commands_.clear();
-    return taken;
-  }
-
- private:
-  std::mutex mutex_;
-  std::condition_variable changed_;
-  std::vector<Command> commands_;
-  bool closed_ = false;
-};
-
 static void read_lines(Inbox& inbox) {
   LineSplitter splitter;
-  const auto take = [&](const std::string& line, std::optional<ErrorCode> dropped) {
-    if (!dropped) inbox.put(parse_command(line));
-    else if (*dropped == ErrorCode::no_memory) inbox.put(BadCommand{std::nullopt, "There is not enough memory for this line.", *dropped});
-    else inbox.put(BadCommand{std::nullopt, "A line may have at most 64 MiB."});
-  };
+  const auto take = [&](const std::string& line, std::optional<ErrorCode> dropped) { inbox.put(line, dropped); };
   std::vector<char> buffer(1 << 16);
   for (;;) {
     const ssize_t size = read(STDIN_FILENO, buffer.data(), buffer.size());
@@ -92,6 +52,7 @@ static int serve() {
   while (listening) {
     const Inbox::Taken taken = inbox->take(/* wait */ !runner.busy());
     for (const Command& command : taken.commands) runner.handle(command);
+    for (size_t i = 0; i < taken.lost; ++i) runner.handle(BadCommand{std::nullopt, "There is not enough memory for this line.", ErrorCode::no_memory});
     if (taken.closed) break;
     runner.step();
   }

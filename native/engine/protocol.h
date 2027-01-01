@@ -89,6 +89,7 @@ std::string to_line(const json& event);
 class LineSplitter {
  public:
   static constexpr size_t MAX_LINE = size_t{64} << 20;
+  static constexpr size_t KEPT = size_t{1} << 20;  // a larger buffer is given back after its line
   explicit LineSplitter(size_t max_line = MAX_LINE) : max_line_(max_line) {}
   // For each line that ends: without its line break, or empty and why it was dropped.
   using Take = std::function<void(const std::string& line, std::optional<ErrorCode> dropped)>;

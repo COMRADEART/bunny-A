@@ -136,7 +136,8 @@ void LineSplitter::add(const char* data, size_t size, const Take& take) {
     if (dropped_) std::string().swap(line_);
     if (!found) break;
     take(line_, dropped_);
-    line_.clear();
+    if (line_.capacity() > KEPT) std::string().swap(line_);
+    else line_.clear();
     dropped_.reset();
     data = found + 1;
   }

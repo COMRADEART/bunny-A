@@ -6,8 +6,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameS
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** The parts of llama.cpp that are built. Its web page, tools and tests stay packed: the repository's own checks would read them. */
-const PARTS = ["CMakeLists.txt", "LICENSE", "licenses", "cmake", "common", "ggml", "include", "src", "vendor"];
+/** The parts of llama.cpp that are built, and the chat templates, for the tests. Its web page, tools and tests stay packed: the repository's own checks would read them. */
+const PARTS = ["CMakeLists.txt", "LICENSE", "licenses", "cmake", "common", "ggml", "include", "src", "vendor", "models/templates"];
 /** The shared Mac has little free memory. */
 const JOBS = 4;
 

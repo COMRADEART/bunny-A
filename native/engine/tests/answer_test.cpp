@@ -1,11 +1,19 @@
 // Checks of templates, options and the reading of answers, with fixed texts and no model.
 #include <unistd.h>
 
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <map>
+#include <set>
+#include <sstream>
+
 #include "../answer.h"
 #include "../journal.h"
 #include "../question.h"
 
 #include "check.h"
+#include "log.h"
 
 // In the manner of Qwen 3: thinking, an effort level, and tool calls as JSON between tags.
 static const char* const TEMPLATE = R"({%- if tools %}
@@ -73,8 +81,8 @@ struct Told {
   bool stopped = false;
 };
 
-static Told tell(Question question, const std::string& text, size_t step = 1) {
-  common_chat_session session = open_session(templates(), nullptr, question);
+static Told tell(Question question, const std::string& text, size_t step = 1, const common_chat_templates* with = templates()) {
+  common_chat_session session = open_session(with, nullptr, question);
   Answer answer(std::move(session), question.stops, question.stream, nullptr);
   Told told;
   const auto take = [&](const Answer::Part& part) {
@@ -229,12 +237,16 @@ static void a_tool_call_that_cannot_be_read_is_shown_as_text() {
            {closed + "\n" + call, broken + "\n", 1},
            {closed + "\n" + cut, broken + "\n" + cut, 0},
            {"It is sunny.", "It is sunny.", 0},
+           {"<think>\n", "", 0},
+           {"<think>", "", 0},
+           {"2 <", "2 <", 0},
+           {"See <tool", "See <tool", 0},
        }) {
     const Told streamed = tell(chat(TOOLS), c.told), whole = tell(chat(",\"stream\":false" + TOOLS), c.told);
     CHECK(streamed.content == c.content && streamed.tool_calls.size() == c.calls);
     CHECK(contains(streamed.thinking, "the weather") == c.thinking && !contains(streamed.thinking, "tool_call"));
     if (streamed.content != c.content) std::printf("  told: %s\n  content: %s\n", c.told.c_str(), streamed.content.c_str());
-    CHECK(whole.parts == 1);
+    CHECK(whole.parts == (c.content.empty() && c.calls == 0 ? 0 : 1));
     CHECK(whole.content == streamed.content && whole.thinking == streamed.thinking && whole.tool_calls == streamed.tool_calls);
   }
 }
@@ -332,6 +344,291 @@ static void refuses_what_it_cannot_do() {
   CHECK(!refused_body(false, R"({"prompt":"x","images":[],"raw":false})"));
 }
 
+// The same for every chat template in the pinned source. What a model would write is taken from the template itself: the message is
+// rendered as one of the past, and the part of it that the parser understands is found by trying.
+class Format {
+ public:
+  Format(const std::string& source) : templates_(common_chat_templates_init(nullptr, source)), question_(question("")), session_(open(question_)) {}
+
+  // What the model writes to say `message`, whose last word is `last`. Empty: not found.
+  std::string written(const json& message, const std::string& last, const std::function<bool(const common_chat_msg&)>& right) const {
+    const std::string after = render(message);
+    const size_t from = begin_of_answer(after);
+    const size_t anchor = after.rfind(last);
+    if (anchor == std::string::npos || anchor < from) return "";
+    // The prompt may have begun a thought that the message of the past does not have.
+    std::vector<std::string> begins = {""};
+    for (const std::string& end : session_.thinking_end_tags()) for (const char* blank : {"", "\n", "\n\n"}) begins.push_back(end + blank);
+    for (const std::string& begin : begins) {
+      for (size_t start = from > 40 ? from - 40 : 0; start <= anchor; ++start) {
+        if (!parse(begin + after.substr(start, anchor - start), true, [](const common_chat_msg& m) { return !m.empty(); }) && start != anchor) continue;
+        for (size_t end = anchor + last.size(); end <= std::min(after.size(), anchor + last.size() + 120); ++end) {
+          const std::string text = begin + after.substr(start, end - start);
+          if (!parse(text, false, right)) continue;
+          // Up to the end of what belongs to it: one more character must not be understood as something else.
+          std::string longest = text;
+          for (size_t more = end + 1; more <= std::min(after.size(), end + 60); ++more) {
+            const std::string longer = begin + after.substr(start, more - start);
+            if (parse(longer, false, right) && complete(longer)) longest = longer;
+          }
+          if (complete(longest)) return before_stop(longest);
+        }
+      }
+    }
+    return "";
+  }
+
+  // `text` with one of these added at the first place where the parser takes it. For templates that leave thoughts of the past out.
+  std::string with(const std::string& text, const std::vector<std::string>& additions, const std::function<bool(const common_chat_msg&)>& right) const {
+    for (const std::string& addition : additions) {
+      for (size_t at = 0; at < text.size(); ++at) {
+        const std::string longer = text.substr(0, at) + addition + text.substr(at);
+        if (parse(longer, false, right) && complete(longer)) return longer;
+      }
+    }
+    return "";
+  }
+
+  // What the template writes for it up to a little behind `last`.
+  std::string raw(const json& message, const std::string& last) const {
+    const std::string after = render(message);
+    const size_t from = begin_of_answer(after);
+    return after.substr(from, after.rfind(last) + last.size() + 2 - from);
+  }
+  // How a thought is written. The prompt may have begun it.
+  std::string thought_start() const { return contains(session_.generation_prompt(), trim(session_.thinking_start_tag())) ? "" : session_.thinking_start_tag(); }
+  std::vector<std::string> thoughts(const std::string& text) const {
+    std::vector<std::string> all = {text};
+    for (const std::string& end : session_.thinking_end_tags()) all.push_back(session_.thinking_start_tag() + text + end);
+    return all;
+  }
+  // The message as one of the past, with what is before it. Empty: the template refuses it.
+  std::string render(const json& message) const {
+    json messages = json::array({{{"role", "user"}, {"content", "Hi"}}});
+    if (!message.is_null()) messages.push_back(message);
+    Question question = read_question(true, json::parse("{\"messages\":" + messages.dump() + TOOLS + "}"));
+    question.inputs.add_generation_prompt = false;
+    try {
+      return open(question).prompt().str();
+    } catch (const std::exception&) {
+      return "";
+    }
+  }
+
+  Told tell(const std::string& text, bool stream) const { return ::tell(question(stream ? "" : ",\"stream\":false"), text, 1, templates_.get()); }
+  const common_chat_session& session() const { return session_; }
+
+ private:
+  std::string before_stop(std::string text) const {
+    for (const std::string& stop : question_.stops) text = text.substr(0, text.find(stop));
+    return text;
+  }
+  static Question question(const std::string& fields) { return chat(fields + TOOLS); }
+  common_chat_session open(Question& question) const { return open_session(templates_.get(), nullptr, question); }
+
+  static std::string trim(const std::string& text) {
+    const size_t first = text.find_first_not_of(" \n");
+    return first == std::string::npos ? "" : text.substr(first, text.find_last_not_of(" \n") + 1 - first);
+  }
+  size_t begin_of_answer(const std::string& rendered) const {
+    const std::string before = render(nullptr);
+    size_t from = 0;
+    while (from < std::min(before.size(), rendered.size()) && before[from] == rendered[from]) ++from;
+    return from;
+  }
+  bool parse(const std::string& text, bool partial, const std::function<bool(const common_chat_msg&)>& right) const {
+    common_chat_parser_params params;
+    params.format = session_.format();
+    params.generation_prompt = common_chat_input(session_.generation_prompt());
+    try {
+      return right(common_chat_peg_parse(session_.parser(), common_chat_input(text), partial, params));
+    } catch (const std::exception&) {
+      return false;
+    }
+  }
+  // Nothing is missing at the end, and nothing is left over.
+  bool complete(const std::string& text) const {
+    common_peg_parse_context context(session_.generation_prompt() + text);
+    const auto result = session_.parser().parse(context);
+    return result.end == context.input.size();
+  }
+
+  common_chat_templates_ptr templates_;
+  Question question_;
+  common_chat_session session_;
+};
+
+static json weather(const std::string& city) { return {{"id", "abcdefgh" + city.substr(0, 1)}, {"function", {{"name", "weather"}, {"arguments", {{"city", city}}}}}}; }
+
+// Templates that a case cannot be made for, and why. A new name, or one that is gone, is an error: then look at it.
+using Names = std::set<std::string>;
+static const std::map<std::string, Names> NOT_TESTED = {
+    {"llama.cpp makes no parser for it",
+     {"MiniMaxAI-MiniMax-Music3-tts", "Zyphra-ZONOS3-Mini-tts", "hexgrad-Kokoro-82M-tts", "n4ze3m-tiny-voca-tts"}},
+    {"no plain text found",
+     {"Apriel-1.6-15b-Thinker-fixed", "gradium-Phonon-tts"}},
+    {"no text before a call found",
+     {"Cohere2MoE", "CohereForAI-c4ai-command-r-plus-tool_use", "CohereForAI-c4ai-command-r7b-12-2024-tool_use",
+      "llm-jp-llm-jp-4.1-8b-thinking", "meetkai-functionary-medium-v3.2", "muse-glimmer", "openai-gpt-oss-120b"}},
+    {"no thought before a call found",
+     {"Apertus-8B-Instruct", "CohereForAI-c4ai-command-r-plus-tool_use", "GigaChat3-10B-A1.8B", "GigaChat3.1-10B-A1.8B",
+      "MiMo-VL", "MiniMax-M1", "Mistral-Small-3.2-24B-Instruct-2506", "NousResearch-Hermes-2-Pro-Llama-3-8B-tool_use",
+      "NousResearch-Hermes-3-Llama-3.1-8B-tool_use", "Qwen-Qwen2.5-7B-Instruct", "Qwen3-Coder",
+      "fireworks-ai-llama-3-firefunction-v2", "ibm-granite-granite-4.0", "ibm-granite-granite-4.1",
+      "meetkai-functionary-medium-v3.1", "meetkai-functionary-medium-v3.2", "meta-llama-Llama-3.1-8B-Instruct",
+      "meta-llama-Llama-3.2-3B-Instruct", "meta-llama-Llama-3.3-70B-Instruct", "mistralai-Mistral-Nemo-Instruct-2407",
+      "tencent-Hy3", "unsloth-Apriel-1.5"}},
+    {"no two calls in one answer",
+     {"GigaChat3-10B-A1.8B", "GigaChat3.1-10B-A1.8B", "MiniMax-M1", "MiniMax-M2", "meetkai-functionary-medium-v3.2",
+      "meta-llama-Llama-3.1-8B-Instruct", "meta-llama-Llama-3.2-3B-Instruct", "meta-llama-Llama-3.3-70B-Instruct",
+      "openai-gpt-oss-120b"}},
+    {"the parser does not take the call that the template writes",
+     {"Apriel-1.6-15b-Thinker-fixed", "upstage-Solar-Open-100B"}},
+    {"the template writes no calls",
+     {"HuggingFaceTB-SmolLM3-3B", "LFM2-8B-A1B", "LFM2.5-Instruct", "LGAI-EXAONE-EXAONE-Deep-32B", "Qwen3-ASR",
+      "deepseek-ai-DeepSeek-R1-Distill-Llama-8B", "google-gemma-2-2b-it", "google-translategemma-4b-it",
+      "gradium-Phonon-tts", "ibm-granite-granite-3.3-2B-Instruct", "llama-cpp-rwkv-world", "microsoft-Phi-3.5-mini-instruct"}},
+    {"thoughts are not told apart from the text",
+     {"Apertus-8B-Instruct", "CohereForAI-c4ai-command-r-plus-tool_use", "GigaChat3-10B-A1.8B", "GigaChat3.1-10B-A1.8B",
+      "LFM2-8B-A1B", "LFM2.5-Instruct", "MiMo-VL", "MiniMax-M1", "Mistral-Small-3.2-24B-Instruct-2506",
+      "NousResearch-Hermes-2-Pro-Llama-3-8B-tool_use", "NousResearch-Hermes-3-Llama-3.1-8B-tool_use",
+      "Qwen-Qwen2.5-7B-Instruct", "Qwen3-Coder", "fireworks-ai-llama-3-firefunction-v2", "google-gemma-2-2b-it",
+      "google-translategemma-4b-it", "gradium-Phonon-tts", "ibm-granite-granite-4.0", "ibm-granite-granite-4.1",
+      "meetkai-functionary-medium-v3.1", "meetkai-functionary-medium-v3.2", "meta-llama-Llama-3.1-8B-Instruct",
+      "meta-llama-Llama-3.2-3B-Instruct", "meta-llama-Llama-3.3-70B-Instruct", "microsoft-Phi-3.5-mini-instruct",
+      "mistralai-Mistral-Nemo-Instruct-2407", "muse-glimmer", "muse-glimmer-1.5", "muse-spark", "tencent-Hy3",
+      "thinkingmachines-Inkling-2-Small", "unsloth-Apriel-1.5", "upstage-Solar-Open-100B"}},
+};
+// Good calls that come once more inside raw text. Allowed only where the format wraps all calls in one section and the rest cannot
+// be cut off without knowing that format.
+static const Names REPEATED = {};
+
+static void no_format_loses_a_word_or_a_call() {
+  std::map<std::string, Names> not_tested;
+  std::map<std::string, int> tested, wrong;
+  Names repeated;
+  const auto trimmed = [](const std::string& text) {
+    const size_t first = text.find_first_not_of(" \n");
+    return first == std::string::npos ? "" : text.substr(first, text.find_last_not_of(" \n") + 1 - first);
+  };
+  // What a message must be: the cities of its calls, its content and its thought.
+  const auto says = [&](const std::vector<std::string>& calls, const std::string& content, const std::string& thought) {
+    return [=](const common_chat_msg& m) {
+      std::vector<std::string> found;
+      for (const auto& call : m.tool_calls) {
+        const json arguments = json::parse(call.arguments, nullptr, false);
+        found.push_back(call.name == "weather" && arguments.is_object() ? arguments.value("city", "") : "");
+      }
+      return found == calls && trimmed(m.content) == content && trimmed(m.reasoning_content) == thought;
+    };
+  };
+
+  for (const auto& file : std::filesystem::directory_iterator(TEMPLATES)) {
+    if (file.path().extension() != ".jinja") continue;
+    const std::string name = file.path().stem().string();
+    std::stringstream source;
+    source << std::ifstream(file.path()).rdbuf();
+    std::optional<Format> format;
+    try {
+      format.emplace(source.str());
+    } catch (const std::exception&) {
+      not_tested["llama.cpp makes no parser for it"].insert(name);
+      continue;
+    }
+
+    // `calls`: exactly these. `words`: all of them are in the content.
+    const auto check = [&](const std::string& test, const std::string& text, const std::vector<std::string>& calls, const std::vector<std::string>& words) {
+      const Told streamed = format->tell(text, true), whole = format->tell(text, false);
+      std::vector<std::string> cities;
+      for (const json& call : streamed.tool_calls) {
+        // Some formats take any name. Then the call to an unknown tool is a call, and the Host decides.
+        if (test == "unknown tool" && call["function"]["name"] == "wether") continue;
+        cities.push_back(call["function"]["arguments"].value("city", ""));
+      }
+      bool good = cities == calls && (!words.empty() || trimmed(streamed.content).empty());
+      const std::string shown = streamed.content + (test == "unknown tool" ? streamed.tool_calls.dump() : "");
+      for (const std::string& word : words) good = good && contains(shown, word);
+      good = good && whole.content == streamed.content && whole.thinking == streamed.thinking && whole.tool_calls == streamed.tool_calls;
+      for (const std::string& city : calls) if (contains(streamed.content, city)) repeated.insert(name);
+      ++tested[test];
+      if (good) return;
+      ++wrong[test];
+      std::printf("%s, %s\n  told    %s\n  content %s\n  whole   %s\n  calls   %s\n", name.c_str(), test.c_str(), json(text).dump().c_str(), json(streamed.content).dump().c_str(),
+                  json(whole.content).dump().c_str(), streamed.tool_calls.dump().c_str());
+    };
+    const auto find = [&](json message, const std::string& last, const std::function<bool(const common_chat_msg&)>& right) {
+      message["role"] = "assistant";
+      if (!message.contains("content")) message["content"] = "";
+      return format->written(message, last, right);
+    };
+    const auto until = [](const std::string& text, const std::string& word) { return text.substr(0, text.rfind(word) + 2); };
+
+    const std::string start = format->thought_start();
+    if (contains(format->tell(start + "Hm so", true).thinking, "Hm so")) check("start of a thought", start + "\n", {}, {});
+    else not_tested["thoughts are not told apart from the text"].insert(name);
+
+    const std::string plain = find({{"content", "It is sunny"}}, "sunny", says({}, "It is sunny", ""));
+    if (plain.empty()) not_tested["no plain text found"].insert(name);
+    else check("plain text", plain, {}, {"It is sunny"});
+
+    const json one_call = {{"role", "assistant"}, {"content", ""}, {"tool_calls", {weather("Oslo")}}};
+    if (!contains(format->render(one_call), "Oslo")) {
+      not_tested["the template writes no calls"].insert(name);
+      continue;
+    }
+    // As the template writes it, understood or not.
+    const std::string raw = format->raw(one_call, "Oslo");
+    const Told any = format->tell(raw, true), any_whole = format->tell(raw, false);
+    ++tested["call as it is written"];
+    if (!contains(any.content + any.thinking + any.tool_calls.dump(), "Oslo") || any.content != any_whole.content || any.tool_calls != any_whole.tool_calls) {
+      ++wrong["call as it is written"];
+      std::printf("%s loses %s\n", name.c_str(), json(raw).dump().c_str());
+    }
+
+    const std::string one = find(one_call, "Oslo", says({"Oslo"}, "", ""));
+    if (one.empty()) {
+      not_tested["the parser does not take the call that the template writes"].insert(name);
+      continue;
+    }
+    check("one good call", one, {"Oslo"}, {});
+    check("good call, text", one + "\nIt is sunny.", {"Oslo"}, {"It is sunny."});
+    std::string unknown = one;
+    for (size_t at = 0; (at = unknown.find("weather", at)) != std::string::npos;) unknown.replace(at, 7, "wether");
+    check("unknown tool", unknown, {}, {"wether", "Oslo"});
+
+    const std::string two = find({{"tool_calls", {weather("Oslo"), weather("Rome")}}}, "Rome", says({"Oslo", "Rome"}, "", ""));
+    if (two.empty()) {
+      not_tested["no two calls in one answer"].insert(name);
+    } else {
+      check("two good calls", two, {"Oslo", "Rome"}, {});
+      check("good call, cut call", until(two, "Rome"), {"Oslo"}, {"Ro"});
+      check("good call, cut name", two.substr(0, two.rfind("weather") + 4), {"Oslo"}, {"weat"});
+    }
+
+    std::string after_text = find({{"content", "Let me look"}, {"tool_calls", {weather("Oslo")}}}, "Oslo", says({"Oslo"}, "Let me look", ""));
+    if (after_text.empty()) after_text = format->with(one, {"Let me look", "Let me look\n"}, says({"Oslo"}, "Let me look", ""));
+    if (after_text.empty()) not_tested["no text before a call found"].insert(name);
+    else check("text, cut call", until(after_text, "Oslo"), {}, {"Let me look", "Os"});
+
+    std::string after_thought = find({{"thinking", "Hm so"}, {"tool_calls", {weather("Oslo")}}}, "Oslo", says({"Oslo"}, "", "Hm so"));
+    if (after_thought.empty()) after_thought = format->with(one, format->thoughts("Hm so"), says({"Oslo"}, "", "Hm so"));
+    if (after_thought.empty()) not_tested["no thought before a call found"].insert(name);
+    else check("thought, cut call", until(after_thought, "Oslo"), {}, {"Os"});
+  }
+
+  for (const auto& [test, count] : tested) std::printf("%-22s %d templates, %d wrong\n", test.c_str(), count, wrong[test]);
+  CHECK(tested["plain text"] > 80 && tested["one good call"] > 70);
+  for (const auto& [test, count] : wrong) CHECK(count == 0);
+  CHECK(repeated == REPEATED);
+  CHECK(not_tested == NOT_TESTED);
+  if (not_tested == NOT_TESTED) return;
+  for (const auto& [why, names] : not_tested) {
+    std::printf("    {\"%s\",\n     {", why.c_str());
+    for (const std::string& name : names) std::printf("\"%s\", ", name.c_str());
+    std::printf("}},\n");
+  }
+}
+
 // The tiny model's template has no tools, so that what llama.cpp prints about their patterns is checked here.
 static void the_log_holds_only_what_is_written_to_it() {
   std::fflush(stdout);
@@ -364,6 +661,7 @@ static void the_log_holds_only_what_is_written_to_it() {
 }
 
 int main() {
+  common_log_set_verbosity_thold(-1);  // as the program does; a parser says a lot about texts it does not take
   only_whole_characters_come_out();
   umlauts_and_emoji_survive_the_stream();
   stop_words_end_the_answer();
@@ -380,6 +678,7 @@ int main() {
   a_prompt_is_one_user_message();
   options_are_those_of_ollama();
   refuses_what_it_cannot_do();
+  no_format_loses_a_word_or_a_call();
   the_log_holds_only_what_is_written_to_it();
   return result();
 }

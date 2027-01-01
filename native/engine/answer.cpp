@@ -1,6 +1,7 @@
 #include "answer.h"
 
 #include <algorithm>
+#include <tuple>
 
 #include "chat-peg-parser.h"
 
@@ -88,12 +89,7 @@ Answer::Part Answer::add(const std::string& piece, llama_token token) {
 
   const common_chat_input chunk = waiting_.substr(0, ready);
   waiting_ = waiting_.substr(ready);
-  told_.append(chunk);
-  try {
-    session_.feed(chunk);
-  } catch (const std::exception&) {
-    // Not understood yet; the next token may change that, and finish() has the last word.
-  }
+  feed(chunk);
   Part part = unsent();
   if (stream_) return part;
   held_.content += part.content;
@@ -102,63 +98,102 @@ Answer::Part Answer::add(const std::string& piece, llama_token token) {
 }
 
 Answer::Part Answer::finish() {
-  told_.append(waiting_);
-  // First as an unfinished text: if the whole cannot be read, because it was cut, this much can.
-  try {
-    session_.feed(waiting_);
-  } catch (const std::exception&) {
-  }
-  bool unread = false;  // a part of the text is in no field of the message
+  feed(waiting_);
   try {
     session_.finish();
   } catch (const std::exception&) {
-    unread = true;
+    // What was understood before stays in the message, and unread() finds the rest.
   }
-  const Part rest = unsent();
+  const Part last = unsent();
   Part part = std::move(held_);
-  part.content += rest.content;
-  part.thinking += rest.thinking;
-  const common_chat_msg& message = session_.msg();
-  std::vector<size_t> broken_calls;
-  for (size_t i = 0; i < message.tool_calls.size(); ++i) {
-    const common_chat_tool_call& call = message.tool_calls[i];
+  part.content += last.content;
+  part.thinking += last.thinking;
+  std::vector<bool> readable;
+  for (const common_chat_tool_call& call : session_.msg().tool_calls) {
     json arguments = json::parse(call.arguments.empty() ? "{}" : call.arguments, nullptr, false);
-    if (!arguments.is_object()) {  // for example because the answer ended in the middle of this call
-      broken_calls.push_back(i);
-      continue;
-    }
+    readable.push_back(arguments.is_object());
+    if (!readable.back()) continue;  // for example because the answer ended in the middle of this call
     json entry = json::object();
     if (!call.id.empty()) entry["id"] = call.id;
     entry["function"] = {{"name", call.name}, {"arguments", std::move(arguments)}};
     part.tool_calls.push_back(std::move(entry));
   }
-  // A text that the parser of this template does not understand at all is shown as it is.
-  if (message.empty() && content_.empty() && thinking_.empty()) part.content = told_.text;
-  else if (unread || !broken_calls.empty()) part.content += unread_text(broken_calls);
+  part.content += unread(readable);
   return part;
 }
 
-std::string Answer::unread_text(const std::vector<size_t>& broken_calls) const {
+void Answer::feed(const common_chat_input& chunk) {
+  told_.append(chunk);
+  fed_.push_back(told_.size());
+  try {
+    session_.feed(chunk);
+  } catch (const std::exception&) {
+    // Not understood yet; the next token may change that, and finish() has the last word.
+  }
+}
+
+std::string Answer::unread(const std::vector<bool>& readable) const {
   const common_peg_arena& parser = session_.parser();
   if (parser.empty()) return "";  // then every text is content
   common_chat_input input = begin_;
   input.append(told_);
-  // Strict, unlike the session: an unfinished call is an error, and the result says where the last finished thing ends.
-  common_peg_parse_context all(input.text, input.tokens);
-  const common_peg_parse_result result = parser.parse(all);
-  const size_t end = result.fail() ? std::clamp(result.end, begin_.size(), input.size()) : input.size();
+  const auto parse = [&](size_t size, common_peg_parse_flags flags) {
+    const common_chat_input part = input.substr(0, size);
+    common_peg_parse_context context(part.text, part.tokens, flags);
+    common_peg_parse_result result = parser.parse(context);
+    return std::make_pair(std::move(result), std::move(context.ast));
+  };
 
-  std::string unread;
-  if (!broken_calls.empty()) {
-    const common_chat_input understood = input.substr(0, end);
-    common_peg_parse_context again(understood.text, understood.tokens);
-    size_t call = 0;
-    again.ast.visit(parser.parse(again), [&](const common_peg_ast_node& node) {
-      if (node.tag != common_chat_peg_builder::TOOL) return;
-      if (std::count(broken_calls.begin(), broken_calls.end(), call++)) unread += std::string(node.text) + "\n";
+  // The longest beginning that the parser takes: the message of the session comes from it.
+  size_t size = input.size();
+  auto [result, nodes] = parse(size, COMMON_PEG_PARSE_FLAG_LENIENT | COMMON_PEG_PARSE_FLAG_COMPLETE);
+  if (result.fail()) {
+    const auto bad = std::partition_point(fed_.begin(), fed_.end(), [&](size_t fed) {
+      return !parse(begin_.size() + fed, COMMON_PEG_PARSE_FLAG_LENIENT).first.fail();
     });
+    size = begin_.size() + (bad == fed_.begin() ? 0 : *(bad - 1));
+    std::tie(result, nodes) = parse(size, COMMON_PEG_PARSE_FLAG_LENIENT);
   }
-  return unread + input.text.substr(end);
+
+  // The calls, in the order of the message. Some formats mark each of them as a whole, some only its parts, and some do both.
+  struct Call { size_t start, end; bool whole, finished; };
+  std::vector<Call> calls;
+  size_t told = begin_.size();  // the end of the last thing that is in the message
+  nodes.visit(result, [&](const common_peg_ast_node& node) {
+    using Tags = common_chat_peg_builder;
+    if (node.tag == Tags::CONTENT || node.tag == Tags::REASONING) told = std::max(told, node.end);
+    else if (node.tag == Tags::TOOL) calls.push_back({node.start, node.end, true, !node.is_partial});
+    else if (node.tag == Tags::TOOL_OPEN && !(calls.size() && calls.back().whole && node.start < calls.back().end)) calls.push_back({node.start, node.end, false, false});
+    else if (calls.size() && !calls.back().whole && node.tag.compare(0, 5, "tool-") == 0) {
+      calls.back().end = std::max(calls.back().end, node.end);
+      calls.back().finished = node.tag == Tags::TOOL_CLOSE && !node.is_partial;
+    }
+  });
+  std::string broken;         // calls that are finished and yet cannot be read
+  size_t cut = input.size();  // where a call begins whose end is missing
+  for (size_t i = 0; i < calls.size(); ++i) {
+    const bool read = i < readable.size() && readable[i];
+    if (!read && !calls[i].finished) {
+      cut = calls[i].start;
+      break;
+    }
+    if (!read) broken += input.text.substr(calls[i].start, calls[i].end - calls[i].start) + "\n";
+    told = std::max(told, calls[i].end);
+  }
+  // Strictly read, what is unfinished is an error, and the result says where the last finished thing ends, its signs included.
+  const size_t finished = result.success() ? result.end : parse(input.size(), COMMON_PEG_PARSE_FLAG_NONE).first.end;
+  told = std::max(told, std::min(finished, cut));
+  const size_t from = input.text.find_first_not_of(" \n\r\t", told);
+  if (from == std::string::npos) return broken;
+  const std::string rest = input.text.substr(from);
+  // A sign around the thoughts, whole or cut, says nothing.
+  const auto is_sign = [&](const std::string& tag) {
+    const size_t first = tag.find_first_not_of(" \n\r\t"), last = rest.find_last_not_of(" \n\r\t");
+    return first != std::string::npos && tag.compare(first, last + 1, rest, 0, last + 1) == 0;
+  };
+  const auto& ends = session_.thinking_end_tags();
+  if (is_sign(session_.thinking_start_tag()) || std::any_of(ends.begin(), ends.end(), is_sign)) return broken;
+  return broken + rest;
 }
 
 Answer::Part Answer::unsent() {

@@ -45,6 +45,7 @@ if(BUNNY_ENGINE_TESTS)
     target_compile_options(${name}-test PRIVATE -Wall -Wextra)
     target_link_libraries(${name}-test PRIVATE engine-core)
   endforeach()
+  target_compile_definitions(answer-test PRIVATE TEMPLATES="${LLAMA_SOURCE_DIR}/models/templates")
   # runner-test needs the tiny model; engine.test.mjs checks that file and then runs it.
   foreach(name scheduler protocol answer)
     add_test(NAME ${name} COMMAND ${name}-test)
