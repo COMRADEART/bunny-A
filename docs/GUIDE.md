@@ -346,7 +346,7 @@ Measured on an Apple M6 with 32 GB. Test your own with `/models`.
 | Long texts | `qwen3:30b-a3b` | about 46 tokens a second |
 | Search in your memory | `nomic-embed-text` | never offered for chat |
 
-A local model may take its time: an answer stops only after 2 minutes in which the model sends nothing, or after 15 minutes in all. Bunny runs one local answer at a time, and waiting for the one before counts as well: a second question may stop after 2 minutes and has to be sent again.
+A local model may take its time: an answer stops only after 2 minutes in which the model sends nothing, or after 15 minutes in all. Bunny runs background work on a local model one answer at a time, or up to three at once when Ollama has room for them, and keeps a place free for your chat. Two questions of your own may still wait for each other, and that counts as well: a second question may stop after 2 minutes and has to be sent again.
 
 --- | :--- | :--- |
 | **Daily Chat, Code & Live Skydive Vision** | **`qwen3.5:9b`** (default) | ~0.5–2 s chat · ~3.8 s vision |

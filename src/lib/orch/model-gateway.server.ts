@@ -1,4 +1,4 @@
-import { localInference, type InferenceClass } from "./local-inference.ts";
+import { localInference, type InferenceClass, type Release } from "./local-inference.ts";
 
 /**
  * The only door to Ollama. Every request for its address, its lists and its answers goes through here, so that there is one
@@ -43,30 +43,96 @@ export interface Generation {
   base: string;
   path: "/api/chat" | "/api/generate";
   body: object;
-  /** "interactive" when the owner waits for it now. It never waits for "background" work, which goes one at a time. */
+  /** "interactive" when the owner waits for it now. It never waits for "background" work. */
   cls: InferenceClass;
   signal: AbortSignal;
-  /** Counted from the moment it is this request's turn: waiting for other work is not the model being slow. */
+  /** Counted from the moment it is this request's turn, and once more when it shared the model: other work is not the model being slow. */
   timeoutMs?: number;
   /** Told what Ollama itself reported at the end of an answer. Null only where the caller keeps the whole receipt. */
   count: TokenCount | null;
   id?: string;
-  /** It is this request's turn. */
-  started?: () => void;
+  /** It is this request's turn. `shared` says later whether other work ran beside it. */
+  started?: (shared: () => boolean) => void;
 }
 
 let calls = 0;
 const KEPT = 64 * 1024;
+
+/** Calls `expire` after `ms`, or after twice that when the request shared the model with others. Returns what stops the clock. */
+export function timeLimit(ms: number, shared: () => boolean, expire: () => void): () => void {
+  let timer = setTimeout(() => { if (shared()) timer = setTimeout(expire, ms).unref(); else expire(); }, ms).unref();
+  return () => clearTimeout(timer);
+}
+
+/**
+ * Ollama's engine for Apple computers divides the memory when it opens a model: the longer the conversations it is opened
+ * for, the fewer it answers at once, and only one when nothing is said. This size leaves room for several and is no limit:
+ * a longer conversation is still read whole.
+ */
+const OPEN_FOR = 16_384;
+const same = (name: string | undefined, model: string) => name === model || name === `${model}:latest`;
+type Listed = { models?: { name?: string; details?: { format?: string }; remote_host?: string }[] };
+async function openForSeveral(base: string, model: string, signal: AbortSignal): Promise<void> {
+  try {
+    const list = async (path: "/api/ps" | "/api/tags") => ((await (await ollamaInfo(base, path, AbortSignal.any([signal, AbortSignal.timeout(2_000)]))).json()) as Listed).models ?? [];
+    if ((await list("/api/ps")).some((one) => same(one.name, model))) return;
+    const found = (await list("/api/tags")).find((one) => same(one.name, model));
+    if (found?.details?.format !== "safetensors" || found.remote_host) return;
+    await (await fetch(`${base}/api/generate`, post({ model, options: { num_ctx: OPEN_FOR } }, signal))).body?.cancel();
+  } catch { /* the request itself opens the model, and says what is wrong */ }
+}
+
+const PROBE_MS = 2_500, PROBE_AGAIN_MS = 60_000;
+const looking = new Set<string>(), noRoom = new Map<string, number>();
+/** When each running request was sent. Ollama answers in the order of arrival, so only what arrived before the question fills a place. */
+const sent = new Map<Release, number>(), ARRIVED_MS = 150;
+/**
+ * Finds out whether Ollama has a free place beside the running work, by asking for a single word: Ollama does not tell the
+ * number, and it changes with the memory. Without a free place that question only waits, and is taken back.
+ */
+async function lookForRoom(key: string, base: string, model: string, options: object): Promise<void> {
+  if (looking.has(key)) return;
+  looking.add(key);
+  try {
+    while (localInference.wantsRoom(key) && (noRoom.get(key) ?? 0) <= Date.now()) {
+      const running = localInference.stats().running, admitted = localInference.admitted();
+      let free = false;
+      try {
+        if ([...sent.values()].filter((at) => at <= Date.now() - ARRIVED_MS).length < running) { await new Promise((done) => setTimeout(done, 50).unref()); continue; }
+        // Only a loaded model is asked: the first request may still be opening it.
+        const loaded = ((await (await ollamaInfo(base, "/api/ps", AbortSignal.timeout(PROBE_MS))).json()) as Listed).models?.some((one) => same(one.name, model));
+        if (!loaded) { await new Promise((done) => setTimeout(done, 500).unref()); continue; }
+        const answer = await fetch(`${base}/api/generate`, post({ model, prompt: "Hi", stream: false, think: false, options: { ...options, num_predict: 1 } }, AbortSignal.timeout(PROBE_MS)));
+        free = answer.ok; await answer.arrayBuffer();
+      } catch { free = false; }
+      // It proves something only when the same work ran from its beginning to its end.
+      if (localInference.stats().running !== running || localInference.admitted() !== admitted) continue;
+      if (free) localInference.prove(key, running); else { localInference.deny(key, running); noRoom.set(key, Date.now() + PROBE_AGAIN_MS); }
+    }
+  } finally { looking.delete(key); }
+}
 
 /**
  * One answer of a local model, as Ollama sends it. The place in the queue is given back when the answer was read to its end,
  * was left, or failed.
  */
 export async function ollamaGenerate(request: Generation): Promise<Response> {
-  const release = await localInference.acquire(request.id ?? `model-${++calls}`, request.cls, request.signal);
+  const { model, options } = request.body as { model?: string; options?: { num_ctx?: number } };
+  // Another size could make Ollama load the model again, so only equal ones share it.
+  const size = options?.num_ctx ? { num_ctx: options.num_ctx } : {}, here = !!model && onThisMachine(request.base);
+  const key = here ? `${request.base} ${model} ${options?.num_ctx ?? ""}` : "";
+  const turn = localInference.acquire(request.id ?? `model-${++calls}`, request.cls, request.signal, key);
+  if (localInference.wantsRoom(key)) void lookForRoom(key, request.base, model!, size);
+  const place: Release = await turn;
+  if (localInference.wantsRoom(key)) void lookForRoom(key, request.base, model!, size);
+  const limit = new AbortController();
+  const stop = request.timeoutMs === undefined ? () => undefined : timeLimit(request.timeoutMs, place.shared, () => limit.abort(new DOMException("The model took too long.", "TimeoutError")));
+  const release = () => { stop(); sent.delete(place); place(); };
   try {
-    request.started?.();
-    const signal = request.timeoutMs === undefined ? request.signal : AbortSignal.any([request.signal, AbortSignal.timeout(request.timeoutMs)]);
+    request.started?.(place.shared);
+    const signal = AbortSignal.any([request.signal, limit.signal]);
+    if (here) await openForSeveral(request.base, model, signal);
+    sent.set(place, Date.now());
     const response = await fetch(`${request.base}${request.path}`, post(request.body, signal));
     if (!response.ok || !response.body) { release(); return response; }
     signal.addEventListener("abort", release, { once: true });

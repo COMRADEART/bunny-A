@@ -83,3 +83,69 @@ test("the reserved place is never held back for background work, however many qu
   running(); (await waits)();
   assert.equal(queue.stats().running, 0);
 });
+
+/** Background requests of one model in the queue of the Host: one place, one for the owner, at most three at once. */
+function sharing() {
+  const queue = new LocalInferenceQueue(1, 3, undefined, 1, 3), order: string[] = [], places = new Map<string, Awaited<ReturnType<LocalInferenceQueue["acquire"]>>>();
+  const add = (id: string, key = "m", cls: "interactive" | "background" = "background") => void queue.acquire(id, cls, undefined, key).then((place) => { order.push(id); places.set(id, place); });
+  return { queue, order, places, add, done: async (id: string) => { places.get(id)!(); await tick(); } };
+}
+
+test("background work of one model runs side by side as far as Ollama showed room, and one place stays for the owner", async () => {
+  const { queue, order, places, add, done } = sharing();
+  for (const id of ["a", "b", "c", "d"]) add(id);
+  await tick();
+  assert.deepEqual(order, ["a"], "nothing is known yet");
+  assert.equal(queue.wantsRoom("m"), true);
+  assert.equal(places.get("a")!.shared(), false);
+  queue.prove("m", 1); await tick();
+  assert.deepEqual(order, ["a", "b"]);
+  assert.equal(places.get("a")!.shared(), true, "its answer now takes longer");
+  queue.prove("m", 2); await tick();
+  assert.deepEqual(order, ["a", "b", "c"]);
+  assert.equal(queue.wantsRoom("m"), true, "is there still a place for the owner?");
+  queue.prove("m", 3); await tick();
+  assert.deepEqual(order, ["a", "b", "c"], "never more than three");
+  assert.equal(queue.wantsRoom("m"), false);
+  add("chat", "m", "interactive"); await tick();
+  assert.equal(order.at(-1), "chat");
+  await done("b");
+  assert.equal(order.length, 4, "nothing new begins beside an answer the owner is reading");
+  await done("chat");
+  assert.equal(order.at(-1), "d");
+  for (const id of ["a", "c", "d"]) await done(id);
+  assert.equal(queue.stats().running, 0);
+  add("e"); add("f"); await tick();
+  assert.equal(order.at(-1), "e", "a model that was idle may have been opened again with less room");
+});
+
+test("without a place for the owner, background work steps back by one", async () => {
+  const { queue, order, add, done } = sharing();
+  for (const id of ["a", "b", "c"]) add(id);
+  await tick();
+  queue.prove("m", 1); await tick();
+  queue.deny("m", 2);
+  await done("a");
+  assert.deepEqual(order, ["a", "b"], "the place of a stays free for the owner");
+  assert.equal(queue.wantsRoom("m"), false, "and nobody asks again as long as this model works");
+  await done("b");
+  assert.deepEqual(order, ["a", "b", "c"]);
+  await done("c");
+  assert.equal(queue.stats().running, 0);
+});
+
+test("another model, or a request that names none, never shares, and is not overtaken for ever", async () => {
+  const { queue, order, add, done } = sharing();
+  add("a"); add("b"); add("other", "n"); add("c");
+  await tick();
+  queue.prove("m", 1); queue.prove("m", 2); await tick();
+  assert.deepEqual(order, ["a", "b"], "c stands behind the other model");
+  await done("a");
+  assert.deepEqual(order, ["a", "b"], "the other model waits for b");
+  await done("b");
+  assert.deepEqual(order, ["a", "b", "other"]);
+  await done("other"); await done("c");
+  add("x", ""); add("y", ""); await tick();
+  assert.equal(queue.wantsRoom(""), false);
+  assert.equal(order.at(-1), "x");
+});

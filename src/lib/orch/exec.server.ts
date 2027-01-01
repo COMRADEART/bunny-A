@@ -1,5 +1,5 @@
 import type { ExecRequest, ExecResult, OllamaReceipt } from "./types";
-import { localOllamaUrl, ollamaGenerate, ollamaInfo } from "./model-gateway.server.ts";
+import { localOllamaUrl, ollamaGenerate, ollamaInfo, timeLimit } from "./model-gateway.server.ts";
 
 const inflight = new Map<string, AbortController>();
 
@@ -112,7 +112,7 @@ export async function execute(request: ExecRequest, options: { stream?: (text: s
   options.signal?.addEventListener("abort", externalAbort, { once: true });
   inflight.set(request.taskId, controller);
   const timeoutMs = options.timeoutMs ?? 120_000;
-  let timeout: ReturnType<typeof setTimeout> | undefined;
+  let stopClock: (() => void) | undefined;
   const requestedAt = Date.now();
   try {
     // MA5-S2 P4-2: admission by class (voice first, never pre-empting). The time limit counts from its turn: other work of Bunny in front of it is not a slow model.
@@ -124,7 +124,7 @@ export async function execute(request: ExecRequest, options: { stream?: (text: s
       // model (non-reasoning models ignore it). A <think> block that still appears fails JSON validation: refused, never parsed.
       body: { model, prompt: request.prompt, stream: !!options.stream, ...(request.format ? { format: request.format, think: false } : request.think !== undefined ? { think: request.think } : {}), ...(request.numCtx || request.numPredict || request.temperature !== undefined ? { options: { ...(request.numCtx ? { num_ctx: request.numCtx } : {}), ...(request.numPredict ? { num_predict: request.numPredict } : {}), ...(request.temperature !== undefined ? { temperature: request.temperature } : {}) } } : {}) },
       signal: controller.signal,
-      started: () => { timeout = setTimeout(() => controller.abort("timeout"), timeoutMs); },
+      started: (shared) => { stopClock = timeLimit(timeoutMs, shared, () => controller.abort("timeout")); },
     });
     if (!response.ok) {
       return { ok: false, error: `Ollama returned HTTP ${response.status}.`, log: `POST /api/generate ${response.status}` };
@@ -152,7 +152,7 @@ export async function execute(request: ExecRequest, options: { stream?: (text: s
     const message = error instanceof Error ? error.message : "Ollama request failed.";
     return { ok: false, error: message, log: message };
   } finally {
-    clearTimeout(timeout);
+    stopClock?.();
     options.signal?.removeEventListener("abort",externalAbort);
     inflight.delete(request.taskId);
   }

@@ -8,7 +8,7 @@ import { leastThinking, localContextTokens, repeats, streamLocalChat, localModel
 test("local chat: a model is asked for the least thinking it really supports, and its thoughts stay out of the answer", async () => {
   const levels: Record<string, unknown> = { levels: [false, "none", "minimal", "low", "high"], onoff: [false, true], always: [true] };
   const sent: unknown[] = [];
-  const server = createServer((req, res) => {
+  const server = createServer((req, res) => { if (req.url === "/api/tags" || req.url === "/api/ps") return void res.end("{}");
     let text = "";
     req.on("data", (chunk) => { text += chunk; }).on("end", () => {
       const input = JSON.parse(text) as { model: string; think: unknown };
@@ -33,7 +33,7 @@ test("local chat: a model is asked for the least thinking it really supports, an
 test("local chat: a model that got stuck repeating itself is stopped early; ordinary repetition is not", async () => {
   let sent = 0, gone: () => void = () => {};
   const closed = new Promise<void>((done) => { gone = done; });
-  const server = createServer((req, res) => {
+  const server = createServer((req, res) => { if (req.url === "/api/tags" || req.url === "/api/ps") return void res.end("{}");
     if (req.url === "/api/show") return void res.end("{}");
     const say = (content: string) => res.write(`${JSON.stringify({ message: { content } })}\n`);
     say("let good = 1;\n");
@@ -57,7 +57,7 @@ test("local chat: a model that got stuck repeating itself is stopped early; ordi
 test("local chat: a model that asked to think little goes in circles unseen is stopped; normal thinking is not", async () => {
   for (const [size, values, looped] of [[8_000, ["minimal"], false], [60_000, ["minimal"], true], [60_000, [true], false]] as const) {
     let sent = 0;
-    const server = createServer((req, res) => {
+    const server = createServer((req, res) => { if (req.url === "/api/tags" || req.url === "/api/ps") return void res.end("{}");
       if (req.url === "/api/show") return void res.end(JSON.stringify({ thinking: { values } }));
       const timer = setInterval(() => {
         if (sent < size) { sent += 1_000; res.write(`${JSON.stringify({ message: { content: "", thinking: `Wait, ${sent}. `.padEnd(1_000, "hm ") } })}\n`); return; }
@@ -104,7 +104,7 @@ test("local chat: a loaded model keeps its window, and another gets what this co
   const server = createServer((req, res) => {
     let text = "";
     req.on("data", (chunk) => { text += chunk; }).on("end", () => {
-      if (req.url === "/api/ps") return void res.end(JSON.stringify({ models: [{ name: "loaded:latest", context_length: 12_345 }] }));
+      if (req.url === "/api/ps") return void res.end(JSON.stringify({ models: [{ name: "loaded:latest", context_length: 12_345 }, { name: "huge", context_length: 16_384, runner: "mlx" }] }));
       const most: Record<string, number> = { small: 4_096, huge: 1_000_000, loaded: 1_000_000 };
       const { model } = JSON.parse(text) as { model: string };
       res.end(JSON.stringify(most[model] ? { model_info: { "arch.context_length": most[model] } } : {}));
@@ -115,7 +115,7 @@ test("local chat: a loaded model keeps its window, and another gets what this co
   try {
     assert.equal(await localContextTokens(base, "loaded", signal), 12_345, "another size would load it again");
     assert.equal(await localContextTokens(base, "small", signal), 4_096);
-    assert.equal(await localContextTokens(base, "huge", signal), totalmem() < 24 * 2 ** 30 ? 8_192 : 32_768);
+    assert.equal(await localContextTokens(base, "huge", signal), totalmem() < 24 * 2 ** 30 ? 16_384 : 32_768, "this engine reads more than it was opened for");
     assert.equal(await localContextTokens(base, "unknown", signal), null);
     assert.equal(await localContextTokens("http://127.0.0.1:1", "huge", signal), null);
   } finally { server.close(); }

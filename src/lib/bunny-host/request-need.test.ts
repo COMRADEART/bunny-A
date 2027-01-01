@@ -8,7 +8,7 @@ import { decisionFromWords, decideNeed, leansOnChat, needsNoModel } from "./requ
 type Body = Record<string, any>;
 async function ollama(reply: (body: Body) => string | null) {
   const asked: Body[] = [];
-  const server = createServer((req, res) => {
+  const server = createServer((req, res) => { if (req.url === "/api/tags" || req.url === "/api/ps") return void res.end("{}");
     let text = "";
     req.on("data", (chunk) => (text += chunk));
     req.on("end", () => { const body = JSON.parse(text) as Body; asked.push(body); const said = reply(body); if (said !== null) res.end(JSON.stringify({ message: { content: said } })); });
