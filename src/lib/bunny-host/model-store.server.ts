@@ -29,6 +29,8 @@ export interface ModelStoreDeps {
   fetch(url: string, signal: AbortSignal): Promise<Response>;
   /** Why models must stay as they are now, or null. */
   busy(): string | null;
+  /** The levels of thinking a model offers and the one the owner chose, in words. */
+  thinking(model: string): Promise<{ levels: string[]; level: string | null }>;
   /** The installed models changed. */
   changed(): Promise<void>;
   onUpdate(type: string, detail: string): void;
@@ -40,7 +42,7 @@ const whole = (value: unknown) => (typeof value === "number" && Number.isFinite(
 /** Finds, downloads and deletes the models of the Ollama on this computer. Nothing here starts without the owner. */
 export class ModelStore {
   private computer: Computer | null = null;
-  private installed: { name: string; size: number }[] = [];
+  private installed: { name: string; size: number; levels: string[]; level: string | null }[] = [];
   private offers = new Map<string, Offer>();
   private found: { words: string; models: Found[]; problem: string | null } | null = null;
   private problem: string | null = null;
@@ -94,8 +96,11 @@ export class ModelStore {
     const response = await ollamaInfo(this.deps.base(), "/api/tags", AbortSignal.timeout(4_000));
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const tags = ((await response.json()) as { models?: { name?: string; size?: number; remote_host?: unknown; remote_model?: unknown }[] }).models ?? [];
-    this.installed = tags.filter((tag) => tag.name && !isRemoteOllamaTag(tag)).map((tag) => ({ name: tag.name!, size: whole(tag.size) })).sort((a, b) => a.name.localeCompare(b.name));
+    this.installed = await Promise.all(tags.filter((tag) => tag.name && !isRemoteOllamaTag(tag)).map((tag) => ({ name: tag.name!, size: whole(tag.size) })).sort((a, b) => a.name.localeCompare(b.name)).map(async (row) => ({ ...row, ...(await this.deps.thinking(row.name).catch(() => ({ levels: [], level: null }))) })));
   }
+
+  /** The owner chose how much a model thinks: the list says so. */
+  async thinkingChanged(): Promise<void> { await this.readInstalled().catch(() => { this.problem = NO_OLLAMA; }); }
 
   /** The exact size of a model, before anything of it is downloaded. Null when there is no such model. */
   private async offer(name: string): Promise<Offer | null> {

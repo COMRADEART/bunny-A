@@ -114,6 +114,8 @@ export type AdapterHooks = {
   beforeDispatch?: () => Promise<void>;
   /** MA5-S2 P4-2: local inference admission class (a spoken turn is "interactive"); set by the manager, never from HTTP. */
   inferenceClass?: import("../orch/local-inference.ts").InferenceClass;
+  /** How much the owner wants this local model to think; null leaves it to the task. */
+  thinking?: (model: string) => boolean | string | null;
   childEnvironment?: () => Record<string, string>;
   billingSource?: (source: string) => void;
   event: (type: string, detail: string) => void;

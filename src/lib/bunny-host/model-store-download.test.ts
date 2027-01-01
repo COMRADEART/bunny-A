@@ -27,7 +27,7 @@ async function shop(more: Partial<ModelStoreDeps> = {}, folder = mkdtempSync(joi
     stateFile: join(folder, "model-store.json"), base: () => `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     computer: async () => ({ memory: 32 * 2 ** 30, diskFree: 600 * GB, graphics: null }),
     fetch: async (url) => { asked.push(url); if (url.includes("/qwen3.5/blobs/sha256:a")) return new Response("\n  Apache License\nVersion 2.0\n"); const size = Object.entries(SIZES).find(([path]) => url.endsWith(path))?.[1]; return size ? manifest(size) : new Response("{}", { status: 404 }); },
-    busy: () => null, changed: async () => { events.push("changed"); }, onUpdate: (type, detail) => events.push(`${type} ${detail}`), ...more,
+    busy: () => null, thinking: async () => ({ levels: [], level: null }), changed: async () => { events.push("changed"); }, onUpdate: (type, detail) => events.push(`${type} ${detail}`), ...more,
   };
   const store = new ModelStore(deps);
   const until = async (what: string, check: () => unknown) => { for (let i = 0; i < 400; i++) { if (check()) return; await new Promise((later) => setTimeout(later, 10)); } assert.fail(`never: ${what}: ${JSON.stringify(store.snapshot().downloads)}`); };
@@ -46,7 +46,7 @@ test("the page: this computer, exact sizes, what fits, and what is installed", a
     assert.deepEqual([one("qwen3.5:9b").fit, one("gpt-oss:120b").fit, one("gemma4:e4b").fit], ["well", "big", null]);
     assert.equal(one("qwen3.5:9b").size, 6.6 * GB + 1000);
     assert.deepEqual([one("qwen3.5:9b").licence, one("gpt-oss:120b").licence], ["Apache License", null]);
-    assert.deepEqual(page.installed, [{ name: "old:1b", size: 1 * GB, fit: "well" }]);
+    assert.deepEqual(page.installed, [{ name: "old:1b", size: 1 * GB, fit: "well", levels: [], level: null }]);
     assert.ok(s.asked.every((url) => url.startsWith("https://registry.ollama.ai/v2/")));
   } finally { await s.close(); done(s.folder); }
 });

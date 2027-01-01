@@ -26,6 +26,7 @@ import { PersistentTaskRuntime } from "../ma4/task-runtime.server.ts";
 import { TaskManager } from "../manager.server.ts";
 import { ModelLab } from "../model-lab.server.ts";
 import { ModelStore } from "../model-store.server.ts";
+import { ModelThinking } from "../model-thinking.server.ts";
 import { NocaRuntime } from "../noca/runtime.server.ts";
 import { HostDatabase } from "../persistence.server.ts";
 import { PersonalAgentContextStore } from "../personal-agent-context.server.ts";
@@ -98,6 +99,7 @@ export interface Host extends HostCore {
   localChat: (kind: TokenKind) => GoalChat;
   modelLab: ModelLab;
   modelStore: ModelStore;
+  thinking: ModelThinking;
   unloadModel: (model: string) => Promise<void>;
   keepAwake: (() => () => void) | undefined;
   runSkyDrive: <T>(fn: () => T) => T;

@@ -126,6 +126,8 @@ export class TaskManager {
   routingPriority: RoutingPriority = "balanced";
   /** What the owner's model test measured; the Host connects it. */
   localScores: () => readonly LocalScore[] = () => [];
+  /** How much the owner wants a local model to think, by its name. */
+  localThinking: (model: string) => boolean | string | null = () => null;
   /** Told what each finished attempt used, when its provider reported it. */
   onTokens: (usage: TokenUsage, task: OrchTask) => void = () => undefined;
   /** What the shared memory adds to one run; `here` says its model runs on this computer. The Host connects it. */
@@ -2245,6 +2247,7 @@ export class TaskManager {
     // handler re-reads the live task record, so provider/model reroutes flow through unrebound.
     const adapterHooks: AdapterHooks = {
       inferenceClass: this.voiceTurns.delete(id) ? "interactive" : "background",
+      thinking: (model) => this.localThinking(model),
       beforeDispatch:async()=>{
         await this.registry.refresh({force:true});
         this.live();
