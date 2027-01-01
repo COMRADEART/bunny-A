@@ -14,11 +14,11 @@ static int failures = 0;
     } \
   } while (0)
 
-template <typename Call>
+template <typename Error = std::invalid_argument, typename Call>
 static bool refused(Call call) {
   try {
     call();
-  } catch (const std::invalid_argument&) {
+  } catch (const Error&) {
     return true;
   }
   return false;
@@ -117,6 +117,77 @@ static void takes_the_slot_unused_longest_without_a_match() {
   CHECK(placed(background(s, {4}), 0, 0));
 }
 
+// `start` followed by other tokens, `length` in all.
+static std::vector<int32_t> beginning_with(std::vector<int32_t> start, size_t length) {
+  while (start.size() < length) start.push_back(1000 + static_cast<int32_t>(start.size()));
+  return start;
+}
+
+static void without_a_match_an_interactive_request_leaves_the_kept_conversation() {
+  Scheduler s(3, 8);
+  interactive(s, {1, 2, 3});
+  s.finished(2, {1, 2, 3});
+  CHECK(placed(interactive(s, {7, 8}), 0, 0));
+  s.finished(0, {7, 8});
+  CHECK(placed(interactive(s, {1, 2, 3, 4}), 2, 3));
+
+  // With every slot used, the one unused longest, also when the kept slot is free.
+  Scheduler used = holding({1}, {2}, {3});
+  CHECK(placed(interactive(used, {50}), 0, 0));
+}
+
+static void a_match_counts_from_a_tenth_of_the_request() {
+  // 3 of 100 tokens: the slot unused longer is taken, although the other one begins the same.
+  Scheduler tiny = holding({50}, {1, 2, 3});
+  CHECK(placed(background(tiny, beginning_with({1, 2, 3}, 100)), 0, 0));
+
+  Scheduler tenth = holding({50}, {1, 2, 3});
+  CHECK(placed(background(tenth, beginning_with({1, 2, 3}, 30)), 1, 3));
+
+  Scheduler less = holding({50}, {1, 2, 3});
+  CHECK(placed(background(less, beginning_with({1, 2, 3}, 31)), 0, 0));
+
+  // Nor does it draw an interactive request to the kept slot.
+  Scheduler kept = holding({50}, {51}, {1, 2, 3});
+  CHECK(placed(interactive(kept, beginning_with({1, 2, 3}, 100)), 0, 0));
+}
+
+static void reuses_a_match_that_did_not_count() {
+  // Chosen because unused longest; what it has in common is still not read again.
+  Scheduler s = holding({1, 2, 3}, {50});
+  CHECK(placed(background(s, beginning_with({1, 2, 3}, 100)), 0, 3));
+  CHECK(batch_is(s, {{0, 8}}));
+}
+
+static void reads_in_the_order_of_placing_within_a_class() {
+  Scheduler s(3, 8);
+  interactive(s, beginning_with({1}, 6));  // slot 2, placed first
+  interactive(s, beginning_with({2}, 6));  // slot 0
+  CHECK(batch_is(s, {{2, 6}, {0, 2}}));
+
+  Scheduler again(3, 8);
+  background(again, {1});                          // slot 0
+  background(again, beginning_with({2}, 6));       // slot 1
+  again.finished(0, {1});
+  background(again, beginning_with({3}, 6));       // slot 0, placed after slot 1
+  CHECK(batch_is(again, {{1, 6}, {0, 2}}));
+}
+
+static void refuses_work_on_a_free_slot() {
+  Scheduler s(2, 8);
+  CHECK(refused<std::logic_error>([&] { s.advanced(0, 1); }));
+  CHECK(refused<std::logic_error>([&] { s.reread(0); }));
+  CHECK(refused<std::logic_error>([&] { s.finished(0, {1}); }));
+  CHECK(refused<std::logic_error>([&] { s.advanced(2, 1); }));
+  CHECK(refused<std::logic_error>([&] { s.finished(-1, {1}); }));
+
+  interactive(s, {1, 2, 3});
+  s.finished(1, {1, 2, 3});
+  CHECK(refused<std::logic_error>([&] { s.finished(1, {9}); }));
+  // The refused call changed nothing.
+  CHECK(placed(interactive(s, {1, 2, 3, 4}), 1, 3));
+}
+
 static void a_single_slot_serves_both_classes() {
   Scheduler s(1, 8);
   CHECK(placed(background(s, {1, 2}), 0, 0));
@@ -197,6 +268,11 @@ int main() {
   keeps_the_last_slot_for_interactive_requests();
   interactive_takes_the_kept_slot_on_a_tie();
   takes_the_slot_unused_longest_without_a_match();
+  without_a_match_an_interactive_request_leaves_the_kept_conversation();
+  a_match_counts_from_a_tenth_of_the_request();
+  reuses_a_match_that_did_not_count();
+  reads_in_the_order_of_placing_within_a_class();
+  refuses_work_on_a_free_slot();
   a_single_slot_serves_both_classes();
   fills_a_batch_in_order_of_urgency();
   never_puts_more_than_the_batch_in_one_batch();

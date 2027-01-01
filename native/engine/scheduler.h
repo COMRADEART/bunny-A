@@ -18,11 +18,15 @@ class Scheduler {
   // Throws std::invalid_argument for slots < 1 or batch < slots: every answering slot needs one token in each batch.
   Scheduler(int slots, size_t batch);
 
-  // Occupies a free slot. nullopt: wait, and ask again later. Throws std::invalid_argument for a request without tokens.
+  // Occupies a free slot: the one that begins most like the request, if that is at least a tenth of it, else the one
+  // unused longest. nullopt: wait, and ask again later. Throws std::invalid_argument for a request without tokens.
   std::optional<Placement> place(const Request&);
+  // reread, advanced and finished throw std::logic_error for a slot that is not occupied.
+
   // The slot's memory cannot be shortened: the whole text of the request just placed there is read again.
   void reread(int slot);
-  // The work for one batch: one token for every answering slot, then interactive reading, then background reading.
+  // The work for one batch: one token for every answering slot, then interactive reading, then background reading,
+  // each in the order of placing.
   std::vector<Work> next_batch() const;
   // This much work of a slot was done. A slot whose text is completely read is answering.
   void advanced(int slot, size_t count);
@@ -34,12 +38,16 @@ class Scheduler {
     std::vector<int32_t> kept;   // the conversation left by the last request
     uint64_t finished_at = 0;    // order of finishing; 0: never used
     bool busy = false;
-    Cls cls = Cls::interactive;  // this and the two below describe the request of a busy slot
+    Cls cls = Cls::interactive;  // this and those below describe the request of a busy slot
     size_t length = 0;           // tokens of its text
     size_t read = 0;             // how many of them are read
+    uint64_t placed_at = 0;      // order of placing
   };
+
+  Slot& occupied(int slot);
 
   std::vector<Slot> slots_;
   size_t batch_;
   uint64_t finishes_ = 0;
+  uint64_t placements_ = 0;
 };
