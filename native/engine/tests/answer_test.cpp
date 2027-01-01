@@ -75,7 +75,7 @@ struct Told {
 
 static Told tell(Question question, const std::string& text, size_t step = 1) {
   common_chat_session session = open_session(templates(), nullptr, question);
-  Answer answer(std::move(session), question.stops, question.stream);
+  Answer answer(std::move(session), question.stops, question.stream, nullptr);
   Told told;
   const auto take = [&](const Answer::Part& part) {
     told.content += part.content;
@@ -205,22 +205,37 @@ static void a_tool_call_that_cannot_be_read_is_shown_as_text() {
   const std::string call = "<tool_call>\n{\"name\": \"weather\", \"arguments\": {\"city\": \"Köln\"}}\n</tool_call>";
   const std::string cut = call.substr(0, call.size() - 20);
   const std::string wrong = "<tool_call>\n{\"name\": \"weather\", \"arguments\": {\"city\": Köln}}\n</tool_call>";
-  for (const std::string stream : {"", ",\"stream\":false"}) {
-    for (const std::string& unread : {cut, wrong}) {
-      const Told alone = tell(chat(stream + TOOLS), unread);
-      CHECK(alone.tool_calls.empty() && alone.content == unread);
-      const Told after_text = tell(chat(stream + TOOLS), "Let me look.\n" + unread);
-      CHECK(after_text.tool_calls.empty() && after_text.content == "Let me look.\n" + unread);
-      const Told after_thought = tell(chat(stream + TOOLS), "<think>\nthe weather\n</think>\n\n" + unread);
-      CHECK(after_thought.tool_calls.empty() && contains(after_thought.content, unread));
-      // Without streaming a text that breaks the rules is not taken apart at all, and its thoughts stay in it.
-      if (unread == wrong && !stream.empty()) continue;
-      CHECK(after_thought.content == unread);
-      CHECK(contains(after_thought.thinking, "the weather") && !contains(after_thought.thinking, "tool_call"));
-    }
-    // A call before it that can be read is still one.
-    const Told second = tell(chat(stream + TOOLS), call + "\n" + cut);
-    CHECK(second.tool_calls.size() == 1 && contains(second.content, cut));
+  // The parser takes this one, but it is no JSON: there is a line break in the text.
+  const std::string broken = "{\"name\": \"weather\", \"arguments\": {\"city\": \"Kö\nln\"}}";
+  const std::string closed = "<tool_call>\n" + broken + "\n</tool_call>";
+  const std::string thought = "<think>\nthe weather\n</think>\n\n", look = "Let me look.\n";
+  struct Case { std::string told, content; size_t calls; bool thinking = false; };
+  for (const Case& c : std::vector<Case>{
+           {call, "", 1},
+           {call + "\n" + call, "", 2},
+           {thought + look + call, look, 1, true},
+           {cut, cut, 0},
+           {wrong, wrong, 0},
+           {look + cut, look + cut, 0},
+           {look + wrong, look + wrong, 0},
+           {thought + cut, cut, 0, true},
+           {thought + wrong, wrong, 0, true},
+           // What can be read stays a call, and only the rest is text.
+           {call + "\n" + cut, cut, 1},
+           {call + "\n" + wrong, wrong, 1},
+           {call + "\nIt is sunny.", "It is sunny.", 1},
+           {thought + look + call + "\nIt is sunny.", look + "It is sunny.", 1, true},
+           {closed, broken + "\n", 0},
+           {closed + "\n" + call, broken + "\n", 1},
+           {closed + "\n" + cut, broken + "\n" + cut, 0},
+           {"It is sunny.", "It is sunny.", 0},
+       }) {
+    const Told streamed = tell(chat(TOOLS), c.told), whole = tell(chat(",\"stream\":false" + TOOLS), c.told);
+    CHECK(streamed.content == c.content && streamed.tool_calls.size() == c.calls);
+    CHECK(contains(streamed.thinking, "the weather") == c.thinking && !contains(streamed.thinking, "tool_call"));
+    if (streamed.content != c.content) std::printf("  told: %s\n  content: %s\n", c.told.c_str(), streamed.content.c_str());
+    CHECK(whole.parts == 1);
+    CHECK(whole.content == streamed.content && whole.thinking == streamed.thinking && whole.tool_calls == streamed.tool_calls);
   }
 }
 

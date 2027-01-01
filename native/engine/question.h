@@ -29,8 +29,8 @@ common_chat_session open_session(const common_chat_templates* templates, const l
 // Text that came from a message never becomes a control token.
 std::vector<llama_token> prompt_tokens(const llama_vocab* vocab, const common_chat_prompt& prompt);
 
-// The most characters that one token of this vocabulary stands for, blanks not counted. 0: nothing is certain, because the
-// vocabulary changes or drops a part of the text.
-size_t longest_token(const llama_vocab* vocab);
+// The most characters that one token of this model stands for, blanks not counted. 0: nothing is certain, because the vocabulary
+// changes or drops a part of the text, or is of a kind that was not checked for that.
+size_t longest_token(const llama_model* model);
 // prompt_tokens gives at least this many. Quick also for a text of many megabytes. `longest` comes from longest_token.
 size_t fewest_tokens(const llama_vocab* vocab, const common_chat_prompt& prompt, size_t longest);

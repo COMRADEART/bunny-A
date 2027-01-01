@@ -265,13 +265,12 @@ static void a_place_left_in_the_middle_of_an_answer_can_be_used_again() {
   }
 }
 
-// The tiny model puts a blank before every piece of a conversation, which models with a template do not do. This is the same one
-// without that.
-static std::string model_without_blanks() {
+// A copy of the tiny model with other values beside the same weights.
+static std::string changed_model(const std::function<void(gguf_context*)>& change) {
   gguf_context* const file = gguf_init_from_file(model_path.c_str(), {/* no_alloc */ true, nullptr});
   CHECK(file != nullptr);
   const size_t weights = gguf_get_data_offset(file);
-  gguf_set_val_bool(file, "tokenizer.ggml.add_space_prefix", false);
+  change(file);
   const std::string path = temporary_file();
   CHECK(gguf_write_to_file(file, path.c_str(), /* only_meta */ true));
   gguf_free(file);
@@ -283,7 +282,8 @@ static std::string model_without_blanks() {
 
 static void the_next_turn_reads_only_what_is_new() {
   Bench bench;
-  const std::string path = model_without_blanks();
+  // This model puts a blank before every piece of a conversation, which models with a template do not do.
+  const std::string path = changed_model([](gguf_context* file) { gguf_set_val_bool(file, "tokenizer.ggml.add_space_prefix", false); });
   bench.line({{"op", "load"}, {"model", "tiny"}, {"path", path}, {"ctx", 1024}, {"slots", 1}});
   unlink(path.c_str());
   CHECK(bench.events.back()["event"] == "loaded");
@@ -304,8 +304,25 @@ static void the_next_turn_reads_only_what_is_new() {
   CHECK(second["prompt_eval_count"] > first["prompt_eval_count"].get<int>() + 24);
 }
 
+static void a_model_without_words_is_refused() {
+  for (const char* kind : {"no_vocab", "none"}) {
+    const std::string path = changed_model([&](gguf_context* file) {
+      gguf_set_val_str(file, "tokenizer.ggml.model", kind);
+      gguf_set_val_u32(file, "llama.vocab_size", 512);
+    });
+    Bench bench;
+    bench.load(1);
+    bench.line({{"op", "load"}, {"model", "mute"}, {"path", path}, {"ctx", 512}, {"slots", 1}});
+    unlink(path.c_str());
+    CHECK(bench.events.back()["event"] == "error" && bench.events.back()["code"] == "LOAD_FAILED");
+    CHECK(bench.status()["model"].is_null());
+    bench.load(1);
+    CHECK(bench.events.back()["event"] == "loaded");
+  }
+}
+
 // Only the words of a model, without the model: one token for each byte, as in GPT-2, Qwen and Llama 3, and a few longer ones.
-static llama_model_ptr byte_vocabulary(const std::string& kind) {
+static llama_model_ptr byte_vocabulary(const std::string& kind, const char* model_kind = "gpt2") {
   std::vector<std::string> tokens;
   int next = 256;
   for (int byte = 0; byte < 256; ++byte) {
@@ -321,8 +338,8 @@ static llama_model_ptr byte_vocabulary(const std::string& kind) {
     tokens.push_back(merged);
   }
   std::vector<int32_t> types(tokens.size(), LLAMA_TOKEN_TYPE_NORMAL);
-  tokens.insert(tokens.end(), {"<mask>", "<|end|>"});
-  types.insert(types.end(), {LLAMA_TOKEN_TYPE_USER_DEFINED, LLAMA_TOKEN_TYPE_CONTROL});
+  tokens.insert(tokens.end(), {"<mask>", "<dna>", "</dna>", "<oov>", "<|end|>"});
+  types.insert(types.end(), {LLAMA_TOKEN_TYPE_USER_DEFINED, LLAMA_TOKEN_TYPE_NORMAL, LLAMA_TOKEN_TYPE_NORMAL, LLAMA_TOKEN_TYPE_NORMAL, LLAMA_TOKEN_TYPE_CONTROL});
   const auto strings = [](const std::vector<std::string>& from) {
     std::vector<const char*> pointers;
     for (const std::string& text : from) pointers.push_back(text.c_str());
@@ -330,7 +347,7 @@ static llama_model_ptr byte_vocabulary(const std::string& kind) {
   };
   gguf_context* const file = gguf_init_empty();
   gguf_set_val_str(file, "general.architecture", "llama");
-  gguf_set_val_str(file, "tokenizer.ggml.model", "gpt2");
+  gguf_set_val_str(file, "tokenizer.ggml.model", model_kind);
   gguf_set_val_str(file, "tokenizer.ggml.pre", kind.c_str());
   gguf_set_arr_str(file, "tokenizer.ggml.tokens", strings(tokens).data(), tokens.size());
   gguf_set_arr_str(file, "tokenizer.ggml.merges", strings(merges).data(), merges.size());
@@ -356,11 +373,22 @@ static void a_text_that_fits_is_never_called_too_long() {
   CHECK(tiny && bytes && swallows && lowered);
   if (!tiny || !bytes || !swallows || !lowered) return;
   // This kind changes the text before it cuts it, so that nothing is certain.
-  CHECK(longest_token(llama_model_get_vocab(lowered.get())) == 0);
+  CHECK(longest_token(lowered.get()) == 0);
+  // This one drops all blanks beside <dna>, those of Unicode too, and cuts as GPT-2 does otherwise.
+  const llama_model_ptr dna = byte_vocabulary("qwen2", "hybriddna");
+  CHECK(dna && longest_token(dna.get()) == 0);
+  if (dna) {
+    std::string blanks;
+    for (int i = 0; i < 5000; ++i) blanks += "\u3000";
+    common_chat_prompt prompt;
+    prompt.append("<dna>" + blanks + "</dna>", COMMON_CHAT_MARK_INPUT);
+    const llama_vocab* vocab = llama_model_get_vocab(dna.get());
+    CHECK(fewest_tokens(vocab, prompt, longest_token(dna.get())) <= prompt_tokens(vocab, prompt).size());
+  }
 
   for (const llama_model* model : {tiny.get(), bytes.get(), swallows.get()}) {
     const llama_vocab* vocab = llama_model_get_vocab(model);
-    const size_t longest = longest_token(vocab);
+    const size_t longest = longest_token(model);
     CHECK(longest > 0);
     const auto check = [&](const std::string& text, uint32_t mark) {
       common_chat_prompt prompt;
@@ -424,6 +452,8 @@ int main(int argc, char** argv) {
   cancelling_keeps_exactly_what_was_read();
   a_place_left_in_the_middle_of_an_answer_can_be_used_again();
   the_next_turn_reads_only_what_is_new();
+  a_model_without_words_is_refused();
+
   a_text_that_fits_is_never_called_too_long();
   text_of_messages_has_no_control_tokens();
   return result();

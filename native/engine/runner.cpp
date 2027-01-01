@@ -192,12 +192,15 @@ void Runner::load(const LoadCommand& command) {
   if (!loaded->model) throw EngineError(ErrorCode::load_failed, "llama.cpp cannot load the model file.");
   if (!llama_model_has_decoder(loaded->model.get()) || llama_model_has_encoder(loaded->model.get()) || llama_model_is_diffusion(loaded->model.get()))
     throw EngineError(ErrorCode::load_failed, "This kind of model cannot answer.");
+  // llama.cpp ends the program when it is asked about the tokens of such a model.
+  if (llama_vocab_type(llama_model_get_vocab(loaded->model.get())) == LLAMA_VOCAB_TYPE_NONE)
+    throw EngineError(ErrorCode::load_failed, "The model file has no vocabulary.");
   try {
     loaded->templates = common_chat_templates_init(loaded->model.get(), "");
   } catch (const std::exception& error) {
     throw EngineError(ErrorCode::load_failed, std::string("The chat template of the model cannot be used: ") + error.what());
   }
-  loaded->longest = longest_token(llama_model_get_vocab(loaded->model.get()));
+  loaded->longest = longest_token(loaded->model.get());
   // The file was fine until here, so what is missing is memory.
   if (!loaded->open_context()) throw EngineError(ErrorCode::no_memory, "The places of the model do not fit in the memory.");
 
@@ -244,7 +247,7 @@ std::unique_ptr<Runner::Job> Runner::prepare(const GenerateCommand& command) con
   // The penalty for repeating looks back this far, also into the text that was read.
   const size_t last = std::min<size_t>(tokens.size(), question.sampling.penalty_last_n);
   for (size_t i = tokens.size() - last; i < tokens.size(); ++i) common_sampler_accept(job->sampler.get(), tokens[i], /* is_generated */ false);
-  job->answer = std::make_unique<Answer>(std::move(session), std::move(question.stops), question.stream);
+  job->answer = std::make_unique<Answer>(std::move(session), std::move(question.stops), question.stream, vocab);
   return job;
 }
 

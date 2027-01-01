@@ -104,17 +104,52 @@ static void writes_valid_lines() {
   CHECK(cut.size() == 499 && umlauts.compare(0, cut.size(), cut) == 0);
 }
 
+using Lines = std::vector<std::optional<std::string>>;  // nullopt: dropped
+
+static Lines add(LineSplitter& splitter, const std::string& data, ErrorCode why = ErrorCode::bad_request) {
+  Lines lines;
+  splitter.add(data.data(), data.size(), [&](const std::string& line, std::optional<ErrorCode> dropped) {
+    CHECK(!dropped || (line.empty() && *dropped == why));
+    lines.push_back(dropped ? std::nullopt : std::optional(line));
+  });
+  return lines;
+}
+
 static void cuts_input_into_lines() {
-  using Lines = std::vector<std::optional<std::string>>;
   LineSplitter splitter(5);
-  CHECK(splitter.add("ab", 2) == Lines{});
-  CHECK(splitter.add("c\n\nde\nf", 7) == (Lines{"abc", "", "de"}));
-  CHECK(splitter.add("1234\n", 5) == Lines{"f1234"});
+  CHECK(add(splitter, "ab") == Lines{});
+  CHECK(add(splitter, "c\n\nde\nf") == (Lines{"abc", "", "de"}));
+  CHECK(add(splitter, "1234\n") == Lines{"f1234"});
   // Six bytes are too many, in one piece or in several. The next line is fine again.
-  CHECK(splitter.add("123456\nok\n", 10) == (Lines{std::nullopt, "ok"}));
-  CHECK(splitter.add("123", 3) == Lines{});
-  CHECK(splitter.add("456", 3) == Lines{});
-  CHECK(splitter.add("789\nok\n", 7) == (Lines{std::nullopt, "ok"}));
+  CHECK(add(splitter, "123456\nok\n") == (Lines{std::nullopt, "ok"}));
+  CHECK(add(splitter, "123") == Lines{});
+  CHECK(add(splitter, "456") == Lines{});
+  CHECK(add(splitter, "789\nok\n") == (Lines{std::nullopt, "ok"}));
+}
+
+static void a_line_never_loses_a_piece_in_the_middle() {
+  const std::string begin = R"({"op":"generate","id":"a","cls":"background","kind":"generate","body":{"prompt":")" + std::string(1000, 'x');
+  const std::string middle(1 << 16, 'y'), end = "zzz\"}}\n", cancel = R"({"op":"cancel","id":"b"})";
+  LineSplitter splitter;
+  CHECK(add(splitter, begin) == Lines{});
+  most_memory = 1 << 14;
+  const Lines none = add(splitter, middle, ErrorCode::no_memory);
+  most_memory = SIZE_MAX;
+  CHECK(none == Lines{});
+  // There is memory again, and still the line must not go on as if nothing was missing.
+  CHECK(add(splitter, end + cancel + "\n", ErrorCode::no_memory) == (Lines{std::nullopt, cancel}));
+
+  // The same with the end of the line in the piece for which there is no memory.
+  CHECK(add(splitter, begin) == Lines{});
+  const std::string rest = middle + end + cancel + "\n";
+  Lines lines;
+  lines.reserve(4);
+  most_memory = 1 << 14;
+  splitter.add(rest.data(), rest.size(), [&](const std::string& line, std::optional<ErrorCode> dropped) {
+    lines.push_back(dropped ? std::nullopt : std::optional(line));
+  });
+  most_memory = SIZE_MAX;
+  CHECK(lines == (Lines{std::nullopt, cancel}));
 }
 
 int main() {
@@ -125,5 +160,6 @@ int main() {
   a_line_too_large_for_the_memory_is_an_error();
   writes_valid_lines();
   cuts_input_into_lines();
+  a_line_never_loses_a_piece_in_the_middle();
   return result();
 }

@@ -231,7 +231,14 @@ static size_t characters(const std::string& text) {
   }));
 }
 
-size_t longest_token(const llama_vocab* vocab) {
+size_t longest_token(const llama_model* model) {
+  // The kinds whose code in llama.cpp was read: each character ends up in some token. Others drop whole stretches of a text.
+  char kind[16] = "";
+  llama_model_meta_val_str(model, "tokenizer.ggml.model", kind, sizeof kind);
+  const std::string name = kind;
+  if (name != "gpt2" && name != "llama" && name != "gemma4") return 0;
+  const llama_vocab* vocab = llama_model_get_vocab(model);
+
   // Every byte that a text can have must come back, and nothing may be rewritten: no case, accents, double blanks or variants.
   std::string probe = "a";
   for (int c = 0; c < 0x80; ++c) probe += static_cast<char>(c);

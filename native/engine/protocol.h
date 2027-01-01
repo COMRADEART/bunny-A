@@ -35,6 +35,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -83,16 +84,18 @@ json error_event(const std::optional<std::string>& id, ErrorCode, const std::str
 // One line with its line break, always valid UTF-8.
 std::string to_line(const json& event);
 
-// Cuts input into lines. A line longer than the limit is dropped to its end and reported once as too long.
+// Cuts input into lines. A line that is longer than the limit or than the memory allows is dropped to its end: with a piece missing
+// in the middle it could still be a valid request.
 class LineSplitter {
  public:
   static constexpr size_t MAX_LINE = size_t{64} << 20;
   explicit LineSplitter(size_t max_line = MAX_LINE) : max_line_(max_line) {}
-  // The lines completed by these bytes, without the line break; nullopt for one that was too long.
-  std::vector<std::optional<std::string>> add(const char* data, size_t size);
+  // For each line that ends: without its line break, or empty and why it was dropped.
+  using Take = std::function<void(const std::string& line, std::optional<ErrorCode> dropped)>;
+  void add(const char* data, size_t size, const Take& take);
 
  private:
   size_t max_line_;
   std::string line_;
-  bool too_long_ = false;
+  std::optional<ErrorCode> dropped_;  // the line that is being read
 };

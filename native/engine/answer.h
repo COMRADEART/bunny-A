@@ -30,8 +30,8 @@ class Answer {
     bool empty() const { return content.empty() && thinking.empty() && tool_calls.empty(); }
   };
 
-  // Without `stream` the text is taken apart only once, at the end, and the last part holds all of it.
-  Answer(common_chat_session session, std::vector<std::string> stops, bool stream);
+  // Without `stream` the last part holds everything. It is the same as all parts of a stream together. `vocab` may be null in tests.
+  Answer(common_chat_session session, std::vector<std::string> stops, bool stream, const llama_vocab* vocab);
 
   // What is new after one more token. The beginning of a possible stop word waits for the next token.
   Part add(const std::string& piece, llama_token token);
@@ -43,7 +43,8 @@ class Answer {
 
  private:
   Part unsent();
-  std::string text_after_shown() const;
+  // What the model wrote and the message does not hold: these calls, which are no JSON, and what follows the last thing understood.
+  std::string unread_text(const std::vector<size_t>& broken_calls) const;
 
   common_chat_session session_;
   std::vector<std::string> stops_;
@@ -51,6 +52,8 @@ class Answer {
   bool stopped_ = false;
   WholeCharacters characters_;
   common_chat_input waiting_;  // not yet given to the session: it may begin a stop word
-  std::string text_;           // everything given to the session
+  common_chat_input begin_;    // what the template wrote already; the parser reads it before the answer
+  common_chat_input told_;     // everything given to the session
+  Part held_;                  // without stream: what would have been sent
   std::string content_, thinking_;  // already sent
 };

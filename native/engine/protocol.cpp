@@ -122,21 +122,22 @@ std::string to_line(const json& event) {
   return event.dump(-1, ' ', false, json::error_handler_t::replace) + "\n";
 }
 
-std::vector<std::optional<std::string>> LineSplitter::add(const char* data, size_t size) {
-  std::vector<std::optional<std::string>> lines;
+void LineSplitter::add(const char* data, size_t size, const Take& take) {
   const char* const end = data + size;
   while (data < end) {
     const auto* const found = static_cast<const char*>(std::memchr(data, '\n', end - data));
     const char* const stop = found ? found : end;
-    if (!too_long_ && line_.size() + (stop - data) > max_line_) too_long_ = true;
-    if (too_long_) std::string().swap(line_);
-    else line_.append(data, stop);
+    if (!dropped_ && line_.size() + (stop - data) > max_line_) dropped_ = ErrorCode::bad_request;
+    try {
+      if (!dropped_) line_.append(data, stop);
+    } catch (const std::bad_alloc&) {
+      dropped_ = ErrorCode::no_memory;
+    }
+    if (dropped_) std::string().swap(line_);
     if (!found) break;
-    if (too_long_) lines.push_back(std::nullopt);
-    else lines.push_back(std::move(line_));
+    take(line_, dropped_);
     line_.clear();
-    too_long_ = false;
+    dropped_.reset();
     data = found + 1;
   }
-  return lines;
 }

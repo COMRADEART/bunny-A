@@ -52,17 +52,17 @@ class Inbox {
 
 static void read_lines(Inbox& inbox) {
   LineSplitter splitter;
+  const auto take = [&](const std::string& line, std::optional<ErrorCode> dropped) {
+    if (!dropped) inbox.put(parse_command(line));
+    else if (*dropped == ErrorCode::no_memory) inbox.put(BadCommand{std::nullopt, "There is not enough memory for this line.", *dropped});
+    else inbox.put(BadCommand{std::nullopt, "A line may have at most 64 MiB."});
+  };
   std::vector<char> buffer(1 << 16);
   for (;;) {
     const ssize_t size = read(STDIN_FILENO, buffer.data(), buffer.size());
     if (size < 0 && errno == EINTR) continue;
     if (size <= 0) break;
-    try {
-      for (const std::optional<std::string>& line : splitter.add(buffer.data(), static_cast<size_t>(size)))
-        inbox.put(line ? parse_command(*line) : BadCommand{std::nullopt, "A line may have at most 64 MiB."});
-    } catch (const std::bad_alloc&) {
-      inbox.put(BadCommand{std::nullopt, "There is not enough memory to read the lines.", ErrorCode::no_memory});
-    }
+    splitter.add(buffer.data(), static_cast<size_t>(size), take);
   }
   inbox.close();
 }
