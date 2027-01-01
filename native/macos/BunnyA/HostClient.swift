@@ -96,6 +96,8 @@ final class AppStore: ObservableObject {
     @Published var pairQrMode: String = "https" // https | ios
     @Published var remoteGatewayDraft: String = ""
     @Published var toastMessage: String? = nil
+    /// The notice says that something did not work.
+    @Published var toastFailed = false
     /// The app on disk was replaced after this one was started.
     @Published var newVersionWaiting = false
     // Mac notifications (MacNotices.swift)
@@ -248,6 +250,15 @@ final class AppStore: ObservableObject {
     @Published var composerProjectId: String = ""
     @Published var composerAttachments: [String] = []
     @Published var composerThink: Bool = false
+    /// How the owner wants the answers of this chat; kept with it.
+    @Published var chatInstructions: String = ""
+    @Published var showsInstructions = false
+    /// The sent question that is being changed in the message box.
+    @Published var editingMessageId: UUID? = nil
+    @Published var attachingFiles = 0
+    @Published var dropTarget = false
+    /// The answers so far, while the same question is asked again.
+    var earlierAnswers: [AnswerVersion]? = nil
     @Published var composerAcceptanceCriteria: String = ""
     @Published var composerVerifyCommand: String = ""
     @Published var composerShowTaskSpec: Bool = false
@@ -398,7 +409,8 @@ final class AppStore: ObservableObject {
         if waiting != newVersionWaiting { newVersionWaiting = waiting }
     }
 
-    func showToast(_ msg: String, seconds: UInt64 = 4) {
+    func showToast(_ msg: String, seconds: UInt64 = 4, failed: Bool = false) {
+        toastFailed = failed
         toastMessage = msg
         Task {
             try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
@@ -1488,7 +1500,7 @@ final class AppStore: ObservableObject {
                 }
                 return true
             }
-            try archiveChat(SavedChat(id: currentChatId, messages: chatMessages, composer: composer))
+            try archiveChat(SavedChat(id: currentChatId, messages: chatMessages, composer: composer, instructions: chatInstructions.isEmpty ? nil : chatInstructions))
             if unsavedChat { unsavedChat = false }
             return true
         } catch {
@@ -1515,6 +1527,9 @@ final class AppStore: ObservableObject {
     private func resetComposer() {
         fileChoices.removeAll()
         excludedMemoryIds.removeAll()
+        editingMessageId = nil
+        chatInstructions = ""
+        showsInstructions = false
         chatDraft = ""
         composerAttachments = []
         composerAcceptanceCriteria = ""
@@ -1533,6 +1548,12 @@ final class AppStore: ObservableObject {
         currentChatId = UUID()
         chatMessages.removeAll()
         resetComposer()
+    }
+
+    /// A new chat that begins with the first messages of this one. Save this one before.
+    func goOnInCopy(upTo end: Int) {
+        currentChatId = UUID()
+        chatMessages = Array(chatMessages.prefix(end))
     }
 
     func showChatHistory() {
@@ -1554,6 +1575,7 @@ final class AppStore: ObservableObject {
         resetComposer()
         currentChatId = chat.id
         composerProjectId = chat.project
+        chatInstructions = chat.instructions ?? ""
         // Reopening a chat must never switch off a stricter setting in the current session.
         localOnly = localOnly || (chat.composer?.localOnly ?? chat.messages.last(where: { $0.isUser })?.turnContext?.localOnly ?? true)
         if let draft = chat.composer {
@@ -1952,7 +1974,8 @@ final class AppStore: ObservableObject {
                 speaker: "You", isUser: true, text: trimmed, meta: effectiveMode.label.uppercased(),
                 mode: effectiveMode, attachments: currentAttachments, turnContext: turn
             ))
-            composerAttachments.removeAll()
+            // A dropped file stays for the next question until the owner takes it off; the model sees it only with a question.
+            composerAttachments.removeAll { !ChatFiles.isDropped($0) }
         } else if let index = originalIndex {
             chatMessages[index].turnContext = turn
             chatMessages[index].mode = effectiveMode
@@ -2119,7 +2142,8 @@ final class AppStore: ObservableObject {
                 isStreaming: true,
                 decided: decided,
                 asked: correctablePrompt,
-                note: note
+                note: note,
+                versions: earlierAnswers
             ))
             chatStreamTick += 1
 
@@ -2141,6 +2165,8 @@ final class AppStore: ObservableObject {
                 "history": historySlice,
                 "excludedMemoryIds": excludedMemoryIds.sorted(),
             ]
+            if !chatInstructions.isEmpty { reqBody["instructions"] = chatInstructions }
+            if earlierAnswers != nil { reqBody["again"] = true }
             if !speakerPersonaPrompt.isEmpty { reqBody["speakerPersona"] = speakerPersonaPrompt }
             if !projectId.isEmpty { reqBody["projectId"] = projectId }
             if let m = opt?.model { reqBody["model"] = m }
@@ -2210,14 +2236,18 @@ final class AppStore: ObservableObject {
                                 let ref = jsonStr(a, "ref")
                                 let ok = jsonBool(a, "ok")
                                 let lines = jsonInt(a, "lines")
-                                return ok ? "\(ref) (\(lines)L)" : "\(ref) (!)"
+                                if jsonBool(a, "picture") { return ref }
+                                return ok ? jsonBool(a, "truncated") ? "\(ref) (first \(lines) lines only)" : "\(ref) (\(lines)L)" : "\(ref) (!)"
                             }
+                            // A file the model did not get must not be passed over in silence.
+                            let unread = atts.filter { !jsonBool($0, "ok") }.map { "\(ChatFiles.label(jsonStr($0, "ref"))): \(jsonStr($0, "error"))" }
                             var seen = Set<String>()
                             let direct = jsonArray(obj, "memory").map { NoteReference($0) }
                             let prior = jsonArray(obj, "historyMemory").map { NoteReference($0, inherited: true) }
                             let notes = (direct + prior).filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
                             if placeholderIdx < self.chatMessages.count {
                                 self.chatMessages[placeholderIdx].attachments = resolvedAttachmentLabels
+                                if !unread.isEmpty { self.chatMessages[placeholderIdx].note = ([self.chatMessages[placeholderIdx].note].compactMap { $0 } + unread).joined(separator: " ") }
                                 self.chatMessages[placeholderIdx].notesUsed = notes
                                 if jsonBool(obj, "privateContext") || notes.contains(where: \.localOnly) { self.chatMessages[placeholderIdx].usedPrivateNotes = true }
                                 self.chatMessages[placeholderIdx].meta = "ollama · \(streamModel) · streaming…"

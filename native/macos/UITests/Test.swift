@@ -532,6 +532,7 @@ import SwiftUI
     for trial in 1...3 { checkRecovery(wait: wait, trial: trial) }
     checkCorrections(s, wait: wait)
     checkModelStore(s, wait: wait, capture: capture)
+    checkBetterChat(s, wait: wait, capture: capture)
     checkRedTeam(s, wait: wait)
     checkNotices(s, wait: wait, capture: { capture(w.contentView!, $0) })
     checkAutomations(s, wait: wait, resize: { w.setContentSize($0) }, capture: { capture(w.contentView!, $0) })
@@ -663,6 +664,133 @@ import SwiftUI
 typealias Waiting = (@escaping @MainActor () async -> Void) -> Void
 
 extension Test {
+  /// Better chat: formulas and tables, files, another answer, an edited question and the calmer message box.
+  @MainActor static func checkBetterChat(_ s: AppStore, wait: @escaping Waiting, capture: (NSView, String) -> Void) {
+    // Formulas: what is understood is drawn, everything else stays as written, and prices are no formulas.
+    for good in [#"\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}"#, #"\int_0^\infty e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}"#, #"\sum_{n=1}^{\infty} \frac{1}{n^2}"#, #"\begin{pmatrix} a & b \\ c & d \end{pmatrix}"#,
+                 #"f(x) = \begin{cases} x & \text{if } x > 0 \\ 0 & \text{otherwise} \end{cases}"#, #"\left( \frac{a}{b} \right)^2"#, #"\lim_{x \to 0} \frac{\sin x}{x} = 1"#, #"\vec{v} \in \mathbb{R}^3"#, #"\sqrt[3]{x}"#, "x'"] {
+      precondition(MathParser.parse(good) != nil, good)
+    }
+    for bad in [#"\frac{1}"#, #"\unknowncommand x"#, "{x", "x}", #"\begin{pmatrix} a"#, #"\left( x"#, "", String(repeating: "{", count: 3_000), "x^"] { precondition(MathParser.parse(bad) == nil, String(bad.prefix(30))) }
+    func formulas(_ text: String) -> [String] { MathInline.split(text).filter(\.formula).map(\.text) }
+    precondition(formulas("It costs $5 and then $10.").isEmpty && formulas("From $5-$10, or US$5 or AU$").isEmpty && formulas(#"Pay \$5 or `$x$` now"#).isEmpty && formulas("an open $x").isEmpty)
+    precondition(formulas(#"So $x^2$ and \(y_1\) for $5, and $$z$$."#) == ["x^2", "y_1", "z"], "\(formulas(#"So $x^2$ and \(y_1\) for $5, and $$z$$."#))")
+    precondition(MathInline.split("a $x$ b").map(\.text).joined() == "a x b")
+    let lifted = MathInline.lift("**bold $a*b*c$ end**")
+    let marked = try! AttributedString(markdown: lifted.text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+    precondition(String(MathInline.lower(marked, lifted.formulas, size: 13).characters) == "bold a ∗ b ∗ c end", String(MathInline.lower(marked, lifted.formulas, size: 13).characters))
+    precondition(MathInline.plain(MathParser.parse(#"\frac{1}{2}"#)!) == "1/2" && MathInline.plain(MathParser.parse("-b - 4 = -c")!) == "−b − 4 = −c")
+    func kinds(_ text: String) -> [String] { MarkdownParser.parse(text).map { block in
+      switch block { case .formula(_, let source): return "formula:\(source)"; case .table(_, let rows): return "table:\(rows)"; case .paragraph(_, let text): return "text:\(text)"; case .codeBlock: return "code"; default: return "other" } } }
+    precondition(kinds("Look:\n$$\nx = 1\n$$\nDone") == ["text:Look:", "formula:x = 1", "text:Done"] && kinds(#"\[ y \]"#) == ["formula:y"] && kinds("$$a$$ is small") == ["text:$$a$$ is small"])
+    precondition(kinds("$$\nx = 1") == ["text:$$\nx = 1"], "still being written")
+    precondition(kinds("| A | B |\n|---|:-:|\n| 1 | `x|y` |\n| 2 |\nEnd") == [#"table:[["A", "B"], ["1", "`x|y`"], ["2", ""]]"#, "text:End"], "\(kinds("| A | B |\n|---|:-:|\n| 1 | `x|y` |\n| 2 |\nEnd"))")
+    precondition(kinds("a | b\nno rule") == ["text:a | b\nno rule"] && kinds("```\n| A | B |\n|---|---|\n```") == ["code"])
+
+    // Files: read here, named plainly, refused in words.
+    let place = FileManager.default.temporaryDirectory.appendingPathComponent("bunny-drop-\(UUID().uuidString)")
+    try! FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: place) }
+    func put(_ name: String, _ data: Data) -> URL { let url = place.appendingPathComponent(name); try! data.write(to: url); return url }
+    precondition(try! ChatFiles.read(put("note.md", Data("Hello 🐰".utf8))).content == "Hello 🐰")
+    let rich = try! NSAttributedString(string: "Word text").data(from: NSRange(location: 0, length: 9), documentAttributes: [.documentType: NSAttributedString.DocumentType.officeOpenXML])
+    let word = try! ChatFiles.read(put("Letter.docx", rich))
+    precondition(word.name == "Letter.docx.txt" && word.content.contains("Word text"))
+    let wide = NSImage(size: NSSize(width: 3_000, height: 300)); wide.lockFocus(); NSColor.red.setFill(); NSRect(x: 0, y: 0, width: 3_000, height: 300).fill(); wide.unlockFocus()
+    let shrunk = try! ChatFiles.read(put("wide.tiff", wide.tiffRepresentation!))
+    let back = NSBitmapImageRep(data: Data(base64Encoded: shrunk.content)!)!
+    precondition(shrunk.name == "wide.jpg" && shrunk.encoding == "base64" && back.pixelsWide == 1_600 && back.pixelsHigh == 160)
+    for (url, why) in [(place, "folder"), (put("a.zip", Data([0x50, 0x4b, 0, 0])), "cannot read"), (put("empty.txt", Data()), "empty"), (put("bad.png", Data("x".utf8)), "opened as a picture")] {
+      do { _ = try ChatFiles.read(url); preconditionFailure(url.path) } catch { precondition(error.localizedDescription.contains(why), error.localizedDescription) }
+    }
+    precondition(ChatFiles.label("@skydrive:Chat-files/My-report-0a1b2c3d.pdf.txt (12L)") == "My-report.pdf.txt (12L)" && ChatFiles.label("@skydrive:notes.md") == "@skydrive:notes.md")
+
+    let host = FakeHost(), kept = (s.snapshot, s.connected, s.chatMessages, s.composerMode, s.localOnly, s.selectedTab, s.composerProjectId)
+    s.standIn = host.standIn; s.connected = true; s.selectedTab = .chat; s.composerMode = .ask; s.localOnly = false
+    defer { s.standIn = nil; s.resetForProject(); s.snapshot = kept.0; s.connected = kept.1; s.chatMessages = kept.2; s.composerMode = kept.3; s.localOnly = kept.4; s.selectedTab = kept.5; s.composerProjectId = kept.6 }
+    s.resetForProject()
+    host.answer = { action, data in action == "composer.file" ? FakeHost.ok(["ref": "@skydrive:Chat-files/\(jsonStr(data, "name"))"]) : FakeHost.no("no model here") }
+    wait { await s.attach([put("one.md", Data("1".utf8)), put("two.md", Data("2".utf8))]) }
+    precondition(s.composerAttachments == ["@skydrive:Chat-files/one.md", "@skydrive:Chat-files/two.md"] && s.attachingFiles == 0)
+    host.answer = { _, _ in FakeHost.no("This file seems to hold a password or a key, so it was not copied.") }
+    wait { await s.attach([put("keys.json", Data("{}".utf8))]) }
+    precondition(s.composerAttachments.count == 2 && s.toastFailed)
+    host.answer = { _, _ in FakeHost.no("no model here") }
+
+    // Editing goes on in a copy; the chat as it was stays, and nothing typed is lost.
+    let turn = TurnContext(projectId: "", localOnly: true, criteria: [], verify: "")
+    func talk() -> [ChatMessage] { [ChatMessage(speaker: "You", isUser: true, text: "First?", mode: .ask, turnContext: turn), ChatMessage(speaker: "Bunny", isUser: false, text: "One."),
+      ChatMessage(speaker: "You", isUser: true, text: "Second?", mode: .ask, attachments: ["@skydrive:Chat-files/one.md"], turnContext: turn), ChatMessage(speaker: "Bunny", isUser: false, text: "Two.")] }
+    s.resetForProject(); s.chatMessages = talk(); s.chatInstructions = "Be brief."
+    let before = s.currentChatId
+    s.chatDraft = "half a thought"
+    precondition(!s.canEdit(s.chatMessages[2]), "a message being written is not replaced")
+    s.chatDraft = ""
+    s.beginEdit(s.chatMessages[2])
+    precondition(s.chatDraft == "Second?" && s.composerAttachments == ["@skydrive:Chat-files/one.md"])
+    s.cancelEdit()
+    precondition(s.chatDraft.isEmpty && s.composerAttachments.isEmpty && s.currentChatId == before && s.chatMessages.count == 4)
+    s.beginEdit(s.chatMessages[2])
+    wait { await s.sendEdit("Second, better?") }
+    precondition(s.currentChatId != before && s.chatMessages.prefix(3).map(\.text) == ["First?", "One.", "Second, better?"] && s.editingMessageId == nil && s.chatInstructions == "Be brief.")
+    precondition(s.localOnly, "a local question stays local when it is edited")
+    precondition(s.chatMessages[2].attachments == ["@skydrive:Chat-files/one.md"] && s.composerAttachments == ["@skydrive:Chat-files/one.md"], "a dropped file stays for the next question")
+    let old = ChatArchive.list().first { $0.id == before }!
+    precondition(old.messages.map(\.text) == ["First?", "One.", "Second?", "Two."] && old.instructions == "Be brief." && old.composer?.text == "")
+    wait { await s.openChat(old) }
+    precondition(s.currentChatId == before && s.chatInstructions == "Be brief.")
+
+    // Another answer: the earlier one can be brought back, with everything that belongs to it.
+    let plain = s.chatMessages.last!
+    precondition(s.canAskAgain(plain) && !s.canAskAgain(s.chatMessages[1]))
+    wait { await s.askAgain() }
+    precondition(s.chatMessages.count == 4 && s.chatMessages[2].text == "Second?" && s.chatMessages[3].versions?.count == 2 && s.chatMessages[3].versions?[0].text == "Two." && s.chatMessages[3].shownVersion == 1, "\(s.chatMessages.map(\.text))")
+    let refused = s.chatMessages[3].text
+    s.chatMessages[3].usedPrivateNotes = nil; s.chatMessages[3].versions![0].usedPrivateNotes = true
+    s.showAnswer(-1, of: s.chatMessages[3])
+    precondition(s.chatMessages[3].text == "Two." && s.chatMessages[3].usedPrivateNotes == true, "an answer from private notes stays marked")
+    s.showAnswer(-1, of: s.chatMessages[3]); precondition(s.chatMessages[3].shownVersion == 0)
+    s.showAnswer(1, of: s.chatMessages[3]); precondition(s.chatMessages[3].text == refused && s.chatMessages[3].usedPrivateNotes == nil)
+    var work = ChatMessage(speaker: "Agent Coordinator", isUser: false, text: "Work", mode: .ask); work.linkedMissionId = "m"
+    s.chatMessages[3] = work
+    precondition(!s.canAskAgain(work), "work is not started twice")
+
+    // The pictures.
+    s.resetForProject(); s.chatInstructions = "Answer in simple words."
+    var answer = ChatMessage(speaker: "Bunny", isUser: false, text: #"""
+    The **quadratic formula** solves $ax^2 + bx + c = 0$ for $x$:
+
+    $$x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}$$
+
+    The part under the root, $\Delta = b^2 - 4ac$, says how many answers there are. A sum and a matrix look like this:
+
+    \[ \sum_{n=1}^{\infty} \frac{1}{n^2} = \frac{\pi^2}{6}, \quad A = \begin{pmatrix} a & b \\ c & d \end{pmatrix}, \quad |x| = \begin{cases} x & \text{if } x \geq 0 \\ -x & \text{otherwise} \end{cases} \]
+
+    | Sign of $\Delta$ | Real answers | Example |
+    |---|---|---|
+    | positive | two | $x^2 - 1 = 0$ |
+    | zero | one | $x^2 = 0$ |
+    | negative | none | $x^2 + 1 = 0$ |
+
+    It costs $5, not $10.
+    """#, meta: "ollama · qwen3.5:9b · 4.1s", mode: .ask)
+    answer.versions = [answer.version, answer.version]; answer.shownVersion = 1
+    s.chatMessages = [ChatMessage(speaker: "You", isUser: true, text: "How does the quadratic formula work?", mode: .ask, attachments: ["@skydrive:Chat-files/homework-0a1b2c3d.jpg"]), answer]
+    s.composerAttachments = ["@skydrive:Chat-files/homework-0a1b2c3d.jpg", "@skydrive:Chat-files/My-report-0a1b2c3d.pdf.txt"]
+    let window = NSApp.windows.first { $0.contentView != nil && $0.frame.width > 600 }!
+    window.setContentSize(NSSize(width: 1_200, height: 980))
+    s.composerMode = .auto
+    capture(window.contentView!, "better-chat")
+    s.showsInstructions = true; s.composerMode = .build; s.composerShowTaskSpec = true; s.composerThink = true
+    capture(window.contentView!, "better-chat-instructions")
+    s.showsInstructions = false; s.composerThink = false; s.composerMode = .auto; s.composerAttachments = []
+    s.beginEdit(s.chatMessages[0]); window.setContentSize(NSSize(width: 820, height: 560))
+    capture(window.contentView!, "better-chat-edit-820")
+    s.cancelEdit(); s.dropTarget = true
+    capture(window.contentView!, "better-chat-drop"); s.dropTarget = false
+    print("PASS formulas, tables, dropped files, another answer, an edited question and instructions of a chat")
+  }
+
   /// Found by attacking Bunny on purpose: each of these could go wrong before.
   /// The Models page: the size and what fits stand there before a download, and every state of a download has words.
   @MainActor static func checkModelStore(_ s: AppStore, wait: @escaping Waiting, capture: (NSView, String) -> Void) {

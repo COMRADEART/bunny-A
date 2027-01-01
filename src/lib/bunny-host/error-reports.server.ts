@@ -89,7 +89,7 @@ const THING = new Map(Object.entries({
 }));
 const COMMANDS = new Map(Object.entries({
   submit: "Starting a task", approve: "Approving a task", stop: "Stopping a task", pause: "Pausing a task", resume: "Continuing a task", retarget: "Giving a task to another model", input: "Answering a task", discover: "Looking for models",
-  "composer.prepare": "Preparing a request", "composer.catalog": "Listing the models", "verification.record": "Saving a check", "task.feedback": "Saving your opinion", "task.reconcile": "Checking a task", "chat.respond": "Answering a question", "chat.decide": "Answering a question",
+  "composer.prepare": "Preparing a request", "composer.file": "Adding a file to the chat", "composer.catalog": "Listing the models", "verification.record": "Saving a check", "task.feedback": "Saving your opinion", "task.reconcile": "Checking a task", "chat.respond": "Answering a question", "chat.decide": "Answering a question",
   "pairing.create": "Pairing a phone", "box.exec": "Running a command in the box", "box.diff": "Comparing the files of the box", "box.pull": "Taking files from the box", "skydrive.mkdir": "Creating a folder in SkyDrive", "legacy.import": "Taking over old data",
 }));
 /** The parts that work by themselves, by the name they have in failure.server.ts. */

@@ -1,10 +1,11 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { ollamaBaseUrl, ollamaGenerate } from "../../orch/model-gateway.server.ts";
-import { COMPOSER_COMMANDS, type ComposerMode, prepareComposerPrompt } from "../composer.server.ts";
+import { attachmentRoom, COMPOSER_COMMANDS, type ComposerMode, keepChatFile, prepareComposerPrompt } from "../composer.server.ts";
 import { CodedRefusal, WorkstationRequiredError } from "../device-authority.server.ts";
 import { body, boundedJson, historyRoom, json } from "../http-io.server.ts";
 import { LongChat, SUMMARIZE, type Summarize } from "../long-chat.server.ts";
 import { CHAT_IDLE_MS, idleAbort, leastThinking, localContextTokens, localModelProblem, repeats, runsOnThisMachine, selectOllamaModel } from "../ollama-local.server.ts";
+import { seesPictures } from "../model-thinking.server.ts";
 import { personalAgentName } from "../personal-agent-context.ts";
 import { chooseCategory, decideNeed, decisionFromWords, leansOnChat } from "../request-need.server.ts";
 import { revisionLimit } from "../revision-limit.ts";
@@ -23,7 +24,7 @@ export function chatFeature(host: Host) {
   async function completeChat(input: {
     base: string; model: string; think: boolean | string; context: number | null; signal: AbortSignal;
     system: string; history: {role: string; content: string}[]; question: string;
-    mode: ComposerMode; here: boolean; revision: ReturnType<typeof revisionLimit>;
+    mode: ComposerMode; here: boolean; again?: boolean; revision: ReturnType<typeof revisionLimit>;
   }) {
     let draft = "", feedback = "", promptTokens = 0, outputTokens = 0;
     const attempts = input.revision && input.here ? 4 : 1;
@@ -42,7 +43,7 @@ export function chatFeature(host: Host) {
         base: input.base, path: "/api/chat", cls: "interactive", signal: input.signal, count: (read, written) => host.tokenUse.add("chat", read, written),
         body: {
           model: input.model, stream: false, think: input.think,
-          options: { temperature: input.revision ? (attempt ? 0.5 : 0) : input.mode === "plan" ? 0.25 : 0.35, ...(input.context ? { num_ctx: input.context } : {}) },
+          options: { temperature: input.revision ? (attempt || input.again ? 0.5 : 0) : input.mode === "plan" ? 0.25 : 0.35, ...(input.context ? { num_ctx: input.context } : {}) },
           messages,
         },
       }).catch((error: unknown) => {
@@ -127,7 +128,9 @@ export function chatFeature(host: Host) {
     const rawMode = typeof input.mode === "string" ? input.mode.toLowerCase() : "ask";
     const mode: ComposerMode = rawMode === "plan" || rawMode === "build" || rawMode === "skydive" ? rawMode : "ask";
     const projects = host.db.projects().map((p) => ({ id: p.id, name: p.name, path: p.path }));
-    const prepared = prepareComposerPrompt({
+    const prepare = (model: { context: number | null; sees: boolean }) => prepareComposerPrompt({
+      room: attachmentRoom(model.context),
+      pictures: model.sees,
       input: rawText,
       mode,
       projectId: typeof input.projectId === "string" ? input.projectId : null,
@@ -165,16 +168,18 @@ export function chatFeature(host: Host) {
         return;
       }
       const speakerPersona = typeof input.speakerPersona === "string" ? input.speakerPersona.trim().slice(0, 1200) : "";
-      const finalSystemPrompt = speakerPersona
-        ? `${prepared.systemPrompt}\n\n${speakerPersona}`
-        : prepared.systemPrompt;
+      const wishes = typeof input.instructions === "string" ? input.instructions.trim().slice(0, 4_000) : "";
       const selectedAt = Date.now();
-      const [here, context, { think, show }, preparationMs] = await Promise.all([
+      const [here, context, { think, show }, sees, preparationMs] = await Promise.all([
         runsOnThisMachine(ollamaBase, chosenModel, controller.signal),
         localContextTokens(ollamaBase, chosenModel, controller.signal),
         host.thinking.forAnswer(ollamaBase, chosenModel, thinkEnabled, controller.signal),
+        seesPictures(ollamaBase, chosenModel, controller.signal),
         host.sharedMemory.prepare(rawText).then(() => Date.now() - selectedAt),
       ]);
+      const prepared = prepare({ context, sees });
+      const images = prepared.attachments.flatMap((a) => a.image ? [a.image] : []);
+      const finalSystemPrompt = [prepared.systemPrompt, speakerPersona, wishes && `The owner's instructions for this chat:\n${wishes}`].filter(Boolean).join("\n\n");
       const rankingAt = Date.now();
       const remembered = host.sharedMemory.now(rawText, { here, exclude });
       const retrievalMs = preparationMs + Date.now() - rankingAt;
@@ -201,6 +206,7 @@ export function chatFeature(host: Host) {
           lines: a.lines,
           bytes: a.bytes,
           truncated: a.truncated,
+          picture: !!a.image,
           ok: a.ok,
           error: a.error,
         })),
@@ -213,7 +219,7 @@ export function chatFeature(host: Host) {
       if (revision) {
         const answer = await completeChat({
           base: ollamaBase, model: chosenModel, think, context, system: finalSystemPrompt,
-          history: history.messages, question, mode: prepared.mode, here, revision,
+          history: history.messages, question, mode: prepared.mode, here, again: input.again === true, revision,
           signal: AbortSignal.any([controller.signal, idle.signal]),
         });
         const visible = Date.now();
@@ -237,11 +243,12 @@ export function chatFeature(host: Host) {
           model: chosenModel,
           stream: true,
           think,
-          options: { temperature: prepared.mode === "plan" ? 0.25 : 0.35, ...(context ? { num_ctx: context } : {}) },
+          // Asked again, the model has to be freer, or it writes the same answer.
+          options: { temperature: input.again === true ? 0.8 : prepared.mode === "plan" ? 0.25 : 0.35, ...(context ? { num_ctx: context } : {}) },
           messages: [
             { role: "system", content: finalSystemPrompt },
             ...history.messages,
-            { role: "user", content: question },
+            { role: "user", content: question, ...(images.length ? { images } : {}) },
           ],
         },
         signal: AbortSignal.any([controller.signal, idle.signal]),
@@ -398,6 +405,10 @@ export function chatFeature(host: Host) {
         decision = await decideNeed({ text: input, before, ...(await host.sorter(chosen, stopped.signal, "interactive")) });
       }
       call.extra = { data: decision, timing: { classificationMs: Date.now() - classificationAt } };
+    },
+    "composer.file": (call) => {
+      if (!call.local) throw new WorkstationRequiredError("Dropping files into the chat requires workstation access.");
+      call.extra = { data: keepChatFile(host.skyDrive, { name: call.data.name, content: call.data.content, encoding: call.data.encoding }, call.actor) };
     },
     "composer.prepare": async (call) => {
       const rawText = typeof call.data.input === "string" ? call.data.input : "";

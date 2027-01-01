@@ -55,3 +55,12 @@ export class ModelThinking {
     return { think: (await leastThinking(base, model, signal)).think, show: false };
   }
 }
+
+/** Whether a model can look at pictures. Unknown counts as no: a picture it cannot see would be passed over in silence. */
+export async function seesPictures(base: string, model: string, signal: AbortSignal): Promise<boolean> {
+  try {
+    const response = await ollamaShow(base, model, AbortSignal.any([signal, AbortSignal.timeout(4_000)]));
+    const said = response.ok ? (await response.json()) as { capabilities?: unknown } : {};
+    return Array.isArray(said.capabilities) && said.capabilities.includes("vision");
+  } catch { signal.throwIfAborted(); return false; }
+}

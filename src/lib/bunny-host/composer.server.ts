@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { holdsKey } from "./intelligence.ts";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { SkyDriveVault } from "./skydrive.server.ts";
+import { CodedRefusal } from "./device-authority.server.ts";
+import { isTextPath, type SkyDriveVault } from "./skydrive.server.ts";
 import type { Exchange } from "./request-need.server.ts";
 
 export type ComposerMode = "ask" | "plan" | "build" | "skydive" | "noca";
@@ -43,6 +45,8 @@ export interface ComposerAttachment {
   truncated: boolean;
   ok: boolean;
   error: string | null;
+  /** A picture, as base64. It goes to the model beside the text, never inside it. */
+  image?: string;
 }
 
 export interface ComposerTaskBrief {
@@ -80,11 +84,19 @@ export interface PrepareComposerOptions {
   before?: Exchange | null;
   projects: readonly ComposerProjectRef[];
   skyDrive?: Pick<SkyDriveVault, "read" | "list"> | null;
+  /** Bytes of attached text that fit the model. Without it: the small amount every model can take. */
+  room?: number;
+  /** The reader of this prompt can be handed pictures. */
+  pictures?: boolean;
 }
 
 const MAX_ATTACHMENTS = 4;
 const MAX_ATTACHMENT_BYTES = 6 * 1024;
 const MAX_TOTAL_CONTEXT_BYTES = 18 * 1024;
+const MAX_PICTURE_BYTES = 8 * 1024 * 1024;
+const PICTURE = /\.(?:png|jpe?g)$/i;
+/** Attached text may fill about half of what the model holds (a token is about three bytes); the rest is for the chat and the answer. */
+export const attachmentRoom = (context: number | null) => Math.max(MAX_TOTAL_CONTEXT_BYTES, Math.min(120_000, Math.floor((context ?? 0) * 1.5)));
 const BLOCKED_BASENAMES = new Set([".env", ".env.local", ".env.production", "credentials.json", "id_rsa", "id_ed25519"]);
 const SECRET_FILE = /^(?:\.(?:npmrc|yarnrc\.yml|netrc|git-credentials|envrc|pgpass|htpasswd|pypirc)$|_netrc$|\.env(?:\.|$)|id_(?:rsa|dsa|ecdsa|ed25519)|service[-_]account)|(?:^|[._-])(?:secrets?|credentials?|passwords?)(?:[_-]\w+|\.(?:prod|production|dev|development|test|staging|local))*(?:\.(?:json|ya?ml|toml|ini|txt|xml|env|conf|cfg|properties|csv))?$|\.(?:env|tfvars|tfstate)$|^(?:\.s3cfg|\.vault-token|kubeconfig|wp-config\.php|auth\.json|passwords?\.md|\.\w+_history)$|firebase-adminsdk/;
 const SECRET_FOLDERS = new Set([".aws", ".ssh", ".gnupg", ".kube", ".docker"]);
@@ -441,6 +453,8 @@ function resolveProjectFile(relPath: string, project: ComposerProjectRef | null)
 function resolveSkyDriveRef(
   targetPath: string,
   skyDrive?: Pick<SkyDriveVault, "read" | "list"> | null,
+  most = MAX_ATTACHMENT_BYTES,
+  pictures = false,
 ): ComposerAttachment {
   const clean = targetPath.replace(/^\/+/, "");
   const ref = `@skydrive:${clean}`;
@@ -461,6 +475,8 @@ function resolveSkyDriveRef(
   try {
     const read = skyDrive.read(clean);
     if (read.encoding !== "utf8") {
+      if (pictures && PICTURE.test(read.path) && !isSecretFile(clean) && read.content.length <= MAX_PICTURE_BYTES * 4 / 3)
+        return { ref, kind: "skydrive", label: read.path, resolvedPath: read.path, bytes: 0, lines: 0, content: "", truncated: false, ok: true, error: null, image: read.content };
       return {
         ref,
         kind: "skydrive",
@@ -471,10 +487,10 @@ function resolveSkyDriveRef(
         content: "",
         truncated: false,
         ok: false,
-        error: "Binary SkyDrive file cannot be inlined as text.",
+        error: PICTURE.test(read.path) ? "This model cannot look at pictures. Choose one that can in the model menu." : "Binary SkyDrive file cannot be inlined as text.",
       };
     }
-    const cut = truncateContent(read.content, MAX_ATTACHMENT_BYTES);
+    const cut = truncateContent(read.content, most);
     if (isSecretFile(clean) || holdsKeys(clean, cut.content))
       return { ref, kind: "skydrive", label: read.path, resolvedPath: null, bytes: 0, lines: 0, content: "", truncated: false, ok: false, error: "This file seems to hold a password or a key, so it was not attached. Copy the part you need into the message." };
     return {
@@ -503,6 +519,24 @@ function resolveSkyDriveRef(
       error: err instanceof Error ? err.message : "SkyDrive item could not be read.",
     };
   }
+}
+
+/** Where files dropped into the chat are kept. */
+export const CHAT_FILES = "Chat-files";
+
+/** Keeps a file the owner dropped into the chat. One that holds keys is refused before anything is copied: a paired phone can open these files. */
+export function keepChatFile(skyDrive: Pick<SkyDriveVault, "write">, input: { name: unknown; content: unknown; encoding: unknown }, actor?: string): { ref: string } {
+  const given = typeof input.name === "string" ? input.name.normalize("NFC").split(/[\\/]/).pop()!.trim() : "";
+  const picture = input.encoding === "base64";
+  if (!given || typeof input.content !== "string" || !input.content) throw new CodedRefusal("INVALID_INPUT", "This file is empty.", 400);
+  if (picture && !PICTURE.test(given)) throw new CodedRefusal("INVALID_INPUT", "Only text and pictures can be read here.", 400);
+  if (isSecretFile(given) || (!picture && holdsKeys(given, input.content))) throw new CodedRefusal("SECRET_FILE", "This file seems to hold a password or a key, so it was not copied.", 400);
+  const ending = extname(given), hash = createHash("sha256").update(input.content).digest("hex").slice(0, 8);
+  // No spaces and none of the characters that end a reference in the text of a message.
+  const base = given.slice(0, given.length - ending.length).replace(/[^\p{L}\p{N}_.-]+/gu, "-").replace(/^[-.]+|[-.]+$/g, "").slice(0, 60) || "file";
+  const path = `${CHAT_FILES}/${base}-${hash}${picture || isTextPath(given) ? ending.toLowerCase() : `${ending.toLowerCase().replace(/[^a-z0-9.]/g, "")}.txt`}`;
+  skyDrive.write(path, { content: input.content, encoding: picture ? "base64" : "utf8", actor });
+  return { ref: `@skydrive:${path}` };
 }
 
 export function systemPromptForComposer(mode: ComposerMode, slashCommand: string | null): string {
@@ -575,6 +609,7 @@ export function prepareComposerPrompt(options: PrepareComposerOptions): Prepared
 
   const attachments: ComposerAttachment[] = [];
   let totalBytes = 0;
+  const room = options.room ?? MAX_TOTAL_CONTEXT_BYTES;
 
   for (const ref of combinedRefs.slice(0, MAX_ATTACHMENTS)) {
     const m = /^@(skydrive|project|file):(.+)$/i.exec(ref);
@@ -583,7 +618,7 @@ export function prepareComposerPrompt(options: PrepareComposerOptions): Prepared
     const target = m[2].trim();
     let att: ComposerAttachment;
     if (kind === "skydrive") {
-      att = resolveSkyDriveRef(target, options.skyDrive);
+      att = resolveSkyDriveRef(target, options.skyDrive, Math.max(MAX_ATTACHMENT_BYTES, options.room ?? 0), options.pictures);
     } else if (kind === "project") {
       const proj =
         options.projects.find(
@@ -607,8 +642,8 @@ export function prepareComposerPrompt(options: PrepareComposerOptions): Prepared
       att = resolveProjectFile(target, selectedProject);
     }
     if (att.ok) {
-      if (totalBytes + att.bytes > MAX_TOTAL_CONTEXT_BYTES) {
-        const remaining = Math.max(256, MAX_TOTAL_CONTEXT_BYTES - totalBytes);
+      if (totalBytes + att.bytes > room) {
+        const remaining = Math.max(256, room - totalBytes);
         const cut = truncateContent(att.content, remaining);
         att = { ...att, content: cut.content, bytes: cut.bytes, lines: cut.lines, truncated: true };
       }
@@ -629,10 +664,15 @@ export function prepareComposerPrompt(options: PrepareComposerOptions): Prepared
     contextSections.push(`Active Workspace: ${selectedProject.name} (${selectedProject.path})`);
   }
   for (const att of attachments) {
-    if (!att.ok) continue;
+    if (!att.ok) {
+      // In the chat the model has to know, or it answers as if it had read the file.
+      if (options.room !== undefined) contextSections.push(`### Could not be read: ${att.label}\nYou did not get this file (${att.error ?? "unknown reason"}). Say so, and do not guess what is in it.`);
+      continue;
+    }
+    if (att.image) { contextSections.push(`### Attached picture: ${att.label}`); continue; }
     const ext = extname(att.label).replace(/^\./, "") || (att.kind === "project" ? "text" : "");
     contextSections.push(
-      `### Attached ${att.kind}: ${att.label}${att.truncated ? " (truncated)" : ""}\n\`\`\`${ext}\n${att.content}\n\`\`\``,
+      `### Attached ${att.kind}: ${att.label}${att.truncated ? " (truncated)" : ""}\n\`\`\`${ext}\n${att.content}\n\`\`\`${att.truncated && options.room !== undefined ? "\nThis is only the first part of the file. When the answer is not in it, say that you have not seen the rest." : ""}`,
     );
   }
 
