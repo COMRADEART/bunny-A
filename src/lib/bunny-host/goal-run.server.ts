@@ -931,7 +931,7 @@ export class GoalEngine {
     ].filter(Boolean).join("\n\n");
     // Notes stand only where the goal fits whole and the plan keeps its place. Without any, nothing here changes.
     const limit = Math.floor(room * 0.6), notes = fitMemory(memory, Math.min(MEMORY_CHARS, Math.floor(room * MEMORY_SHARE), limit - top.length - 4 - Math.min(rest.length, Math.floor(limit * 0.3))));
-    const begin = notes ? `${top}\n\n${notes}` : fitText(top, limit), end = fitText(rest, Math.max(0, limit - begin.length - 2));
+    const begin = notes ? `${top}\n\n${notes}` : fitText(top, limit - 2 - Math.min(rest.length, Math.floor(limit * 0.3))), end = fitText(rest, Math.max(0, limit - begin.length - 2));
     let left = room - begin.length - end.length - 2;
     // A plan usually names only the output. Keep short source notes for writing and review,
     // after the working files and only when the whole note still fits.

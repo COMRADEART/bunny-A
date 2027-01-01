@@ -994,3 +994,16 @@ test("goal: a model that answers with a broken tool call is asked once more at o
     } finally { await r.clean(); }
   }
 });
+
+test("goal: a very long goal leaves room for the plan and what the owner added", async () => {
+  const r = rig(simple, { context: 4_096 });
+  try {
+    const { id } = r.engine.start({ goal: `make it ${"with many details ".repeat(500)}`.slice(0, 7_900) });
+    await r.until(id, "completed");
+    r.engine.steer(id, "add a map");
+    await r.until(id, "completed");
+    const steps = r.asks.filter((ask) => /THIS STEP: (?!Check)/.test(ask.prompt));
+    assert.match(steps[0]!.prompt, /\n\nPLAN:\n\[running\] a\n/);
+    assert.match(steps.at(-1)!.prompt, /\n\nTHE OWNER ADDED:\n- add a map\n\nPLAN:\n/);
+  } finally { await r.clean(); }
+});
