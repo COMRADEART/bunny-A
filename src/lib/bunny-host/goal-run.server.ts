@@ -32,6 +32,8 @@ export type GoalRun = {
 };
 /** Trouble that passes by itself, unlike a model that is not installed. */
 const isOutage = (error: unknown) => /fetch failed|ECONN|socket|terminated|HTTP 5\d\d|system memory|ran out of memory|sent nothing|stopped in the middle/i.test(error instanceof Error ? `${error.message} ${String((error as { cause?: unknown }).cause ?? "")}` : String(error));
+/** Ollama's words when a model without tools answers as if it called one, and writes that wrongly too. Waiting changes nothing about it. */
+const isToolCall = (error: unknown) => /invalid \S+ tool call|(?:parse|parsing) tool call/i.test(error instanceof Error ? error.message : String(error));
 export type GoalMessage = { role: "system" | "user" | "assistant"; content: string };
 export type GoalChat = (request: { model: string | null; messages: GoalMessage[]; schema?: object; maxTokens: number; signal: AbortSignal; temperature?: number }) => Promise<{ text: string; truncated: boolean; outputTokens: number; /** What the model counted for the prompt, when it says so. */ promptTokens?: number; /** It got stuck repeating itself and was stopped. */ looped?: boolean; model: string }>;
 /** What a call is for. Different models are good at different jobs. */
@@ -758,7 +760,7 @@ export class GoalEngine {
     // Memory comes back and Ollama is started again, perhaps only after hours: a night's work should not wait for a click.
     const patient = [...quick, ...(this.deps.outageDelaysMs ?? Array<number>(32).fill(900_000))];
     const call = async (messages: GoalMessage[]) => {
-      let stuck = 0, empty = 0;
+      let stuck = 0, empty = 0, calls = 0;
       for (let attempt = 0; ; attempt++) {
         const began = performance.now(); // not the clock of the day, which can jump
         try {
@@ -781,6 +783,11 @@ export class GoalEngine {
           return reply;
         } catch (error) {
           signal.throwIfAborted();
+          // Asked for JSON it cannot do that, so the step goes on that way instead of waiting for minutes.
+          if (!schema && isToolCall(error)) {
+            if (++calls > 1) throw new NoAnswer("The model tried to call a tool instead of answering, twice.");
+            attempt--; continue;
+          }
           const delays = isOutage(error) ? patient : quick;
           if (error instanceof NoAnswer || attempt >= delays.length) throw error;
           run.activity = `Model problem (${problemLine(error)}). Trying again.`;
@@ -883,7 +890,23 @@ export class GoalEngine {
     }
     return out;
   }
-  /** Goal, the owner's notes, plan, notes and as many file contents as the window allows, the ones this step names first. */
+  /** When each file of a goal last changed, as its model has seen it. Only for the order in a prompt, so a restart may forget it. */
+  private seen = new Map<string, Map<string, { text: string; at: number }>>();
+  private changedAt(run: GoalRun, files: ReadonlyMap<string, string>): (name: string) => number {
+    const seen = this.seen.get(run.id) ?? new Map<string, { text: string; at: number }>(), now = Math.max(0, ...[...seen.values()].map((file) => file.at)) + 1;
+    this.seen.delete(run.id); this.seen.set(run.id, seen);
+    if (this.seen.size > 8) this.seen.delete(this.seen.keys().next().value!);
+    for (const [name, text] of files) if (seen.get(name)?.text !== text) seen.set(name, { text, at: now });
+    for (const name of seen.keys()) if (!files.has(name)) seen.delete(name);
+    // Files of the same age keep one order, whatever a step names first.
+    const order = [...files.keys()];
+    return (name) => seen.get(name)!.at + order.indexOf(name) / (order.length + 1);
+  }
+  /**
+   * Goal, the owner's notes, as many file contents as the window allows, and then plan and notes. The files this step names
+   * get their room first. What stays the same stands first: Ollama reads only what comes after the first difference, and with
+   * the plan in front it read up to 20,000 tokens anew for every step.
+   */
   private brief(run: GoalRun, memory: string, room: number, first: readonly string[], withSeed = false, about = "", drafts: ReadonlyMap<string, string> = new Map()): string {
     const files = new Map([...this.contents(run), ...drafts]);
     const steps = run.steps.slice(-24).map((step) => `[${step.state}] ${step.title}`).join("\n");
@@ -908,7 +931,8 @@ export class GoalEngine {
     ].filter(Boolean).join("\n\n");
     // Notes stand only where the goal fits whole and the plan keeps its place. Without any, nothing here changes.
     const limit = Math.floor(room * 0.6), notes = fitMemory(memory, Math.min(MEMORY_CHARS, Math.floor(room * MEMORY_SHARE), limit - top.length - 4 - Math.min(rest.length, Math.floor(limit * 0.3))));
-    let text = notes ? `${top}\n\n${notes}\n\n${fitText(rest, limit - top.length - notes.length - 4)}` : fitText(`${top}\n\n${rest}`, limit), left = room - text.length;
+    const begin = notes ? `${top}\n\n${notes}` : fitText(top, limit - 2 - Math.min(rest.length, Math.floor(limit * 0.3))), end = fitText(rest, Math.max(0, limit - begin.length - 2));
+    let left = room - begin.length - end.length - 2;
     // A plan usually names only the output. Keep short source notes for writing and review,
     // after the working files and only when the whole note still fits.
     const names = [...new Set([...first.filter((name) => files.has(name)), ...files.keys()])];
@@ -916,15 +940,17 @@ export class GoalEngine {
       names.splice(names.indexOf(SEED), 1);
       if (files.get(SEED)!.length <= Math.min(4000, room * 0.2)) names.push(SEED);
     }
+    const at = this.changedAt(run, files), shown: { part: string; at: number }[] = [];
     for (const name of names) {
       const body = files.get(name)!;
       if (left < 400) break;
       // A file this step works on is shown even if only in part; others only when they fit.
       if (body.length + 60 > left && !first.includes(name) && !(name === SEED && withSeed)) continue;
-      const part = `\n\n--- ${name} ---\n${fitCode(body, left - 60, about)}`;
-      text += part; left -= part.length;
+      const fitted = fitCode(body, left - 60, about), part = `\n\n--- ${name} ---\n${fitted}`;
+      // A file cut for this step looks different in the next one.
+      shown.push({ part, at: fitted === body ? at(name) : Infinity }); left -= part.length;
     }
-    return text;
+    return `${begin}${shown.sort((a, b) => (a.at === b.at ? 0 : a.at - b.at)).map((file) => file.part).join("")}${end ? `\n\n${end}` : ""}`;
   }
   private toSteps(raw: unknown): GoalStep[] {
     if (!Array.isArray(raw)) return [];
