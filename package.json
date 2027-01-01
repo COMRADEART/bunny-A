@@ -32,6 +32,7 @@
     "lint": "eslint .",
     "test:ui": "node --experimental-strip-types --test src/components/island/*.test.ts",
     "e5d:matrix": "node scripts/e5d-capture-matrix.mjs",
+    "test:engine": "node --test native/engine/tests/engine.test.mjs && ctest --test-dir native/engine/build --output-on-failure",
     "test:session-evidence": "node .claude/hooks/run-lokam-evidence.mjs test",
     "format": "prettier --write .",
     "host": "node --experimental-strip-types scripts/bunny-host.mjs",

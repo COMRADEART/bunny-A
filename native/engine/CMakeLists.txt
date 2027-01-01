@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.24)
+cmake_minimum_required(VERSION 3.25)
 project(bunny-engine C CXX)
 
 # scripts/build-engine.mjs passes the checked llama.cpp source and its commit.
@@ -24,21 +24,29 @@ set(GGML_OPENMP OFF)
 # The Metal source goes into the program and is compiled when it runs, so no Metal toolchain is needed.
 set(GGML_METAL ON)
 set(GGML_METAL_EMBED_LIBRARY ON)
-add_subdirectory(${LLAMA_SOURCE_DIR} llama.cpp EXCLUDE_FROM_ALL)
+# SYSTEM: our warnings are about our own files, not about its headers.
+add_subdirectory(${LLAMA_SOURCE_DIR} llama.cpp EXCLUDE_FROM_ALL SYSTEM)
+
+# Our own files, for the program and for the tests.
+add_library(engine-core STATIC protocol.cpp question.cpp answer.cpp runner.cpp scheduler.cpp)
+target_compile_features(engine-core PUBLIC cxx_std_17)
+target_compile_options(engine-core PRIVATE -Wall -Wextra)
+target_link_libraries(engine-core PUBLIC llama-common llama)
 
 add_executable(bunny-engine main.cpp)
-target_compile_features(bunny-engine PRIVATE cxx_std_17)
 target_compile_options(bunny-engine PRIVATE -Wall -Wextra)
-# Everything of both libraries goes in, although main.cpp calls little of them yet: a static library that nothing calls is
-# left out by the linker, and then neither the link nor the embedded Metal source would be proved.
-target_link_libraries(bunny-engine PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,llama,llama-common>")
+target_link_libraries(bunny-engine PRIVATE engine-core)
 set_target_properties(bunny-engine PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
 if(BUNNY_ENGINE_TESTS)
   enable_testing()
-  # Without llama.cpp: the scheduler is checked with no model.
-  add_executable(scheduler-test tests/scheduler_test.cpp scheduler.cpp)
-  target_compile_features(scheduler-test PRIVATE cxx_std_17)
-  target_compile_options(scheduler-test PRIVATE -Wall -Wextra)
-  add_test(NAME scheduler COMMAND scheduler-test)
+  foreach(name scheduler protocol answer runner)
+    add_executable(${name}-test tests/${name}_test.cpp)
+    target_compile_options(${name}-test PRIVATE -Wall -Wextra)
+    target_link_libraries(${name}-test PRIVATE engine-core)
+  endforeach()
+  # runner-test needs the tiny model; engine.test.mjs checks that file and then runs it.
+  foreach(name scheduler protocol answer)
+    add_test(NAME ${name} COMMAND ${name}-test)
+  endforeach()
 endif()
