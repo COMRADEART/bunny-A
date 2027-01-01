@@ -32,6 +32,8 @@ export type GoalRun = {
 };
 /** Trouble that passes by itself, unlike a model that is not installed. */
 const isOutage = (error: unknown) => /fetch failed|ECONN|socket|terminated|HTTP 5\d\d|system memory|ran out of memory|sent nothing|stopped in the middle/i.test(error instanceof Error ? `${error.message} ${String((error as { cause?: unknown }).cause ?? "")}` : String(error));
+/** Ollama's words when a model without tools answers as if it called one, and writes that wrongly too. Waiting changes nothing about it. */
+const isToolCall = (error: unknown) => /invalid \S+ tool call|(?:parse|parsing) tool call/i.test(error instanceof Error ? error.message : String(error));
 export type GoalMessage = { role: "system" | "user" | "assistant"; content: string };
 export type GoalChat = (request: { model: string | null; messages: GoalMessage[]; schema?: object; maxTokens: number; signal: AbortSignal; temperature?: number }) => Promise<{ text: string; truncated: boolean; outputTokens: number; /** What the model counted for the prompt, when it says so. */ promptTokens?: number; /** It got stuck repeating itself and was stopped. */ looped?: boolean; model: string }>;
 /** What a call is for. Different models are good at different jobs. */
@@ -758,7 +760,7 @@ export class GoalEngine {
     // Memory comes back and Ollama is started again, perhaps only after hours: a night's work should not wait for a click.
     const patient = [...quick, ...(this.deps.outageDelaysMs ?? Array<number>(32).fill(900_000))];
     const call = async (messages: GoalMessage[]) => {
-      let stuck = 0, empty = 0;
+      let stuck = 0, empty = 0, calls = 0;
       for (let attempt = 0; ; attempt++) {
         const began = performance.now(); // not the clock of the day, which can jump
         try {
@@ -781,6 +783,11 @@ export class GoalEngine {
           return reply;
         } catch (error) {
           signal.throwIfAborted();
+          // Asked for JSON it cannot do that, so the step goes on that way instead of waiting for minutes.
+          if (!schema && isToolCall(error)) {
+            if (++calls > 1) throw new NoAnswer("The model tried to call a tool instead of answering, twice.");
+            attempt--; continue;
+          }
           const delays = isOutage(error) ? patient : quick;
           if (error instanceof NoAnswer || attempt >= delays.length) throw error;
           run.activity = `Model problem (${problemLine(error)}). Trying again.`;

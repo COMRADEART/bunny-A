@@ -973,3 +973,24 @@ test("goal: what did not change stands first and in one order, so the model read
     for (const prompt of steps.slice(1)) assert.ok(prompt.indexOf("--- a.js ---") < prompt.indexOf("\nPLAN:\n") && prompt.indexOf("\nPLAN:\n") < prompt.indexOf("THIS STEP:"), "plan, notes and task come last");
   } finally { await r.clean(); }
 });
+
+test("goal: a model that answers with a broken tool call is asked once more at once, and then for JSON", async () => {
+  const broken = () => Promise.reject(new Error("invalid Inkling2 tool call: invalid character '\"' after object key"));
+  for (const times of [1, 2]) {
+    let failed = 0;
+    const r = rig((ask) => {
+      if (/"changes": each one/.test(ask.prompt)) return JSON.stringify({ changes: [{ file: "a.js", find: "", replace: "let ok = 1;" }], notes: "as JSON" });
+      if (ask.kind === "plan") return plan("a");
+      if (ask.kind === "review") return verdict(true);
+      return failed++ < times ? broken() : file("a.js", "let ok = 1;", "as blocks");
+    });
+    try {
+      const run = await r.until(r.engine.start({ goal: "make it" }).id, "completed");
+      assert.equal(run.steps[0]!.state, "done");
+      assert.equal(inFolder(r.files, run.folder, "a.js")?.trim(), "let ok = 1;");
+      assert.match(run.notes, times === 1 ? /as blocks/ : /as JSON/);
+      assert.equal(r.asks.filter((ask) => /THIS STEP: a\n/.test(ask.prompt)).length, times === 1 ? 2 : 3);
+      assert.ok(!r.events.some((event) => event.type === "goal.waiting"), "it does not wait");
+    } finally { await r.clean(); }
+  }
+});
