@@ -2,9 +2,9 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cstdio>
 #include <ctime>
 
+#include "journal.h"
 #include "log.h"
 
 // The most tokens computed at once if the Host does not say: after a cancel at most this many are still read.
@@ -26,7 +26,7 @@ struct LibraryLog {
 }  // namespace
 
 static void write_log(ggml_log_level level, const char* text, void*) {
-  if (library_may_log && level != GGML_LOG_LEVEL_DEBUG) std::fputs(text, stderr);
+  if (library_may_log && level != GGML_LOG_LEVEL_DEBUG) write_journal(text);
 }
 
 static void prepare_library() {
@@ -74,6 +74,7 @@ struct Runner::Loaded {
   uint32_t ctx;  // tokens in one place
   llama_context_params params;
   llama_model_ptr model;
+  size_t longest;  // from longest_token
   common_chat_templates_ptr templates;
   std::set<std::string> ids;
   // Replaced together after a failure.
@@ -124,7 +125,8 @@ void Runner::handle(const Command& command) {
       const auto& bad = std::get<BadCommand>(command);
       // An error with the id of a running request would end that one.
       const bool taken = bad.id && loaded_ && loaded_->ids.count(*bad.id);
-      emit_(error_event(taken ? std::nullopt : bad.id, ErrorCode::bad_request, bad.message));
+      emit_(error_event(taken ? std::nullopt : bad.id, bad.code, bad.message));
+      if (bad.load && !busy()) unload();
     }
   } catch (const EngineError& error) {
     emit_(error_event(id, error.code, error.what()));
@@ -163,12 +165,12 @@ void Runner::check_memory(const std::string& path, const llama_model_params& mod
 
 void Runner::load(const LoadCommand& command) {
   if (busy()) throw EngineError(ErrorCode::bad_request, "A model cannot be loaded while requests run.");
+  unload();
   const uint32_t batch = command.batch.value_or(BATCH);
   if (command.slots > MAX_SLOTS) throw EngineError(ErrorCode::bad_request, "There can be at most " + std::to_string(MAX_SLOTS) + " slots.");
   if (batch < static_cast<uint32_t>(command.slots)) throw EngineError(ErrorCode::bad_request, "\"batch\" must not be smaller than \"slots\".");
   if (uint64_t{command.ctx} * command.slots > MAX_TOKENS)
     throw EngineError(ErrorCode::no_memory, "The places may hold at most " + std::to_string(MAX_TOKENS) + " tokens together.");
-  unload();
 
   const LibraryLog log;
   auto loaded = std::make_unique<Loaded>();
@@ -195,6 +197,7 @@ void Runner::load(const LoadCommand& command) {
   } catch (const std::exception& error) {
     throw EngineError(ErrorCode::load_failed, std::string("The chat template of the model cannot be used: ") + error.what());
   }
+  loaded->longest = longest_token(llama_model_get_vocab(loaded->model.get()));
   // The file was fine until here, so what is missing is memory.
   if (!loaded->open_context()) throw EngineError(ErrorCode::no_memory, "The places of the model do not fit in the memory.");
 
@@ -218,6 +221,13 @@ std::unique_ptr<Runner::Job> Runner::prepare(const GenerateCommand& command) con
   const llama_vocab* vocab = llama_model_get_vocab(loaded_->model.get());
   common_chat_session session = open_session(loaded_->templates.get(), vocab, question);
 
+  const auto too_long = [&](const std::string& length) {
+    return EngineError(ErrorCode::too_long, "The text has " + length + " tokens, and there is room for " + std::to_string(loaded_->ctx) + ".");
+  };
+  // Cutting 30 MB into tokens takes seconds, in which no cancel is heard.
+  const size_t fewest = fewest_tokens(vocab, session.prompt(), loaded_->longest);
+  if (fewest > loaded_->ctx) throw too_long("at least " + std::to_string(fewest));
+
   auto job = std::make_unique<Job>();
   job->request = {command.id, command.cls, prompt_tokens(vocab, session.prompt())};
   job->chat = command.chat;
@@ -227,8 +237,7 @@ std::unique_ptr<Runner::Job> Runner::prepare(const GenerateCommand& command) con
   job->preserved = question.sampling.preserved_tokens;
   const std::vector<llama_token>& tokens = job->request.tokens;
   if (tokens.empty()) throw EngineError(ErrorCode::bad_request, "The model's chat template makes an empty text of this request.");
-  if (tokens.size() > loaded_->ctx)
-    throw EngineError(ErrorCode::too_long, "The text has " + std::to_string(tokens.size()) + " tokens, and there is room for " + std::to_string(loaded_->ctx) + ".");
+  if (tokens.size() > loaded_->ctx) throw too_long(std::to_string(tokens.size()));
 
   job->sampler.reset(common_sampler_init(loaded_->model.get(), question.sampling));
   if (!job->sampler) throw EngineError(ErrorCode::bad_request, "The options or the format cannot be used.");
@@ -285,6 +294,21 @@ void Runner::place_waiting() {
 
 void Runner::step() {
   if (!busy()) return;
+  try {
+    compute();
+  } catch (const std::exception& error) {
+    write_journal("bunny-engine: computing failed with an exception\n");
+    computing_failed(error.what());
+  }
+}
+
+static std::string llama_says(int code) {
+  const std::string why = "llama.cpp says " + std::to_string(code);
+  write_journal("bunny-engine: computing failed, " + why + "\n");
+  return why;
+}
+
+void Runner::compute() {
   place_waiting();
   const std::vector<Work> work = loaded_->scheduler->next_batch();
 
@@ -298,7 +322,7 @@ void Runner::step() {
       const size_t at = job.memory.size() + i;
       const auto position = static_cast<llama_pos>(at);
       const int32_t index = llama_batch_ext_add_token(batch, w.slot, reading ? job.request.tokens[at] : job.next);
-      if (index < 0 || !llama_batch_ext_set_pos(batch, index, &position)) return computing_failed(index);
+      if (index < 0 || !llama_batch_ext_set_pos(batch, index, &position)) return computing_failed(llama_says(index));
       if (at + 1 < job.request.tokens.size()) continue;
       llama_batch_ext_set_output_logits(batch, index, true);
       job.output = index;
@@ -310,7 +334,7 @@ void Runner::step() {
     const LibraryLog log;
     code = calls_.compute(loaded_->context.get(), batch);
   }
-  if (code != 0) return computing_failed(code);
+  if (code != 0) return computing_failed(llama_says(code));
 
   for (const Work& w : work) {
     Job& job = *loaded_->places[w.slot];
@@ -410,26 +434,26 @@ void Runner::free_place(int slot) {
   loaded_->scheduler->finished(slot, job->memory);
 }
 
-void Runner::computing_failed(int code) {
-  std::fprintf(stderr, "bunny-engine: computing failed, llama.cpp says %d\n", code);
-  std::vector<std::string> ended;
-  for (const std::unique_ptr<Job>& job : loaded_->places) {
-    if (job) ended.push_back(job->request.id);
-  }
+void Runner::computing_failed(const std::string& why) {
+  // All but those that wait. One may have left the queue without reaching its place.
+  std::set<std::string> ended = loaded_->ids;
+  for (const std::unique_ptr<Job>& job : waiting_) ended.erase(job->request.id);
   // After a failure the Metal part of llama.cpp refuses all further work of this context, so everybody gets a new one.
-  bool open;
-  {
+  bool open = false;
+  try {
     const LibraryLog log;
     open = loaded_->open_context();
+  } catch (const std::exception&) {
   }
-  if (!open) {
-    std::fprintf(stderr, "bunny-engine: the model is closed, its places could not be made again\n");
-    for (const std::unique_ptr<Job>& job : waiting_) ended.push_back(job->request.id);
+  // If nobody had a place, the next try would fail in the same way, and so on for ever.
+  if (!open || ended.empty()) {
+    write_journal("bunny-engine: the model is closed, it cannot go on\n");
+    ended = loaded_->ids;
     waiting_.clear();
     loaded_.reset();
   }
   for (const std::string& id : ended) {
     if (loaded_) loaded_->ids.erase(id);
-    emit_(error_event(id, ErrorCode::no_memory, "The model could not go on computing, most likely for lack of memory (llama.cpp says " + std::to_string(code) + ")."));
+    emit_(error_event(id, ErrorCode::compute_failed, "The model could not go on computing, most likely for lack of memory (" + why + ")."));
   }
 }

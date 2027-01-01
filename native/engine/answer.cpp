@@ -39,14 +39,26 @@ std::string WholeCharacters::add(const std::string& bytes) {
   return whole;
 }
 
+std::string WholeCharacters::give_up() {
+  std::string replaced;
+  for (size_t i = 0; i < rest_.size(); ++i) replaced += REPLACEMENT;
+  rest_.clear();
+  return replaced;
+}
+
+void add_piece(WholeCharacters& characters, const std::string& piece, llama_token token, common_chat_input& out) {
+  const bool continues = !piece.empty() && (static_cast<unsigned char>(piece[0]) & 0xC0) == 0x80;
+  if (!piece.empty() && !continues) out.append(common_chat_input(characters.give_up()));
+  const std::string whole = characters.add(piece);
+  if (whole == piece) out.append(whole, token);
+  else out.append(common_chat_input(whole));
+}
+
 Answer::Answer(common_chat_session session, std::vector<std::string> stops, bool stream)
     : session_(std::move(session)), stops_(std::move(stops)), stream_(stream) {}
 
 Answer::Part Answer::add(const std::string& piece, llama_token token) {
-  const std::string whole = characters_.add(piece);
-  // The parser knows control tokens by their number. They are never split.
-  if (whole == piece) waiting_.append(whole, token);
-  else waiting_.append(common_chat_input(whole));
+  add_piece(characters_, piece, token, waiting_);
 
   size_t ready = waiting_.size();
   for (const std::string& stop : stops_) {
@@ -87,15 +99,20 @@ Answer::Part Answer::finish() {
     session_.feed(waiting_);
   } catch (const std::exception&) {
   }
+  bool unread = false;  // a part of the text is in no field of the message
   try {
     session_.finish();
   } catch (const std::exception&) {
+    unread = true;
   }
   Part part = unsent();
   const common_chat_msg& message = session_.msg();
   for (const common_chat_tool_call& call : message.tool_calls) {
     json arguments = json::parse(call.arguments.empty() ? "{}" : call.arguments, nullptr, false);
-    if (!arguments.is_object()) continue;  // the answer ended in the middle of this call
+    if (!arguments.is_object()) {  // for example because the answer ended in the middle of this call
+      unread = true;
+      continue;
+    }
     json entry = json::object();
     if (!call.id.empty()) entry["id"] = call.id;
     entry["function"] = {{"name", call.name}, {"arguments", std::move(arguments)}};
@@ -103,7 +120,25 @@ Answer::Part Answer::finish() {
   }
   // A text that the parser of this template does not understand at all is shown as it is.
   if (message.empty() && content_.empty() && thinking_.empty()) part.content = text_;
+  else if (unread) part.content += text_after_shown();
   return part;
+}
+
+// The text from the first tool call on: what follows the thoughts and the content that were shown.
+std::string Answer::text_after_shown() const {
+  size_t at = 0;
+  const auto skip = [&](const std::string& shown) {
+    const size_t found = shown.empty() ? std::string::npos : text_.find(shown, at);
+    if (found != std::string::npos) at = found + shown.size();
+    return found != std::string::npos;
+  };
+  if (skip(thinking_)) {
+    for (const std::string& end : session_.thinking_end_tags())
+      if (skip(end)) break;
+  }
+  skip(content_);
+  at = text_.find_first_not_of(" \n\r\t", at);
+  return at == std::string::npos ? "" : text_.substr(at);
 }
 
 Answer::Part Answer::unsent() {

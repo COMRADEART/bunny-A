@@ -1,7 +1,21 @@
 // Checks of the lines between the Host and the engine.
 #include "../protocol.h"
 
+#include <cstdlib>
+#include <new>
+
 #include "check.h"
+
+// Every request for more memory than this fails.
+static size_t most_memory = SIZE_MAX;
+
+void* operator new(size_t size) {
+  void* const memory = size > most_memory ? nullptr : std::malloc(size ? size : 1);
+  if (!memory) throw std::bad_alloc();
+  return memory;
+}
+void operator delete(void* memory) noexcept { std::free(memory); }
+void operator delete(void* memory, size_t) noexcept { std::free(memory); }
 
 template <typename T>
 static const T* as(const Command& command) { return std::get_if<T>(&command); }
@@ -59,10 +73,28 @@ static void survives_deep_nesting() {
                                           std::string(50, '[') + std::string(50, ']') + "}}")));
 }
 
+static void says_which_wrong_lines_were_loads() {
+  const auto load = [](const std::string& line) { return std::get<BadCommand>(parse_command(line)).load; };
+  CHECK(load(R"({"op":"load"})"));
+  CHECK(load(R"({"op":"load","model":"m","path":"/a","slots":1,"ctx":0})"));
+  CHECK(!load(R"({"op":"cancel"})") && !load(R"({"op":"dance"})") && !load("{\"op\":\"load\""));
+}
+
+static void a_line_too_large_for_the_memory_is_an_error() {
+  const std::string line = R"({"op":"generate","id":"a","cls":"background","kind":"generate","body":{"prompt":")" + std::string(1 << 20, 'x') + "\"}}";
+  most_memory = 1 << 16;
+  const Command command = parse_command(line);
+  most_memory = SIZE_MAX;
+  const auto* wrong = as<BadCommand>(command);
+  CHECK(wrong && !wrong->id && wrong->code == ErrorCode::no_memory && !wrong->message.empty());
+  CHECK(as<GenerateCommand>(parse_command(line)));
+}
+
 static void writes_valid_lines() {
   CHECK(to_line(cancelled_event("a")) == "{\"event\":\"cancelled\",\"id\":\"a\"}\n");
   CHECK(to_line(status_event(std::nullopt, 0, 0)) == "{\"event\":\"status\",\"model\":null,\"running\":0,\"reused\":0}\n");
   CHECK(to_line(error_event(std::nullopt, ErrorCode::no_memory, "m")) == "{\"event\":\"error\",\"code\":\"NO_MEMORY\",\"message\":\"m\"}\n");
+  CHECK(std::string(error_name(ErrorCode::compute_failed)) == "COMPUTE_FAILED");
   // Bytes that are no UTF-8 cannot break a line.
   CHECK(json::parse(to_line(error_event("a", ErrorCode::bad_request, "x\xff\ny"))).at("message") == "x\xEF\xBF\xBD\ny");
   // A long message is cut between two characters.
@@ -89,6 +121,8 @@ int main() {
   reads_every_command();
   names_what_is_wrong();
   survives_deep_nesting();
+  says_which_wrong_lines_were_loads();
+  a_line_too_large_for_the_memory_is_an_error();
   writes_valid_lines();
   cuts_input_into_lines();
   return result();

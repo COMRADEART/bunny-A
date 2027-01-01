@@ -28,7 +28,7 @@ set(GGML_METAL_EMBED_LIBRARY ON)
 add_subdirectory(${LLAMA_SOURCE_DIR} llama.cpp EXCLUDE_FROM_ALL SYSTEM)
 
 # Our own files, for the program and for the tests.
-add_library(engine-core STATIC protocol.cpp question.cpp answer.cpp runner.cpp scheduler.cpp)
+add_library(engine-core STATIC protocol.cpp question.cpp answer.cpp journal.cpp runner.cpp scheduler.cpp)
 target_compile_features(engine-core PUBLIC cxx_std_17)
 target_compile_options(engine-core PRIVATE -Wall -Wextra)
 target_link_libraries(engine-core PUBLIC llama-common llama)

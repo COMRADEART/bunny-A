@@ -12,10 +12,15 @@
 class WholeCharacters {
  public:
   std::string add(const std::string& bytes);
+  // Gives up on a character whose end is missing.
+  std::string give_up();
 
  private:
   std::string rest_;
 };
+
+// Adds the whole characters of a token to `out`. Parsers know control tokens by their number, which a whole piece keeps.
+void add_piece(WholeCharacters& characters, const std::string& piece, llama_token token, common_chat_input& out);
 
 class Answer {
  public:
@@ -32,11 +37,13 @@ class Answer {
   Part add(const std::string& piece, llama_token token);
   // A stop word was found; it and what follows are not part of the answer.
   bool stopped() const { return stopped_; }
-  // The rest, with all tool calls. Nothing may be added afterwards.
+  // The rest, with all tool calls. What the model wrote and nobody can read as a call comes as text. Nothing may be added
+  // afterwards.
   Part finish();
 
  private:
   Part unsent();
+  std::string text_after_shown() const;
 
   common_chat_session session_;
   std::vector<std::string> stops_;

@@ -10,7 +10,8 @@
 //
 // load      `slots` is the number of places, `ctx` the tokens each of them holds. Optional: `batch`, the most tokens computed
 //           at once, between two looks at new lines; `cacheDir` and `digest`, which are accepted and not used yet. A model that is
-//           already there is closed first, so after an error no model is loaded. Refused while requests run.
+//           already there is closed first, so after an error no model is loaded, whatever was wrong. Refused with BAD_REQUEST
+//           while requests run, and then nothing changes.
 // generate  `cls` is "interactive" or "background", `kind` is "chat" or "generate", `body` is the body of Ollama's /api/chat or
 //           /api/generate, and `data` is one line of its answer. Without a free place the request waits, interactive ones first.
 // cancel    is always answered with "cancelled", also for an id that is unknown or just finished: after it, nothing more comes
@@ -20,6 +21,14 @@
 //           `reused`: of the request that got a place last, how many tokens of its text were still in the model's memory and
 //           were not read again. 0 before the first request and after a load.
 // error     with an `id` ends that request. A second request with the id of a running one is therefore refused without an `id`.
+//
+//           BAD_REQUEST     the line or the request is wrong, or not possible now.
+//           TOO_LONG        the text has more tokens than a place. The message names both numbers. For a text that is far too
+//                           long the first one is a lower bound, "at least N": it is refused before it is cut into tokens.
+//           LOAD_FAILED     the model file is missing, broken or of a kind that cannot answer.
+//           NO_MEMORY       the model with its places does not fit, or a line is too large for the memory that is left.
+//           COMPUTE_FAILED  llama.cpp failed while it computed, most likely for lack of memory. Ends every request that had a
+//                           place. Those that wait go on, unless the places cannot be made again: then the model is closed.
 //
 // The end of the input ends the program; requests that still run get no further event.
 #pragma once
@@ -38,7 +47,7 @@
 
 using json = nlohmann::ordered_json;
 
-enum class ErrorCode { bad_request, too_long, load_failed, no_memory };
+enum class ErrorCode { bad_request, too_long, load_failed, no_memory, compute_failed };
 const char* error_name(ErrorCode);
 
 // A problem that is reported to the Host as an error event.
@@ -52,10 +61,15 @@ struct GenerateCommand { std::string id; Cls cls; bool chat; json body; };
 struct CancelCommand { std::string id; };
 struct UnloadCommand {};
 struct StatusCommand {};
-struct BadCommand { std::optional<std::string> id; std::string message; };
+struct BadCommand {
+  std::optional<std::string> id;
+  std::string message;
+  ErrorCode code = ErrorCode::bad_request;
+  bool load = false;  // it was a load with wrong values
+};
 using Command = std::variant<LoadCommand, GenerateCommand, CancelCommand, UnloadCommand, StatusCommand, BadCommand>;
 
-// Never throws for a wrong line: that is a BadCommand, with the id if one could be read.
+// Never throws for a wrong line or for lack of memory: that is a BadCommand, with the id if one could be read.
 Command parse_command(const std::string& line);
 
 json loaded_event(const std::string& model, int slots, uint32_t ctx);

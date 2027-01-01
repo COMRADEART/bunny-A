@@ -222,3 +222,38 @@ std::vector<llama_token> prompt_tokens(const llama_vocab* vocab, const common_ch
   }
   return tokens;
 }
+
+// Characters, and not bytes: a byte vocabulary writes each byte as one character, others write a blank as U+2581, and so a
+// token has at least as many as the text it stands for. Blanks do not count, because some tokens swallow those beside them.
+static size_t characters(const std::string& text) {
+  return static_cast<size_t>(std::count_if(text.begin(), text.end(), [](char c) {
+    return (static_cast<unsigned char>(c) & 0xC0) != 0x80 && c != ' ' && !(c >= '\t' && c <= '\r');
+  }));
+}
+
+size_t longest_token(const llama_vocab* vocab) {
+  // Every byte that a text can have must come back, and nothing may be rewritten: no case, accents, double blanks or variants.
+  std::string probe = "a";
+  for (int c = 0; c < 0x80; ++c) probe += static_cast<char>(c);
+  probe += "  E\u0301 \u212A \uFF21 [\u200C <\u200C \u3000\u3000.";
+  for (unsigned char last = 0x80; last <= 0xBF; ++last) (probe += "\xF4\x80\x80") += static_cast<char>(last);  // in no vocabulary as a whole
+  std::string back;
+  try {
+    for (const llama_token token : common_tokenize(vocab, probe, false, false)) back += common_token_to_piece(vocab, token, true);
+  } catch (const std::out_of_range&) {
+    return 0;  // the vocabulary has no token for one of these
+  }
+  if (back != probe && back != " " + probe) return 0;
+
+  size_t longest = 0;
+  for (llama_token token = 0; token < llama_vocab_n_tokens(vocab); ++token)
+    longest = std::max({longest, characters(llama_vocab_get_text(vocab, token)), characters(common_token_to_piece(vocab, token, true))});
+  return longest;
+}
+
+size_t fewest_tokens(const llama_vocab* vocab, const common_chat_prompt& prompt, size_t longest) {
+  size_t fewest = llama_vocab_get_add_bos(vocab) ? 1 : 0;
+  if (longest == 0) return fewest;
+  for (const common_chat_prompt_part& part : prompt.parts) fewest += (characters(part.text) + longest - 1) / longest;
+  return fewest;
+}

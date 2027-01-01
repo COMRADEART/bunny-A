@@ -1,4 +1,5 @@
 // The program: one thread reads lines, this one owns the model. The protocol is described in protocol.h.
+#include <fcntl.h>
 #include <unistd.h>
 
 #include <condition_variable>
@@ -10,6 +11,7 @@
 #include <thread>
 
 #include "build-info.h"
+#include "journal.h"
 #include "protocol.h"
 #include "runner.h"
 
@@ -55,8 +57,12 @@ static void read_lines(Inbox& inbox) {
     const ssize_t size = read(STDIN_FILENO, buffer.data(), buffer.size());
     if (size < 0 && errno == EINTR) continue;
     if (size <= 0) break;
-    for (const std::optional<std::string>& line : splitter.add(buffer.data(), static_cast<size_t>(size)))
-      inbox.put(line ? parse_command(*line) : BadCommand{std::nullopt, "A line may have at most 64 MiB."});
+    try {
+      for (const std::optional<std::string>& line : splitter.add(buffer.data(), static_cast<size_t>(size)))
+        inbox.put(line ? parse_command(*line) : BadCommand{std::nullopt, "A line may have at most 64 MiB."});
+    } catch (const std::bad_alloc&) {
+      inbox.put(BadCommand{std::nullopt, "There is not enough memory to read the lines.", ErrorCode::no_memory});
+    }
   }
   inbox.close();
 }
@@ -72,9 +78,9 @@ static bool write_all(int file, const std::string& text) {
 }
 
 static int serve() {
-  // Only the protocol goes to the real output. Whatever a library prints lands in the log.
-  const int output = dup(STDOUT_FILENO);
-  if (output < 0 || dup2(STDERR_FILENO, STDOUT_FILENO) < 0) return 1;
+  // Only the protocol goes to the real output, and only our own log to the real stderr.
+  const int output = fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+  if (output < 0 || !open_journal()) return 1;
   std::signal(SIGPIPE, SIG_IGN);  // a Host that is gone is noticed below, and the model is closed properly
 
   // Shared with a thread that may still wait for input when this one is done.

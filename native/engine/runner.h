@@ -37,7 +37,7 @@ class Runner {
   void handle(const Command& command);
   // There is work for step().
   bool busy() const;
-  // Gives free places to waiting requests and computes one batch.
+  // Gives free places to waiting requests and computes one batch. A failure ends the requests that had a place.
   void step();
 
  private:
@@ -58,7 +58,9 @@ class Runner {
   void send_last(const Job&, const Answer::Part&, const char* done_reason) const;
   // The place keeps what the model has read for the next request.
   void free_place(int slot);
-  void computing_failed(int code);
+  void compute();
+  // `why` is for the Host, and is not written to the log.
+  void computing_failed(const std::string& why);
 
   Emit emit_;
   ModelCalls calls_;

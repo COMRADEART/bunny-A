@@ -85,6 +85,14 @@ test("the runner keeps its promises when llama.cpp fails", { ...options, skip: s
   assert.equal(result.status, 0, result.stdout + result.stderr.slice(-2000));
 });
 
+for (const name of ["scheduler", "protocol", "answer"]) {
+  const program = join(engine, `build/${name}-test`);
+  test(`the C++ checks of ${name}`, { ...options, skip: skip || (!existsSync(program) && "the C++ tests are not built: npm run build:engine -- --tests") }, () => {
+    const result = spawnSync(program, { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stdout + result.stderr.slice(-2000));
+  });
+}
+
 test("an answer streams in Ollama's form and ends with its counts", options, async (t) => {
   const engine = start(t);
   assert.deepEqual(await engine.load(), { event: "loaded", model: "tiny", slots: 3, ctx: 1024 });
@@ -219,13 +227,19 @@ test("more requests than places wait for their turn", options, async (t) => {
 test("a text longer than its place is refused with both numbers, and a full place ends the answer", options, async (t) => {
   const engine = start(t);
   await engine.load({ ctx: 300 });
-  engine.chat("long", words(900));
-  const error = await engine.end("long");
-  assert.equal(error.event, "error");
-  assert.equal(error.code, "TOO_LONG");
-  const [length, room] = error.message.match(/\d+/g).map(Number);
-  assert.equal(room, 300);
-  assert.ok(length > 900);
+  const refused = async (id, count) => {
+    engine.chat(id, words(count));
+    const error = await engine.end(id);
+    assert.deepEqual([error.event, error.code], ["error", "TOO_LONG"]);
+    const [length, room] = error.message.match(/\d+/g).map(Number);
+    assert.equal(room, 300);
+    return { length, message: error.message };
+  };
+  const long = await refused("long", 310);
+  assert.ok(long.length > 310 && !long.message.includes("at least"), long.message);
+  // One that is far too long is not even cut into tokens, so that the Host need not wait for the answer.
+  const far = await refused("far", 20_000);
+  assert.ok(far.length > 300 && far.message.includes("at least"), far.message);
   // Without a limit of its own the answer ends where the place does.
   engine.chat("full", STORY, { options: { num_predict: -1, temperature: 2, seed: 1, stop: [] } , format: { type: "string", minLength: 1500 } });
   const { data } = await engine.end("full");
@@ -304,8 +318,11 @@ test("a model that is missing, broken or too large is refused, and a good one st
   }
   const large = await engine.load({ ctx: 700_000_000 });
   assert.deepEqual([large.event, large.code], ["error", "NO_MEMORY"]);
-  assert.equal((await engine.load({ slots: 2, batch: 1 })).code, "BAD_REQUEST");
-  assert.equal((await engine.load({ slots: 100_000 })).code, "BAD_REQUEST");
+  for (const fields of [{ slots: 2, batch: 1 }, { slots: 100_000 }, { ctx: 0 }]) {
+    assert.equal((await engine.load()).event, "loaded");
+    assert.equal((await engine.load(fields)).code, "BAD_REQUEST");
+    assert.equal((await engine.status()).model, null, JSON.stringify(fields));
+  }
   assert.equal((await engine.load()).event, "loaded");
   engine.chat("a", STORY);
   assert.equal((await engine.end("a")).data.done, true);
@@ -335,8 +352,11 @@ test("the log never holds the text of a request or an answer", options, async (t
   engine.chat("a", `${secret} ${STORY}`, { tools });
   engine.chat("b", secret, { format: { type: "object", properties: { [secret]: { type: "nonsense" } } } });
   engine.chat("c", STORY, { format: { type: "string", pattern: `^${secret}$` } });
+  // llama.cpp prints these itself, past its own log.
+  engine.chat("d", STORY, { format: { type: "string", pattern: secret } });
+  engine.chat("e", STORY, { format: { type: "object", properties: { a: { type: "string", pattern: `^(?=${secret})$` } } } });
   engine.raw(`{"${secret}\n`);
-  await Promise.all(["a", "b", "c"].map(engine.end));
+  await Promise.all(["a", "b", "c", "d", "e"].map(engine.end));
   engine.child.stdin.end();
   assert.equal(await engine.closed, 0);
   assert.ok(engine.log().length > 0, "llama.cpp's own log is there");

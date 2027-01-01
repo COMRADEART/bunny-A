@@ -13,6 +13,7 @@ const char* error_name(ErrorCode code) {
     case ErrorCode::too_long: return "TOO_LONG";
     case ErrorCode::load_failed: return "LOAD_FAILED";
     case ErrorCode::no_memory: return "NO_MEMORY";
+    case ErrorCode::compute_failed: return "COMPUTE_FAILED";
   }
   return "BAD_REQUEST";
 }
@@ -49,7 +50,7 @@ static GenerateCommand generate_command(json& line) {
   return {text(line, "id"), cls == "interactive" ? Cls::interactive : Cls::background, kind == "chat", std::move(*body)};
 }
 
-Command parse_command(const std::string& line) {
+static Command parse(const std::string& line) {
   bool too_deep = false;
   const auto watch_depth = [&](int depth, json::parse_event_t, json&) {
     too_deep = too_deep || depth > MAX_DEPTH;
@@ -70,7 +71,17 @@ Command parse_command(const std::string& line) {
     throw EngineError(ErrorCode::bad_request, "\"op\" must be load, generate, cancel, unload or status.");
   } catch (const EngineError& error) {
     const auto id = value.find("id");
-    return BadCommand{id != value.end() && id->is_string() ? std::optional(id->get<std::string>()) : std::nullopt, error.what()};
+    const auto op = value.find("op");
+    return BadCommand{id != value.end() && id->is_string() ? std::optional(id->get<std::string>()) : std::nullopt, error.what(), error.code,
+                      op != value.end() && *op == "load"};
+  }
+}
+
+Command parse_command(const std::string& line) {
+  try {
+    return parse(line);
+  } catch (const std::bad_alloc&) {
+    return BadCommand{std::nullopt, "There is not enough memory for this line.", ErrorCode::no_memory};
   }
 }
 

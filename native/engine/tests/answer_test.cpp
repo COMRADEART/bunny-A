@@ -1,5 +1,8 @@
 // Checks of templates, options and the reading of answers, with fixed texts and no model.
+#include <unistd.h>
+
 #include "../answer.h"
+#include "../journal.h"
 #include "../question.h"
 
 #include "check.h"
@@ -195,8 +198,50 @@ static void tool_calls_have_arguments_as_an_object() {
 
   // Several calls in one answer.
   CHECK(tell(chat(TOOLS), call + "\n" + call).tool_calls.size() == 2);
-  // A call that was cut is no call.
-  CHECK(tell(chat(TOOLS), call.substr(0, call.size() - 20)).tool_calls.empty());
+}
+
+// Nothing the model wrote disappears: a call that cannot be read is shown as the text it was.
+static void a_tool_call_that_cannot_be_read_is_shown_as_text() {
+  const std::string call = "<tool_call>\n{\"name\": \"weather\", \"arguments\": {\"city\": \"Köln\"}}\n</tool_call>";
+  const std::string cut = call.substr(0, call.size() - 20);
+  const std::string wrong = "<tool_call>\n{\"name\": \"weather\", \"arguments\": {\"city\": Köln}}\n</tool_call>";
+  for (const std::string stream : {"", ",\"stream\":false"}) {
+    for (const std::string& unread : {cut, wrong}) {
+      const Told alone = tell(chat(stream + TOOLS), unread);
+      CHECK(alone.tool_calls.empty() && alone.content == unread);
+      const Told after_text = tell(chat(stream + TOOLS), "Let me look.\n" + unread);
+      CHECK(after_text.tool_calls.empty() && after_text.content == "Let me look.\n" + unread);
+      const Told after_thought = tell(chat(stream + TOOLS), "<think>\nthe weather\n</think>\n\n" + unread);
+      CHECK(after_thought.tool_calls.empty() && contains(after_thought.content, unread));
+      // Without streaming a text that breaks the rules is not taken apart at all, and its thoughts stay in it.
+      if (unread == wrong && !stream.empty()) continue;
+      CHECK(after_thought.content == unread);
+      CHECK(contains(after_thought.thinking, "the weather") && !contains(after_thought.thinking, "tool_call"));
+    }
+    // A call before it that can be read is still one.
+    const Told second = tell(chat(stream + TOOLS), call + "\n" + cut);
+    CHECK(second.tool_calls.size() == 1 && contains(second.content, cut));
+  }
+}
+
+// Parsers know the marks of some templates only by the number of the token.
+static void a_control_token_after_a_broken_character_keeps_its_number() {
+  for (const std::string broken : {"\xC3", "\xF0\x9F"}) {
+    WholeCharacters characters;
+    common_chat_input out;
+    add_piece(characters, "a" + broken, 5, out);
+    add_piece(characters, "<mark>", 7, out);
+    std::string replaced;
+    for (size_t i = 0; i < broken.size(); ++i) replaced += "\xEF\xBF\xBD";
+    CHECK(out.text == "a" + replaced + "<mark>");
+    CHECK(out.tokens.size() == out.text.size() && out.tokens[1 + replaced.size()] == 7);
+  }
+  // A character in several tokens is still put together.
+  WholeCharacters characters;
+  common_chat_input out;
+  for (const char* byte : {"\xF0", "\x9F", "\x90", "\xB0"}) add_piece(characters, byte, 5, out);
+  add_piece(characters, "<mark>", 7, out);
+  CHECK(out.text == "🐰<mark>" && out.tokens[4] == 7);
 }
 
 static void without_streaming_one_part_holds_everything() {
@@ -272,6 +317,37 @@ static void refuses_what_it_cannot_do() {
   CHECK(!refused_body(false, R"({"prompt":"x","images":[],"raw":false})"));
 }
 
+// The tiny model's template has no tools, so that what llama.cpp prints about their patterns is checked here.
+static void the_log_holds_only_what_is_written_to_it() {
+  std::fflush(stdout);
+  const int old_out = dup(STDOUT_FILENO), old_err = dup(STDERR_FILENO);
+  std::FILE* const log = std::tmpfile();
+  dup2(fileno(log), STDERR_FILENO);
+  const bool opened = open_journal();
+  write_journal("ours\n");
+  for (const char* pattern : {"SECRET", "^(?=SECRET)$"}) {
+    const std::string schema = R"({"type":"object","properties":{"a":{"type":"string","pattern":")" + std::string(pattern) + R"("}},"required":["a"]})";
+    Question tools = chat(R"(,"tools":[{"type":"function","function":{"name":"f","parameters":)" + schema + "}}]");
+    open_session(templates(), nullptr, tools);
+    Question format = chat(",\"format\":" + schema);
+    open_session(templates(), nullptr, format);
+  }
+  std::printf("SECRET\n");
+  std::fflush(stdout);
+  // What ggml says before it ends the program.
+  const ggml_abort_callback_t on_abort = ggml_set_abort_callback(nullptr);
+  if (on_abort) on_abort("file.c:1: gone");
+  dup2(old_out, STDOUT_FILENO);
+  dup2(old_err, STDERR_FILENO);
+  std::rewind(log);
+  char text[4096];
+  const std::string written(text, std::fread(text, 1, sizeof text, log));
+  std::fclose(log);
+  CHECK(opened && on_abort);
+  CHECK(!contains(written, "SECRET"));
+  CHECK(written == "ours\nfile.c:1: gone\n");
+}
+
 int main() {
   only_whole_characters_come_out();
   umlauts_and_emoji_survive_the_stream();
@@ -281,11 +357,14 @@ int main() {
   thinking_is_passed_on_to_the_template();
   thoughts_come_apart_from_the_answer();
   tool_calls_have_arguments_as_an_object();
+  a_tool_call_that_cannot_be_read_is_shown_as_text();
+  a_control_token_after_a_broken_character_keeps_its_number();
   without_streaming_one_part_holds_everything();
   earlier_tool_calls_and_results_reach_the_template();
   text_of_messages_is_marked_as_input();
   a_prompt_is_one_user_message();
   options_are_those_of_ollama();
   refuses_what_it_cannot_do();
+  the_log_holds_only_what_is_written_to_it();
   return result();
 }
