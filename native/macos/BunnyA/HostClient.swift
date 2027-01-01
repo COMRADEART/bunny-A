@@ -862,6 +862,20 @@ final class AppStore: ObservableObject {
     /// Unsent notes, by goal.
     @Published var goalNotes: [String: String] = [:]
     @Published var securityProjects: [[String: Any]] = []
+    @Published var studioGoal = ""
+    @Published var studioKind = ""
+    @Published var studioProjectId = ""
+    @Published var studioBusy = false
+    @Published var studioProblem: String?
+    @Published var studioSkills: [[String: Any]] = []
+    @Published var studioOpenSkill: String?
+    /// What the owner typed into a skill and did not save yet, by skill.
+    @Published var studioDrafts: [String: String] = [:]
+    @Published var studioSkillProblem: String?
+    @Published var studioSkillsProblem: String?
+    @Published var studioCheck = ""
+    /// Quality's reports of the Mission whose report is open.
+    @Published var studioReport: (id: String, texts: [String], titles: [String], work: String, problem: String?)?
     /// What each finished round would change, once the owner asked to see it.
     /// Whole researches by their id, and the parts the owner left out before the start.
     @Published var researchRuns: [String: [String: Any]] = [:]
@@ -1808,6 +1822,15 @@ final class AppStore: ObservableObject {
         // /secure -> three attackers and a defender on a copy of one of the owner's projects
         if command == "/secure" || command.hasPrefix("/secure ") {
             await openSecurity(String(trimmed.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines))
+            return
+        }
+
+        // /studio -> the goal goes to the Studio page, where the project is chosen
+        if command == "/studio" || command.hasPrefix("/studio ") {
+            let wanted = String(trimmed.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !wanted.isEmpty { studioGoal = wanted }
+            tasksSubTab = .studio
+            selectedTab = .tasks
             return
         }
 

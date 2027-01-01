@@ -347,7 +347,7 @@ struct MissionButtons: View {
         let id = jsonStr(mission, "id")
         HStack(spacing: 8) {
             if MissionWords.canTryAgain(mission) {
-                Button("Try again") { Task { await store.tryAgain(mission: id) } }.buttonStyle(GlassPrimaryButtonStyle())
+                Button(MissionWords.bringsInAnyway(mission) ? "Bring it in anyway" : "Try again") { Task { await store.tryAgain(mission: id) } }.buttonStyle(GlassPrimaryButtonStyle())
             }
             if MissionWords.canStop(mission) {
                 Button(store.stopStatus("mission.stop:" + id) ?? "Stop") { Task { await store.stopMission(id) } }.disabled(store.stopStatus("mission.stop:" + id) == "Stopping…").tint(BunnyPalette.negative)
@@ -804,6 +804,7 @@ private let SLASH_PALETTE: [SlashCommandItem] = [
     SlashCommandItem(id: "/ask", usage: "/ask <question>", desc: "Fast direct answer with Markdown & code", fill: "/ask ", mode: .ask),
     SlashCommandItem(id: "/goal", usage: "/goal <result you want>", desc: "Work on it for hours until it is done", fill: "/goal ", mode: .goal),
     SlashCommandItem(id: "/secure", usage: "/secure", desc: "Three agents attack a copy of your project, one defends it", fill: "/secure", mode: nil),
+    SlashCommandItem(id: "/studio", usage: "/studio <what to make>", desc: "Lead, Game, Software and Quality make it together", fill: "/studio ", mode: nil),
     SlashCommandItem(id: "/models", usage: "/models", desc: "See and test which local model is best at what", fill: "/models", mode: nil),
     SlashCommandItem(id: "/plan", usage: "/plan <goal>", desc: "Step-by-step architecture & verification plan", fill: "/plan ", mode: .plan),
     SlashCommandItem(id: "/build", usage: "/build <objective>", desc: "Create structured autonomous Mission", fill: "/build ", mode: .build),

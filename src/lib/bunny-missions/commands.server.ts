@@ -1,3 +1,4 @@
+import { inStudioCopy } from "./mission-copy.server.ts";
 import type { Mode, ProviderId } from "../orch/types.ts";
 import { NewPlanNeeded, type MissionManager } from "./manager.server.ts";
 import type { ApprovalMode, GrantPolicy, SkillStep, SkillValidation } from "./types.ts";
@@ -83,7 +84,10 @@ export async function missionCommand(missions: MissionManager, action: string, d
     }
     case "mission.stop": return { mission: await missions.stop(id(data.id), access.actor) };
     case "mission.retry":
-      try { return { mission: missions.retry(id(data.id), access.actor) }; }
+      try {
+        const mission = missions.mission(id(data.id)), cut = access.local && inStudioCopy(mission) ? missions.store.steps(mission.id).find((step) => step.state === "failed" && step.reconciliation?.required) : undefined;
+        return { mission: cut ? await missions.reconcile(mission.id, cut.id, "retry", access.actor) : missions.retry(mission.id, access.actor) };
+      }
       catch (error) {
         // "Try again" in the app: an approval runs out after a while. Then a new plan is made, which runs nothing before it is approved.
         if (data.orPlan !== true || !(error instanceof NewPlanNeeded)) throw error;

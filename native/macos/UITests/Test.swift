@@ -424,6 +424,53 @@ import SwiftUI
     wait { await s.sendChat(prompt: "/secure") }
     precondition(s.chatMessages.count == before + 1 && s.chatMessages.last?.showsSecurity == true)
     s.chatMessages.removeLast()
+    // The studio: a goal and a project are needed, a refusal is shown, and unsaved text is not lost.
+    let studioKept = (s.snapshot, s.connected)
+    s.connected = true
+    let studioSkill: [String: Any] = ["id": "test", "name": "Test it", "agent": "Quality", "access": "read", "does": "Looks for what is broken. Changes nothing.", "file": "---\nname: Test it\n---\n\n## Steps\n1. Read the brief.\n", "own": false]
+    let studioSteps: [[String: Any]] = [("Lead", "completed"), ("Game", "completed"), ("Game", "running"), ("Quality", "pending"), ("Software", "pending"), ("Quality", "pending")].map { ["role": $0.0, "state": $0.1] }
+    let studioHeld: [String: Any] = ["id": "m3", "title": "Studio: a shop page", "state": "waiting_for_user", "steps": studioSteps.map { ["role": $0["role"]!, "state": "completed"] }, "copy": ["state": "held", "note": "Quality's result is FAIL, so the work is not in your folder yet. Nothing in your folder was changed."], "studio": ["kind": "software", "verdict": "FAIL", "sameAi": true, "decided": false]]
+    precondition(MissionWords.bringsInAnyway(studioHeld) && MissionWords.canTryAgain(studioHeld) && MissionWords.why(studioHeld).hasPrefix("Quality's result is FAIL"))
+    let studioCut: [String: Any] = ["id": "m4", "state": "waiting_for_user", "steps": [["role": "Game", "state": "failed", "reconciliation": ["required": true]]], "copy": ["state": "working"], "studio": ["kind": "game"]]
+    precondition(MissionWords.canTryAgain(studioCut) && MissionWords.why(studioCut).contains("cut off") && !MissionWords.canTryAgain(studioCut.filter { $0.key != "studio" }) && !MissionWords.canTryAgain(studioCut.merging(["copy": ["state": "none"]]) { $1 }))
+    precondition(!MissionWords.bringsInAnyway(studioHeld.merging(["studio": ["verdict": "FAIL", "decided": true]]) { $1 }) && !MissionWords.bringsInAnyway(studioHeld.filter { $0.key != "studio" }), "any other held work is tried again")
+    s.snapshot = ["projects": [["id": "p1", "name": "Rabbit game", "path": "/Users/me/rabbit"]], "missions": ["enabled": true, "missions": [["id": "m1", "title": "Studio: a small browser game about rabbits", "state": "running", "steps": studioSteps, "studio": ["kind": "game"]], studioHeld, ["id": "m2", "title": "Something else", "state": "running", "steps": []]]]]
+    precondition(s.studioMissions.map { jsonStr($0, "id") } == ["m1", "m3"])
+    var studioSent: [(String, [String: Any])] = []
+    var studioRefuses = false
+    let studioState = s.snapshot
+    s.standIn = HostStandIn(command: { action, data, _ in
+      if action != "studio.skills" { studioSent.append((action, data)) } // the open page asks for these by itself
+      if studioRefuses { return CommandResult(ok: false, data: [:], error: "This skill belongs to Quality.", uncertain: false, operationId: "t") }
+      return CommandResult(ok: true, data: ["data": action == "studio.report" ? ["reports": ["1. The cart loses its content after a reload. Blocks.\nRESULT: FAIL", "Point 1 is still open.\nRESULT: FAIL"], "titles": ["Test report", "Final check"]] : ["skills": [studioSkill]]], error: nil, uncertain: false, operationId: "t")
+    }, state: { studioState })
+    wait { await s.sendChat(prompt: "/studio a small game") }
+    precondition(s.studioGoal == "a small game" && s.selectedTab == .tasks && s.tasksSubTab == .studio && studioSent.isEmpty, "the chat only opens the page")
+    wait { await s.planStudio() }
+    precondition(studioSent.isEmpty, "no plan without a project")
+    wait { await s.loadStudioSkills() }
+    wait { await s.openStudioReport("m3") }
+    precondition(s.studioReport?.texts.count == 2 && s.studioReport?.problem == nil)
+    s.studioDrafts["test"] = "2. Mine"; s.openStudioSkill("test"); s.openStudioSkill(nil); s.openStudioSkill("test")
+    studioRefuses = true
+    wait { await s.saveStudioSkill("test") }
+    precondition(s.studioDrafts["test"] == "2. Mine" && s.studioSkillProblem == "Not saved: This skill belongs to Quality.")
+    s.studioProjectId = "p1"
+    wait { await s.planStudio() }
+    precondition(s.studioGoal == "a small game" && s.studioProblem == "No plan was made: This skill belongs to Quality.")
+    for scheme in [ColorScheme.dark, .light] {
+      let page = NSHostingView(rootView: StudioScreen(store: s).frame(width: 1040, height: 1150).background(BunnyPalette.bg).environment(\.colorScheme, scheme))
+      page.setFrameSize(NSSize(width: 1040, height: 1150))
+      capture(page, "studio-\(scheme)")
+    }
+    studioRefuses = false
+    wait { await s.saveStudioSkill("test") }
+    precondition(s.studioDrafts.isEmpty && s.studioSkillProblem == nil)
+    studioSent = []
+    wait { await s.planStudio() }
+    precondition(jsonStr(studioSent[0].1, "projectId") == "p1" && jsonStr(studioSent[0].1, "goal") == "a small game" && s.studioGoal.isEmpty && s.studioProblem == nil)
+    for icon in ["flag.fill", "gamecontroller.fill", "hammer.fill", "checkmark.seal.fill"] { precondition(NSImage(systemSymbolName: icon, accessibilityDescription: nil) != nil, icon) }
+    s.standIn = nil; s.openStudioSkill(nil); s.studioReport = nil; s.studioSkills = []; s.studioProjectId = ""; (s.snapshot, s.connected) = studioKept; s.selectedTab = .chat; s.tasksSubTab = .agents
     // Research on the web: the parts before the start, at work, and every way it can end.
     let part: (String, String, String) -> [String: Any] = { ["question": $0, "state": $1, "error": $2] }
     let quote: (Bool, String) -> [String: Any] = { ["checked": $0, "url": "https://\($1)/page", "statement": "x"] }
@@ -605,7 +652,7 @@ import SwiftUI
   nonisolated static func no(_ why: String, uncertain: Bool = false) -> CommandResult { CommandResult(ok: false, data: [:], error: why, uncertain: uncertain, operationId: "") }
   var standIn: HostStandIn {
     HostStandIn(command: { action, data, order in
-      if action == "composer.catalog" { return FakeHost.ok([:]) }
+      if action == "composer.catalog" || action == "studio.skills" { return FakeHost.ok([:]) } // pages ask for these by themselves
       self.sent.append((action, data, order))
       return self.answer(action, data)
     }, state: { self.state })

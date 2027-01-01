@@ -427,6 +427,8 @@ export type Mission = {
   ownerCheck?: { command: string; args: string[] }[];
   /** M-A-3 T11: present on a multi-Agent Team Mission. */
   team?: MissionTeam;
+  /** From the studio: its steps, for a new plan of the same work, and the folder of its papers. `decided`: the final check without a PASS whose work the owner brought in; it says nothing about a later one. */
+  studioPlan?: { kind: string; steps: JsonValue[]; folder: string; decided?: string };
   id: string;
   title: string;
   objective: string;
@@ -456,7 +458,9 @@ export type Mission = {
   copy?: { state: "none" | "working" | "held" | "returned"; base: string; note: string | null };
 };
 
-export type MissionView = Mission & { steps: MissionStep[]; progress: MissionProgress; requests: PermissionRequest[]; artifacts: ArtifactSummary[]; batch: BatchView | null;
+export type MissionView = Mission & {
+  /** What Quality said at the end, and whether the owner brought in work without a PASS. */
+  studio?: { kind: string; verdict: "PASS" | "FAIL" | "NONE" | null; sameAi: boolean; decided: boolean }; steps: MissionStep[]; progress: MissionProgress; requests: PermissionRequest[]; artifacts: ArtifactSummary[]; batch: BatchView | null;
   /** M-A-3 T9: digest of the reviewed plan; a paired device binds mission.approve to it so a replanned scope is never approved unseen. */
   planReference?: string;
   /** M-A-3 T9: whether a paired device may approve this pending plan (Host verdict). */
