@@ -24,30 +24,8 @@ swiftc -O \
   -framework QuartzCore \
   -framework CoreImage \
   -framework UserNotifications \
-  "$SRC_DIR/Models.swift" \
-  "$SRC_DIR/DesignSystem.swift" \
-  "$SRC_DIR/HostClient.swift" \
-  "$SRC_DIR/PairingHub.swift" \
-  "$SRC_DIR/ConnectionsHub.swift" \
-  "$SRC_DIR/NotchPanel.swift" \
-  "$SRC_DIR/LiveSkydive.swift" \
-  "$SRC_DIR/NocaScreen.swift" \
-  "$SRC_DIR/ChatComposer.swift" \
-  "$SRC_DIR/SecurityRound.swift" \
-  "$SRC_DIR/Studio.swift" \
-  "$SRC_DIR/Research.swift" \
-  "$SRC_DIR/ModelStore.swift" \
-  "$SRC_DIR/AppUpdate.swift" \
-  "$SRC_DIR/MacNotices.swift" \
-  "$SRC_DIR/ErrorReports.swift" \
-  "$SRC_DIR/BrowserView.swift" \
-  "$SRC_DIR/Automations.swift" \
-  "$SRC_DIR/AutomationsStudio.swift" \
-  "$SRC_DIR/WorkLifecycle.swift" \
-  "$SRC_DIR/WorkspacePreview.swift" \
-  "$SRC_DIR/WorkspaceSidebar.swift" \
-  "$SRC_DIR/Screens.swift" \
-  "$SRC_DIR/BunnyAApp.swift" \
+  -framework PDFKit \
+  "$SRC_DIR"/*.swift \
   -o "$APP_BUNDLE/Contents/MacOS/BunnyA"
 
 echo "==> Generating macOS AppIcon.icns from bunny.hero.png..."
