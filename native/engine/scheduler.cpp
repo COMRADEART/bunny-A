@@ -67,6 +67,16 @@ void Scheduler::reread(int slot) {
   occupied(slot).read = 0;
 }
 
+void Scheduler::restored(int slot, size_t reuse) {
+  Slot& s = occupied(slot);
+  if (reuse >= s.length) throw std::logic_error("at least one token must be read");
+  s.read = reuse;
+}
+
+const std::vector<int32_t>& Scheduler::kept(int slot) const {
+  return slots_.at(slot).kept;
+}
+
 std::vector<Work> Scheduler::next_batch() const {
   std::vector<Work> work;
   size_t room = batch_;

@@ -9,9 +9,10 @@
 //   anything wrong                                              {"event":"error","id"?,"code","message"}
 //
 // load      `slots` is the number of places, `ctx` the tokens each of them holds. Optional: `batch`, the most tokens computed
-//           at once, between two looks at new lines; `cacheDir` and `digest`, which are accepted and not used yet. A model that is
-//           already there is closed first, so after an error no model is loaded, whatever was wrong. Refused with BAD_REQUEST
-//           while requests run, and then nothing changes.
+//           at once, between two looks at new lines; `cacheDir` and `digest` for saving slot state across restarts, and
+//           `saveFrom` (default 2048), the minimum tokens a conversation needs to be saved. A model that is already there is
+//           closed first, so after an error no model is loaded, whatever was wrong. Refused with BAD_REQUEST while requests
+//           run, and then nothing changes.
 // generate  `cls` is "interactive" or "background", `kind` is "chat" or "generate", `body` is the body of Ollama's /api/chat or
 //           /api/generate, and `data` is one line of its answer. Without a free place the request waits, interactive ones first.
 // cancel    is always answered with "cancelled", also for an id that is unknown or just finished: after it, nothing more comes
@@ -57,7 +58,15 @@ struct EngineError : std::runtime_error {
   ErrorCode code;
 };
 
-struct LoadCommand { std::string model, path; uint32_t ctx; int slots; std::optional<uint32_t> batch; };
+struct LoadCommand {
+  std::string model, path;
+  uint32_t ctx;
+  int slots;
+  std::optional<uint32_t> batch;
+  std::optional<std::string> cache_dir;
+  std::optional<std::string> digest;
+  std::optional<uint32_t> save_from;
+};
 struct GenerateCommand { std::string id; Cls cls; bool chat; json body; };
 struct CancelCommand { std::string id; };
 struct UnloadCommand {};

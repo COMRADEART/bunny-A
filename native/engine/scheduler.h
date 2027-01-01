@@ -25,6 +25,10 @@ class Scheduler {
 
   // The slot's memory cannot be shortened: the whole text of the request just placed there is read again.
   void reread(int slot);
+  // The slot's memory was restored from disk with `reuse` tokens already read (must be less than its text length).
+  void restored(int slot, size_t reuse);
+  // The tokens kept in a slot from its last finished request.
+  const std::vector<int32_t>& kept(int slot) const;
   // The work for one batch: one token for every answering slot, then interactive reading, then background reading,
   // each in the order of placing.
   std::vector<Work> next_batch() const;

@@ -42,9 +42,11 @@ test("a program writes in its project and in temporary folders, and nowhere else
 test("keys, sign-ins and Bunny's own records cannot be read, other files can", mac, () => {
   const at = place();
   try {
-    for (const folder of [join(at.home, ".ssh"), join(at.home, ".aws"), join(at.data, "credentials"), join(at.data, "drive")]) mkdirSync(folder);
-    const secret = [join(at.home, ".ssh", "id"), join(at.home, ".aws", "credentials"), join(at.home, ".netrc"), join(at.data, "credentials.json"), join(at.data, "host.sqlite"), join(at.data, "sandbox.json"), join(at.data, "credentials", "a.json")];
+    for (const folder of [join(at.home, ".ssh"), join(at.home, ".aws"), join(at.data, "credentials"), join(at.data, "engine-cache"), join(at.data, "drive")]) mkdirSync(folder);
+    const secret = [join(at.home, ".ssh", "id"), join(at.home, ".aws", "credentials"), join(at.home, ".netrc"), join(at.data, "credentials.json"), join(at.data, "host.sqlite"), join(at.data, "sandbox.json"), join(at.data, "credentials", "a.json"), join(at.data, "engine-cache", "slot.state")];
     for (const file of secret) { writeFileSync(file, "secret"); const { text } = inside(at, `cat ${file}`); assert.match(text, /not permitted/, file); assert.doesNotMatch(text, /secret/); }
+    assert.match(inside(at, `ls ${join(at.data, "engine-cache")}`).text, /not permitted/);
+    assert.match(inside(at, `echo x > ${join(at.data, "engine-cache", "new.state")}`).text, /not permitted/);
     writeFileSync(join(at.other, "readme"), "public"); writeFileSync(join(at.data, "drive", "note"), "public");
     assert.equal(inside(at, `cat ${at.other}/readme ${at.data}/drive/note`).text, "publicpublic");
     // Its own project may lie in Bunny's folder, as the copy for a security round does.

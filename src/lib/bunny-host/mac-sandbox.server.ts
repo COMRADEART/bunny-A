@@ -127,7 +127,7 @@ export function sandboxProfile(fence: Fence): string {
     // Ollama keeps what was said to local models: in its cache, its history and its log, and those of its app. Its models may be read.
     `(deny file-read-data file-write* ${["Library/Caches/ollama", "Library/Caches/com.electron.ollama", "Library/Application Support/Ollama", "Library/WebKit/com.electron.ollama", ".ollama/cache", ".ollama/logs", ".ollama/backup"].map((name) => below(join(home, name))).join(" ")} ${matching(`^${pattern(join(home, ".ollama"))}/(history|id_[^/]+)$`)})`,
     // Bunny's records and keys lie directly in its folder. Projects and drives have folders of their own below it.
-    `(deny file-read-data file-write* ${matching(`^${pattern(data)}/[^/]+$`)} ${["credentials", "settings", "backups", "sessions", "logs", "runtime"].map((name) => below(join(data, name))).join(" ")} ${matching(`^${pattern(join(home, ".local/state/Bunny-A"))}/backup[^/]*(/|$)`)})`,
+    `(deny file-read-data file-write* ${matching(`^${pattern(data)}/[^/]+$`)} ${["credentials", "settings", "backups", "sessions", "logs", "runtime", "engine-cache"].map((name) => below(join(data, name))).join(" ")} ${matching(`^${pattern(join(home, ".local/state/Bunny-A"))}/backup[^/]*(/|$)`)})`,
     ...(project === data || dirname(project) === data ? [`(allow file-read-data ${only(project)})`] : []),
     // Nor may a folder that holds something protected be carried away, changed there and brought back.
     `(deny file-write-unlink ${[...new Set([project, ...git, ...trees, ...modules, ...addresses, claude, join(claude, "projects"), join(home, ".cline/data/settings"), data].flatMap(upward))].map(only).join(" ")} ${matching(`^${pattern(claude)}/projects/[^/]+$`)})`,

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "answer.h"
+#include "disk_cache.h"
 #include "fit.h"
 #include "llama-cpp.h"
 #include "protocol.h"
@@ -47,6 +48,7 @@ class Runner {
 
   void load(const LoadCommand&);
   void check_memory(const std::string& path, const llama_model_params&, const llama_context_params&) const;
+  void save_places();
   void unload();
   void generate(const GenerateCommand&);
   void cancel(const std::string& id);

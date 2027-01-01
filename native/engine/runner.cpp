@@ -4,6 +4,7 @@
 #include <atomic>
 #include <ctime>
 
+#include "build-info.h"
 #include "journal.h"
 #include "log.h"
 
@@ -13,6 +14,9 @@ static constexpr int MAX_SLOTS = 64;
 // In all places together. llama.cpp keeps a list entry for every token even while it only measures, so an absurd number
 // would fill the memory before the measurement could say no. Three places of a million tokens still pass.
 static constexpr uint64_t MAX_TOKENS = uint64_t{1} << 22;
+static constexpr uint64_t DISK_CACHE_MAX_BYTES = uint64_t{8} << 30;
+static constexpr auto DISK_CACHE_MAX_AGE = std::chrono::hours(24);
+static constexpr uint32_t DEFAULT_SAVE_FROM = 2048;
 
 // llama.cpp writes to the log only while it loads or computes. What it says about templates, grammars and answers can
 // repeat the text of a request, so at any other time it is dropped.
@@ -77,15 +81,19 @@ struct Runner::Loaded {
   size_t longest;  // from longest_token
   common_chat_templates_ptr templates;
   std::set<std::string> ids;
+  std::optional<DiskCache> disk_cache;
+  uint32_t save_from = DEFAULT_SAVE_FROM;
   // Replaced together after a failure.
   llama_context_ptr context;
   llama_batch_ext_ptr batch;
   std::optional<Scheduler> scheduler;
   std::vector<std::unique_ptr<Job>> places;
+  std::vector<bool> dirty;
 
   // False: llama.cpp could not do it.
   bool open_context() {
     places.clear();
+    dirty.clear();
     scheduler.reset();
     batch.reset();
     context.reset();  // first: two contexts at once may not fit
@@ -94,6 +102,7 @@ struct Runner::Loaded {
     batch.reset(llama_batch_ext_init(context.get()));
     scheduler.emplace(slots, llama_n_batch(context.get()));
     places.resize(slots);
+    dirty.assign(slots, false);
     return true;
   }
 };
@@ -103,7 +112,15 @@ Runner::Runner(Emit emit, ModelCalls calls) : emit_(std::move(emit)), calls_(std
   (void)prepared;
 }
 
-Runner::~Runner() = default;
+Runner::~Runner() {
+  if (!loaded_) return;
+  for (int slot = 0; slot < loaded_->slots; ++slot) {
+    if (loaded_->places[slot]) free_place(slot);
+  }
+  save_places();
+  const LibraryLog log;
+  loaded_.reset();
+}
 
 void Runner::handle(const Command& command) {
   std::optional<std::string> id;
@@ -204,15 +221,46 @@ void Runner::load(const LoadCommand& command) {
   // The file was fine until here, so what is missing is memory.
   if (!loaded->open_context()) throw EngineError(ErrorCode::no_memory, "The places of the model do not fit in the memory.");
 
+  loaded->save_from = command.save_from.value_or(DEFAULT_SAVE_FROM);
+  if (command.cache_dir && command.digest) {
+    const std::string key = *command.digest + "\n" + llama_commit() + "\n" + std::to_string(command.ctx);
+    loaded->disk_cache.emplace(*command.cache_dir, key, DISK_CACHE_MAX_BYTES, DISK_CACHE_MAX_AGE);
+    loaded->disk_cache->sweep();
+  }
+
   loaded_ = std::move(loaded);
   reused_ = 0;
   emit_(loaded_event(loaded_->name, loaded_->slots, loaded_->ctx));
+}
+
+void Runner::save_places() {
+  if (!loaded_ || !loaded_->disk_cache || !loaded_->context || !loaded_->scheduler) return;
+  for (int slot = 0; slot < loaded_->slots; ++slot) {
+    if (!loaded_->dirty[slot]) continue;
+    const std::vector<int32_t>& tokens = loaded_->scheduler->kept(slot);
+    if (tokens.size() < loaded_->save_from) continue;
+    try {
+      const std::filesystem::path tmp = loaded_->disk_cache->begin(tokens);
+      if (tmp.empty()) continue;
+      const size_t written = llama_state_seq_save_file(loaded_->context.get(), tmp.c_str(), slot, tokens.data(), tokens.size());
+      if (written > 0) {
+        loaded_->disk_cache->commit(tmp);
+        loaded_->dirty[slot] = false;
+      } else {
+        std::error_code ec;
+        std::filesystem::remove(tmp, ec);
+      }
+    } catch (const std::exception&) {
+      write_journal("bunny-engine: could not save a place to disk\n");
+    }
+  }
 }
 
 void Runner::unload() {
   if (!loaded_) return;
   const std::set<std::string> ids = loaded_->ids;
   for (const std::string& id : ids) cancel(id);
+  save_places();
   const LibraryLog log;
   loaded_.reset();
 }
@@ -280,13 +328,44 @@ void Runner::place_waiting() {
       it = waiting_.erase(it);
 
       size_t reuse = placement->reuse;
-      if (!calls_.shorten(loaded_->context.get(), placement->slot, reuse)) {
+      bool prepared = false;
+      const std::vector<llama_token>& tokens = job->request.tokens;
+      if (loaded_->disk_cache && tokens.size() > 1 && reuse + 1 < tokens.size()) {
+        const size_t at_least = std::max<size_t>(reuse + 1, std::max<size_t>(1, tokens.size() / 10));
+        if (const std::optional<Saved> saved = loaded_->disk_cache->best(tokens, at_least)) {
+          const size_t match = static_cast<size_t>(
+              std::mismatch(saved->tokens.begin(), saved->tokens.begin() + std::min(saved->tokens.size(), tokens.size()), tokens.begin()).first -
+              saved->tokens.begin());
+          const size_t disk_reuse = std::min(match, tokens.size() - 1);
+          if (disk_reuse > reuse) {
+            llama_memory_seq_rm(llama_get_memory(loaded_->context.get()), placement->slot, -1, -1);
+            std::vector<llama_token> file_tokens(saved->tokens.size());
+            size_t loaded_count = 0;
+            const size_t read_bytes = llama_state_seq_load_file(
+                loaded_->context.get(), saved->file.c_str(), placement->slot, file_tokens.data(), file_tokens.size(), &loaded_count);
+            bool ok = read_bytes > 0 && loaded_count == saved->tokens.size() && file_tokens == saved->tokens;
+            if (ok && disk_reuse < loaded_count) ok = calls_.shorten(loaded_->context.get(), placement->slot, disk_reuse);
+            if (ok) {
+              loaded_->scheduler->restored(placement->slot, disk_reuse);
+              reuse = disk_reuse;
+            } else {
+              llama_memory_seq_rm(llama_get_memory(loaded_->context.get()), placement->slot, -1, -1);
+              if (read_bytes == 0 || loaded_count != saved->tokens.size() || file_tokens != saved->tokens) {
+                loaded_->disk_cache->remove(saved->file);
+              }
+              loaded_->scheduler->reread(placement->slot);
+              reuse = 0;
+            }
+            prepared = true;
+          }
+        }
+      }
+      if (!prepared && !calls_.shorten(loaded_->context.get(), placement->slot, reuse)) {
         // Removing a whole conversation always works.
         llama_memory_seq_rm(llama_get_memory(loaded_->context.get()), placement->slot, -1, -1);
         loaded_->scheduler->reread(placement->slot);
         reuse = 0;
       }
-      const std::vector<llama_token>& tokens = job->request.tokens;
       job->memory.assign(tokens.begin(), tokens.begin() + static_cast<std::ptrdiff_t>(reuse));
       job->placed = Clock::now();
       reused_ = reuse;
@@ -347,6 +426,7 @@ void Runner::compute() {
     } else {
       job.memory.push_back(job.next);
     }
+    loaded_->dirty[w.slot] = true;
     loaded_->scheduler->advanced(w.slot, w.count);
   }
   for (const Work& w : work) {

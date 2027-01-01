@@ -3,7 +3,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
@@ -85,7 +86,7 @@ test("the runner keeps its promises when llama.cpp fails", { ...options, skip: s
   assert.equal(result.status, 0, result.stdout + result.stderr.slice(-2000));
 });
 
-for (const name of ["scheduler", "protocol", "answer"]) {
+for (const name of ["scheduler", "protocol", "answer", "disk_cache"]) {
   const program = join(engine, `build/${name}-test`);
   test(`the C++ checks of ${name}`, { ...options, skip: skip || (!existsSync(program) && "the C++ tests are not built: npm run build:engine -- --tests") }, () => {
     const result = spawnSync(program, { encoding: "utf8" });
@@ -363,4 +364,101 @@ test("the log never holds the text of a request or an answer", options, async (t
   assert.ok(!engine.log().includes(secret));
   const answer = engine.text("a").trim().slice(0, 20);
   assert.ok(answer.length > 5 && !engine.log().includes(answer));
+});
+
+test("saved work survives unload and restart, and foreign or damaged files are ignored and deleted", options, async (t) => {
+  const cacheDir = mkdtempSync(join(tmpdir(), "bunny-engine-cache-"));
+  t.after(() => rmSync(cacheDir, { recursive: true, force: true }));
+  const long = `${STORY} ${words(2100)}`;
+
+  // 1. Short conversation (< 2048 default saveFrom) is not saved on unload.
+  const first = start(t);
+  await first.load({ ctx: 6000, slots: 1, cacheDir, digest: "sha256:tiny-a" });
+  first.chat("short", STORY);
+  await first.end("short");
+  await first.ask({ op: "unload" }, "unloaded");
+  assert.deepEqual(readdirSync(cacheDir), [], "short conversation stays off disk");
+
+  // 2. Long conversation (>= 2048 tokens) is saved on unload with 0700 dir and 0600 files.
+  await first.load({ ctx: 6000, slots: 1, cacheDir, digest: "sha256:tiny-a" });
+  first.chat("long", long);
+  const ev1 = await first.end("long");
+  assert.equal(ev1.event, "part", JSON.stringify(ev1));
+  const done1 = ev1.data;
+  const answer1 = first.text("long");
+  assert.ok(done1.prompt_eval_count >= 2048, `expected >= 2048 tokens, got ${done1.prompt_eval_count}`);
+  await first.ask({ op: "unload" }, "unloaded");
+  first.child.stdin.end();
+  assert.equal(await first.closed, 0);
+
+  assert.equal(statSync(cacheDir).mode & 0o777, 0o700);
+  const files = readdirSync(cacheDir);
+  assert.equal(files.length, 2, `expected .meta and .state, got ${files}`);
+  for (const name of files) assert.equal(statSync(join(cacheDir, name)).mode & 0o777, 0o600, name);
+
+  // 3. New process reuses saved work on disk and gives the exact same answer at temperature 0.
+  const second = start(t);
+  await second.load({ ctx: 6000, slots: 1, cacheDir, digest: "sha256:tiny-a" });
+  second.chat("again", long);
+  const ev2 = await second.end("again");
+  assert.equal(ev2.event, "part", JSON.stringify(ev2));
+  const done2 = ev2.data;
+  const { reused } = await second.status();
+  assert.equal(second.text("again"), answer1);
+  assert.ok(reused >= done2.prompt_eval_count - 512, `reused ${reused} of ${done2.prompt_eval_count}`);
+  assert.equal(reused, done2.prompt_eval_count - 1);
+  // Closing stdin (without unload) also saves to disk.
+  second.child.stdin.end();
+  assert.equal(await second.closed, 0);
+
+  // 4. Corrupting every saved state file causes them to be ignored and deleted on next load.
+  const stateNames = readdirSync(cacheDir).filter((name) => name.endsWith(".state"));
+  assert.ok(stateNames.length >= 1);
+  for (const stateName of stateNames) {
+    const statePath = join(cacheDir, stateName);
+    const buf = Buffer.from(readFileSync(statePath));
+    buf[Math.floor(buf.length / 2)] ^= 0xff;
+    writeFileSync(statePath, buf);
+  }
+
+  const third = start(t);
+  await third.load({ ctx: 6000, slots: 1, cacheDir, digest: "sha256:tiny-a" });
+  assert.deepEqual(readdirSync(cacheDir), [], "damaged entry deleted on load");
+  third.chat("fresh", long);
+  assert.equal((await third.end("fresh")).event, "part");
+  assert.equal((await third.status()).reused, 0);
+  assert.equal(third.text("fresh"), answer1);
+  await third.ask({ op: "unload" }, "unloaded");
+  third.child.stdin.end();
+  assert.equal(await third.closed, 0);
+  assert.equal(readdirSync(cacheDir).length, 2);
+
+  // 5. Loading a different model digest sweeps the old cache entries.
+  const fourth = start(t);
+  await fourth.load({ ctx: 6000, slots: 1, cacheDir, digest: "sha256:tiny-b" });
+  assert.deepEqual(readdirSync(cacheDir), [], "foreign key deleted on load");
+  // 6. Ending the program by closing stdin saves with a custom saveFrom, and a new process reuses it.
+  fourth.chat("end", STORY);
+  const doneEnd = (await fourth.end("end")).data;
+  const answerEnd = fourth.text("end");
+  fourth.child.stdin.end();
+  assert.equal(await fourth.closed, 0);
+  assert.deepEqual(readdirSync(cacheDir), [], "still below default 2048");
+
+  const fifth = start(t);
+  await fifth.load({ ctx: 1024, slots: 1, cacheDir, digest: "sha256:tiny-b", saveFrom: 16 });
+  fifth.chat("small-saved", STORY);
+  await fifth.end("small-saved");
+  fifth.child.stdin.end();
+  assert.equal(await fifth.closed, 0);
+  assert.equal(readdirSync(cacheDir).length, 2, "saved on stdin close");
+
+  const sixth = start(t);
+  await sixth.load({ ctx: 1024, slots: 1, cacheDir, digest: "sha256:tiny-b", saveFrom: 16 });
+  sixth.chat("small-reused", STORY);
+  await sixth.end("small-reused");
+  assert.equal((await sixth.status()).reused, doneEnd.prompt_eval_count - 1);
+  assert.equal(sixth.text("small-reused"), answerEnd);
+  sixth.child.stdin.end();
+  assert.equal(await sixth.closed, 0);
 });

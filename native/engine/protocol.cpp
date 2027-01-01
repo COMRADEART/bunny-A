@@ -34,8 +34,12 @@ static uint32_t count(const json& line, const char* name) {
 }
 
 static LoadCommand load_command(const json& line) {
-  LoadCommand load{text(line, "model"), text(line, "path"), count(line, "ctx"), static_cast<int>(count(line, "slots")), std::nullopt};
+  LoadCommand load{text(line, "model"), text(line, "path"), count(line, "ctx"), static_cast<int>(count(line, "slots")),
+                   std::nullopt, std::nullopt, std::nullopt, std::nullopt};
   if (line.contains("batch")) load.batch = count(line, "batch");
+  if (line.contains("cacheDir")) load.cache_dir = text(line, "cacheDir");
+  if (line.contains("digest")) load.digest = text(line, "digest");
+  if (line.contains("saveFrom")) load.save_from = count(line, "saveFrom");
   return load;
 }
 

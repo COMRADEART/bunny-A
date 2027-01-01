@@ -35,11 +35,12 @@ static bool bad(const std::string& line, const std::optional<std::string>& id = 
 }
 
 static void reads_every_command() {
-  const Command load = parse_command(R"({"op":"load","model":"m","path":"/a.gguf","ctx":4096,"slots":3,"cacheDir":"/c","digest":"d"})");
+  const Command load = parse_command(R"({"op":"load","model":"m","path":"/a.gguf","ctx":4096,"slots":3,"cacheDir":"/c","digest":"d","saveFrom":64})");
   const auto* l = as<LoadCommand>(load);
-  CHECK(l && l->model == "m" && l->path == "/a.gguf" && l->ctx == 4096 && l->slots == 3 && !l->batch);
+  CHECK(l && l->model == "m" && l->path == "/a.gguf" && l->ctx == 4096 && l->slots == 3 && !l->batch &&
+        l->cache_dir == "/c" && l->digest == "d" && l->save_from == 64u);
   const Command batch = parse_command(R"({"op":"load","model":"m","path":"/a.gguf","ctx":4096,"slots":3,"batch":8})");
-  CHECK(as<LoadCommand>(batch) && as<LoadCommand>(batch)->batch == 8u);
+  CHECK(as<LoadCommand>(batch) && as<LoadCommand>(batch)->batch == 8u && !as<LoadCommand>(batch)->cache_dir && !as<LoadCommand>(batch)->save_from);
 
   const Command generate = parse_command(R"({"op":"generate","id":"a","cls":"background","kind":"generate","body":{"prompt":"x"}})");
   const auto* g = as<GenerateCommand>(generate);

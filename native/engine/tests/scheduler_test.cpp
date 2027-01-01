@@ -250,9 +250,12 @@ static void finishing_frees_the_slot_and_keeps_the_conversation() {
   s.advanced(0, 2);
   // Cancelled after two tokens: only those can be reused.
   s.finished(0, {1, 2});
+  CHECK(s.kept(0) == (std::vector<int32_t>{1, 2}));
   CHECK(batch_is(s, {}));
   CHECK(placed(interactive(s, {1, 2, 3, 4, 5}), 0, 2));
-  CHECK(batch_is(s, {{0, 3}}));
+  s.restored(0, 4);
+  CHECK(batch_is(s, {{0, 1}}));
+  CHECK(refused<std::logic_error>([&] { s.restored(0, 5); }));
 }
 
 static void refuses_caller_errors() {
