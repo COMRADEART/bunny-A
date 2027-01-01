@@ -526,6 +526,18 @@ enum ComposerMode: String, CaseIterable, Identifiable, Codable {
         }
     }
 
+    /// One line for the menu of the message box.
+    var explanation: String {
+        switch self {
+        case .auto: return "Bunny decides what is needed"
+        case .ask: return "Just an answer"
+        case .plan: return "Steps first, nothing is changed"
+        case .build: return "Agents do the work"
+        case .skydive: return "A briefing on a topic"
+        case .goal: return "Works for hours until it is done"
+        }
+    }
+
     var actionTitle: String {
         switch self {
         case .auto: return "Send"
@@ -539,12 +551,12 @@ enum ComposerMode: String, CaseIterable, Identifiable, Codable {
 
     var placeholder: String {
         switch self {
-        case .auto: return "Ask, or say what should be done… Bunny answers, researches, or prepares the work for your approval (Enter to send, / for commands, @ for files)"
-        case .ask: return "Ask Bunny anything… Type / for commands or @ to attach context (Enter to send, Shift+Enter newline)"
-        case .plan: return "Describe what you want to plan… Bunny will outline files, steps, and verification before editing"
-        case .build: return "Describe the engineering task to build… Add acceptance criteria & verify command below"
-        case .skydive: return "Enter a topic or question for a 30,000 ft → 0 ft multi-altitude SkyDive briefing…"
-        case .goal: return "Describe the finished result you want… Bunny plans it, builds it file by file and keeps improving it, for hours if needed"
+        case .auto: return "Ask anything, or say what should be done…"
+        case .ask: return "Ask a question…"
+        case .plan: return "Say what you want to plan…"
+        case .build: return "Say what should be built…"
+        case .skydive: return "Enter a topic for a briefing…"
+        case .goal: return "Describe the finished result. Bunny works on it for hours if needed…"
         }
     }
 
@@ -640,6 +652,9 @@ struct ChatMessage: Identifiable, Codable {
     var notesUsed: [NoteReference]? = nil
     /// An automation the owner typed: first a draft, then the running one.
     var automation: AutomationDraft? = nil
+    /// Every answer to the same question, once it was asked again, and the one on screen.
+    var versions: [AnswerVersion]? = nil
+    var shownVersion: Int? = nil
     var timestamp = Date()
 
     /// The text as a model gets it later. What comes from web pages must not read like an order to it.
@@ -689,6 +704,8 @@ struct SavedChat: Identifiable, Codable {
     let id: UUID
     var messages: [ChatMessage]
     var composer: SavedComposer? = nil
+    /// How the owner wants the answers of this chat.
+    var instructions: String? = nil
 
     var project: String {
         composer?.project ?? messages.last(where: { $0.isUser && $0.turnContext != nil })?.turnContext?.projectId ?? ""

@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { ollamaBaseUrl, ollamaGenerate } from "../../orch/model-gateway.server.ts";
-import { attachmentRoom, COMPOSER_COMMANDS, type ComposerMode, prepareComposerPrompt } from "../composer.server.ts";
+import { attachmentRoom, COMPOSER_COMMANDS, type ComposerMode, keepChatFile, prepareComposerPrompt } from "../composer.server.ts";
 import { CodedRefusal, WorkstationRequiredError } from "../device-authority.server.ts";
 import { body, boundedJson, historyRoom, json } from "../http-io.server.ts";
 import { LongChat, SUMMARIZE, type Summarize } from "../long-chat.server.ts";
@@ -206,6 +206,7 @@ export function chatFeature(host: Host) {
           lines: a.lines,
           bytes: a.bytes,
           truncated: a.truncated,
+          picture: !!a.image,
           ok: a.ok,
           error: a.error,
         })),
@@ -404,6 +405,10 @@ export function chatFeature(host: Host) {
         decision = await decideNeed({ text: input, before, ...(await host.sorter(chosen, stopped.signal, "interactive")) });
       }
       call.extra = { data: decision, timing: { classificationMs: Date.now() - classificationAt } };
+    },
+    "composer.file": (call) => {
+      if (!call.local) throw new WorkstationRequiredError("Dropping files into the chat requires workstation access.");
+      call.extra = { data: keepChatFile(host.skyDrive, { name: call.data.name, content: call.data.content, encoding: call.data.encoding }, call.actor) };
     },
     "composer.prepare": async (call) => {
       const rawText = typeof call.data.input === "string" ? call.data.input : "";

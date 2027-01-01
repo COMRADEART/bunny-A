@@ -11,6 +11,8 @@ enum MarkdownBlock: Identifiable {
     case quote(id: Int, text: String)
     case divider(id: Int)
     case paragraph(id: Int, text: String)
+    case formula(id: Int, source: String)
+    case table(id: Int, rows: [[String]])
 
     var id: Int {
         switch self {
@@ -20,13 +22,58 @@ enum MarkdownBlock: Identifiable {
              .numbered(let id, _, _),
              .quote(let id, _),
              .divider(let id),
-             .paragraph(let id, _):
+             .paragraph(let id, _),
+             .formula(let id, _),
+             .table(let id, _):
             return id
         }
     }
 }
 
 enum MarkdownParser {
+    /// A formula on lines of its own, between `$$` or `\\[ \\]`. Nothing while its end has not been written yet.
+    private static func formula(_ lines: [String], from start: Int) -> (source: String, next: Int)? {
+        let first = lines[start].trimmingCharacters(in: .whitespaces)
+        for (open, close) in [("$$", "$$"), ("\\[", "\\]")] where first.hasPrefix(open) {
+            var inside = [String(first.dropFirst(2))], at = start
+            while true {
+                let line = inside[inside.count - 1].trimmingCharacters(in: .whitespaces)
+                if let end = line.range(of: close) {
+                    // Words after it on the same line: the sentence is drawn as one, with the formula in it.
+                    guard line[end.upperBound...].allSatisfy({ $0.isWhitespace || $0 == "." || $0 == "," }) else { return nil }
+                    inside[inside.count - 1] = String(line[..<end.lowerBound])
+                    let source = inside.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                    return source.isEmpty ? nil : (source, at + 1)
+                }
+                at += 1
+                guard at < lines.count, at - start < 60 else { return nil }
+                inside.append(lines[at])
+            }
+        }
+        return nil
+    }
+
+    private static func isTableRule(_ line: String) -> Bool {
+        line.contains("|") && line.range(of: #"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$"#, options: .regularExpression) != nil
+    }
+
+    /// The cells of a row. A `|` in code, in a formula or after a backslash belongs to the cell.
+    static func cells(_ line: String) -> [String] {
+        var row = line.trimmingCharacters(in: .whitespaces)
+        if row.hasPrefix("|") { row.removeFirst() }
+        if row.hasSuffix("|"), !row.hasSuffix("\\|") { row.removeLast() }
+        var out = [""], code = false, escaped = false
+        let (text, formulas) = MathInline.lift(row)
+        for c in text {
+            if let source = formulas[c] { out[out.count - 1] += "$\(source)$"; continue }
+            if escaped { out[out.count - 1] += c == "|" ? "|" : "\\\(c)"; escaped = false; continue }
+            if c == "\\" { escaped = true; continue }
+            if c == "`" { code.toggle() }
+            if c == "|" && !code { out.append("") } else { out[out.count - 1].append(c) }
+        }
+        return out.map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
     static func parse(_ source: String) -> [MarkdownBlock] {
         let lines = source.components(separatedBy: "\n")
         var blocks: [MarkdownBlock] = []
@@ -45,7 +92,10 @@ enum MarkdownParser {
             paraLines.removeAll()
         }
 
-        for rawLine in lines {
+        var index = 0
+        while index < lines.count {
+            let rawLine = lines[index]
+            index += 1
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
 
             if trimmed.hasPrefix("```") {
@@ -71,6 +121,35 @@ enum MarkdownParser {
 
             if trimmed.isEmpty {
                 flushParagraph()
+                continue
+            }
+
+            if let found = formula(lines, from: index - 1) {
+                flushParagraph()
+                blocks.append(.formula(id: nextId, source: found.source))
+                nextId += 1
+                index = found.next
+                continue
+            }
+
+            if trimmed.contains("|"), index < lines.count, isTableRule(lines[index]), cells(trimmed).count == cells(lines[index]).count {
+                flushParagraph()
+                let wide = cells(trimmed).count
+                var rows = [cells(trimmed)]
+                index += 1
+                while index < lines.count, lines[index].contains("|") {
+                    rows.append(Array((cells(lines[index]) + Array(repeating: "", count: wide)).prefix(wide)))
+                    index += 1
+                }
+                blocks.append(.table(id: nextId, rows: rows))
+                nextId += 1
+                continue
+            }
+
+            if trimmed.hasPrefix("#### ") {
+                flushParagraph()
+                blocks.append(.heading(id: nextId, level: 4, text: String(trimmed.dropFirst(5))))
+                nextId += 1
                 continue
             }
 
@@ -174,8 +253,9 @@ struct InlineMarkdownText: View {
     }
 
     var body: some View {
-        if let attr = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
-            Text(InlineMarkdownText.honestLinks(attr))
+        let lifted = MathInline.lift(text)
+        if let attr = try? AttributedString(markdown: lifted.text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+            Text(MathInline.lower(InlineMarkdownText.honestLinks(attr), lifted.formulas, size: size + 0.5))
                 .font(.system(size: size, weight: weight))
                 .foregroundColor(color)
                 .textSelection(.enabled)
@@ -241,6 +321,12 @@ struct MarkdownMessageView: View {
                 case .divider:
                     Divider().background(BunnyPalette.border)
 
+                case .formula(_, let source):
+                    MathView(source: source).frame(maxWidth: .infinity, alignment: .leading)
+
+                case .table(_, let rows):
+                    MarkdownTable(rows: rows)
+
                 case .paragraph(_, let content):
                     InlineMarkdownText(content)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -248,6 +334,28 @@ struct MarkdownMessageView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct MarkdownTable: View {
+    let rows: [[String]]
+    var body: some View {
+        Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 7) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { line in
+                GridRow {
+                    ForEach(Array(line.element.enumerated()), id: \.offset) { cell in
+                        InlineMarkdownText(cell.element, size: 12.5, weight: line.offset == 0 ? .semibold : .regular)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if line.offset < rows.count - 1 { Divider().gridCellUnsizedAxes(.horizontal) }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(BunnyPalette.field.opacity(0.6))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(BunnyPalette.border, lineWidth: 1))
+        .cornerRadius(8)
     }
 }
 
@@ -674,6 +782,16 @@ struct InlineGoalCard: View {
 // MARK: - Native AppKit Composer TextView (Enter sends, Shift+Enter newline, Up/Down history)
 
 final class BunnyComposerNSTextView: NSTextView {
+    /// True when the clipboard or the drag held files or a picture and they were taken.
+    var onFiles: ((NSPasteboard) -> Bool)?
+
+    override func paste(_ sender: Any?) {
+        if onFiles?(.general) != true { super.paste(sender) }
+    }
+    // By itself a text view would write the path of a dropped file into the message.
+    override func performDragOperation(_ info: NSDraggingInfo) -> Bool {
+        onFiles?(info.draggingPasteboard) == true || super.performDragOperation(info)
+    }
     var browsingHistory = false
     var onSubmit: (() -> Void)?
     var onHistoryOlder: (() -> Void)?
@@ -712,6 +830,7 @@ struct ComposerTextView: NSViewRepresentable {
     let browsingHistory: Bool
     let onHistoryOlder: () -> Void
     let onHistoryNewer: () -> Void
+    let onFiles: (NSPasteboard) -> Bool
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: ComposerTextView
@@ -759,6 +878,7 @@ struct ComposerTextView: NSViewRepresentable {
         tv.onSubmit = onSubmit
         tv.onHistoryOlder = onHistoryOlder
         tv.onHistoryNewer = onHistoryNewer
+        tv.onFiles = onFiles
         tv.string = text
 
         scroll.documentView = tv
@@ -772,6 +892,7 @@ struct ComposerTextView: NSViewRepresentable {
         tv.onSubmit = onSubmit
         tv.onHistoryOlder = onHistoryOlder
         tv.onHistoryNewer = onHistoryNewer
+        tv.onFiles = onFiles
         tv.setAccessibilityHelp(placeholder)
         if focusDraft {
             // Defer until SwiftUI has mounted the AppKit editor and applied any new draft.
@@ -1017,7 +1138,7 @@ struct ChatScreen: View {
             // Centered composer and contextual bars
             VStack(spacing: 8) {
                 // Inline Voice Quick Bar
-                if jsonBool(store.voiceState, "open") || !store.chatMessages.isEmpty { voiceQuickBar }
+                if jsonBool(store.voiceState, "open") { voiceQuickBar }
 
                 // Contextual Popups (/ Slash Commands or @ Mention Suggestions)
                 if let slashMatches = matchingSlashCommands(), !slashMatches.isEmpty {
@@ -1048,6 +1169,19 @@ struct ChatScreen: View {
             .padding(.top, 6)
             .frame(maxWidth: 820)
             .frame(maxWidth: .infinity)
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            let files = urls.filter(\.isFileURL)
+            Task { await store.attach(files) }
+            return !files.isEmpty
+        } isTargeted: { store.dropTarget = $0 }
+        .overlay {
+            if store.dropTarget {
+                RoundedRectangle(cornerRadius: 14).strokeBorder(BunnyPalette.glow, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                    .background(BunnyPalette.sidebar.opacity(0.72))
+                    .overlay(Label("Drop files or pictures to ask about them", systemImage: "arrow.down.doc").font(.system(size: 15, weight: .semibold)).foregroundColor(BunnyPalette.text))
+                    .padding(10).allowsHitTesting(false)
+            }
         }
         .onAppear {
             if store.composerCatalogSkyDriveFiles.isEmpty && store.connected {
@@ -1091,6 +1225,32 @@ struct ChatScreen: View {
                     }
                 }
                 Spacer()
+                if let all = msg.versions, all.count > 1, !msg.isStreaming {
+                    let shown = msg.shownVersion ?? all.count - 1
+                    HStack(spacing: 3) {
+                        Button { store.showAnswer(-1, of: msg) } label: { Image(systemName: "chevron.left") }
+                            .disabled(shown == 0 || store.chatSending).accessibilityLabel("Earlier answer")
+                        Text("\(shown + 1) of \(all.count)").monospacedDigit()
+                        Button { store.showAnswer(1, of: msg) } label: { Image(systemName: "chevron.right") }
+                            .disabled(shown == all.count - 1 || store.chatSending).accessibilityLabel("Later answer")
+                    }
+                    .font(.system(size: 10.5, weight: .medium)).buttonStyle(.borderless).foregroundColor(BunnyPalette.muted)
+                }
+                if store.canAskAgain(msg) {
+                    Button { Task { await store.askAgain() } } label: {
+                        Label("New answer", systemImage: "arrow.clockwise").font(.system(size: 10.5, weight: .medium))
+                    }
+                    .buttonStyle(.borderless).foregroundColor(BunnyPalette.muted)
+                    .help("Ask the same question again. This answer stays.")
+                }
+                if msg.isUser && store.editingMessageId == nil && [.auto, .ask, .plan].contains(msg.mode) {
+                    Button { store.beginEdit(msg) } label: {
+                        Label("Edit", systemImage: "pencil").font(.system(size: 10.5, weight: .medium))
+                    }
+                    .buttonStyle(.borderless).foregroundColor(BunnyPalette.muted)
+                    .disabled(!store.canEdit(msg))
+                    .help(store.chatDraft.isEmpty ? "Change this question and go on from here" : "Send or clear your new message first")
+                }
                 if !msg.text.isEmpty {
                     Button {
                         NSPasteboard.general.clearContents()
@@ -1111,9 +1271,9 @@ struct ChatScreen: View {
                     HStack(spacing: 6) {
                         ForEach(msg.attachments, id: \.self) { ref in
                             HStack(spacing: 4) {
-                                Image(systemName: ref.hasPrefix("@skydrive:") ? "externaldrive.fill" : (ref.hasPrefix("@project:") ? "folder.fill" : (ref.hasPrefix("Memory: ") ? "brain" : "doc.text.fill")))
+                                Image(systemName: ChatFiles.icon(ref))
                                     .font(.system(size: 9.5))
-                                Text(ref)
+                                Text(ChatFiles.label(ref))
                                     .font(.system(size: 10.5, design: .monospaced))
                             }
                             .foregroundColor(BunnyPalette.glow)
@@ -1301,12 +1461,13 @@ struct ChatScreen: View {
                         Image(systemName: "mic.fill")
                             .font(.system(size: 10.5, weight: .semibold))
                     }
-                    Text(voiceCapturing ? "Stop Mic" : (voiceOpen ? "Listen" : "Voice"))
-                        .font(.system(size: 11, weight: .semibold))
+                    if voiceOpen { Text(voiceCapturing ? "Stop Mic" : "Listen").font(.system(size: 11, weight: .semibold)) }
                 }
             }
             .buttonStyle(GlassPillButtonStyle(tint: voiceCapturing ? BunnyPalette.positive : BunnyPalette.action, active: voiceCapturing))
             .disabled(!store.connected)
+            .help("Talk to Bunny")
+            .accessibilityLabel(voiceCapturing ? "Stop the microphone" : voiceOpen ? "Listen" : "Voice")
     }
 
     private var voiceQuickBar: some View {
@@ -1487,89 +1648,24 @@ struct ChatScreen: View {
 
     private var composerPanel: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // Row 1: Mode Pills + Project Picker + Attach Menu + Deep Think + Task Spec
-            AdaptiveToolbar(spacing: 6) {
-                HStack(spacing: 6) {
-                    ForEach(ComposerMode.allCases) { mode in
-                        let active = store.composerMode == mode
-                        Button {
-                            store.composerMode = mode
-                            if mode == .build { store.composerShowTaskSpec = true }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: mode.icon)
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                Text(store.modeName(mode))
-                                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
-                            }
-                        }
-                        .buttonStyle(GlassPillButtonStyle(tint: mode.accentColor, active: active))
-                    }
-                }
-            } trailing: {
-                HStack(spacing: 6) {
-                    // Workspace Project Picker
-                    Picker("Workspace", selection: Binding(get: { store.composerProjectId }, set: { store.openProjectInChat($0) })) {
-                        Text("No Project").tag("")
-                        ForEach(Array(store.projects.enumerated()), id: \.offset) { _, p in
-                            let pid = jsonStr(p, "id")
-                            let name = jsonStr(p, "name", default: pid)
-                            Text(name).tag(pid)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 145)
-
-                    // + Attach Context Menu
-                    Menu {
-                        Section("Registered Projects") {
-                            if store.projects.isEmpty {
-                                Text("No projects registered")
-                            } else {
-                                ForEach(Array(store.projects.enumerated()), id: \.offset) { _, p in
-                                    let name = jsonStr(p, "name", default: jsonStr(p, "id"))
-                                    Button("@project:\(name)") {
-                                        store.addComposerAttachment("@project:\(name)")
-                                    }
-                                }
-                            }
-                        }
-                        Section(store.previewEnabled ? "Files" : "Bunny SkyDrive Files") {
-                            if store.composerCatalogSkyDriveFiles.isEmpty {
-                                Button(store.previewEnabled ? "Refresh files" : "Refresh SkyDrive list") { Task { await store.loadComposerCatalog() } }
-                            } else {
-                                ForEach(store.composerCatalogSkyDriveFiles.prefix(15), id: \.self) { f in
-                                    Button("@skydrive:\(f)") {
-                                        store.addComposerAttachment("@skydrive:\(f)")
-                                    }
-                                }
-                            }
-                        }
-                    } label: {
-                        Label("Attach", systemImage: "paperclip")
-                            .font(.system(size: 11.5, weight: .medium))
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-
+            if store.editingMessageId != nil {
+                HStack(spacing: 8) {
+                    Label("Changing your question. It goes on in a copy; this chat stays as it is.", systemImage: "pencil")
                     Spacer()
-
-                    Toggle(isOn: $store.composerThink) {
-                        Text("Deep Think")
-                            .font(.system(size: 11))
+                    Button("Cancel") { store.cancelEdit() }.buttonStyle(.borderless)
+                }
+                .font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted)
+            }
+            if store.showsInstructions {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Instructions for this chat").font(.system(size: 12, weight: .semibold)).foregroundColor(BunnyPalette.text)
+                        Spacer()
+                        Button("Done") { store.showsInstructions = false; _ = store.saveCurrentChat() }.buttonStyle(.borderless)
                     }
-                    .toggleStyle(.checkbox)
-
-                    if store.composerMode == .build {
-                        Button {
-                            store.composerShowTaskSpec.toggle()
-                        } label: {
-                            Label(store.composerShowTaskSpec ? "Hide Spec" : "Task Spec", systemImage: "checklist")
-                                .font(.system(size: 11))
-                        }
-                        .buttonStyle(.borderless)
-                        .foregroundColor(BunnyPalette.positive)
-                    }
+                    TextField("For example: answer in simple words, in two or three sentences", text: $store.chatInstructions, axis: .vertical)
+                        .lineLimit(2...6).glassInputWell().font(.system(size: 12.5))
+                    Text("Every answer of a local model in this chat follows them.").font(.system(size: 11)).foregroundColor(BunnyPalette.muted)
                 }
             }
 
@@ -1583,14 +1679,15 @@ struct ChatScreen: View {
                     Button("Cancel") { store.fileChoices = [] }
                 }.controlSize(.small)
             }
-            if !store.composerAttachments.isEmpty {
+            if !store.composerAttachments.isEmpty || store.attachingFiles > 0 {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(store.composerAttachments, id: \.self) { ref in
                             HStack(spacing: 5) {
-                                Text(ref)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundColor(BunnyPalette.glow)
+                                Image(systemName: ChatFiles.icon(ref)).font(.system(size: 10.5)).foregroundColor(BunnyPalette.glow)
+                                Text(ChatFiles.label(ref))
+                                    .font(.system(size: 11.5))
+                                    .foregroundColor(BunnyPalette.text)
                                 Button {
                                     store.removeComposerAttachment(ref)
                                 } label: {
@@ -1599,6 +1696,7 @@ struct ChatScreen: View {
                                         .foregroundColor(BunnyPalette.muted)
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel("Take off \(ChatFiles.label(ref))")
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
@@ -1606,6 +1704,7 @@ struct ChatScreen: View {
                             .overlay(RoundedRectangle(cornerRadius: 6).stroke(BunnyPalette.glow.opacity(0.45), lineWidth: 1))
                             .cornerRadius(6)
                         }
+                        if store.attachingFiles > 0 { Text("Reading the file…").font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted) }
                     }
                 }
             }
@@ -1635,10 +1734,10 @@ struct ChatScreen: View {
                     onSubmit: { triggerSend() },
                     browsingHistory: store.composerHistoryIndex >= 0,
                     onHistoryOlder: { store.recallComposerHistory(older: true) },
-                    onHistoryNewer: { store.recallComposerHistory(older: false) }
+                    onHistoryNewer: { store.recallComposerHistory(older: false) },
+                    onFiles: { ChatFiles.take($0, store) }
                 )
-                .frame(minHeight: 56, maxHeight: 110)
-                .insetGlassWell(cornerRadius: 10)
+                .frame(height: draftHeight)
 
                 if store.chatDraft.isEmpty {
                     Text(store.draftPlaceholder)
@@ -1651,56 +1750,21 @@ struct ChatScreen: View {
                 }
             }
 
-            // Row 5: Footer Bar (History ↑/↓, / commands shortcut, Char count, Stop, Send)
-            HStack(spacing: 8) {
-                Button {
-                    store.recallComposerHistory(older: true)
-                } label: {
-                    Image(systemName: "arrow.up.circle")
-                        .font(.system(size: 12))
+            HStack(spacing: 6) {
+                addMenu
+                modeMenu
+                if !store.projects.isEmpty { projectMenu }
+                if store.composerMode == .build {
+                    Button(store.composerShowTaskSpec ? "Hide checks" : "Checks") { store.composerShowTaskSpec.toggle() }
+                        .buttonStyle(.borderless).font(.system(size: 11.5)).foregroundColor(BunnyPalette.muted)
                 }
-                .buttonStyle(.borderless)
-                .foregroundColor(BunnyPalette.muted)
-                .disabled(store.composerHistory.isEmpty)
-                .help("Previous prompt")
-
-                Button {
-                    store.recallComposerHistory(older: false)
-                } label: {
-                    Image(systemName: "arrow.down.circle")
-                        .font(.system(size: 12))
+                if !store.chatInstructions.isEmpty && !store.showsInstructions {
+                    Button { store.showsInstructions = true } label: { Image(systemName: "text.quote").font(.system(size: 12)) }
+                        .buttonStyle(.borderless).foregroundColor(BunnyPalette.glow)
+                        .help("This chat has instructions: \(store.chatInstructions)").accessibilityLabel("Instructions for this chat")
                 }
-                .buttonStyle(.borderless)
-                .foregroundColor(BunnyPalette.muted)
-                .disabled(store.composerHistoryIndex < 0)
-                .help("Next prompt")
-
-                Button("/") {
-                    store.chatDraft = "/"
-                }
-                .buttonStyle(GlassSecondaryButtonStyle())
-                .controlSize(.mini)
-                .help("Show slash commands")
-
-                Text("\(store.chatDraft.count) chars · Enter to send · Shift+Enter newline")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundColor(BunnyPalette.subtle)
-                    .lineLimit(1)
-
                 Spacer()
-
-                if let use = store.tokenUse, let today = jsonDict(use, "today") {
-                    Text("\(TokenWords.short(TokenWords.total(today))) tokens today")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(BunnyPalette.muted)
-                        .lineLimit(1)
-                        .fixedSize()
-                        .help(TokenWords.rows(today).map { "\($0.name): \($0.used)" }.joined(separator: "\n"))
-                }
-
-                if !store.previewEnabled && !jsonBool(store.voiceState, "open") && store.chatMessages.isEmpty {
-                    voiceButton
-                }
+                if !jsonBool(store.voiceState, "open") { voiceButton }
                 if !store.previewEnabled && (store.chatSending || store.activeStoppableItem != nil) {
                     Button {
                         Task { await store.stopActive() }
@@ -1711,12 +1775,15 @@ struct ChatScreen: View {
                     .buttonStyle(GlassDangerButtonStyle())
                 }
 
+                let action = store.previewEnabled && store.composerMode == .skydive ? "Start briefing" : store.composerMode.actionTitle
                 Button {
                     triggerSend()
                 } label: {
-                    Label(store.previewEnabled && store.composerMode == .skydive ? "Start briefing" : store.composerMode.actionTitle, systemImage: store.composerMode.icon)
-                        .font(.system(size: 12, weight: .semibold))
+                    if action == "Send" { Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold)) }
+                    else { Label(action, systemImage: store.composerMode.icon).font(.system(size: 12, weight: .semibold)) }
                 }
+                .help("\(action) (Enter)")
+                .accessibilityLabel(action)
                 .buttonStyle(GlassPrimaryButtonStyle(tint: store.composerMode.accentColor))
                 .keyboardShortcut(.return, modifiers: [.command])
                 .disabled(store.chatSending || store.chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.connected)
@@ -1759,6 +1826,81 @@ struct ChatScreen: View {
         .beautifulShadow(.lg)
     }
 
+    /// Grows with the message, up to about eight lines.
+    private var draftHeight: CGFloat {
+        let lines = store.chatDraft.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { $0 + 1 + $1.count / 100 }
+        return min(150, CGFloat(max(2, lines)) * 17 + 18)
+    }
+
+    private var addMenu: some View {
+        Menu {
+            Button("Files or pictures…") { store.chooseChatFiles() }
+            if !store.projects.isEmpty {
+                Menu("Project") {
+                    ForEach(Array(store.projects.enumerated()), id: \.offset) { _, p in
+                        let name = jsonStr(p, "name", default: jsonStr(p, "id"))
+                        Button(name) { store.addComposerAttachment("@project:\(name)") }
+                    }
+                }
+            }
+            Menu(store.previewEnabled ? "From Files" : "From SkyDrive") {
+                ForEach(store.composerCatalogSkyDriveFiles.prefix(15), id: \.self) { f in
+                    Button(f) { store.addComposerAttachment("@skydrive:\(f)") }
+                }
+                Divider()
+                Button("Refresh the list") { Task { await store.loadComposerCatalog() } }
+            }
+            Divider()
+            Button("Instructions for this chat…") { store.showsInstructions = true }
+            Button("Commands") { store.chatDraft = "/"; store.focusDraft = true }.disabled(!store.chatDraft.isEmpty)
+            if let use = store.tokenUse, let today = jsonDict(use, "today") {
+                Divider()
+                Text("\(TokenWords.short(TokenWords.total(today))) tokens today")
+            }
+        } label: { Image(systemName: "plus").font(.system(size: 13, weight: .semibold)) }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help("Add files, pictures or instructions").accessibilityLabel("Add")
+    }
+
+    private var modeMenu: some View {
+        Menu {
+            Picker("Mode", selection: Binding(get: { store.composerMode }, set: { mode in
+                store.composerMode = mode
+                if mode == .build { store.composerShowTaskSpec = true }
+            })) {
+                ForEach(ComposerMode.allCases) { mode in
+                    Label("\(store.modeName(mode)): \(mode.explanation)", systemImage: mode.icon).tag(mode)
+                }
+            }
+            .pickerStyle(.inline).labelsHidden()
+            Divider()
+            Toggle("Think longer", isOn: $store.composerThink)
+        } label: {
+            Label(store.modeName(store.composerMode) + (store.composerThink ? " · thinks longer" : ""), systemImage: store.composerMode.icon)
+                .labelStyle(.titleAndIcon).font(.system(size: 12, weight: .medium))
+        }
+        .menuStyle(.borderlessButton).fixedSize()
+        .help(store.composerMode.explanation).accessibilityLabel("Mode: \(store.modeName(store.composerMode))")
+    }
+
+    private var projectMenu: some View {
+        let chosen = store.projects.first { jsonStr($0, "id") == store.composerProjectId }
+        return Menu {
+            Picker("Project", selection: Binding(get: { store.composerProjectId }, set: { store.openProjectInChat($0) })) {
+                Text("No project").tag("")
+                ForEach(Array(store.projects.enumerated()), id: \.offset) { _, p in
+                    Text(jsonStr(p, "name", default: jsonStr(p, "id"))).tag(jsonStr(p, "id"))
+                }
+            }
+            .pickerStyle(.inline).labelsHidden()
+        } label: {
+            Label(chosen.map { jsonStr($0, "name", default: jsonStr($0, "id")) } ?? "No project", systemImage: "folder")
+                .labelStyle(.titleAndIcon).font(.system(size: 12, weight: .medium)).lineLimit(1)
+        }
+        .menuStyle(.borderlessButton).fixedSize()
+        .accessibilityLabel("Project")
+    }
+
     private func triggerSend() {
         let trimmed = store.chatDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !store.chatSending else { return }
@@ -1767,6 +1909,7 @@ struct ChatScreen: View {
             return
         }
         let text = store.chatDraft
+        if store.editingMessageId != nil { Task { await store.sendEdit(text) }; return }
         store.chatDraft = ""
         Task { await store.sendChat(prompt: text) }
     }

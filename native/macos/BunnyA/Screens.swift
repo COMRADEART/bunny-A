@@ -36,13 +36,14 @@ struct WorkstationRootView: View {
                     ReopenNotice(store: store, onReopen: onReopen)
                     Rectangle().fill(BunnyPalette.border).frame(height: 1)
                 }
-                ZStack(alignment: .bottomTrailing) {
+                // In the chat the lower edge belongs to the message box.
+                ZStack(alignment: store.selectedTab == .chat ? .top : .bottomTrailing) {
                     contentView
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(AtmosphericWorkspaceBackdrop())
                     if let toast = store.toastMessage {
                         let reminds = toast.hasPrefix("Reminder: ")
-                        let isFailure = !reminds && ["error", "failed", "missing", "refused", "denied", "unavailable", "not connected"]
+                        let isFailure = store.toastFailed || !reminds && ["error", "failed", "missing", "refused", "denied", "unavailable", "not connected"]
                             .contains { toast.localizedCaseInsensitiveContains($0) }
                         HStack(spacing: 8) {
                             Image(systemName: reminds ? "bell.fill" : isFailure ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
