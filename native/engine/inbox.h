@@ -11,7 +11,8 @@
 
 class Inbox {
  public:
-  // One line as LineSplitter hands it over. Never throws: a line for which there is no memory at all is counted instead.
+  // One line as LineSplitter hands it over. A line for which there is no memory is counted instead. Not for every
+  // case: the JSON library needs memory in its destructors too, and without it the program ends.
   void put(const std::string& line, std::optional<ErrorCode> dropped) noexcept {
     try {
       if (!dropped) put(parse_command(line));

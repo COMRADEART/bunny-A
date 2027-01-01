@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
+#include <sstream>
 
 #include "gguf.h"
 
@@ -304,6 +305,44 @@ static void the_next_turn_reads_only_what_is_new() {
   CHECK(second["prompt_eval_count"] > first["prompt_eval_count"].get<int>() + 24);
 }
 
+// The parser of this template asks to see the token that ends an answer, and has no use for it.
+static void the_token_that_ends_an_answer_is_not_shown() {
+  const std::string path = changed_model([](gguf_context* file) {
+    std::stringstream source;
+    source << std::ifstream(std::string(TEMPLATES) + "/OVHaiLLM-Olala-v1.0-mini.jinja").rdbuf();
+    gguf_set_val_str(file, "tokenizer.chat_template", source.str().c_str());
+    // A word that the model likes becomes that token, so that the model writes it.
+    const int64_t key = gguf_find_key(file, "tokenizer.ggml.tokens"), kinds = gguf_find_key(file, "tokenizer.ggml.token_type");
+    std::vector<std::string> tokens;
+    for (size_t i = 0; i < gguf_get_arr_n(file, key); ++i) tokens.push_back(gguf_get_arr_str(file, key, i));
+    const int32_t* const old = static_cast<const int32_t*>(gguf_get_arr_data(file, kinds));
+    std::vector<int32_t> types(old, old + tokens.size());
+    const size_t stop = std::find(tokens.begin(), tokens.end(), "▁Lily") - tokens.begin();
+    CHECK(stop < tokens.size());
+    tokens[stop] = "<|im_end|>";
+    types[stop] = LLAMA_TOKEN_TYPE_CONTROL;
+    std::vector<const char*> texts;
+    for (const std::string& token : tokens) texts.push_back(token.c_str());
+    gguf_set_arr_str(file, "tokenizer.ggml.tokens", texts.data(), texts.size());
+    gguf_set_arr_data(file, "tokenizer.ggml.token_type", GGUF_TYPE_INT32, types.data(), types.size());
+    gguf_set_val_u32(file, "tokenizer.ggml.eos_token_id", static_cast<uint32_t>(stop));
+  });
+  Bench bench;
+  bench.line({{"op", "load"}, {"model", "tiny"}, {"path", path}, {"ctx", 2048}, {"slots", 1}});
+  unlink(path.c_str());
+  for (const bool stream : {true, false}) {
+    const std::string id = stream ? "streamed" : "whole";
+    bench.line({{"op", "generate"}, {"id", id}, {"cls", "interactive"}, {"kind", "generate"},
+                {"body", {{"prompt", STORY}, {"stream", stream}, {"options", {{"temperature", 0}, {"num_predict", 200}}}}}});
+    bench.work();
+    std::string told;
+    for (const json& event : bench.events)
+      if (event["event"] == "part" && event["id"] == id) told += event["data"]["response"].get<std::string>() + event["data"].value("thinking", "");
+    CHECK(bench.answered(id) && bench.end(id)["data"]["done_reason"] == "stop");
+    CHECK(told.size() > 5 && told.find("<|") == std::string::npos);
+  }
+}
+
 static void a_model_without_words_is_refused() {
   for (const char* kind : {"no_vocab", "none"}) {
     const std::string path = changed_model([&](gguf_context* file) {
@@ -452,6 +491,7 @@ int main(int argc, char** argv) {
   cancelling_keeps_exactly_what_was_read();
   a_place_left_in_the_middle_of_an_answer_can_be_used_again();
   the_next_turn_reads_only_what_is_new();
+  the_token_that_ends_an_answer_is_not_shown();
   a_model_without_words_is_refused();
 
   a_text_that_fits_is_never_called_too_long();

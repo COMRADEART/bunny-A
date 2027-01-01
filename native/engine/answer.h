@@ -42,14 +42,20 @@ class Answer {
   //  - Text that the parser put nowhere comes as content: a call that was cut, one to an unknown tool, text after the calls.
   //    Signs of the format alone, like an opened "<think>", are no text.
   //  - Only a format that wraps all calls in one section may make a good call come once more inside such text, where the rest cannot
-  //    be cut off without knowing the format. answer_test.cpp runs all templates of llama.cpp and lists those; there are none now.
-  Part finish();
+  //    be cut off without knowing the format. answer_test.cpp runs all templates of llama.cpp and lists those.
+  // `end`: the text of the token that ended the answer, for a parser that asked to see it; else empty. It is never text of the model,
+  // whatever the parser does with it. The same characters in ordinary tokens are.
+  Part finish(const std::string& end = "", llama_token token = LLAMA_TOKEN_NULL);
 
  private:
-  Part unsent();
+  // What is new in a message of the parser.
+  Part unsent(const std::string& content, const std::string& thinking);
   void feed(const common_chat_input& chunk);
+  // What the parser makes of everything told, up to the longest beginning that it takes.
+  struct Reading;
+  Reading read() const;
   // What the model wrote and no step of the parser put into the message. `readable`: which of its calls are.
-  std::string unread(const std::vector<bool>& readable) const;
+  std::string unread(const Reading& reading, const std::vector<bool>& readable) const;
 
   common_chat_session session_;
   std::vector<std::string> stops_;
@@ -59,6 +65,7 @@ class Answer {
   common_chat_input waiting_;  // not yet given to the session: it may begin a stop word
   common_chat_input begin_;    // what the template wrote already; the parser reads it before the answer
   common_chat_input told_;     // everything given to the session
+  size_t written_ = 0;         // its size without the token that ended the answer
   std::vector<size_t> fed_;    // its size after each time
   Part held_;                  // without stream: what would have been sent
   std::string content_, thinking_;  // already sent

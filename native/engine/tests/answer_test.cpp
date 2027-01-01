@@ -81,7 +81,8 @@ struct Told {
   bool stopped = false;
 };
 
-static Told tell(Question question, const std::string& text, size_t step = 1, const common_chat_templates* with = templates()) {
+// `end`: the text of the token that ends the answer, if the parser asked to see it.
+static Told tell(Question question, const std::string& text, size_t step = 1, const common_chat_templates* with = templates(), const std::string& end = "") {
   common_chat_session session = open_session(with, nullptr, question);
   Answer answer(std::move(session), question.stops, question.stream, nullptr);
   Told told;
@@ -98,7 +99,7 @@ static Told tell(Question question, const std::string& text, size_t step = 1, co
   };
   for (size_t at = 0; at < text.size() && !answer.stopped(); at += step) take(answer.add(text.substr(at, step), LLAMA_TOKEN_NULL));
   told.stopped = answer.stopped();
-  take(answer.finish());
+  take(answer.stopped() ? answer.finish() : answer.finish(end));
   return told;
 }
 
@@ -415,7 +416,18 @@ class Format {
     }
   }
 
-  Told tell(const std::string& text, bool stream) const { return ::tell(question(stream ? "" : ",\"stream\":false"), text, 1, templates_.get()); }
+  Told tell(const std::string& text, bool stream, const std::string& end = "") const {
+    return ::tell(question(stream ? "" : ",\"stream\":false"), text, 1, templates_.get(), end);
+  }
+  // The texts of the control tokens that the parser asks to see and that end an answer.
+  std::vector<std::string> ends() const {
+    static const std::set<std::string> known = {"<|END_OF_TURN_TOKEN|>", "<|END_RESPONSE|>", "<｜end▁of▁sentence｜>", "<|role_end|>", "<|message_sep|>", "<|end_of_msg|>", "<|im_end|>", "<|end|>",
+                                                "<|eot_id|>", "<|eom_id|>", "<|eot|>", "<|eom|>", "<|return|>", "<|call|>", "<|calls|>", "<|flush|>",
+                                                "<end_of_turn>", "<turn|>", "<|endoftext|>", "<|end_of_text|>", "</s>"};
+    std::vector<std::string> found;
+    for (const std::string& token : common_chat_templates_apply(templates_.get(), question_.inputs).preserved_tokens) if (known.count(token)) found.push_back(token);
+    return found;
+  }
   const common_chat_session& session() const { return session_; }
 
  private:
@@ -479,9 +491,10 @@ static const std::map<std::string, Names> NOT_TESTED = {
       "meta-llama-Llama-3.2-3B-Instruct", "meta-llama-Llama-3.3-70B-Instruct", "mistralai-Mistral-Nemo-Instruct-2407",
       "tencent-Hy3", "unsloth-Apriel-1.5"}},
     {"no two calls in one answer",
-     {"GigaChat3-10B-A1.8B", "GigaChat3.1-10B-A1.8B", "MiniMax-M1", "MiniMax-M2", "meetkai-functionary-medium-v3.2",
-      "meta-llama-Llama-3.1-8B-Instruct", "meta-llama-Llama-3.2-3B-Instruct", "meta-llama-Llama-3.3-70B-Instruct",
-      "openai-gpt-oss-120b"}},
+     {"GigaChat3-10B-A1.8B", "GigaChat3.1-10B-A1.8B", "meta-llama-Llama-3.1-8B-Instruct", "meta-llama-Llama-3.2-3B-Instruct",
+      "meta-llama-Llama-3.3-70B-Instruct", "openai-gpt-oss-120b"}},
+    {"the parser reads only the first of two calls, and the second comes as text",
+     {"MiniMax-M1", "MiniMax-M2", "meetkai-functionary-medium-v3.2"}},
     {"the parser does not take the call that the template writes",
      {"Apriel-1.6-15b-Thinker-fixed", "upstage-Solar-Open-100B"}},
     {"the template writes no calls",
@@ -501,7 +514,10 @@ static const std::map<std::string, Names> NOT_TESTED = {
 };
 // Good calls that come once more inside raw text. Allowed only where the format wraps all calls in one section and the rest cannot
 // be cut off without knowing that format.
-static const Names REPEATED = {};
+static const Names REPEATED = {"IFM-K2-Horizon", "OVHaiLLM-Olala-v1.0-mini"};
+
+// Their parser takes the whole section for text if one call in it is to an unknown tool. So the good call is shown, not called.
+static const Names ONLY_SHOWN = {"swiss-ai-Apertus-v1.5"};
 
 static void no_format_loses_a_word_or_a_call() {
   std::map<std::string, Names> not_tested;
@@ -511,6 +527,7 @@ static void no_format_loses_a_word_or_a_call() {
     const size_t first = text.find_first_not_of(" \n");
     return first == std::string::npos ? "" : text.substr(first, text.find_last_not_of(" \n") + 1 - first);
   };
+  const auto same = [](const Told& a, const Told& b) { return a.content == b.content && a.thinking == b.thinking && a.tool_calls == b.tool_calls; };
   // What a message must be: the cities of its calls, its content and its thought.
   const auto says = [&](const std::vector<std::string>& calls, const std::string& content, const std::string& thought) {
     return [=](const common_chat_msg& m) {
@@ -536,30 +553,51 @@ static void no_format_loses_a_word_or_a_call() {
       continue;
     }
 
-    // `calls`: exactly these. `words`: all of them are in the content.
-    const auto check = [&](const std::string& test, const std::string& text, const std::vector<std::string>& calls, const std::vector<std::string>& words) {
+    const std::vector<std::string> ends = format->ends();
+    // `calls`: exactly these. `words`: all of them are in the content; `exactly`: and nothing else.
+    const auto check = [&](const std::string& test, const std::string& text, const std::vector<std::string>& calls, const std::vector<std::string>& words, bool exactly = false) {
       const Told streamed = format->tell(text, true), whole = format->tell(text, false);
       std::vector<std::string> cities;
       for (const json& call : streamed.tool_calls) {
         // Some formats take any name. Then the call to an unknown tool is a call, and the Host decides.
-        if (test == "unknown tool" && call["function"]["name"] == "wether") continue;
+        if (contains(test, "unknown") && call["function"]["name"] == "wether") continue;
         cities.push_back(call["function"]["arguments"].value("city", ""));
       }
-      bool good = cities == calls && (!words.empty() || trimmed(streamed.content).empty());
-      const std::string shown = streamed.content + (test == "unknown tool" ? streamed.tool_calls.dump() : "");
+      bool good = cities == calls && (!words.empty() || trimmed(streamed.content).empty()) && (!exactly || trimmed(streamed.content) == words[0]);
+      const std::string shown = streamed.content + (contains(test, "unknown") ? streamed.tool_calls.dump() : "");
       for (const std::string& word : words) good = good && contains(shown, word);
-      good = good && whole.content == streamed.content && whole.thinking == streamed.thinking && whole.tool_calls == streamed.tool_calls;
-      for (const std::string& city : calls) if (contains(streamed.content, city)) repeated.insert(name);
+      good = good && same(whole, streamed);
+      for (const std::string& city : calls) if (cities == calls && contains(streamed.content, city)) repeated.insert(name);
+      const auto show = [&](const std::string& end, const Told& told) {
+        std::printf("%s, %s%s\n  told     %s\n  content  %s\n  thinking %s\n  calls    %s\n", name.c_str(), test.c_str(), end.c_str(), json(text).dump().c_str(), json(told.content).dump().c_str(),
+                    json(told.thinking).dump().c_str(), told.tool_calls.dump().c_str());
+      };
       ++tested[test];
-      if (good) return;
-      ++wrong[test];
-      std::printf("%s, %s\n  told    %s\n  content %s\n  whole   %s\n  calls   %s\n", name.c_str(), test.c_str(), json(text).dump().c_str(), json(streamed.content).dump().c_str(),
-                  json(whole.content).dump().c_str(), streamed.tool_calls.dump().c_str());
+      if (!good) {
+        ++wrong[test];
+        show("", streamed);
+        show(", whole", whole);
+      }
+      // The token that ends the answer changes nothing.
+      for (const std::string& end : ends) {
+        ++tested[test + " + end"];
+        bool right = true;
+        for (const bool stream : {true, false}) {
+          const Told told = format->tell(text, stream, end);
+          if (same(told, streamed)) continue;
+          right = false;
+          show(" + " + end + (stream ? "" : ", whole"), told);
+        }
+        if (!right) ++wrong[test + " + end"];
+      }
     };
     const auto find = [&](json message, const std::string& last, const std::function<bool(const common_chat_msg&)>& right) {
       message["role"] = "assistant";
       if (!message.contains("content")) message["content"] = "";
-      return format->written(message, last, right);
+      std::string text = format->written(message, last, right);
+      // The token that ends the answer is given on its own.
+      for (const std::string& end : ends) if (text.size() >= end.size() && text.compare(text.size() - end.size(), end.size(), end) == 0) text.resize(text.size() - end.size());
+      return text;
     };
     const auto until = [](const std::string& text, const std::string& word) { return text.substr(0, text.rfind(word) + 2); };
 
@@ -569,7 +607,10 @@ static void no_format_loses_a_word_or_a_call() {
 
     const std::string plain = find({{"content", "It is sunny"}}, "sunny", says({}, "It is sunny", ""));
     if (plain.empty()) not_tested["no plain text found"].insert(name);
-    else check("plain text", plain, {}, {"It is sunny"});
+    else check("plain text", plain, {}, {"It is sunny"}, true);
+    // The same characters as the end, but written by the model. Without token numbers a parser that looks for them cannot tell.
+    for (const std::string& end : ends)
+      if (!plain.empty() && contains(format->tell(plain + end, true).content, end)) check("the end as text", plain + end, {}, {"It is sunny" + end}, true);
 
     const json one_call = {{"role", "assistant"}, {"content", ""}, {"tool_calls", {weather("Oslo")}}};
     if (!contains(format->render(one_call), "Oslo")) {
@@ -591,16 +632,22 @@ static void no_format_loses_a_word_or_a_call() {
       continue;
     }
     check("one good call", one, {"Oslo"}, {});
-    check("good call, text", one + "\nIt is sunny.", {"Oslo"}, {"It is sunny."});
+    check("good call, text", one + "\nIt is sunny.", {"Oslo"}, {"It is sunny."}, true);
     std::string unknown = one;
     for (size_t at = 0; (at = unknown.find("weather", at)) != std::string::npos;) unknown.replace(at, 7, "wether");
     check("unknown tool", unknown, {}, {"wether", "Oslo"});
 
     const std::string two = find({{"tool_calls", {weather("Oslo"), weather("Rome")}}}, "Rome", says({"Oslo", "Rome"}, "", ""));
     if (two.empty()) {
-      not_tested["no two calls in one answer"].insert(name);
+      const json two_calls = {{"role", "assistant"}, {"content", ""}, {"tool_calls", {weather("Oslo"), weather("Rome")}}};
+      const bool writes = contains(format->render(two_calls), "Rome");
+      not_tested[writes ? "the parser reads only the first of two calls, and the second comes as text" : "no two calls in one answer"].insert(name);
     } else {
       check("two good calls", two, {"Oslo", "Rome"}, {});
+      std::string then_unknown = two;
+      for (size_t at = two.find("weather", two.find("Oslo")); (at = then_unknown.find("weather", at)) != std::string::npos;) then_unknown.replace(at, 7, "wether");
+      if (ONLY_SHOWN.count(name)) check("good call, unknown tool", then_unknown, {}, {"Oslo", "wether", "Rome"});
+      else check("good call, unknown tool", then_unknown, {"Oslo"}, {"wether", "Rome"});
       check("good call, cut call", until(two, "Rome"), {"Oslo"}, {"Ro"});
       check("good call, cut name", two.substr(0, two.rfind("weather") + 4), {"Oslo"}, {"weat"});
     }
@@ -619,6 +666,7 @@ static void no_format_loses_a_word_or_a_call() {
   for (const auto& [test, count] : tested) std::printf("%-22s %d templates, %d wrong\n", test.c_str(), count, wrong[test]);
   CHECK(tested["plain text"] > 80 && tested["one good call"] > 70);
   for (const auto& [test, count] : wrong) CHECK(count == 0);
+  for (const std::string& name : repeated) if (!REPEATED.count(name)) std::printf("repeats a good call: %s\n", name.c_str());
   CHECK(repeated == REPEATED);
   CHECK(not_tested == NOT_TESTED);
   if (not_tested == NOT_TESTED) return;

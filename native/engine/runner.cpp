@@ -369,15 +369,18 @@ void Runner::choose_token(int slot) {
   common_sampler_accept(job.sampler.get(), job.next, /* is_generated */ true);
   if (++job.chosen == 1) job.first_token = Clock::now();
 
-  Answer::Part part = job.answer->add(common_token_to_piece(vocab, job.next, job.preserved.count(job.next) > 0), job.next);
+  const std::string piece = common_token_to_piece(vocab, job.next, job.preserved.count(job.next) > 0);
+  const bool ended = llama_vocab_is_eog(vocab, job.next);
+  Answer::Part part;
+  if (!ended) part = job.answer->add(piece, job.next);
   const char* reason = nullptr;
-  if (job.answer->stopped() || llama_vocab_is_eog(vocab, job.next)) reason = "stop";
+  if (ended || job.answer->stopped()) reason = "stop";
   else if (job.num_predict > 0 && job.chosen >= job.num_predict) reason = "length";
   else if (job.memory.size() >= loaded_->ctx) reason = "length";  // no room to read this token
 
   if (!part.empty()) send_part(job, part);
   if (!reason) return;
-  part = job.answer->finish();
+  part = ended ? job.answer->finish(piece, job.next) : job.answer->finish();
   if (job.stream && !part.empty()) {
     send_part(job, part);
     part = {};
