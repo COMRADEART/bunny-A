@@ -660,12 +660,12 @@ test("goal: what the owner told Bunny to remember stands behind the goal in ever
     const id = r.engine.start({ goal: "make it" }).id;
     const run = await r.until(id, "completed");
     assert.ok(r.asks.length >= 4);
-    for (const ask of r.asks) assert.match(ask.prompt, /GOAL:\nmake it\n\n<memory>\n.*\n- Colours: always teal \(you told me\)\n<\/memory>\n\n(?:PLAN|FILES)/, ask.kind);
+    for (const ask of r.asks) assert.match(ask.prompt, /GOAL:\nmake it\n\n<memory>\n.*\n- Colours: always teal \(you told me\)\n<\/memory>\n\n(?:PLAN|FILES|--- a\.js ---)/, ask.kind);
     assert.deepEqual([...new Set(about)], ["make it"]);
     r.engine.steer(id, "add a map");
     await r.until(id, "completed");
     assert.equal(about.at(-1), "make it\nadd a map");
-    assert.match(r.asks.at(-1)!.prompt, /<\/memory>\n\nTHE OWNER ADDED:\n- add a map/);
+    assert.match(r.asks.at(-1)!.prompt, /<\/memory>\n\n--- a\.js ---\n[^]*\n\nTHE OWNER ADDED:\n- add a map\n\nPLAN:/);
     for (const [where, text] of [["the database", savedRuns(r.dir)], ["the snapshot", JSON.stringify(r.engine.snapshot())], ["the run", JSON.stringify(run)], ["the events", JSON.stringify(r.events)]]) assert.doesNotMatch(text!, /teal|<memory>/, where);
   } finally { await r.clean(); }
 });
@@ -949,5 +949,27 @@ test("goal: verified arithmetic still needs a review and a missing label can be 
     assert.equal(reviews, 2);
     assert.equal(inFolder(r.files, run.folder, "result.md"), correct + "\n");
     assert.match(r.asks.find(a => a.kind === "review")!.prompt, /verified.*Total: 18/i);
+  } finally { await r.clean(); }
+});
+
+test("goal: what did not change stands first and in one order, so the model reads only the rest anew", async () => {
+  const big = (name: string, version: number) => `const ${name}Version = ${version};\n${Array.from({ length: 60 }, (_, i) => `function ${name}${i}(value) { return value * ${i} + ${version}; }`).join("\n")}`;
+  const order = ["a", "b", "c", "c", "b", "c", "b"];
+  let made = 0;
+  const r = rig((ask) => {
+    if (ask.kind === "plan") return JSON.stringify({ steps: order.map((name, i) => ({ title: `step${i}`, detail: `work on ${name}`, files: [`${name}.js`] })) });
+    if (ask.kind === "review") return verdict(true);
+    const at = made++;
+    return at < 3 ? file(`${order[at]}.js`, big(order[at]!, 1), `made ${order[at]}`) : `=== EDIT: ${order[at]}.js ===\n--- FIND ---\nconst ${order[at]}Version =\n--- REPLACE ---\nconst ${order[at]}Version = ${at} +\n=== END EDIT ===\n=== NOTES ===\nchanged ${at}\n=== END NOTES ===`;
+  });
+  try {
+    await r.until(r.engine.start({ goal: "make it" }).id, "completed");
+    const steps = r.asks.filter((ask) => /THIS STEP: step/.test(ask.prompt)).map((ask) => ask.prompt);
+    assert.equal(steps.length, order.length);
+    const names = (prompt: string) => [...prompt.matchAll(/^--- (\w)\.js ---$/gm)].map((hit) => hit[1]).join("");
+    assert.deepEqual(steps.map(names), ["", "a", "ab", "abc", "abc", "acb", "abc"], "the file changed last stands last, whatever the step names");
+    const same = (a: string, b: string) => { let i = 0; while (a[i] === b[i]) i++; return i; };
+    for (let i = 3; i < steps.length; i++) assert.ok(same(steps[i - 1]!, steps[i]!) >= steps[i]!.indexOf("\n--- ", steps[i]!.indexOf("--- a.js ---") + 5), `step ${i} begins like the one before, up to the first changed file`);
+    for (const prompt of steps.slice(1)) assert.ok(prompt.indexOf("--- a.js ---") < prompt.indexOf("\nPLAN:\n") && prompt.indexOf("\nPLAN:\n") < prompt.indexOf("THIS STEP:"), "plan, notes and task come last");
   } finally { await r.clean(); }
 });
