@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Bunny's own local model engine (Mac, opt-in):** A native C++ engine (`bunny-engine`, linked to pinned `llama.cpp` v1.3.0) started and stopped by the Host over stdin/stdout with no network port. Off by default unless a GGUF model is named in `BUNNY_ENGINE_MODELS`; keeps one place free for your chat, checks free memory before loading, saves long conversations (≥ 2,048 tokens) to disk across restarts inside Bunny's sandbox-protected state folder (0700/0600, 8 GB cap, 24 h expiry), and leaves images, embeddings, and non-GGUF models on Ollama.
 - **One engine under long work:** Goals, security rounds, SkyDives and research share one engine for their states, queue, Stop, restart and storage. They are now kept in Bunny's database; earlier ones are taken over at the first start, and the old files stay beside it as `goals.json.imported`, `security-rounds.json.imported` and `skydive.json.imported`. An older Bunny does not see work from after that. Tasks, automations and Missions use the same rules for Stop, restarts and steps with an unknown outcome: a Mission step that may already have changed something cannot start again until you decide.
 - **The Verify Command is really run (Mac):** Bunny runs it itself after the last change, and a Mission that fails it is not completed. Before, it was only a line in the text for the agent.
 - **Research says what it did not find:** a part of your question without a checked passage is named in the answer.
