@@ -98,6 +98,9 @@ export const closeEngine = async (): Promise<void> => { const old = engine; engi
 /** The longest conversation the engine reads for this model, in tokens, or would read when it opens it. Null when it is Ollama's. */
 export const engineContextTokens = (base: string, model: string): number | null =>
   onThisMachine(base) && engineTakes(model, {}) ? engine?.context(model) ?? PLACE_TOKENS : null;
+/** Which local engine answers this request: Bunny's own engine or Ollama. */
+export const localModelRunner = (base: string, model: string, body: object = {}): "bunny-engine" | "ollama" =>
+  onThisMachine(base) && engineTakes(model, body) ? "bunny-engine" : "ollama";
 
 type Use = { base: string; model: string };
 /** Bunny's own requests that Ollama is answering on this computer, and the one that ended last. */

@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { ollamaBaseUrl, ollamaGenerate } from "../../orch/model-gateway.server.ts";
+import { localModelRunner, ollamaBaseUrl, ollamaGenerate } from "../../orch/model-gateway.server.ts";
 import { attachmentRoom, COMPOSER_COMMANDS, type ComposerMode, keepChatFile, prepareComposerPrompt } from "../composer.server.ts";
 import { CodedRefusal, WorkstationRequiredError } from "../device-authority.server.ts";
 import { body, boundedJson, historyRoom, json } from "../http-io.server.ts";
@@ -179,6 +179,7 @@ export function chatFeature(host: Host) {
       ]);
       const prepared = prepare({ context, sees });
       const images = prepared.attachments.flatMap((a) => a.image ? [a.image] : []);
+      const runner = localModelRunner(ollamaBase, chosenModel, images.length ? { images } : {});
       const finalSystemPrompt = [prepared.systemPrompt, speakerPersona, wishes && `The owner's instructions for this chat:\n${wishes}`].filter(Boolean).join("\n\n");
       const rankingAt = Date.now();
       const remembered = host.sharedMemory.now(rawText, { here, exclude });
@@ -196,7 +197,7 @@ export function chatFeature(host: Host) {
         mode: prepared.mode,
         slashCommand: prepared.slashCommand,
         model: chosenModel,
-        provider: "ollama",
+        provider: runner,
         think: show,
         summarized: history.summarized,
         attachments: prepared.attachments.map((a) => ({
@@ -226,7 +227,7 @@ export function chatFeature(host: Host) {
         if (show && answer.message?.thinking) emitLine({type:"thinking", delta:answer.message.thinking});
         emitLine({ type: "delta", delta: answer.message!.content!.trim() });
         emitLine({
-          type: "done", model: answer.model ?? chosenModel, provider: "ollama",
+          type: "done", model: answer.model ?? chosenModel, provider: runner,
           timing: { selectionMs: selectedAt - startedAt, retrievalMs,
             loadMs: answer.load_duration == null ? null : answer.load_duration / 1e6,
             providerWaitMs: visible - providerAt, firstTokenMs: visible - startedAt },
@@ -254,7 +255,7 @@ export function chatFeature(host: Host) {
         signal: AbortSignal.any([controller.signal, idle.signal]),
       });
       if (!chatRes.ok || !chatRes.body) {
-        emitLine({ type: "fallback", reason: localModelProblem(await chatRes.text().catch(() => "")) ?? `Ollama returned HTTP ${chatRes.status}` });
+        emitLine({ type: "fallback", reason: localModelProblem(await chatRes.text().catch(() => "")) ?? `${runner === "bunny-engine" ? "Bunny Engine" : "Ollama"} returned HTTP ${chatRes.status}` });
         call.res.end();
         return;
       }
@@ -337,7 +338,7 @@ export function chatFeature(host: Host) {
       emitLine({
         type: "done",
         model: finalModel,
-        provider: "ollama",
+        provider: runner,
         timing: {
           selectionMs: selectedAt - startedAt, retrievalMs, loadMs,
           providerWaitMs: firstTokenAt === null ? null : firstTokenAt - providerAt,

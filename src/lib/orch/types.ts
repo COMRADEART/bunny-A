@@ -172,6 +172,8 @@ export type ProviderLive = {
   models?: string[];
   /** Installed models that a local service proxies to a hosted provider (Ollama cloud tags). Never local inference. */
   remoteModels?: string[];
+  /** Installed local models answered by Bunny's own engine rather than Ollama. */
+  engineModels?: string[];
   usageCapabilities?: UsageCapabilities;
   features?: ProviderFeatures;
   activeSessions?: { taskId: string; providerSessionId: string | null; pid: number | null }[];

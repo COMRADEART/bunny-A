@@ -1185,18 +1185,25 @@ final class AppStore: ObservableObject {
         }
     }
 
+    static func runnerLabel(_ provider: String) -> String {
+        if provider == "bunny-engine" { return "Bunny Engine" }
+        return provider.isEmpty ? "ollama" : provider
+    }
+
     var modelOptions: [ModelOption] {
         var opts: [ModelOption] = [ModelOption(id: "auto", label: "Auto (Host Router)", provider: "auto", model: nil, isLocal: true)]
         for p in providers {
             let pid = jsonStr(p, "id")
             let isLocalProv = (pid == "ollama" || jsonStr(p, "local_or_cloud") == "local")
             let models = (p["models"] as? [String]) ?? []
+            let engineModels = Set((p["engineModels"] as? [String]) ?? [])
             for m in models {
                 if ModelOption.comparesOnly(m) { continue }
                 let cloudTagged = m.contains(":cloud") || m.contains("-cloud")
                 let local = isLocalProv && !cloudTagged
                 if localOnly && !local { continue }
-                opts.append(ModelOption(id: "\(pid)::\(m)", label: "\(pid) · \(m)\(local ? " (local)" : " (cloud)")", provider: pid, model: m, isLocal: local))
+                let displayProvider = (pid == "ollama" && local && engineModels.contains(m)) ? "Bunny Engine" : pid
+                opts.append(ModelOption(id: "\(pid)::\(m)", label: "\(displayProvider) · \(m)\(local ? " (local)" : " (cloud)")", provider: pid, model: m, isLocal: local))
             }
         }
         return opts
@@ -2180,6 +2187,7 @@ final class AppStore: ObservableObject {
             var needsFallback = false
             let startedAt = Date()
             var streamModel = opt?.model ?? "local"
+            var streamRunner = (opt?.label.hasPrefix("Bunny Engine ·") == true) ? "Bunny Engine" : "ollama"
             var resolvedAttachmentLabels: [String] = []
             var pendingText = ""
             var pendingThinking = ""
@@ -2203,7 +2211,7 @@ final class AppStore: ObservableObject {
                 if changed || force {
                     let secs = String(format: "%.1fs", now.timeIntervalSince(startedAt))
                     if self.chatMessages[placeholderIdx].isStreaming {
-                        self.chatMessages[placeholderIdx].meta = "ollama · \(streamModel) · \(secs)"
+                        self.chatMessages[placeholderIdx].meta = "\(streamRunner) · \(streamModel) · \(secs)"
                     }
                     self.chatStreamTick += 1
                     lastFlush = now
@@ -2231,6 +2239,8 @@ final class AppStore: ObservableObject {
                         case "meta":
                             let m = jsonStr(obj, "model")
                             if !m.isEmpty { streamModel = m }
+                            let p = jsonStr(obj, "provider")
+                            if !p.isEmpty { streamRunner = Self.runnerLabel(p) }
                             let atts = jsonArray(obj, "attachments")
                             resolvedAttachmentLabels = atts.map { a in
                                 let ref = jsonStr(a, "ref")
@@ -2250,7 +2260,7 @@ final class AppStore: ObservableObject {
                                 if !unread.isEmpty { self.chatMessages[placeholderIdx].note = ([self.chatMessages[placeholderIdx].note].compactMap { $0 } + unread).joined(separator: " ") }
                                 self.chatMessages[placeholderIdx].notesUsed = notes
                                 if jsonBool(obj, "privateContext") || notes.contains(where: \.localOnly) { self.chatMessages[placeholderIdx].usedPrivateNotes = true }
-                                self.chatMessages[placeholderIdx].meta = "ollama · \(streamModel) · streaming…"
+                                self.chatMessages[placeholderIdx].meta = "\(streamRunner) · \(streamModel) · streaming…"
                             }
                         case "shortening":
                             if placeholderIdx < self.chatMessages.count { self.chatMessages[placeholderIdx].meta = "Shortening the earlier conversation…" }
@@ -2269,6 +2279,8 @@ final class AppStore: ObservableObject {
                         case "done":
                             flushBuffers(force: true)
                             let m = jsonStr(obj, "model", default: streamModel)
+                            let p = jsonStr(obj, "provider")
+                            if !p.isEmpty { streamRunner = Self.runnerLabel(p) }
                             let durMs = jsonInt(obj, "durationMs", default: Int(Date().timeIntervalSince(startedAt) * 1000))
                             let iTok = jsonInt(obj, "inputTokens")
                             let oTok = jsonInt(obj, "outputTokens"), again = jsonInt(obj, "cachedTokens")
@@ -2277,7 +2289,7 @@ final class AppStore: ObservableObject {
                             let tokStr = (iTok > 0 || oTok > 0) ? " · \(iTok) in\(again > 0 ? " (\(again) from cache)" : "") / \(oTok) out" : ""
                             if placeholderIdx < self.chatMessages.count {
                                 self.chatMessages[placeholderIdx].isStreaming = false
-                                self.chatMessages[placeholderIdx].meta = "ollama · \(m) · \(String(format: "%.1fs", secs))\(tokStr)\(tps)"
+                                self.chatMessages[placeholderIdx].meta = "\(streamRunner) · \(m) · \(String(format: "%.1fs", secs))\(tokStr)\(tps)"
                                 if effectiveMode == .plan && !self.chatMessages[placeholderIdx].text.isEmpty {
                                     self.chatMessages[placeholderIdx].canPromoteToMission = true
                                 }
@@ -2302,7 +2314,7 @@ final class AppStore: ObservableObject {
                                 if self.chatMessages[placeholderIdx].text.isEmpty {
                                     self.chatMessages[placeholderIdx].text = "Error: \(err)"
                                 }
-                                self.chatMessages[placeholderIdx].meta = "ollama · \(streamModel) · error: \(err)"
+                                self.chatMessages[placeholderIdx].meta = "\(streamRunner) · \(streamModel) · error: \(err)"
                             }
                         default:
                             break
@@ -2312,7 +2324,7 @@ final class AppStore: ObservableObject {
                     if placeholderIdx < self.chatMessages.count && self.chatMessages[placeholderIdx].isStreaming {
                         self.chatMessages[placeholderIdx].isStreaming = false
                         if Task.isCancelled {
-                            self.chatMessages[placeholderIdx].meta = "ollama · \(streamModel) · stopped"
+                            self.chatMessages[placeholderIdx].meta = "\(streamRunner) · \(streamModel) · stopped"
                         } else if !needsFallback {
                             self.chatMessages[placeholderIdx].meta = "Cut off: Bunny stopped before the answer was finished"
                         }

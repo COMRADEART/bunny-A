@@ -566,6 +566,10 @@ test("in the chat a model that dies is an error, and closing the Host leaves no 
   t.after(close);
   const rows = await host.talk("die in the middle");
   assert.deepEqual(rows.filter((row) => row.type === "error" || row.type === "done"), [{ type: "error", error: STOPPED }]);
+  assert.equal(rows.find((row) => row.type === "meta")?.provider, "bunny-engine");
+  const okRows = await host.talk("Hi");
+  assert.equal(okRows.find((row) => row.type === "meta")?.provider, "bunny-engine");
+  assert.equal(okRows.find((row) => row.type === "done")?.provider, "bunny-engine");
   const held = await ollamaGenerate({ base: process.env.OLLAMA_HOST!, path: "/api/generate", body: { model: "small:7b", prompt: "hold" }, cls: "background", signal: new AbortController().signal, count: null });
   const ending = assert.rejects(held.text(), { message: STOPPED }), pids = r.pids();
   assert.ok(alive(pids.at(-1)!));
