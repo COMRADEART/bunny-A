@@ -1,6 +1,6 @@
 import { leastThinking } from "./ollama-local.server.ts";
 import { sandboxed, type Sandboxed } from "./mac-sandbox.server.ts";
-import { localOllamaUrl, ollamaInfo } from "../orch/model-gateway.server.ts";
+import { localModelRunner, localOllamaUrl, ollamaInfo } from "../orch/model-gateway.server.ts";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { statSync } from "node:fs";
 import { promisify } from "node:util";
@@ -182,6 +182,7 @@ export class OllamaAdapter implements ProviderAdapter {
     live.authenticated = found.up; live.authenticatedState = "not_required";
     live.availability = found.up && found.models.length ? "ready" : found.up ? "unavailable" : live.installed ? "offline" : "not_installed";
     live.models = found.models; live.remoteModels = found.remote ?? [];
+    live.engineModels = found.models.filter((model) => !live.remoteModels!.includes(model) && localModelRunner(localOllamaUrl(), model) === "bunny-engine");
     live.current_model = defaultLocalChatModel(found.models.filter((model) => !live.remoteModels!.includes(model))) ?? defaultLocalChatModel(found.models);
     live.evidence = [`GET ${localOllamaUrl()}/api/tags → ${found.up ? `${found.models.length} models${live.remoteModels.length ? `, cloud-hosted: ${live.remoteModels.join(", ")}` : ""}` : "unreachable"}`];
     live.detail = found.up ? found.models.join(", ") || "Service reachable; no models installed." : live.installed ? `Installed, but the service is unreachable at ${new URL(localOllamaUrl()).host}.` : "Not detected on this workstation.";
@@ -206,7 +207,8 @@ export class OllamaAdapter implements ProviderAdapter {
   launch(task: OrchTask, hooks: AdapterHooks): RunningSession {
     refuseResearch(task);
     const controller = new AbortController();
-    const done = Promise.resolve().then(async()=>{await hooks.beforeDispatch?.();if(controller.signal.aborted)return {ok:false,stopped:true,output:"",error:"Stopped before local inference.",log:"Stopped before local inference.",receipt:null,dispatched:false as const};hooks.event("agent.started", `Ollama generation requested · ${task.model}.`);
+    const runnerLabel = task.model && localModelRunner(localOllamaUrl(), task.model) === "bunny-engine" ? "Bunny Engine" : "Ollama";
+    const done = Promise.resolve().then(async()=>{await hooks.beforeDispatch?.();if(controller.signal.aborted)return {ok:false,stopped:true,output:"",error:"Stopped before local inference.",log:"Stopped before local inference.",receipt:null,dispatched:false as const};hooks.event("agent.started", `${runnerLabel} generation requested · ${task.model}.`);
       // Fast means an answer soon: left to itself a small model thinks half a minute about one sentence, as chat no longer lets it.
       const chosen = task.model && !task.constraints?.responseFormat ? hooks.thinking?.(task.model) ?? null : null;
       const think = chosen !== null && chosen !== false && chosen !== "none" ? chosen : (chosen !== null || task.mode === "fast") && !task.constraints?.responseFormat && task.model ? await leastThinking(localOllamaUrl(), task.model, controller.signal).then((one) => one.think, () => undefined) : undefined; // stopped meanwhile: `execute` says so
